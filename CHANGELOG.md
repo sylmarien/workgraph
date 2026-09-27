@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.3.6 (2026-09-27)
+
+### Patch
+
+- Rename the workgraph skill to workflow and stop relaying progress lines
+  ([`6580fab`](https://github.com/sylmarien/workgraph/commit/6580fababc6549f39723f35fad57f5c5a603e25f))
+
+
 ## v0.3.5 (2026-09-26)
 
 ### Patch
