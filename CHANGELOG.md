@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.3.8 (2026-09-27)
+
+### Patch
+
+- Add the workflow-orca skill that follows the run in an Orca split pane
+  ([`9b85e47`](https://github.com/sylmarien/workgraph/commit/9b85e47dae94236f3e3477bcd6f584de71c7bc3c))
+
+
 ## v0.3.7 (2026-09-27)
 
 ### Patch
