@@ -42,9 +42,11 @@ As a Claude Code plugin:
 /plugin install workgraph@workgraph
 ```
 
-Installing the plugin adds the `/workflow` skill. The plugin's `install`
-skill installs the CLI with `uv`, and its `update` skill upgrades it. Both
-check that `uv` is on `PATH` and install nothing else.
+Installing the plugin adds the `/workflow` and `/workflow-orca` skills.
+`/workflow-orca` runs a workflow as `/workflow` does. When the session runs
+in an Orca terminal, it also opens one split pane that follows the run. The
+plugin's `install` skill installs the CLI with `uv`, and its `update` skill
+upgrades it. Both check that `uv` is on `PATH` and install nothing else.
 
 The CLI bundles workflow and agent definitions. A user's own definitions
 shadow them; see [Workflow files](docs/workflow-files.md) for the bundled
@@ -58,7 +60,8 @@ codex plugin add workgraph@workgraph
 ```
 
 Start a new Codex session and invoke `$workflow <workflow> "#<issue>"`.
-The plugin shares the install, update, and run skills with the Claude Code
+`$workflow-orca` takes the arguments of `$workflow`. The plugin shares the
+`install`, `update`, `workflow`, and `workflow-orca` skills with the Claude Code
 plugin. The bundled workflows run nodes on the Claude harness, so they
 require `claude` and `uv` on `PATH` in Codex too.
 

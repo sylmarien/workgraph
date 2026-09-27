@@ -43,5 +43,13 @@ The plugin ships this skill as `skills/workflow/SKILL.md`. The skill starts
 runs and reports their stops in a Claude Code session. Without the plugin,
 copy that file to `~/.claude/skills/workflow/SKILL.md`.
 
+The plugin also ships `skills/workflow-orca/SKILL.md`. The skill takes the
+arguments of `/workflow` and opens one Orca split pane that runs
+`workgraph show-journal --graph --follow --until-end`. Outside an Orca
+terminal, the skill runs as `/workflow`. Without the plugin, copy
+`skills/workflow/SKILL.md` to `~/.claude/skills/workflow/SKILL.md` and
+`skills/workflow-orca/SKILL.md` to `~/.claude/skills/workflow-orca/SKILL.md`.
+The second file reads the first by the path `../workflow/SKILL.md`.
+
 There are no per-workflow skills; for a `/wg` shorthand, write a personal
-one-line skill that invokes this one with the workflow name filled in.
+one-line skill that invokes `/workflow` with the workflow name filled in.
