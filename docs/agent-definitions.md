@@ -37,11 +37,11 @@ The run input names a GitHub issue. Read it, implement it, write tests.
   message carries the JSON. A malformed outcome report is a failure, not a
   misroute.
 
-## The /workgraph skill
+## The /workflow skill
 
-The plugin ships this skill as `skills/workgraph/SKILL.md`. Without the
-plugin, copy that file to `~/.claude/skills/workgraph/SKILL.md` to start and
-follow runs from a Claude Code session.
+The plugin ships this skill as `skills/workflow/SKILL.md`. The skill starts
+runs and reports their stops in a Claude Code session. Without the plugin,
+copy that file to `~/.claude/skills/workflow/SKILL.md`.
 
 There are no per-workflow skills; for a `/wg` shorthand, write a personal
 one-line skill that invokes this one with the workflow name filled in.

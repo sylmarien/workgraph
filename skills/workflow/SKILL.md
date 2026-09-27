@@ -1,8 +1,8 @@
 ---
-name: workgraph
+name: workflow
 description: >
-  Start and follow a workgraph run. Use when the user invokes
-  /workgraph in Claude Code or $workgraph in Codex with a workflow name,
+  Start a workgraph run and report its stops. Use when the user invokes
+  /workflow in Claude Code or $workflow in Codex with a workflow name,
   an optional directory, and run input.
 ---
 If `workgraph` is not on `PATH`, run the plugin's `install` skill first.
@@ -21,13 +21,7 @@ passed verbatim as one argument.
 2. Print `Follow from another terminal: workgraph --directory <directory>
    show-journal --follow`, without `--directory <directory>` when no
    directory was given.
-3. Relay each progress line (`<node>: <outcome>`) as it appears. A `LIMIT`
-   diversion prints no progress line. When a line names a node other than
-   the transition target of the previous outcome (`workgraph viz
-   <workflow>` shows the transitions), run `workgraph show-journal` with
-   the same `--directory` and relay its `<node>: LIMIT → <target>` line
-   first.
-4. On stop, report by exit code:
+3. On stop, report by exit code:
    - 0: the run reached END.
    - 2 (failure) or 3 (escalation): the stopped node and the error line;
      then run `workgraph show-node <node>` with the same `--directory` and
@@ -64,6 +58,20 @@ passed verbatim as one argument.
      from the changes the user asked for, show the draft, and wait for the
      user's confirmation before running
      `workgraph resume --decision reject --feedback "<text>"`. Use the same
-     `--directory`, run the resume in the background like the run, then
-     relay its progress lines and report its stop the same way.
+     `--directory`.
+   - 5 (budget stop): the stop line `budget at <node>` and the error line
+     that names the limit; offer to run `workgraph resume` with a grant,
+     `--add-time <duration>` or `--add-cost <usd>`, and the same
+     `--directory`.
    - 1: the error line. Nothing is resumable.
+4. Run every resume like the run: launch it in the background, poll the
+   shell session in Codex, relay no progress lines, and report its stop by
+   exit code as step 3 states.
+
+After the follow line, write to the chat only when the run stops or the
+user asks a question about the run.
+
+Answer a question about the run from the background command's output. When
+that output does not answer it, run `workgraph status`,
+`workgraph show-journal`, or `workgraph show-node <node>` with the same
+`--directory`.

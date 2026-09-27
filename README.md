@@ -3,7 +3,7 @@
 workgraph orchestrates development workflows declared as graphs. Nodes run
 agents or commands; a node's outcome selects the transition to follow. The
 developer writes the workflow once and starts a run from a harness session
-with `/workgraph`. The run prints one progress line per node. One command
+with `/workflow`. The run prints one progress line per node. One command
 resumes a stopped run.
 
 The CLI bundles workflow and agent definitions; [Workflow
@@ -42,7 +42,7 @@ As a Claude Code plugin:
 /plugin install workgraph@workgraph
 ```
 
-Installing the plugin adds the `/workgraph` skill. The plugin's `install`
+Installing the plugin adds the `/workflow` skill. The plugin's `install`
 skill installs the CLI with `uv`, and its `update` skill upgrades it. Both
 check that `uv` is on `PATH` and install nothing else.
 
@@ -57,7 +57,7 @@ codex plugin marketplace add sylmarien/workgraph
 codex plugin add workgraph@workgraph
 ```
 
-Start a new Codex session and invoke `$workgraph <workflow> "#<issue>"`.
+Start a new Codex session and invoke `$workflow <workflow> "#<issue>"`.
 The plugin shares the install, update, and run skills with the Claude Code
 plugin. The bundled workflows run nodes on the Claude harness, so they
 require `claude` and `uv` on `PATH` in Codex too.
