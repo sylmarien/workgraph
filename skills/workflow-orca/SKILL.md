@@ -30,7 +30,7 @@ directory without one. Use its absolute path.
    In every other case, open the pane with this one command:
 
    ```sh
-   orca terminal split --terminal "$ORCA_TERMINAL_HANDLE" --direction horizontal --command "workgraph --directory '<absolute run directory>' show-journal --graph --follow --until-end"
+   orca terminal split --terminal "$ORCA_TERMINAL_HANDLE" --direction vertical --command "workgraph --directory '<absolute run directory>' show-journal --graph --follow --until-end"
    ```
 
    The viewer command always carries `--directory`, because the pane's
