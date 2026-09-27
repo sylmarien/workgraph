@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.3.9 (2026-09-27)
+
+### Patch
+
+- Split the workflow-orca pane vertically
+  ([`2d908d2`](https://github.com/sylmarien/workgraph/commit/2d908d2f4eefac89bf6d2bcc341e573133c4164e))
+
+
 ## v0.3.8 (2026-09-27)
 
 ### Patch
