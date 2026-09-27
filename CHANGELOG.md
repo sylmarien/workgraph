@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.3.7 (2026-09-27)
+
+### Patch
+
+- Add the list-workflows command
+  ([`1d9e134`](https://github.com/sylmarien/workgraph/commit/1d9e1347637481d2f8cef4b49703870b9a62b29c))
+
+
 ## v0.3.6 (2026-09-27)
 
 ### Patch
