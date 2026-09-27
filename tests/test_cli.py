@@ -138,3 +138,95 @@ def test_viz_reports_errors_and_returns_one(
 ) -> None:
     assert main(["viz", "ghost"]) == 1
     assert "workflow 'ghost' not found" in capsys.readouterr().err
+
+
+def test_list_workflows_prints_the_bundled_workflows(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["list-workflows"]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    header_indexes = [index for index, line in enumerate(lines) if not line.startswith("    ")]
+    assert [lines[index] for index in header_indexes] == ["wg  bundled", "wg_codex  bundled"]
+    for index in header_indexes:
+        assert lines[index + 1].startswith("    ")
+
+
+def test_list_workflows_prints_errors_descriptions_and_bare_headers(
+    project: Path, home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "build", "start = \n")
+    write_workflow(
+        project, "wg", f'description = """\nFirst line.\nSecond line.\n"""\n{MINIMAL_WORKFLOW}'
+    )
+    write_workflow(home, "wg_codex", MINIMAL_WORKFLOW)
+    assert main(["list-workflows"]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert len(lines) == 6
+    assert lines[0] == "build  project"
+    assert lines[1].startswith("    error: build: invalid TOML: ")
+    assert lines[2:] == ["wg  project", "    First line.", "    Second line.", "wg_codex  home"]
+
+
+def test_list_workflows_strips_blank_lines_around_the_description(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(
+        project,
+        "wg",
+        f'description = """\n\n  \nFirst line.\nSecond line.\n\n"""\n{MINIMAL_WORKFLOW}',
+    )
+    assert main(["list-workflows"]) == 0
+    assert capsys.readouterr().out.splitlines()[:3] == [
+        "wg  project",
+        "    First line.",
+        "    Second line.",
+    ]
+
+
+def test_list_workflows_prints_only_the_header_for_a_blank_description(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "wg", f'description = """\n  \n\n"""\n{MINIMAL_WORKFLOW}')
+    assert main(["list-workflows"]) == 0
+    assert capsys.readouterr().out.splitlines()[:2] == ["wg  project", "wg_codex  bundled"]
+
+
+def test_list_workflows_reports_a_failed_validation_rule_and_returns_zero(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "bad", MINIMAL_WORKFLOW.replace('start = "check"', ""))
+    assert main(["list-workflows"]) == 0
+    assert capsys.readouterr().out.splitlines()[:2] == [
+        "bad  project",
+        "    error: bad: missing top-level 'start'",
+    ]
+
+
+def test_list_workflows_ignores_the_directory_flag(
+    build_workflow_project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    elsewhere = build_workflow_project.parent / "elsewhere"
+    elsewhere.mkdir()
+    assert main(["list-workflows"]) == 0
+    output = capsys.readouterr().out
+    assert main(["--directory", str(elsewhere), "list-workflows"]) == 0
+    assert capsys.readouterr().out == output
+
+
+def test_list_workflows_prints_plain_text_when_piped(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["list-workflows"]) == 0
+    assert "\x1b" not in capsys.readouterr().out
+
+
+def test_list_workflows_styles_only_the_source_on_a_terminal(
+    project: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FORCE_COLOR", "1")
+    monkeypatch.setenv("TERM", "xterm-256color")
+    monkeypatch.delenv("COLORTERM", raising=False)
+    assert main(["list-workflows"]) == 0
+    output = capsys.readouterr().out
+    assert "wg  \x1b[38;5;248mbundled\x1b[0m" in output
+    assert not any("\x1b" in line for line in output.splitlines() if line.startswith("    "))
