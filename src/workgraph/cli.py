@@ -14,6 +14,7 @@ from termaid.renderer.themes import THEMES
 from workgraph.graph import follow_graph, show_graph
 from workgraph.harness import NodeFailure
 from workgraph.run import (
+    GREY,
     BudgetStop,
     DecisionError,
     Escalation,
@@ -45,6 +46,7 @@ from workgraph.show import (
 from workgraph.workflow import (
     END,
     WorkflowError,
+    list_workflows,
     load_workflow,
     parse_cost,
     parse_duration,
@@ -69,6 +71,8 @@ def main(argv: list[str] | None = None) -> int:
             return _show_journal_command(args)
         case "viz":
             return _print_viz(args)
+        case "list-workflows":
+            return _print_workflows()
         case _:
             parser.print_help()
             return 0
@@ -90,6 +94,10 @@ def _build_parser() -> argparse.ArgumentParser:
     _add_show_node_parser(subparsers)
     _add_show_journal_parser(subparsers)
     _add_viz_parser(subparsers)
+    subparsers.add_parser(
+        "list-workflows",
+        help="List the workflows run resolves, with their sources and descriptions.",
+    )
     return parser
 
 
@@ -376,4 +384,17 @@ def _print_viz(args: argparse.Namespace) -> int:
             break
         diagram = wider_diagram
     console.print(diagram, soft_wrap=True)
+    return 0
+
+
+def _print_workflows() -> int:
+    lines: list[Line] = []
+    for listed_workflow in list_workflows():
+        lines.append(Text(f"{listed_workflow.name}  ").append(listed_workflow.source, GREY))
+        if listed_workflow.error is not None:
+            body = [f"error: {listed_workflow.error}"]
+        else:
+            body = (listed_workflow.description or "").strip().splitlines()
+        lines.extend(f"    {body_line}\n" for body_line in body)
+    _print_lines(lines)
     return 0

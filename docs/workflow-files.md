@@ -11,6 +11,7 @@ Codex and requires `codex` on `PATH` as well. The bundled `wg` workflow is a
 full example with the four node kinds; the reference below uses two nodes.
 
 ```toml
+description = "Implements a change."  # optional free text for list-workflows
 start = "implement"          # entry node, required
 
 [defaults]                   # per-node settings, overridable on each agent node
@@ -209,6 +210,8 @@ cost = 5.0                   # stop before the next node once 5 USD are spent
 
 Rules, all validated at load time:
 
+- `description` is optional. Its value is a string. `workgraph` does not
+  interpret it.
 - A node declares exactly one of `agent`, `command`, `map`, or `gate`.
 - An agent node declares a non-empty `outcomes` list; `harness`, `model`, and
   `effort` must each resolve from the node or `[defaults]`. `harness` is

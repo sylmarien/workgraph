@@ -1,3 +1,8 @@
+description = """
+Implements the change the run input names: design, plan, implementation, tests, review, and pull request.
+A gate node parks the run after the design and after the plan.
+Every agent node runs on Claude Code.
+"""
 start = "design"
 
 [defaults]

@@ -3,6 +3,7 @@
 import math
 import re
 import tomllib
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, NoReturn
 
@@ -18,6 +19,7 @@ TIME_KEYS = ("time_soft", "time_hard")
 BUDGET_KEYS = (*TIME_KEYS, "cost")
 DURATION_PATTERN = re.compile(r"(\d+(?:\.\d+)?)([smh]?)")
 DURATION_UNITS = {"": 1, "s": 1, "m": 60, "h": 3600}
+DEFINITION_SOURCES: tuple[str, str, str] = ("project", "home", "bundled")
 
 
 class WorkflowError(Exception):
@@ -113,6 +115,37 @@ def list_definition_directories() -> tuple[Path, Path, Path]:
     )
 
 
+@dataclass(frozen=True)
+class ListedWorkflow:
+    """A resolvable workflow: its name, the source of the file `run` uses, and its description or load error."""
+
+    name: str
+    source: str
+    description: str | None
+    error: str | None
+
+
+def list_workflows() -> list[ListedWorkflow]:
+    """Return every workflow name `run` resolves, sorted, each loaded from the file `run` uses."""
+    sources_by_name: dict[str, str] = {}
+    for source, definition_directory in zip(
+        DEFINITION_SOURCES, list_definition_directories(), strict=True
+    ):
+        for path in (definition_directory / "workflows").glob("*.toml"):
+            workflow_name = path.name.removesuffix(".toml")
+            if workflow_name and path.is_file():
+                sources_by_name.setdefault(workflow_name, source)
+    listed_workflows = []
+    for name, source in sorted(sources_by_name.items()):
+        try:
+            description = load_workflow(name).get("description")
+        except WorkflowError as error:
+            listed_workflows.append(ListedWorkflow(name, source, None, str(error)))
+        else:
+            listed_workflows.append(ListedWorkflow(name, source, description, None))
+    return listed_workflows
+
+
 def _find_workflow_file(workflow_name: str) -> Path:
     for definition_directory in list_definition_directories():
         path = definition_directory / "workflows" / f"{workflow_name}.toml"
@@ -125,6 +158,8 @@ def _find_workflow_file(workflow_name: str) -> Path:
 
 
 def _validate_workflow(workflow_name: str, workflow: dict[str, Any]) -> None:
+    if not isinstance(workflow.get("description", ""), str):
+        raise WorkflowError(f"{workflow_name}: 'description' must be a string")
     nodes = workflow.get("nodes", {})
     start_node = workflow.get("start")
     if start_node is None:

@@ -134,6 +134,15 @@
   (default), `--ascii`, or `--mermaid` for the mermaid source. The unicode and
   ascii styles widen the diagram to the terminal width. `--theme <name>` picks
   one of termaid's color themes; `--help` lists them.
+- `workgraph list-workflows` — list every workflow `run` resolves, sorted by
+  name. Each entry starts with a header line: the name, two spaces, and the
+  source. The body lines follow, indented by four spaces, and hold the
+  workflow's `description` without its surrounding whitespace. The source is
+  `project` for the invocation directory, `home` for the home directory, and
+  `bundled` for the package. A name appears once, and its entry describes the
+  file `run` uses. A file that fails to load appears with the body line
+  `error: <message>`. The command exits 0, including when an entry shows an
+  error.
 
 A follow polls the run record every 0.5 s and never writes to it. For a
 stopped run without `--until-end`, or for an ended node run, it prints the
@@ -163,7 +172,8 @@ resolution from execution:
 - `resume` reads the state from `<dir>` and re-resolves the workflow from the
   invocation directory, so a run resumes from the directory it was started
   from.
-- `viz` accepts the flag and ignores it: it only resolves files.
+- `viz` and `list-workflows` accept the flag and ignore it: they only resolve
+  files.
 
 Without the flag, both directories are the current directory. `workgraph`
 can therefore run one directory's workflows in another directory.

@@ -7,8 +7,10 @@ import pytest
 from tests.conftest import AGENT_WORKFLOW, MINIMAL_WORKFLOW, write_workflow
 from workgraph.harness import HARNESS_NAMES
 from workgraph.workflow import (
+    ListedWorkflow,
     WorkflowError,
     list_definition_directories,
+    list_workflows,
     load_workflow,
     parse_duration,
     render_mermaid,
@@ -255,9 +257,46 @@ def test_bundled_workflow_loads_without_project_or_global_one(
     assert load_workflow(workflow_name)["start"] == "design"
 
 
+@pytest.mark.parametrize("workflow_name", ["wg", "wg_codex"])
+def test_bundled_workflow_has_a_description(project: Path, home: Path, workflow_name: str) -> None:
+    description = load_workflow(workflow_name)["description"]
+    assert isinstance(description, str)
+    assert description.strip()
+
+
 def test_global_workflow_shadows_bundled(project: Path, home: Path) -> None:
     write_workflow(home, "wg", MINIMAL_WORKFLOW)
     assert load_workflow("wg")["start"] == "check"
+
+
+@pytest.mark.parametrize(
+    ("description_toml", "description"),
+    [
+        ('"Builds the project."', "Builds the project."),
+        ('""', ""),
+        (
+            '"""\nBuilds the project.\nRuns the checks.\n"""',
+            "Builds the project.\nRuns the checks.\n",
+        ),
+    ],
+    ids=["one-line", "empty", "multi-line"],
+)
+def test_workflow_description_loads(project: Path, description_toml: str, description: str) -> None:
+    write_workflow(project, "build", f"description = {description_toml}\n{MINIMAL_WORKFLOW}")
+    assert load_workflow("build")["description"] == description
+
+
+def test_workflow_without_description_loads_without_one(project: Path) -> None:
+    write_workflow(project, "build", MINIMAL_WORKFLOW)
+    assert "description" not in load_workflow("build")
+
+
+@pytest.mark.parametrize("description_toml", ["3", "true", '["text"]', '{ text = "text" }'])
+def test_non_string_description_is_an_error(project: Path, description_toml: str) -> None:
+    write_workflow(project, "bad", f"description = {description_toml}\n{MINIMAL_WORKFLOW}")
+    with pytest.raises(WorkflowError) as excinfo:
+        load_workflow("bad")
+    assert str(excinfo.value) == "bad: 'description' must be a string"
 
 
 def test_workflow_is_not_searched_in_parent_directories(
@@ -286,6 +325,78 @@ def test_bundled_agents_have_definitions_under_the_wg_prefix(
         if "agent" in node:
             assert node["agent"].startswith("wg_")
             assert (agents_directory / f"{node['agent']}.md").is_file()
+
+
+def test_list_workflows_lists_the_bundled_workflows(project: Path, home: Path) -> None:
+    assert list_workflows() == [
+        ListedWorkflow("wg", "bundled", load_workflow("wg")["description"], None),
+        ListedWorkflow("wg_codex", "bundled", load_workflow("wg_codex")["description"], None),
+    ]
+
+
+def list_sources_by_name() -> dict[str, str]:
+    """Return the source of each listed workflow, keyed by its name, in listing order."""
+    return {listed_workflow.name: listed_workflow.source for listed_workflow in list_workflows()}
+
+
+def test_list_workflows_names_the_project_and_home_sources(project: Path, home: Path) -> None:
+    write_workflow(project, "zeta", MINIMAL_WORKFLOW)
+    write_workflow(home, "alpha", MINIMAL_WORKFLOW)
+    assert list(list_sources_by_name().items()) == [
+        ("alpha", "home"),
+        ("wg", "bundled"),
+        ("wg_codex", "bundled"),
+        ("zeta", "project"),
+    ]
+
+
+def test_list_workflows_describes_the_file_run_uses(project: Path, home: Path) -> None:
+    write_workflow(project, "wg", f'description = "project"\n{MINIMAL_WORKFLOW}')
+    write_workflow(home, "wg", f'description = "home"\n{MINIMAL_WORKFLOW}')
+    assert list_workflows()[0] == ListedWorkflow("wg", "project", "project", None)
+    assert list(list_sources_by_name()) == ["wg", "wg_codex"]
+
+
+def test_list_workflows_shadows_the_bundled_file_with_the_home_one(
+    project: Path, home: Path
+) -> None:
+    write_workflow(home, "wg", MINIMAL_WORKFLOW)
+    assert list_sources_by_name() == {"wg": "home", "wg_codex": "bundled"}
+
+
+def test_list_workflows_without_description_has_neither_description_nor_error(
+    project: Path, home: Path
+) -> None:
+    write_workflow(project, "build", MINIMAL_WORKFLOW)
+    assert list_workflows()[0] == ListedWorkflow("build", "project", None, None)
+
+
+def test_list_workflows_reports_invalid_toml(project: Path, home: Path) -> None:
+    write_workflow(project, "build", "start = \n")
+    listed_workflow = list_workflows()[0]
+    assert listed_workflow.name == "build"
+    assert listed_workflow.description is None
+    assert listed_workflow.error is not None
+    assert listed_workflow.error.startswith("build: invalid TOML:")
+
+
+def test_list_workflows_reports_a_failed_validation_rule(project: Path, home: Path) -> None:
+    write_workflow(project, "build", MINIMAL_WORKFLOW.replace('start = "check"', ""))
+    assert list_workflows()[0] == ListedWorkflow(
+        "build", "project", None, "build: missing top-level 'start'"
+    )
+
+
+def test_list_workflows_ignores_directories_other_extensions_and_a_bare_extension(
+    project: Path, home: Path
+) -> None:
+    workflows_directory = project / ".workgraph" / "workflows"
+    (workflows_directory / "nested").mkdir(parents=True)
+    (workflows_directory / "nested" / "inner.toml").write_text(MINIMAL_WORKFLOW)
+    (workflows_directory / "folder.toml").mkdir()
+    (workflows_directory / "notes.txt").write_text(MINIMAL_WORKFLOW)
+    (workflows_directory / ".toml").write_text(MINIMAL_WORKFLOW)
+    assert list(list_sources_by_name()) == ["wg", "wg_codex"]
 
 
 BUDGETED_WORKFLOW = (
