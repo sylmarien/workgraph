@@ -250,14 +250,14 @@ def test_global_workflow_loads_without_project_one(project: Path, home: Path) ->
     assert load_workflow("build")["start"] == "check"
 
 
-@pytest.mark.parametrize("workflow_name", ["wg", "wg_codex"])
+@pytest.mark.parametrize("workflow_name", ["wg", "wg-eco", "wg_codex"])
 def test_bundled_workflow_loads_without_project_or_global_one(
     project: Path, home: Path, workflow_name: str
 ) -> None:
     assert load_workflow(workflow_name)["start"] == "design"
 
 
-@pytest.mark.parametrize("workflow_name", ["wg", "wg_codex"])
+@pytest.mark.parametrize("workflow_name", ["wg", "wg-eco", "wg_codex"])
 def test_bundled_workflow_has_a_description(project: Path, home: Path, workflow_name: str) -> None:
     description = load_workflow(workflow_name)["description"]
     assert isinstance(description, str)
@@ -315,7 +315,7 @@ def test_unknown_workflow_is_an_error(project: Path) -> None:
         load_workflow("ghost")
 
 
-@pytest.mark.parametrize("workflow_name", ["wg", "wg_codex"])
+@pytest.mark.parametrize("workflow_name", ["wg", "wg-eco", "wg_codex"])
 def test_bundled_agents_have_definitions_under_the_wg_prefix(
     project: Path, home: Path, workflow_name: str
 ) -> None:
@@ -330,6 +330,7 @@ def test_bundled_agents_have_definitions_under_the_wg_prefix(
 def test_list_workflows_lists_the_bundled_workflows(project: Path, home: Path) -> None:
     assert list_workflows() == [
         ListedWorkflow("wg", "bundled", load_workflow("wg")["description"], None),
+        ListedWorkflow("wg-eco", "bundled", load_workflow("wg-eco")["description"], None),
         ListedWorkflow("wg_codex", "bundled", load_workflow("wg_codex")["description"], None),
     ]
 
@@ -345,6 +346,7 @@ def test_list_workflows_names_the_project_and_home_sources(project: Path, home: 
     assert list(list_sources_by_name().items()) == [
         ("alpha", "home"),
         ("wg", "bundled"),
+        ("wg-eco", "bundled"),
         ("wg_codex", "bundled"),
         ("zeta", "project"),
     ]
@@ -354,14 +356,14 @@ def test_list_workflows_describes_the_file_run_uses(project: Path, home: Path) -
     write_workflow(project, "wg", f'description = "project"\n{MINIMAL_WORKFLOW}')
     write_workflow(home, "wg", f'description = "home"\n{MINIMAL_WORKFLOW}')
     assert list_workflows()[0] == ListedWorkflow("wg", "project", "project", None)
-    assert list(list_sources_by_name()) == ["wg", "wg_codex"]
+    assert list(list_sources_by_name()) == ["wg", "wg-eco", "wg_codex"]
 
 
 def test_list_workflows_shadows_the_bundled_file_with_the_home_one(
     project: Path, home: Path
 ) -> None:
     write_workflow(home, "wg", MINIMAL_WORKFLOW)
-    assert list_sources_by_name() == {"wg": "home", "wg_codex": "bundled"}
+    assert list_sources_by_name() == {"wg": "home", "wg-eco": "bundled", "wg_codex": "bundled"}
 
 
 def test_list_workflows_without_description_has_neither_description_nor_error(
@@ -396,7 +398,7 @@ def test_list_workflows_ignores_directories_other_extensions_and_a_bare_extensio
     (workflows_directory / "folder.toml").mkdir()
     (workflows_directory / "notes.txt").write_text(MINIMAL_WORKFLOW)
     (workflows_directory / ".toml").write_text(MINIMAL_WORKFLOW)
-    assert list(list_sources_by_name()) == ["wg", "wg_codex"]
+    assert list(list_sources_by_name()) == ["wg", "wg-eco", "wg_codex"]
 
 
 BUDGETED_WORKFLOW = (
