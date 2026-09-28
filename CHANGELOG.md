@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.3.10 (2026-09-28)
+
+### Patch
+
+- State the minimum harness versions in the README
+  ([`aa7363e`](https://github.com/sylmarien/workgraph/commit/aa7363ef5a305d9a21b23edb3a11b01425dfd7ce))
+
+
 ## v0.3.9 (2026-09-27)
 
 ### Patch
