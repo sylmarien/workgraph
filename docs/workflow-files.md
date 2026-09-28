@@ -4,11 +4,17 @@ A workflow lives in `.workgraph/workflows/<name>.toml`; the filename is the
 workflow name. `workgraph` searches the invocation directory, then the home
 directory, then the workflows bundled in the package, and takes the first
 match. A project workflow therefore shadows a personal one of the same name,
-and both shadow a bundled one. The package bundles `wg`, which runs every
-agent node on Claude Code and requires `claude` on `PATH`, and `wg_codex`,
-which declares the same graph but runs `implement`, `summary`, and `pr` on
-Codex and requires `codex` on `PATH` as well. The bundled `wg` workflow is a
-full example with the four node kinds; the reference below uses two nodes.
+and both shadow a bundled one. The package bundles three workflows that
+declare the same graph:
+
+- `wg` runs every agent node on Claude Code and requires `claude` on `PATH`.
+- `wg_codex` runs `implement`, `summary`, and `pr` on Codex and requires
+  `codex` on `PATH` as well.
+- `wg-eco` runs every agent node on Claude Code. It runs `implement`,
+  `summary`, and `pr` on Sonnet and the other agent nodes on Opus.
+
+The bundled `wg` workflow is a full example with the four node kinds; the
+reference below uses two nodes.
 
 ```toml
 description = "Implements a change."  # optional free text for list-workflows

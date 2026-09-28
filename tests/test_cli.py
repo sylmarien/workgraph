@@ -146,7 +146,11 @@ def test_list_workflows_prints_the_bundled_workflows(
     assert main(["list-workflows"]) == 0
     lines = capsys.readouterr().out.splitlines()
     header_indexes = [index for index, line in enumerate(lines) if not line.startswith("    ")]
-    assert [lines[index] for index in header_indexes] == ["wg  bundled", "wg_codex  bundled"]
+    assert [lines[index] for index in header_indexes] == [
+        "wg  bundled",
+        "wg-eco  bundled",
+        "wg_codex  bundled",
+    ]
     for index in header_indexes:
         assert lines[index + 1].startswith("    ")
 
@@ -159,12 +163,19 @@ def test_list_workflows_prints_errors_descriptions_and_bare_headers(
         project, "wg", f'description = """\nFirst line.\nSecond line.\n"""\n{MINIMAL_WORKFLOW}'
     )
     write_workflow(home, "wg_codex", MINIMAL_WORKFLOW)
+    write_workflow(home, "wg-eco", MINIMAL_WORKFLOW)
     assert main(["list-workflows"]) == 0
     lines = capsys.readouterr().out.splitlines()
-    assert len(lines) == 6
+    assert len(lines) == 7
     assert lines[0] == "build  project"
     assert lines[1].startswith("    error: build: invalid TOML: ")
-    assert lines[2:] == ["wg  project", "    First line.", "    Second line.", "wg_codex  home"]
+    assert lines[2:] == [
+        "wg  project",
+        "    First line.",
+        "    Second line.",
+        "wg-eco  home",
+        "wg_codex  home",
+    ]
 
 
 def test_list_workflows_strips_blank_lines_around_the_description(
@@ -188,7 +199,7 @@ def test_list_workflows_prints_only_the_header_for_a_blank_description(
 ) -> None:
     write_workflow(project, "wg", f'description = """\n  \n\n"""\n{MINIMAL_WORKFLOW}')
     assert main(["list-workflows"]) == 0
-    assert capsys.readouterr().out.splitlines()[:2] == ["wg  project", "wg_codex  bundled"]
+    assert capsys.readouterr().out.splitlines()[:2] == ["wg  project", "wg-eco  bundled"]
 
 
 def test_list_workflows_reports_a_failed_validation_rule_and_returns_zero(
