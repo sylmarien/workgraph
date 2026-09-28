@@ -80,6 +80,9 @@ uv tool install workgraph
 node additionally requires the CLI of its harness on `PATH`: `claude` for
 `harness = "claude"`, `codex` for `harness = "codex"`.
 
+workgraph requires Claude Code 2.1.280 or later and Codex CLI 0.156.1 or
+later.
+
 ## Example
 
 ```sh
