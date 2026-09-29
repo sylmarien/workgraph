@@ -19,3 +19,4 @@ def test_plugins_ship_the_cli_version_and_share_skills() -> None:
         assert (skills_directory / "update" / "SKILL.md").is_file()
         assert (skills_directory / "workflow" / "SKILL.md").is_file()
         assert (skills_directory / "workflow-orca" / "SKILL.md").is_file()
+        assert (skills_directory / "workflow-tmux" / "SKILL.md").is_file()
