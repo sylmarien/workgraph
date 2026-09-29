@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.3.12 (2026-09-29)
+
+### Patch
+
+- Add a workflow-tmux skill with one viewer pane
+  ([`fde0d1a`](https://github.com/sylmarien/workgraph/commit/fde0d1a6682e1485571c5c02eb8e8eb4cd9bf127))
+
+
 ## v0.3.11 (2026-09-29)
 
 ### Patch
