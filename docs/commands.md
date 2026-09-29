@@ -1,5 +1,6 @@
 # Commands
 
+- `workgraph --version` — print the installed workgraph version.
 - `workgraph run <workflow> "<input>"` — run a workflow in the current
   directory. The input is free text, typically an issue ref like `#12`.
 - `workgraph resume` — resume the stopped run in the current directory at the
