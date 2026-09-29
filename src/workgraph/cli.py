@@ -4,6 +4,7 @@ import argparse
 import signal
 import sys
 from collections.abc import Callable, Iterable
+from importlib.metadata import version
 from pathlib import Path
 
 from rich.cells import cell_len
@@ -83,6 +84,7 @@ def main(argv: list[str] | None = None) -> int:
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="workgraph", description="Graph workflow orchestrator.")
+    parser.add_argument("--version", action="version", version=f"%(prog)s {version('workgraph')}")
     parser.add_argument(
         "--directory",
         type=_parse_directory_argument,

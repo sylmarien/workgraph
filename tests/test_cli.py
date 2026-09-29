@@ -1,6 +1,8 @@
 """Tests for the command-line entry point."""
 
 import subprocess
+import sys
+from importlib.metadata import version
 from pathlib import Path
 
 import pytest
@@ -27,6 +29,17 @@ def test_console_script_prints_help_and_exits_zero() -> None:
     )
     assert help_process.returncode == 0
     assert "workgraph" in help_process.stdout
+
+
+def test_console_script_prints_its_installed_version() -> None:
+    version_process = subprocess.run(
+        [str(Path(sys.executable).with_name("workgraph")), "--version"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert version_process.returncode == 0
+    assert version_process.stdout == f"workgraph {version('workgraph')}\n"
 
 
 def test_viz_prints_unicode_box_drawing_by_default(
