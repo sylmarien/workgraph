@@ -73,6 +73,8 @@ def read_result(invocation: AgentInvocation, stdout_lines: Sequence[str]) -> tup
     except (TypeError, ValueError):
         # A malformed cost counts as zero; the run continues.
         cost = 0.0
+    if invocation.session is not None and read_session(stdout_lines) == invocation.session:
+        cost = max(0.0, cost - invocation.previous_cost)
     if result_event.get("is_error"):
         raise NodeFailure(f"node '{agent_node_name}': agent reported an error", cost)
     return result_event.get("structured_output"), cost
