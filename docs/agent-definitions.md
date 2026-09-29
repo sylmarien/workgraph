@@ -51,5 +51,19 @@ terminal, the skill runs as `/workflow`. Without the plugin, copy
 `skills/workflow-orca/SKILL.md` to `~/.claude/skills/workflow-orca/SKILL.md`.
 The second file reads the first by the path `../workflow/SKILL.md`.
 
+The plugin also ships `skills/workflow-tmux/SKILL.md`. Invoke
+`/workflow-tmux <workflow> "<input>"` in Claude Code or `$workflow-tmux` with
+the same arguments in Codex. It takes the optional directory argument of
+`/workflow` and opens one detached horizontal tmux split running
+`workgraph show-journal --graph --follow --until-end`. The pane stays
+through parks and resumes and keeps its final frame after END. Outside
+tmux, the skill prints a notice and runs as `/workflow`. Viewer failures
+get no retry, and resumes open no new pane. Neither skill relays progress
+lines to the chat.
+
+Without the plugin, copy `skills/workflow-tmux/SKILL.md` to
+`~/.claude/skills/workflow-tmux/SKILL.md` alongside the `workflow` skill.
+It reads `../workflow/SKILL.md` for launch, stop, and question handling.
+
 There are no per-workflow skills; for a `/wg` shorthand, write a personal
 one-line skill that invokes `/workflow` with the workflow name filled in.
