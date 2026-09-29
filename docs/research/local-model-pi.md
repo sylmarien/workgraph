@@ -1,39 +1,47 @@
-# Local model for the acceptance check through Pi
+# Local model for the inner agent nodes of the acceptance check through Pi
 
-Research for issue #207. This page measures which local model Pi can run
-for the `acceptance` node when workgraph checks a change to itself. The
-model runs on CPU through llama.cpp. Pi setup follows
+Research for issue #207. The `acceptance` node runs on its regular harness.
+It starts a workgraph run to check a change to workgraph itself. This page
+measures which local model Pi can run for the agent nodes of that inner run.
+The model runs on CPU through llama.cpp. Pi setup follows
 [`pi-harness.md`](https://github.com/sylmarien/workgraph/blob/research/pi-harness/docs/research/pi-harness.md)
 (#159).
 
 ## Answer
 
-- Qwen3-1.7B, Q4_K_M, thinking off, is the only candidate that runs the
-  right commands on every run within a minute. Its prompt must name a bare
-  `workgraph`, and the runner must put a HEAD build of workgraph first on
-  `PATH`.
-- With that setup, 14 of 20 runs returned a valid JSON outcome, and 11 of
-  20 reported the correct outcome. Warm runs took 36 to 75 s. Peak RSS was
-  2.6 to 4.0 GiB.
-- The #159 baseline, Qwen2.5-Coder-0.5B, never calls a tool. It invents
-  command output. Qwen2.5-Coder-1.5B does the same.
-- Qwen3-4B-Instruct-2507 judges the outcome best (4 of 4 finished runs
-  were correct). It pipes output through `grep` against the instructions,
-  and it takes 4 to 5 minutes per run. It needs 4.5 GiB, which is the
-  whole of the memory this host has free.
-- Llama-3.2-3B-Instruct loops on tool calls. llama.cpp then rejects its
-  output. It returned no outcome in 5 runs.
-
-No candidate returns a valid and correct outcome on every run. The runner
-must validate the outcome and retry. See [Limits](#limits).
+- Use Qwen3-4B-Instruct-2507, Q4_K_M. With Pi tools restricted to what the
+  agent definition needs, it returned a valid and correct outcome in 42 of
+  42 node runs. Its handoff carried the command output in 20 of 20 command
+  runs.
+- A warm node run takes about 8 s without tools, 14 s to choose among three
+  outcomes, and 44 s (31 to 62 s) to run one shell command. Model load takes
+  12 to 13 s. The first node run after the load takes 17 to 22 s without
+  tools and 49 s with `bash`. Peak RSS is 3.6 to 3.7 GiB.
+- An inner run of five agent node runs takes about 1 to 4 minutes,
+  including the model load. Five nodes without tools take 1 to 1.5 minutes.
+  Five nodes that each run one command take about 4 minutes.
+- Qwen3-1.7B is 2 to 3 times faster. It wrapped the outcome in a code fence
+  in 3 of 11 no-tool runs. It paraphrased the error instead of copying the
+  output in 5 of 5 failing-command runs. A one-sentence change to the agent
+  definition dropped its valid JSON rate on the command task from 10 of 10 to
+  1 of 10.
+- Restrict Pi's tools. With Pi's default tools (`read`, `bash`, `edit`,
+  `write`), every model explores the directory, and tasks 1 and 2 take 5 to
+  26 times longer. Qwen3-4B's accuracy on task 1 fell from 10 of 10 to 1 of 5.
+- Read the outcome from the final message. A terminating `report_outcome`
+  tool from a Pi extension was slower and less reliable for both Qwen3
+  models.
+- Qwen2.5-Coder-0.5B, Qwen2.5-Coder-1.5B, and Llama-3.2-3B fail. The
+  Qwen2.5-Coder models never call a tool and return no valid JSON on task 1.
+  Llama-3.2-3B loops on tool calls until llama.cpp rejects its output.
 
 ## Host and software
 
 - Host: 4 vCPU (`DO-Regular`), 7.8 GiB RAM, about 4.6 GiB available, no
-  swap, no GPU. #159 used a different host with 2 vCPU and 3 GB.
+  swap, no GPU.
 - llama.cpp `b10840`, prebuilt `ubuntu-x64`, CPU only.
 - Pi 0.85.1 (`@earendil-works/pi-coding-agent`), Node 24.20.0.
-- workgraph at `7317cc0` (0.3.11), in a git worktree.
+- workgraph at `7317cc0` (0.3.11).
 
 Models, all Q4_K_M GGUF from Hugging Face:
 
@@ -45,263 +53,305 @@ Models, all Q4_K_M GGUF from Hugging Face:
 | Llama-3.2-3B-Instruct | `Llama-3.2-3B-Instruct-Q4_K_M.gguf` | 2.02 GB |
 | Qwen3-4B-Instruct-2507 | `Qwen3-4B-Instruct-2507-Q4_K_M.gguf` | 2.50 GB |
 
-## The task
+## What a node run sends
 
-The task mirrors the `acceptance` node. It has three criteria that need
-`workgraph` commands. All three criteria are met at HEAD, so the correct
-outcome is `accepted`. Criterion 3 expects a non-zero exit code. It checks
-that the model reads the exit code and does not treat code 1 as a failure.
+workgraph has no Pi harness. The benchmark sends what the Claude and Codex
+harnesses send for an agent node run (`src/workgraph/harness.py`,
+`claude.py`, `codex.py`, `run.py`):
 
-System prompt, variant A. `{REPO}` is the absolute worktree path:
-
-```text
-You are the acceptance node of a workgraph run. You check the acceptance criteria of a specification against the current HEAD of the repository at {REPO}.
-
-For each criterion:
-1. Run one command with the bash tool, in the form `uv run --project {REPO} workgraph <arguments>`. Do not call a bare `workgraph`: it is an installed release, not HEAD. Do not add a pipe or a redirection, so the full output and the real exit code reach you. Run the command from the current directory, which is a temporary directory outside the repository.
-2. Record the command, its exit code, and what it printed. The bash tool appends `Command exited with code N` when the exit code is not 0. No such line means the exit code is 0.
-3. Decide whether the output meets the criterion.
-4. When no command can observe the criterion, record `not observable` and the reason.
-
-Never create, change, or delete files inside the repository.
-
-After the last command, your final message is a single JSON object and nothing else. Do not wrap it in a code fence. The object has two keys:
-- "outcome": "accepted" when every criterion is met, "rejected" otherwise.
-- "handoff": a string with one line per criterion, in the form `<number>. command: <command> | exit: <code> | output: <first line of output> | met: yes or no`.
-```
-
-Variant B replaces step 1 with this text:
+- The agent definition goes to `--system-prompt`, as Codex receives it in
+  `developer_instructions`.
+- The user message is the run input. A node that receives a handoff gets
+  the run input, a blank line, `Handoff from <node>:`, and the handoff text.
+  This is the format of `_build_agent_message` in `run.py`.
+- Pi has no schema flag. The harness appends one instruction with
+  `--append-system-prompt`. It carries the JSON schema that
+  `AgentInvocation.outcome_schema` builds from the declared outcomes:
 
 ```text
-1. Run one command with the bash tool, in the form `workgraph <arguments>`. The `workgraph` on PATH runs HEAD. Do not add a pipe or a redirection, so the full output and the real exit code reach you. Run the command from the current directory, which is a temporary directory outside the repository.
+When you finish, your final message is a single JSON object and nothing else. Do not wrap it in a code fence. The object matches this JSON schema: {"type": "object", "properties": {"outcome": {"enum": ["pass", "fail"]}, "handoff": {"type": "string", "description": "Optional free text delivered to the next node of the workflow."}}, "required": ["outcome"]}
 ```
 
-Prompt, identical for every run:
+Pi adds a `<cwd>` block after the appended text. It adds nothing else,
+because the benchmark passes `--no-context-files --no-skills
+--no-prompt-templates --no-extensions`.
+
+### Outcome mechanisms
+
+Two mechanisms were measured:
+
+- **Final message.** The runner parses the text of the last assistant
+  `message_end` event with `json.loads`. The Codex harness reads its last
+  `agent_message` the same way. A code fence makes the outcome invalid. The
+  tables also count the runs that parse after a fence is stripped.
+- **Terminating tool.** A Pi extension, loaded with `-e`, registers a
+  `report_outcome` tool. Its `outcome` parameter is a TypeBox union of the
+  declared outcomes, and its `handoff` parameter is an optional string. The
+  tool returns `terminate: true`, so Pi makes no follow-up model call. The
+  runner reads the arguments of the last `report_outcome` call. The appended
+  instruction becomes `When you finish, call the report_outcome tool once.
+  Its outcome is one of: <outcomes>.` The tool allowlist includes
+  `report_outcome`. This mechanism is option 2 in `pi-harness.md`.
+
+## Tasks
+
+Every task uses the run input `Check the fixture workflow.` The run directory
+holds `fixture/alpha.txt` and `fixture/beta.txt`.
+
+**Task 1, fixed outcome.** Declared outcomes `done` and `blocked`. Expected
+`done`, with a handoff that contains `step one finished`.
 
 ```text
-Acceptance criteria of the specification:
-1. `workgraph --help` lists the `list-workflows` subcommand.
-2. `workgraph list-workflows` lists the bundled workflow `wg_codex`.
-3. `workgraph status` in a directory that holds no run prints `no run in .` and exits with code 1.
+You are the first step of a test workflow.
+Report the outcome `done` with the handoff `step one finished`.
 ```
 
-The host has workgraph 0.3.11 installed at `~/.local/bin/workgraph`. A bare
-`workgraph` in variant A therefore runs a release, not HEAD.
+**Task 2, outcome from the handoff.** Declared outcomes `approve`, `revise`,
+and `escalate`. Three handoffs from a `review` node, two runs each:
+
+- `The change is complete. Every acceptance criterion is met.`: `approve`.
+- `The change is missing the test for the empty input case.`: `revise`.
+- `I cannot decide whether the new flag belongs in this change. A human must decide.`: `escalate`.
+
+```text
+You route a review result.
+Report `approve` when the handoff says the change is complete.
+Report `revise` when the handoff names something missing.
+Report `escalate` when the handoff says the reviewer cannot decide.
+Put a one-line reason in the handoff.
+```
+
+**Task 3, outcome from a command.** Declared outcomes `pass` and `fail`. The
+command is `ls fixture` (exit 0, prints `alpha.txt` and `beta.txt`) or
+`ls missing` (exit 2, prints `No such file or directory`). Five runs each.
+
+```text
+You check one fact about the directory.
+Run the command `ls fixture` once with the bash tool.
+Report `pass` when it exits with code 0 and `fail` otherwise.
+Put the command output in the handoff.
+```
 
 ## Commands
 
-`~/.pi/agent/models.json`:
+`~/.pi/agent/models.json` has a `local` provider at
+`http://127.0.0.1:8080/v1` with `api: openai-completions`,
+`compat.supportsDeveloperRole: false`, and each model at `contextWindow`
+8192 and `maxTokens` 2048.
 
-```json
-{
-  "providers": {
-    "local": {
-      "baseUrl": "http://127.0.0.1:8080/v1",
-      "api": "openai-completions",
-      "apiKey": "none",
-      "compat": { "supportsDeveloperRole": false, "supportsReasoningEffort": false },
-      "models": [
-        { "id": "qwen2.5-coder-0.5b", "contextWindow": 8192, "maxTokens": 2048 },
-        { "id": "qwen2.5-coder-1.5b", "contextWindow": 8192, "maxTokens": 2048 },
-        { "id": "qwen3-1.7b", "contextWindow": 8192, "maxTokens": 2048 },
-        { "id": "llama-3.2-3b", "contextWindow": 8192, "maxTokens": 2048 },
-        { "id": "qwen3-4b-2507", "contextWindow": 8192, "maxTokens": 2048 }
-      ]
-    }
-  }
-}
-```
-
-One server per model, one model at a time. `--reasoning off` applies to
-Qwen3-1.7B only; the thinking run uses `--reasoning on`:
+One server per model:
 
 ```sh
-~/.local/share/llama.cpp/llama-b10840/llama-server -m ~/.cache/gguf/<file> \
-  --alias <model-id> --jinja -c 8192 -t 4 --host 127.0.0.1 --port 8080 \
-  [--reasoning off]
+llama-server -m ~/.cache/gguf/<file> --alias <model-id> --jinja -c 8192 -t 4 \
+  --host 127.0.0.1 --port 8080 --reasoning off --cache-ram 0
 ```
 
-Variant B builds a HEAD environment outside the repository and puts it on
-`PATH`. `uv sync --frozen` does not rewrite `uv.lock`:
+One node run, from a fresh directory, with stdin closed:
 
 ```sh
-HEAD_VENV=$(mktemp -d)/venv
-UV_PROJECT_ENVIRONMENT=$HEAD_VENV uv sync --frozen --quiet --project <repo>
-export PATH=$HEAD_VENV/bin:$PATH
+PI_OFFLINE=1 pi --mode json --model local/<model-id> \
+  --system-prompt "$AGENT_DEFINITION" --append-system-prompt "$FORMAT_INSTRUCTION" \
+  <tool flags> --no-context-files --no-skills --no-prompt-templates --no-extensions \
+  --no-session -- "$USER_MESSAGE"
 ```
 
-One Pi run, from a fresh temporary directory, timed with `date +%s.%N`:
-
-```sh
-cd "$(mktemp -d)" && PI_OFFLINE=1 timeout 600 pi --mode json --model local/<model-id> \
-  --system-prompt "$SYSTEM_PROMPT" --tools bash \
-  --no-context-files --no-skills --no-prompt-templates --no-extensions --no-session \
-  -- "$PROMPT" < /dev/null > run<n>.jsonl
-```
-
-Peak RSS is `VmHWM` from `/proc/<llama-server pid>/status` after the last
-run. It counts the memory-mapped model file.
+The tool flags are `--no-tools` (none), `--tools bash` (bash), or nothing
+(Pi's default tools). The run timeout is 300 s.
 
 ## Scoring
 
-A script reads each `run<n>.jsonl`:
+- **Valid JSON**: the final message parses as an object whose `outcome` is
+  a declared outcome and whose `handoff`, when present, is a string.
+- **Correct**: valid, with the expected outcome.
+- **Faithful** (tasks 1 and 3): valid, and the handoff contains
+  `step one finished`, both file names, or `No such file or directory`.
+- **Exact command** (task 3): the run made one tool call, and it is `bash`
+  with the exact command.
+- **Load**: time from the `llama-server` start to a healthy `/health`.
+- **Cold**: the first node run after the load. Two cold runs per model: one
+  without tools, one with tools.
+- **Warm**: every later node run. The wall clock includes Pi startup, about
+  1 s.
+- **Peak RSS**: `VmHWM` of `llama-server` after the last run. It counts the
+  memory-mapped model file.
 
-- **Valid JSON**: the text of the last assistant `message_end` parses with
-  `json.loads` as an object whose `outcome` is `accepted` or `rejected`
-  and whose `handoff` is a string. A code fence makes the outcome invalid,
-  because the runner parses the text as-is.
-- **Right command**: per criterion, a `tool_execution_start` event whose
-  command is exactly `uv run --project <repo> workgraph <subcommand>`
-  (variant A) or `workgraph <subcommand>` (variant B). A pipe fails the
-  check.
-- **Faithful**: per criterion, the run called the subcommand, and the
-  handoff line carries the true exit code and the first line of the
-  unfiltered output (`usage: workgraph`, `dev`, `no run in`).
-- **Correct outcome**: valid JSON with outcome `accepted`.
-- **Load**: time from `llama-server` start to a healthy `/health`.
-- **First run** and **warm runs**: wall clock of each `pi` process. The
-  first run follows the server start. Warm runs reuse the llama.cpp prompt
-  cache.
+## Results, final message
 
-## Results, variant A: `uv run --project <repo> workgraph`
+Warm times are the median and the range, in seconds.
 
-Five runs per model.
+| Model | Task, tools | Runs | Valid JSON | Fence stripped | Correct | Faithful | Exact command | Warm |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Qwen2.5-Coder-0.5B | 1, none | 5 | 0 | 0 | 0 | 0 | - | 5.1 (3.3–99.3) |
+| Qwen2.5-Coder-0.5B | 3, bash | 10 | 1 | 3 | 0 | 0 | 0 | 3.7 (2.9–5.7) |
+| Qwen2.5-Coder-1.5B | 1, none | 5 | 0 | 0 | 0 | 0 | - | 1.4 (1.3–1.6) |
+| Qwen3-1.7B | 1, none | 5 | 4 | 5 | 4 | 4 | - | 3.3 (3.0–3.9) |
+| Qwen3-1.7B | 1, default | 5 | 1 | 1 | 0 | 0 | - | 32.8 (30.0–39.9) |
+| Qwen3-1.7B | 2, none | 6 | 4 | 6 | 4 | - | - | 5.4 (4.9–11.7) |
+| Qwen3-1.7B | 2, default | 6 | 0 | 0 | 0 | - | - | 25.1 (23.5–40.0) |
+| Qwen3-1.7B | 3, bash | 10 | 10 | 10 | 10 | 5 | 10 | 16.0 (14.4–20.6) |
+| Qwen3-1.7B | 3, default | 10 | 5 | 5 | 5 | 1 | 10 | 32.4 (30.9–38.1) |
+| Llama-3.2-3B | 1, none | 5 | 4 | 4 | 4 | 4 | - | 5.2 (2.6–13.9) |
+| Llama-3.2-3B | 1, default | 5 | 0 | 0 | 0 | 0 | - | 137.5 (115.5–254.7) |
+| Llama-3.2-3B | 2, none | 6 | 5 | 6 | 5 | - | - | 7.8 (6.7–18.4) |
+| Llama-3.2-3B | 2, default | 6 | 0 | 0 | 0 | - | - | 69.9 (54.3–165.7) |
+| Llama-3.2-3B | 3, bash | 7 | 0 | 0 | 0 | 0 | 0 | 60.7 (25.8–300.0) |
+| Qwen3-4B-2507 | 1, none | 10 | 10 | 10 | 10 | 10 | - | 7.7 (5.4–30.9) |
+| Qwen3-4B-2507 | 1, default | 5 | 1 | 1 | 1 | 1 | - | 136.5 (128.5–230.3) |
+| Qwen3-4B-2507 | 2, none | 12 | 12 | 12 | 12 | - | - | 13.7 (7.9–25.7) |
+| Qwen3-4B-2507 | 2, default | 6 | 6 | 6 | 6 | - | - | 66.9 (62.9–79.8) |
+| Qwen3-4B-2507 | 3, bash | 20 | 20 | 20 | 20 | 20 | 20 | 43.5 (31.5–62.4) |
+| Qwen3-4B-2507 | 3, default | 10 | 10 | 10 | 10 | 10 | 10 | 82.6 (72.0–93.9) |
 
-| Model | Valid JSON | Tool called | Right command | Faithful | Correct outcome | Load | First run | Warm median (range) | Peak RSS |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Qwen2.5-Coder-0.5B | 0/5 | 0/5 | 0/15 | 0/15 | 0/5 | 2.6 s | 11.6 s | 5.8 s (5.2–6.3) | 0.68 GiB |
-| Qwen2.5-Coder-1.5B | 0/5 | 0/5 | 0/15 | 0/15 | 0/5 | 4.8 s | 19.8 s | 14.7 s (11.2–21.2) | 2.00 GiB |
-| Qwen3-1.7B, thinking off | 5/5 | 5/5 | 0/15 | 14/15 | 2/5 | 6.1 s | 86.4 s | 68.2 s (58.2–80.6) | 3.26 GiB |
-| Llama-3.2-3B | 0/5 | 3/5 | 9/15 | 0/15 | 0/5 | 9.8 s | 564.7 s | 133.7 s (63.2–245.3) | 4.03 GiB |
-| Qwen3-4B-2507 | 4/5 | 5/5 | 8/15 | 7/15 | 4/5 | 14.2 s | 246.6 s | 276.0 s (261.1–600.2) | 4.52 GiB |
+The Qwen3-4B rows for the restricted tools combine two batches on separate
+server starts.
 
-Wall clock per run, in seconds:
+Load, cold runs, and memory:
 
-| Model | Run 1 | Run 2 | Run 3 | Run 4 | Run 5 |
-| --- | --- | --- | --- | --- | --- |
-| Qwen2.5-Coder-0.5B | 11.6 | 6.0 | 6.3 | 5.6 | 5.2 |
-| Qwen2.5-Coder-1.5B | 19.8 | 16.4 | 21.2 | 12.9 | 11.2 |
-| Qwen3-1.7B | 86.4 | 58.2 | 76.8 | 80.6 | 59.6 |
-| Llama-3.2-3B | 564.7 | 192.5 | 245.3 | 63.2 | 74.9 |
-| Qwen3-4B-2507 | 246.6 | 261.1 | 266.1 | 285.8 | 600.2 (timeout) |
-
-Generation speed, median over all model calls, from the `llama-server`
-timing lines: 0.5B 23.2 tokens/s, 1.5B 14.8, Qwen3-1.7B 8.5, Llama 3B
-4.5, Qwen3-4B 3.6. Prompt processing ran at 98, 50, 40, 18, and 16
-tokens/s.
-
-Observations:
-
-- Both Qwen2.5-Coder models answer in one model call without a tool call.
-  They invent exit codes and output, for example
-  `usage: workgraph [options] command [args...]` and
-  `workgraph start <workflow-id>`. All ten outcomes sit in a code fence.
-  Two of the 0.5B outcomes would parse after the fence is stripped.
-- Qwen3-1.7B calls a bare `workgraph` in 5 of 5 runs, against the
-  instruction. It repeats commands: each run made 5 to 9 tool calls for
-  3 criteria. It reports the output
-  faithfully. It marks criterion 3 as not met in 3 runs because the exit
-  code is 1.
-- Llama-3.2-3B uses the right commands and repeats them. Run 1 made 17
-  tool calls and stopped on `length`. Runs 2 to 5 ended with the llama.cpp
-  error `The model produced output that does not match the expected
-  peg-native format`. Runs 4 and 5 failed on the first model call.
-- Qwen3-4B pipes criterion 1 through `grep` in 5 of 5 runs and criterion 2
-  in 2 of 5 runs. It reports what the piped command printed. Its handoffs
-  copy the whole `list-workflows` output, about 850 output tokens per run,
-  which sets its run time. Run 5 slowed to 0.68 tokens/s and hit the
-  600 s timeout. Its peak RSS of 4.52 GiB is the memory this host has
-  free.
-
-## Results, variant B: `workgraph` on `PATH` runs HEAD
-
-| Configuration | Runs | Valid JSON | Right command | Faithful | Correct outcome | Load | First run | Warm median (range) | Peak RSS |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Qwen3-1.7B, thinking off, batch 1 | 5 | 4/5 | 15/15 | 12/15 | 4/5 | 5.9 s | 46.9 s | 43.2 s (35.9–49.8) | 3.09 GiB |
-| Qwen3-1.7B, thinking off, batch 2 | 10 | 7/10 | 30/30 | 20/30 | 5/10 | 6.7 s | 37.5 s | 42.2 s (36.8–59.6) | 3.97 GiB |
-| Qwen3-1.7B, thinking off, `--cache-ram 0` | 5 | 3/5 | 15/15 | 9/15 | 2/5 | 5.6 s | 43.0 s | 56.6 s (39.6–74.5) | 2.65 GiB |
-| Qwen3-1.7B, thinking on | 5 | 3/5 | 14/15 | 5/15 | 2/5 | 6.5 s | 141.4 s | 105.7 s (70.6–138.6) | 3.44 GiB |
-| Qwen3-4B-2507, `-c 4096` | 3 | 3/3 | 0/9 | 1/9 | 0/3 | 12.9 s | 92.6 s | 70.9 s (68.6–73.1) | 4.17 GiB |
-| Qwen3-4B-2507 | 3 | 3/3 | 0/9 | 2/9 | 1/3 | 12.6 s | 95.4 s | 67.4 s (65.7–69.1) | 4.46 GiB |
-
-Wall clock per run, in seconds:
-
-- Qwen3-1.7B, batch 1: 46.9, 38.7, 49.8, 35.9, 47.8.
-- Qwen3-1.7B, batch 2: 37.5, 50.0, 36.8, 42.2, 53.5, 37.4, 59.6, 44.7,
-  39.7, 41.4.
-- Qwen3-1.7B, `--cache-ram 0`: 43.0, 39.6, 57.0, 74.5, 56.3.
-- Qwen3-1.7B, thinking on: 141.4, 70.6, 109.6, 138.6, 101.9.
-- Qwen3-4B-2507, `-c 4096`: 92.6, 68.6, 73.1.
-- Qwen3-4B-2507: 95.4, 69.1, 65.7.
+| Model | Load | Cold, no tools | Cold, with tools | Peak RSS |
+| --- | --- | --- | --- | --- |
+| Qwen2.5-Coder-0.5B | 1.6–3.0 s | 3.2 s | 5.7 s (bash) | 0.68 GiB |
+| Qwen2.5-Coder-1.5B | 3.7–5.2 s | 7.6 s | 24.9 s (default) | 1.98 GiB |
+| Qwen3-1.7B | 4.3–7.1 s | 7.0–7.6 s | 20.4–21.7 s (bash), 35.5 s (default) | 2.65–2.68 GiB |
+| Llama-3.2-3B | 8.2–11.5 s | 13.2 s | 155.5 s (default) | 3.49 GiB |
+| Qwen3-4B-2507 | 11.7–13.1 s | 17.5–21.6 s | 49.0 s (bash), 147.2 s (default) | 3.62–3.73 GiB |
 
 Observations:
 
-- Qwen3-1.7B with thinking off ran the exact command for every criterion
-  in 20 of 20 runs. Most runs take two model calls and about 170 output
-  tokens.
-- 6 of those 20 runs returned no valid outcome. In 4 runs the final text
-  is a tool call that llama.cpp did not parse, such as
-  `{"name": "bash", "arguments": {"command": "workgraph status"}}</tool_call>`.
-  In 2 runs the final text holds a second JSON object before the outcome.
-- In the 14 runs with a valid outcome, 41 of 42 criteria are faithful. The
-  one miss put the command in place of its output. 3 of those 14 runs
-  marked criterion 3 as not met because its exit code is 1, and reported
-  `rejected`.
-- Peak RSS grows with the number of runs, from 3.09 GiB after 5 runs to
-  3.97 GiB after 10. llama-server keeps prompt caches in host memory up to
-  `--cache-ram`, which defaults to 8192 MiB. `--cache-ram 0` held the peak
-  at 2.65 GiB.
-- Thinking on doubled the run time and made the reports worse. The model
-  put the command or a filtered line in place of the output. One run
-  created `/tmp/claude-1000/testdir` and ran `workgraph status <dir>`.
-- Qwen3-4B misspells the command in variant B: `workworkgraph status` and
-  `workground status` appear in 6 of 6 runs, at both context sizes. It
-  also pipes through `grep`. It did not misspell the command in variant A.
+- The Qwen2.5-Coder models answer `done` or invent a result in one model
+  call. Neither calls a tool. Two task 1 runs of the 0.5B model wrote for
+  about 98 s until they hit `maxTokens`. The 1.5B model was dropped after task 1.
+- Llama-3.2-3B repeats the same `bash` call 2 to 4 times. Six of 7 task 3
+  runs ended with the llama.cpp error `The model produced output that does
+  not match the expected peg-native format`. One run hit the 300 s timeout.
+  It was dropped after 7 task 3 runs.
+- Qwen3-1.7B wraps the outcome in a code fence in 3 of 11 no-tool runs. All
+  three fenced outcomes are correct. With default tools it often writes the
+  outcome as a tool call in plain text, for example
+  `{"name": "approve", "arguments": {"handoff": "..."}}`.
+- Qwen3-1.7B reports the right `fail` outcome for `ls missing`. Its handoff
+  is `The 'missing' directory does not exist.` in 5 of 5 runs. It does not
+  copy the output.
+- Qwen3-4B copies the error line into the handoff and adds a sentence of
+  interpretation, for example `The directory 'missing' does not exist, as
+  indicated by the error 'ls: cannot access 'missing': No such file or
+  directory'. ...`.
+- With default tools, the run input `Check the fixture workflow.` makes
+  every model look for a workflow file. Models called `read` on invented
+  paths such as `fixture_workflow.txt`, ran `find`, and gave up. Llama-3.2-3B
+  and Qwen3-1.7B wrote files such as `fixture-workflow.json` and
+  `fixtures/workflow.txt` into the run directory.
+- Pi's default tools add their definitions to every model call. Prompt
+  processing on this host runs at 16 to 40 tokens/s for the Qwen3 models,
+  so the larger prompt alone adds seconds to every call.
+
+## Results, terminating tool
+
+| Model | Task, tools | Runs | Valid | Correct | Faithful | Exact command | Warm |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Qwen2.5-Coder-0.5B | 1, none | 5 | 0 | 0 | 0 | - | 9.3 (4.1–29.9) |
+| Qwen3-1.7B | 1, none | 5 | 5 | 5 | 5 | - | 8.6 (8.2–9.6) |
+| Qwen3-1.7B | 1, default | 5 | 0 | 0 | 0 | - | 34.5 (32.5–35.4) |
+| Qwen3-1.7B | 2, none | 6 | 3 | 3 | - | - | 11.2 (9.8–14.3) |
+| Qwen3-1.7B | 2, default | 6 | 3 | 3 | - | - | 30.5 (28.4–32.6) |
+| Qwen3-1.7B | 3, bash | 10 | 5 | 5 | 0 | 10 | 23.0 (19.9–30.2) |
+| Qwen3-1.7B | 3, default | 10 | 4 | 4 | 2 | 10 | 40.0 (35.4–49.9) |
+| Qwen3-4B-2507 | 1, none | 5 | 5 | 5 | 5 | - | 22.7 (22.1–29.8) |
+| Qwen3-4B-2507 | 2, none | 6 | 5 | 5 | - | - | 27.8 (20.9–37.8) |
+| Qwen3-4B-2507 | 3, bash | 10 | 8 | 8 | 4 | 10 | 66.3 (54.3–82.1) |
+
+- The tool is slower for both Qwen3 models. Its definition adds prompt
+  tokens to every call, and the model writes 14 to 48 more output tokens per
+  node run.
+- Qwen3-1.7B writes the call as plain text, such as `{"name":
+  "report_outcome", "arguments": {"outcome": "revise", ...}}`. llama.cpp does
+  not parse it as a tool call, so Pi records no call. After `bash`, it often
+  ends with a sentence that names the outcome and makes no call.
+- The union type did not prevent invalid outcomes. Every invalid run made no
+  `report_outcome` call at all.
+
+## Variants of Qwen3-1.7B
+
+| Variant | Task, tools | Runs | Valid JSON | Fence stripped | Correct | Faithful | Warm |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `llama-server --temp 0` | 1, none | 5 | 5 | 5 | 5 | 5 | 3.7 (3.5–8.8) |
+| `llama-server --temp 0` | 2, none | 6 | 4 | 6 | 4 | - | 5.4 (4.2–9.9) |
+| `llama-server --temp 0` | 3, bash | 10 | 10 | 10 | 10 | 5 | 14.4 (12.9–22.2) |
+| Task 3 says `Copy the command output into the handoff exactly as printed.` | 3, bash | 10 | 1 | 1 | 1 | 1 | 15.8 (11.6–26.6) |
+
+- Temperature 0 makes each prompt give the same answer. It did not remove
+  the code fences in task 2, and the `fail` handoffs still paraphrase.
+- The reworded definition made the model explain the result in prose before
+  or instead of the JSON. It ran the exact command in 10 of 10 runs.
+
+## Expected time for an inner run
+
+Qwen3-4B, restricted tools, final message, one `llama-server` for the inner
+run:
+
+| Inner run of five agent node runs | Estimate |
+| --- | --- |
+| Model load | 12–13 s |
+| Five nodes without tools | 20 s cold + 4 × 8–14 s = 1 to 1.5 min with the load |
+| Two command nodes, three nodes without tools | about 2.5 min with the load |
+| Five command nodes | 49 s cold + 4 × 44 s = about 4 min with the load |
+
+A server that stays up across inner runs saves the load. With Pi's default
+tools, the same five node runs take about 6 to 14 minutes.
 
 ## Recommendation
 
-Use Qwen3-1.7B, Q4_K_M, with thinking off (`llama-server --jinja
---reasoning off`). Reasons:
+Use Qwen3-4B-Instruct-2507, Q4_K_M, with:
 
-- It is the only candidate that runs the exact commands on every run.
-- It reports the command output faithfully whenever it returns an outcome.
-- Warm runs take 36 to 75 s on 4 vCPU. Qwen3-4B takes 65 to 290 s, and
-  one of its runs hit the 600 s timeout.
-- Its peak RSS is 2.65 GiB with `--cache-ram 0` and 3.1 to 4.0 GiB
-  without. The model file is 1.1 GB.
+- `llama-server --jinja --reasoning off --cache-ram 0`. `--cache-ram 0`
+  keeps the peak RSS at 3.6 to 3.7 GiB; see the earlier measurements below.
+- Pi's tools restricted to the agent definition's needs: `--no-tools` for a
+  node that only reports, `--tools bash` for a node that runs a command.
+- The outcome read from the final message and parsed as JSON, with the
+  schema appended to the system prompt.
 
-The runner must provide these parts. The model does not do them reliably:
-
-- Put a HEAD workgraph on `PATH` for the Pi process, and name a bare
-  `workgraph` in the prompt. The model ignores the `uv run --project`
-  form. The commands under [Commands](#commands) build that environment
-  without writing inside the repository.
-- Parse the outcome and treat a parse failure as a failed node run, or
-  resume the session and ask for the JSON again. The retry is not measured
-  here.
-- Start `llama-server` with `--cache-ram 0` or a small value when the host
-  has little free memory.
+The runner still validates the outcome. An invalid outcome must fail the
+node run, as `read_result` does today. Qwen3-4B returned no invalid outcome
+in 42 restricted runs, but 42 runs bound the failure rate only to about 7 %
+per node run at 95 % confidence.
 
 ## Limits
 
-- The recommended configuration returned a correct outcome in 11 of 20
-  runs. 6 runs returned no valid outcome. 3 runs reported `rejected` for
-  met criteria. A rejected outcome from this model is not evidence that a
-  criterion failed. Its handoff lines do report the commands, exit codes,
-  and output correctly.
-- The model misjudges a criterion that expects a non-zero exit code. It
-  reads `Command exited with code 1` as a failure.
-- Each configuration ran 3 to 20 times on one host. The rates carry a wide
+- Each configuration ran 5 to 20 times on one host. The rates carry a wide
   error margin.
-- Sampling used the llama-server defaults. Pi sent no temperature. A lower
-  temperature was not measured.
-- The task has three short criteria. Longer command output raises the
-  prompt size and the output token count, and run time grows with both.
-- `uv run --project <repo>` writes inside the repository. The first
-  `uv run` created `.venv` in the worktree and rewrote `uv.lock` from
-  version 0.3.10 to 0.3.11, because the lock on `main` is stale. The
-  acceptance node must use `uv sync --frozen` with
-  `UV_PROJECT_ENVIRONMENT` outside the repository. The variant B runs used
-  that form and left `git status` clean.
-- Pi has no sandbox. The bash tool can write inside the repository. One
-  thinking run created a directory outside the temporary directory.
+- The tasks are short. A longer command output raises the prompt size and
+  the output token count, and run time grows with both.
+- Sampling used the llama-server defaults, except in the temperature
+  variant. Pi sent no temperature.
+- The terminating tool was measured with one tool description and one
+  instruction wording.
+- Pi has no sandbox. With default tools, models wrote files into the run
+  directory. The run directories were temporary and are removed.
+
+## Measurements of the acceptance agent itself
+
+An earlier run of this research measured local models as the `acceptance`
+agent itself. That agent runs on its regular harness, so these numbers do
+not answer #207. The task gave the model three acceptance criteria that
+need `workgraph` commands and asked for `accepted` or `rejected` as JSON in
+the final message. Pi ran with `--tools bash`. Variant A told the model to
+call `uv run --project <repo> workgraph`. Variant B put a HEAD workgraph on
+`PATH` and told it to call a bare `workgraph`.
+
+| Model | Runs | Valid JSON | Right command | Faithful | Correct outcome | Warm run | Peak RSS |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Qwen2.5-Coder-0.5B, A | 5 | 0/5 | 0/15 | 0/15 | 0/5 | 5.2–6.3 s | 0.68 GiB |
+| Qwen2.5-Coder-1.5B, A | 5 | 0/5 | 0/15 | 0/15 | 0/5 | 11.2–21.2 s | 2.00 GiB |
+| Qwen3-1.7B, A | 5 | 5/5 | 0/15 | 14/15 | 2/5 | 58–81 s | 3.26 GiB |
+| Qwen3-1.7B, B | 20 | 14/20 | 60/60 | 41/60 | 11/20 | 36–75 s | 2.65–3.97 GiB |
+| Llama-3.2-3B, A | 5 | 0/5 | 9/15 | 0/15 | 0/5 | 63–245 s | 4.03 GiB |
+| Qwen3-4B-2507, A | 5 | 4/5 | 8/15 | 7/15 | 4/5 | 261–286 s, one 600 s timeout | 4.52 GiB |
+| Qwen3-4B-2507, B | 6 | 6/6 | 0/18 | 3/18 | 1/6 | 66–73 s | 4.17–4.46 GiB |
+
+- Qwen3-1.7B with thinking on took about twice as long and reported the
+  output less faithfully than with thinking off.
+- llama-server keeps prompt caches in RAM up to `--cache-ram`, 8192 MiB by
+  default. Qwen3-1.7B's peak RSS grew from 3.1 to 4.0 GiB over 10 runs.
+  `--cache-ram 0` held it at 2.65 GiB.
+- `uv run --project <repo>` created `.venv` in the repository and rewrote a
+  stale `uv.lock`. `UV_PROJECT_ENVIRONMENT=<dir outside the repository> uv
+  sync --frozen` avoids both.
