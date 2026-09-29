@@ -411,6 +411,7 @@ def _run_nodes(
                     run_input,
                     handoff,
                     directory,
+                    state,
                     hard_time_limit,
                     spent_time,
                     resumed_session,
@@ -712,6 +713,7 @@ def _run_map(
                     state["input"],
                     handoff,
                     directory,
+                    state,
                     hard_time_limit,
                     spent_time,
                     resumed_session,
@@ -808,6 +810,7 @@ def _run_agent(
     run_input: str,
     handoff: tuple[str, str] | None,
     directory: Path,
+    state: dict[str, Any],
     hard_time_limit: float | None,
     spent_time: float,
     resumed_session: str | None,
@@ -836,6 +839,11 @@ def _run_agent(
         sandbox=settings.get("sandbox", "workspace-write"),
         web_search=settings.get("web_search"),
         session=resumed_session,
+        previous_cost=(
+            state.get("session_costs", {}).get(agent_node_name, 0.0)
+            if resumed_session is not None
+            else 0.0
+        ),
     )
     resumed_cost = 0.0
     started_monotonic = time.monotonic()
@@ -858,6 +866,7 @@ def _run_agent(
             invocation = replace(
                 invocation,
                 session=None,
+                previous_cost=0.0,
                 prompt=_build_agent_message(agent_node_name, run_input, handoff, None),
             )
             with harness.build_argv(invocation) as argv:
@@ -874,6 +883,11 @@ def _run_agent(
             )
         stdout_lines = _read_stdout_lines(directory, node_run_name)
         structured_output, cost = harness.read_result(invocation, stdout_lines)
+        session = harness.read_session(stdout_lines)
+        if settings["harness"] == "claude" and session is not None:
+            previous_cost = invocation.previous_cost if session == invocation.session else 0.0
+            with _STATE_LOCK:
+                state.setdefault("session_costs", {})[agent_node_name] = previous_cost + cost
         if (
             not isinstance(structured_output, dict)
             or structured_output.get("outcome") not in node_definition["outcomes"]
@@ -887,11 +901,17 @@ def _run_agent(
             structured_output["outcome"],
             str(handoff_text) if handoff_text is not None else None,
             cost + resumed_cost,
-            harness.read_session(stdout_lines),
+            session,
         )
     except NodeFailure as error:
         error.cost += resumed_cost
         error.session = harness.read_session(_read_stdout_lines(directory, node_run_name))
+        if settings["harness"] == "claude" and error.session is not None:
+            previous_cost = invocation.previous_cost if error.session == invocation.session else 0.0
+            with _STATE_LOCK:
+                state.setdefault("session_costs", {})[agent_node_name] = (
+                    previous_cost + error.cost - resumed_cost
+                )
         raise
 
 

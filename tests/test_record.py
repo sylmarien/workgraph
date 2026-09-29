@@ -434,7 +434,7 @@ def test_a_fallback_journals_its_event_and_moves_the_resume_output_aside(
             "cost": 0.75,
             "session": "plan-2",
             "spent_time": NEAR_ZERO_SECONDS,
-            "spent_cost": 0.75,
+            "spent_cost": 0.95,
         },
         {"event": "stop", "reason": "end", "node": "plan"},
     ]

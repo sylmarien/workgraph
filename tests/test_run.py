@@ -2540,6 +2540,22 @@ def test_a_re_entered_claude_node_resumes_its_latest_session(
     assert read_project_state()["sessions"] == {"plan": "plan-2", "build": "build-2"}
 
 
+@pytest.mark.parametrize(("second_session", "spent_cost"), [("plan-1", 0.75), ("plan-2", 1.25)])
+def test_a_resumed_claude_session_counts_only_its_new_cost(
+    project: Path, fake_claude: None, second_session: str, spent_cost: float
+) -> None:
+    write_rework_project(project)
+    queue_responses(
+        project,
+        build_outcome_response("rework", cost=0.5, session="plan-1"),
+        build_outcome_response("done", cost=0.75, session=second_session),
+    )
+    assert main(["run", "rework", "issue #9"]) == 0
+    state = read_project_state()
+    assert state["spent_cost"] == spent_cost
+    assert state["session_costs"] == {"plan": 0.75}
+
+
 def test_a_re_entered_codex_node_resumes_its_session(project: Path, fake_codex: None) -> None:
     write_workflow(project, "pair", select_codex_harness(TWO_AGENTS_WORKFLOW))
     write_agent(project, "planner", PLANNER_AGENT)
@@ -2613,9 +2629,10 @@ def test_a_grace_entry_after_a_budget_stop_resumes_the_session(
     assert main(["run", "rework", "issue #9"]) == 5
     assert read_project_state()["sessions"] == {"plan": "plan-1"}
     capsys.readouterr()
-    queue_responses(project, build_outcome_response("done", session="plan-2"))
+    queue_responses(project, build_outcome_response("done", cost=1.2, session="plan-1"))
     assert main(["resume", "--add-cost", "1"]) == 0
-    assert capsys.readouterr().out == "plan: done\nEND · spent 0s · $1.00\n"
+    assert capsys.readouterr().out == "plan: done\nEND · spent 0s · $1.20\n"
+    assert read_project_state()["session_costs"] == {"plan": 1.2}
     resumed_argv = read_spawn_argv(project)[1]
     assert find_flag_value(resumed_argv, "--resume") == "plan-1"
     assert find_flag_value(resumed_argv, "-p") == "Handoff from plan:\nAgain."
@@ -2651,10 +2668,10 @@ def test_a_second_run_starts_its_first_node_run_fresh(project: Path, fake_claude
 
 
 FALLBACK_RESPONSES = (
-    build_outcome_response("rework", handoff="Again.", session="plan-1"),
+    build_outcome_response("rework", handoff="Again.", cost=0.2, session="plan-1"),
     "\t".join(
         [
-            build_outcome_response("done", cost=0.25, session="plan-1"),
+            build_outcome_response("done", cost=0.45, session="plan-1"),
             "SLEEP0.4",
             "EXIT1",
         ]
@@ -2669,7 +2686,7 @@ def test_a_failed_resume_falls_back_to_one_fresh_spawn(
     write_rework_project(project)
     queue_responses(project, *FALLBACK_RESPONSES)
     assert main(["run", "rework", "issue #9"]) == 0
-    assert capsys.readouterr().out == "plan: rework\nplan: done\nEND · spent 0s · $0.75\n"
+    assert capsys.readouterr().out == "plan: rework\nplan: done\nEND · spent 0s · $0.95\n"
     argvs = read_spawn_argv(project)
     assert len(argvs) == 3
     assert "--resume" not in argvs[2]
@@ -2677,7 +2694,8 @@ def test_a_failed_resume_falls_back_to_one_fresh_spawn(
     state = read_project_state()
     assert state["visits"] == {"plan": 2}
     assert state["sessions"] == {"plan": "plan-2"}
-    assert state["spent_cost"] == 0.75
+    assert state["spent_cost"] == 0.95
+    assert state["session_costs"] == {"plan": 0.5}
     spent_time = state["spent_time"]
     assert isinstance(spent_time, float) and spent_time >= 0.4
 

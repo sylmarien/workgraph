@@ -39,6 +39,7 @@ class AgentInvocation:
     web_search: Any = None
     # The agent session to resume; None spawns a fresh session.
     session: str | None = None
+    previous_cost: float = 0.0
 
     @property
     def outcome_schema(self) -> dict[str, Any]:
