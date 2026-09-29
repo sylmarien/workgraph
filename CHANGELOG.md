@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.3.11 (2026-09-29)
+
+### Patch
+
+- Add a wg-eco workflow that runs on Opus and Sonnet
+  ([`dfedb7a`](https://github.com/sylmarien/workgraph/commit/dfedb7a4bc622ca90309b8cc56c87cdf3ad23379))
+
+
 ## v0.3.10 (2026-09-28)
 
 ### Patch
