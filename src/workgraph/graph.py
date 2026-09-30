@@ -80,7 +80,8 @@ def follow_graph(directory: Path, until_end: bool) -> Iterator[list[Text]]:
         stop_event = record.stop_event
         if stop_event and (stop_event["reason"] == "end" or not until_end):
             return
-        record.check_interrupted()
+        if not until_end:
+            record.check_interrupted()
         time.sleep(REDRAW_INTERVAL)
         frame_count += 1
         if frame_count % round(show.POLL_INTERVAL / REDRAW_INTERVAL) == 0:

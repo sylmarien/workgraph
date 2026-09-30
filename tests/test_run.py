@@ -1479,6 +1479,16 @@ def test_interrupt_ends_on_the_interrupted_line(
     assert not LOCK_FILE.exists()
 
 
+def test_sigterm_interrupts_the_run_and_releases_the_lock(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    terminate = "\"sh -c 'kill -TERM $PPID; sleep 5'\""
+    write_workflow(project, "self", MINIMAL_WORKFLOW.replace('"true"', terminate))
+    assert main(["run", "self", "input"]) == 130
+    assert capsys.readouterr().out == "interrupted at check · spent 0s\n"
+    assert not LOCK_FILE.exists()
+
+
 def test_status_reports_the_first_node_run_of_a_run_in_progress(
     project: Path,
 ) -> None:

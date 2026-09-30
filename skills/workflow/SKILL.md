@@ -14,6 +14,8 @@ passed verbatim as one argument.
 1. Launch the run in the background:
    `workgraph run <workflow> "<input>"`, with
    `--directory <directory>` before `run` when a directory was given.
+   In Claude Code, set the Bash tool's `timeout` to its maximum,
+   `7200000`. Claude Code stops a background command at its `timeout`.
    In Codex, keep the shell tool's session ID and poll it for output and
    the exit code until the process stops.
    Never cd: `--directory` keeps workflow and agent file resolution in the
@@ -63,6 +65,12 @@ passed verbatim as one argument.
      that names the limit; offer to run `workgraph resume` with a grant,
      `--add-time <duration>` or `--add-cost <usd>`, and the same
      `--directory`.
+   - 130 (interrupted): when Claude Code reports that it stopped the
+     command at its background time limit, run `workgraph resume` with the
+     same `--directory` without asking, as step 4 states. The resume
+     continues the run, so the notice's advice against a restart does not
+     apply. Otherwise, report the interrupted node and offer to run
+     `workgraph resume` with the same `--directory`.
    - 1: the error line. Nothing is resumable.
 4. Run every resume like the run: launch it in the background, poll the
    shell session in Codex, relay no progress lines, and report its stop by

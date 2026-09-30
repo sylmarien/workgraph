@@ -119,8 +119,7 @@ class _RunRecord:
                 return
 
     def poll(self) -> None:
-        """Sleep one poll interval, then read. An interrupted run ends the follow."""
-        self.check_interrupted()
+        """Sleep one poll interval, then read."""
         time.sleep(POLL_INTERVAL)
         self.read_events()
 
@@ -218,6 +217,7 @@ def follow_node(directory: Path, node_run_identifier: str, raw: bool) -> Iterato
             yield from _render_new_output(output_readers, transcript_harness, output_complete)
         if output_complete:
             break
+        record.check_interrupted()
         record.poll()
     now = record.now
     yield Text()
@@ -363,7 +363,8 @@ def show_journal(directory: Path, with_nodes: bool, raw: bool) -> list[Text]:
 def follow_journal(directory: Path, with_nodes: bool, raw: bool, until_end: bool) -> Iterator[Text]:
     """Yield the journal lines as the run writes them; end after the stop line.
 
-    With `until_end`, only a stop with reason end ends the follow.
+    With `until_end`, only a stop with reason end ends the follow, and it waits through an
+    interruption for the resume.
     """
     renderer = _JournalRenderer(directory, with_nodes, raw)
     while True:
@@ -371,6 +372,8 @@ def follow_journal(directory: Path, with_nodes: bool, raw: bool, until_end: bool
         stop_event = renderer.record.stop_event
         if stop_event and (stop_event["reason"] == "end" or not until_end):
             return
+        if not until_end:
+            renderer.record.check_interrupted()
         renderer.record.poll()
 
 

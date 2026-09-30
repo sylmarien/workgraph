@@ -1,6 +1,7 @@
 """Command-line entry point."""
 
 import argparse
+import signal
 import sys
 from collections.abc import Callable, Iterable
 from pathlib import Path
@@ -56,6 +57,8 @@ from workgraph.workflow import (
 
 def main(argv: list[str] | None = None) -> int:
     """Run the workgraph command line."""
+    # A harness that stops a background command sends SIGTERM; it ends the run as Ctrl+C does.
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
     parser = _build_parser()
     args = parser.parse_args(argv)
     match args.command:
