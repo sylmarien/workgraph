@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.3.13 (2026-09-30)
+
+### Patch
+
+- Resume a run that the harness stops at its background time limit
+  ([`3d09e7c`](https://github.com/sylmarien/workgraph/commit/3d09e7c0cc264e9fe862761dcc16f6343aaf72c7))
+
+
 ## v0.3.12 (2026-09-29)
 
 ### Patch
