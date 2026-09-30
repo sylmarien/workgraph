@@ -107,7 +107,7 @@
   - the stop line, which ends the follow.
 
   `--until-end` follows through every stop but `END`:
-  - the follow waits at a park or another stop;
+  - the follow waits at a park, another stop, or an interruption;
   - it prints the resume line when the run resumes;
   - it ends at `END`.
 
@@ -201,8 +201,8 @@ The line is colored on a terminal and plain when piped. Exit codes:
 - `5` — budget stop: the spent time or the spent cost reached a limit of a
   budget. The output is the progress line `<node>: budget` and the stop
   line; the error names the limit.
-- `130` — interrupted: Ctrl+C during a node run. The run record keeps the
-  node; `resume` enters it.
+- `130` — interrupted: Ctrl+C or SIGTERM during a node run. The run record
+  keeps the node; `resume` enters it.
 
 `workgraph resume` restarts a stopped run; a run that reached `END` cannot
 be resumed. What the resume does depends on the stop:

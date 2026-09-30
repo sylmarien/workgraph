@@ -10,7 +10,12 @@ from typing import Any
 
 import pytest
 
-from tests.test_follow import AT_CHECKS_2_EVENTS, CHECKS_2_ENDED_EVENTS, append_events
+from tests.test_follow import (
+    AT_CHECKS_2_EVENTS,
+    CHECKS_2_ENDED_EVENTS,
+    INTERRUPTED_PR_RESUMED_EVENTS,
+    append_events,
+)
 from tests.test_show_journal import (
     ENDED_EVENTS,
     FAILED_EVENTS,
@@ -285,6 +290,23 @@ def test_graph_until_end_follows_through_a_park(
     frames = split_frames(output)
     assert "parked" in frames[0]
     assert frames[-1].rstrip("\n").endswith("END")
+
+
+def test_graph_until_end_follows_through_an_interruption(
+    dev_project: Path,
+    capsys: pytest.CaptureFixture[str],
+    queue_actions: Callable[..., None],
+    one_poll_per_frame: None,
+) -> None:
+    write_record(dev_project, ENDED_EVENTS[:-2])
+    (dev_project / LOCK_FILE).touch()
+    queue_actions(
+        (dev_project / LOCK_FILE).unlink,
+        lambda: append_events(dev_project, *INTERRUPTED_PR_RESUMED_EVENTS),
+    )
+    exit_code, output = run_on_pty(["show-journal", "--graph", "--until-end"])
+    assert exit_code == 0
+    assert split_frames(output)[-1].rstrip("\n").endswith("END")
 
 
 def test_graph_follow_on_a_run_that_exits_without_a_stop_is_an_error(

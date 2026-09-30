@@ -110,6 +110,19 @@ def test_until_end_sees_a_resume_that_lands_between_the_lock_sample_and_the_read
     assert capsys.readouterr().out == JOURNAL_ENDED_OUTPUT
 
 
+def test_until_end_follows_through_an_interruption(
+    dev_project: Path, capsys: pytest.CaptureFixture[str], queue_actions: Callable[..., None]
+) -> None:
+    write_record(dev_project, ENDED_EVENTS[:-2])
+    (dev_project / LOCK_FILE).touch()
+    queue_actions(
+        (dev_project / LOCK_FILE).unlink,
+        lambda: append_events(dev_project, *INTERRUPTED_PR_RESUMED_EVENTS),
+    )
+    assert main(["show-journal", "--until-end"]) == 0
+    assert capsys.readouterr().out.endswith("  END · spent 1h02m · $2.47\n")
+
+
 def test_a_run_that_exits_without_a_stop_is_an_error(
     dev_project: Path, capsys: pytest.CaptureFixture[str], queue_actions: Callable[..., None]
 ) -> None:
@@ -133,6 +146,15 @@ CHECKS_2_ENDED_EVENTS = [
         "checks#2", 102, outcome="pass", target="END", cost=0.75, spent_time=101, spent_cost=1.7713
     ),
     build_event("stop", 102, reason="end", node="checks"),
+]
+# Follows ENDED_EVENTS[:-2]: the run was interrupted during pr#1, then resumed.
+INTERRUPTED_PR_RESUMED_EVENTS = [
+    build_event("resume", 4020),
+    build_start_event("pr#2", 4020),
+    build_end_event(
+        "pr#2", 4030, outcome="done", target="END", cost=0.2, spent_time=3739, spent_cost=2.4713
+    ),
+    build_event("stop", 4030, reason="end", node="pr"),
 ]
 
 
