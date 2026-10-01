@@ -18,7 +18,7 @@ from typing import Any, cast
 from rich.console import Console
 from rich.text import Text
 
-from workgraph.harness import AgentInvocation, NodeFailure, find_harness
+from workgraph.harness import AgentInvocation, NodeFailure, find_harness, read_last_value
 from workgraph.workflow import END, LIMIT, list_definition_directories, resolve_agent_settings
 
 RUN_DIR = Path(".workgraph") / "run"
@@ -410,7 +410,7 @@ def _run_nodes(
         # _take_session runs before _name_next_node_run saves the state, so the saved state holds
         # no session while the node run is in progress. An interruption stores the session
         # of the node run.
-        resumed_session = _take_session(state, current_node) if "agent" in node_definition else None
+        resumed_session = _take_session(state, directory, current_node, node_definition, defaults)
         node_run_name = _name_next_node_run(state, directory, current_node)
         _start_node_run(directory, node_run_name, node_definition, handoff, session=resumed_session)
         started_monotonic = time.monotonic()
@@ -570,9 +570,63 @@ def build_output_path(directory: Path, node_run_name: str, stream: str) -> Path:
     return directory / RUN_DIR / f"{node_run_name}.{stream}"
 
 
-def _take_session(state: dict[str, Any], node_name: str) -> str | None:
-    """Pop and return the agent session the node's latest node run ended with."""
-    return cast(str | None, state.get("sessions", {}).pop(node_name, None))
+def _take_session(
+    state: dict[str, Any],
+    directory: Path,
+    node_name: str,
+    node_definition: dict[str, Any],
+    defaults: dict[str, Any],
+) -> str | None:
+    """Pop and return the stored agent session of the node, else the one a cut node run left."""
+    stored_session = cast(str | None, state.get("sessions", {}).pop(node_name, None))
+    if stored_session is not None or "agent" not in node_definition:
+        return stored_session
+    return _read_cut_session(state, directory, node_name, node_definition, defaults)
+
+
+def _read_cut_session(
+    state: dict[str, Any],
+    directory: Path,
+    node_name: str,
+    node_definition: dict[str, Any],
+    defaults: dict[str, Any],
+) -> str | None:
+    """Return the session of the node's latest node run when it has no `end` event.
+
+    The session is the one the stdout names, else the one the last `start` event carries
+    when no `fallback` event follows it. A session other than that one starts with no
+    session cost.
+    """
+    if node_name not in state["node_runs"]:
+        return None
+    node_run_name = f"{node_name}#{state['node_runs'][node_name]}"
+    try:
+        journal = read_journal(directory)
+    except ValueError:
+        return None
+    node_run_events = [
+        event for event in journal if isinstance(event, dict) and event.get("node") == node_run_name
+    ]
+    event_kinds = [event.get("event") for event in node_run_events]
+    if "end" in event_kinds:
+        return None
+    try:
+        stdout_lines = _read_stdout_lines(directory, node_run_name)
+    except (OSError, UnicodeDecodeError):
+        stdout_lines = []
+    harness = find_harness(resolve_agent_settings(node_definition, defaults)["harness"])
+    stdout_session = harness.read_session(stdout_lines)
+    resumed_session = None
+    for event in node_run_events:
+        if event.get("event") == "start":
+            resumed_session = read_last_value([event], "session")
+        elif event.get("event") == "fallback":
+            resumed_session = None
+    if stdout_session is None:
+        return resumed_session
+    if stdout_session != resumed_session:
+        state.setdefault("session_costs", {})[node_name] = 0.0
+    return stdout_session
 
 
 def _store_interrupted_session(
@@ -785,7 +839,8 @@ def _run_map(
 
     fanned_out_nodes = node_definition["map"]
     fanned_out_sessions = [
-        _take_session(state, fanned_out_node) for fanned_out_node in fanned_out_nodes
+        _take_session(state, directory, fanned_out_node, nodes[fanned_out_node], defaults)
+        for fanned_out_node in fanned_out_nodes
     ]
     fanned_out_runs = [
         _name_next_node_run(state, directory, fanned_out_node)

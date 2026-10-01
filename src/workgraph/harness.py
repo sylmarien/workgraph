@@ -91,9 +91,10 @@ def iter_jsonl_events(lines: Iterable[str]) -> Iterator[dict[str, Any]]:
 
 
 def read_last_value(events: Iterable[dict[str, Any]], key: str) -> str | None:
-    """Return the value of the key in the last event that carries it; None when none does."""
-    values = [event[key] for event in events if key in event]
-    return str(values[-1]) if values else None
+    """Return the last value of the key that is a non-empty string; None when none is."""
+    values = [event.get(key) for event in events]
+    strings = [value for value in values if isinstance(value, str) and value]
+    return strings[-1] if strings else None
 
 
 def split_lines(text: str | None) -> list[Text]:

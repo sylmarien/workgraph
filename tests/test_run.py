@@ -28,6 +28,7 @@ from tests.conftest import (
     SOFT_WORKFLOW,
     SPIN_WORKFLOW,
     RunLockHolder,
+    build_claude_session_event,
     build_codex_event,
     build_codex_response,
     build_codex_thread_event,
@@ -44,7 +45,14 @@ from tests.conftest import (
 )
 from workgraph import codex, run
 from workgraph.cli import main
-from workgraph.run import JOURNAL_FILE, LOCK_FILE, STATE_FILE, is_in_progress, read_journal
+from workgraph.run import (
+    JOURNAL_FILE,
+    LOCK_FILE,
+    STATE_FILE,
+    build_output_path,
+    is_in_progress,
+    read_journal,
+)
 
 RESET_WORKFLOW = """
 start = "check"
@@ -2572,11 +2580,6 @@ def write_rework_project(project: Path) -> None:
     write_agent(project, "planner", PLANNER_AGENT)
 
 
-def build_claude_session_event(session_id: str) -> str:
-    """Return the Claude stream event that names the session."""
-    return json.dumps({"type": "system", "session_id": session_id})
-
-
 def test_a_re_entered_claude_node_resumes_its_latest_session(
     project: Path, fake_claude: None
 ) -> None:
@@ -3008,3 +3011,333 @@ def test_the_lock_is_released_when_the_run_process_dies_while_its_node_process_r
         run_process.wait()
         if node_pid is not None:
             os.kill(node_pid, signal.SIGKILL)
+
+
+GATED_MIXED_FAN_WORKFLOW = GATED_FAN_AGENTS_WORKFLOW.replace(
+    'agent = "linter"\noutcomes = ["pass"]',
+    """command = "echo '{\\"session_id\\": \\"lint-1\\"}'\"""",
+)
+
+
+def drop_stored_session(node_name: str, session_cost: float | None = None) -> None:
+    """Rewrite the run state without the node's stored session, as a cut node run can leave it."""
+    state = json.loads(STATE_FILE.read_text())
+    state.get("sessions", {}).pop(node_name, None)
+    if session_cost is not None:
+        state["session_costs"] = {node_name: session_cost}
+    STATE_FILE.write_text(json.dumps(state))
+
+
+def drop_journal_events(node_run_name: str, event_kind: str) -> None:
+    """Rewrite the journal without the node run's events of the kind."""
+    kept_lines = [
+        line
+        for line in JOURNAL_FILE.read_text().splitlines(keepends=True)
+        if (json.loads(line).get("node"), json.loads(line)["event"]) != (node_run_name, event_kind)
+    ]
+    JOURNAL_FILE.write_text("".join(kept_lines))
+
+
+def cut_the_first_plan_node_run(
+    project: Path, response: str, workflow_toml: str = AGENT_WORKFLOW
+) -> None:
+    """Run the agent workflow until an interruption cuts plan#1, then drop the stored session."""
+    write_workflow(project, "agents", workflow_toml)
+    write_agent(project, "planner", PLANNER_AGENT)
+    queue_responses(project, response)
+    assert main(["run", "agents", "issue #9"]) == 130
+    drop_stored_session("plan")
+
+
+PLAN_STDOUT_FILE = build_output_path(Path(), "plan#1", "stdout")
+
+
+def resume_into_the_next_plan_spawn(project: Path, spawn_index: int = 1) -> list[str]:
+    """Resume the interrupted run to its end and return the argv of the spawn at the index."""
+    queue_responses(project, build_outcome_response("done"))
+    assert main(["resume"]) == 0
+    return read_spawn_argv(project)[spawn_index]
+
+
+def test_a_cut_claude_node_run_is_resumed_from_the_session_its_stdout_names(
+    project: Path, fake_claude: None
+) -> None:
+    cut_the_first_plan_node_run(project, build_claude_session_event("plan-1") + "\tINTERRUPT")
+    resumed_argv = resume_into_the_next_plan_spawn(project)
+    assert find_flag_value(resumed_argv, "--resume") == "plan-1"
+    assert find_flag_value(resumed_argv, "-p") == "The run re-entered plan with no handoff."
+    journal = read_journal(Path())
+    start_events = [event for event in journal if event["event"] == "start"]
+    assert start_events[1]["node"] == "plan#2"
+    assert start_events[1]["session"] == "plan-1"
+    assert "fallback" not in [event["event"] for event in journal]
+
+
+def test_a_cut_codex_node_run_is_resumed_from_the_session_its_stdout_names(
+    project: Path, fake_codex: None
+) -> None:
+    cut_the_first_plan_node_run(
+        project,
+        build_codex_thread_event("plan-1") + "\tINTERRUPT",
+        select_codex_harness(AGENT_WORKFLOW),
+    )
+    queue_responses(
+        project, build_codex_thread_event("plan-1") + "\t" + build_codex_response("done")
+    )
+    assert main(["resume"]) == 0
+    resumed_argv = read_spawn_argv(project, "codex")[1]
+    assert resumed_argv[:3] == ["exec", "resume", "plan-1"]
+    assert resumed_argv[-2:] == ["--", "The run re-entered plan with no handoff."]
+
+
+def test_the_resume_of_a_cut_node_run_receives_the_handoff_alone(
+    project: Path, fake_claude: None
+) -> None:
+    interrupt_the_second_rework_node_run(project)
+    drop_stored_session("plan")
+    resumed_argv = resume_into_the_next_plan_spawn(project, spawn_index=2)
+    assert find_flag_value(resumed_argv, "--resume") == "plan-1"
+    assert find_flag_value(resumed_argv, "-p") == "Handoff from plan:\nAgain."
+
+
+def test_a_stored_session_wins_over_the_session_the_stdout_names(
+    project: Path, fake_claude: None
+) -> None:
+    cut_the_first_plan_node_run(project, build_claude_session_event("plan-1") + "\tINTERRUPT")
+    state = read_project_state()
+    state["sessions"] = {"plan": "plan-0"}
+    STATE_FILE.write_text(json.dumps(state))
+    assert find_flag_value(resume_into_the_next_plan_spawn(project), "--resume") == "plan-0"
+
+
+def test_an_ended_node_run_without_a_stored_session_starts_fresh(
+    project: Path, fake_claude: None
+) -> None:
+    write_workflow(project, "agents", AGENT_WORKFLOW)
+    write_agent(project, "planner", PLANNER_AGENT)
+    queue_responses(project, build_claude_session_event("plan-1") + "\tEXIT2")
+    assert main(["run", "agents", "issue #9"]) == 2
+    drop_stored_session("plan")
+    fresh_argv = resume_into_the_next_plan_spawn(project)
+    assert "--resume" not in fresh_argv
+    assert find_flag_value(fresh_argv, "-p") == "issue #9"
+
+
+def test_a_cut_fanned_out_agent_node_run_is_resumed_and_a_command_runs_as_before(
+    project: Path, fake_claude: None
+) -> None:
+    write_workflow(project, "fan", GATED_MIXED_FAN_WORKFLOW)
+    write_agent(project, "reviewer", "You are the reviewer.")
+    queue_responses(
+        project,
+        build_outcome_response("pass", session="review-1"),
+        build_outcome_response("pass", session="review-1"),
+    )
+    assert main(["run", "fan", "issue #9"]) == 4
+    drop_stored_session("review")
+    drop_journal_events("lint#1", "end")
+    drop_journal_events("review#1", "end")
+    assert main(["resume", "--decision", "reject", "--feedback", "Again."]) == 4
+    assert find_flag_value(read_spawn_argv(project)[1], "--resume") == "review-1"
+    start_events = {
+        event["node"]: event for event in read_journal(Path()) if event["event"] == "start"
+    }
+    assert start_events["review#2"]["session"] == "review-1"
+    assert "session" not in start_events["lint#2"]
+    assert build_output_path(Path(), "lint#2", "stdout").read_text() == '{"session_id": "lint-1"}\n'
+
+
+@pytest.mark.parametrize(("cut_session", "spent_cost"), [("plan-1", 0.75), ("plan-2", 1.25)])
+def test_a_read_session_keeps_the_session_cost_only_of_the_session_the_cut_node_run_resumed(
+    project: Path, fake_claude: None, cut_session: str, spent_cost: float
+) -> None:
+    write_rework_project(project)
+    queue_responses(
+        project,
+        build_outcome_response("rework", cost=0.5, session="plan-1"),
+        build_claude_session_event(cut_session) + "\tINTERRUPT",
+    )
+    assert main(["run", "rework", "issue #9"]) == 130
+    drop_stored_session("plan", session_cost=0.5)
+    queue_responses(project, build_outcome_response("done", cost=0.75, session=cut_session))
+    assert main(["resume"]) == 0
+    assert read_project_state()["spent_cost"] == spent_cost
+
+
+def test_the_session_of_a_cut_first_node_run_starts_with_no_session_cost(
+    project: Path, fake_claude: None
+) -> None:
+    cut_the_first_plan_node_run(project, build_claude_session_event("plan-1") + "\tINTERRUPT")
+    drop_stored_session("plan", session_cost=0.5)
+    queue_responses(project, build_outcome_response("done", cost=0.75, session="plan-1"))
+    assert main(["resume"]) == 0
+    assert read_project_state()["spent_cost"] == 0.75
+
+
+def test_a_cut_node_run_without_a_stdout_file_starts_fresh(
+    project: Path, fake_claude: None
+) -> None:
+    cut_the_first_plan_node_run(project, build_claude_session_event("plan-1") + "\tINTERRUPT")
+    PLAN_STDOUT_FILE.unlink()
+    assert "--resume" not in resume_into_the_next_plan_spawn(project)
+
+
+def test_a_cut_node_run_whose_stdout_is_not_utf_8_starts_fresh(
+    project: Path, fake_claude: None
+) -> None:
+    cut_the_first_plan_node_run(project, "INTERRUPT")
+    PLAN_STDOUT_FILE.write_bytes(build_claude_session_event("plan-1").encode() + b"\n\xff\n")
+    assert "--resume" not in resume_into_the_next_plan_spawn(project)
+
+
+def test_a_cut_node_run_is_resumed_from_the_valid_lines_of_its_stdout(
+    project: Path, fake_claude: None
+) -> None:
+    cut_the_first_plan_node_run(project, "INTERRUPT")
+    PLAN_STDOUT_FILE.write_text(
+        "not json\n" + build_claude_session_event("plan-1") + '\n{"type": "assistant", "mess'
+    )
+    assert find_flag_value(resume_into_the_next_plan_spawn(project), "--resume") == "plan-1"
+
+
+@pytest.mark.parametrize(
+    "stdout_event",
+    [{"type": "system"}, {"session_id": None}, {"session_id": 7}, {"session_id": ""}],
+    ids=["no identifier", "null", "number", "empty"],
+)
+def test_a_cut_node_run_whose_stdout_names_no_session_starts_fresh(
+    project: Path, fake_claude: None, stdout_event: dict[str, Any]
+) -> None:
+    cut_the_first_plan_node_run(project, json.dumps(stdout_event) + "\tINTERRUPT")
+    assert "--resume" not in resume_into_the_next_plan_spawn(project)
+
+
+def test_a_read_session_the_harness_cannot_resume_falls_back_to_one_fresh_spawn(
+    project: Path, fake_claude: None
+) -> None:
+    cut_the_first_plan_node_run(project, build_claude_session_event("plan-1") + "\tINTERRUPT")
+    queue_responses(project, "EXIT1", build_outcome_response("done"))
+    assert main(["resume"]) == 0
+    argvs = read_spawn_argv(project)
+    assert find_flag_value(argvs[1], "--resume") == "plan-1"
+    assert "--resume" not in argvs[2]
+    assert find_flag_value(argvs[2], "-p") == "issue #9"
+    assert [event["event"] for event in read_journal(Path())].count("fallback") == 1
+
+
+def test_a_cut_node_run_with_neither_a_start_event_nor_a_stdout_file_starts_fresh(
+    project: Path, fake_claude: None
+) -> None:
+    cut_the_first_plan_node_run(project, "INTERRUPT")
+    drop_journal_events("plan#1", "start")
+    PLAN_STDOUT_FILE.unlink()
+    assert "--resume" not in resume_into_the_next_plan_spawn(project)
+
+
+@pytest.mark.parametrize("journal_line", [b"not json", b"\xff"], ids=["not json", "not utf-8"])
+def test_an_unreadable_journal_starts_the_node_run_fresh(
+    project: Path, fake_claude: None, journal_line: bytes
+) -> None:
+    cut_the_first_plan_node_run(project, build_claude_session_event("plan-1") + "\tINTERRUPT")
+    with JOURNAL_FILE.open("ab") as journal_file:
+        journal_file.write(journal_line + b"\n")
+    assert "--resume" not in resume_into_the_next_plan_spawn(project)
+
+
+@pytest.mark.parametrize(
+    "journal_line",
+    ["7", '{"node": "plan#1"}', '{"node": "plan#1", "event": []}'],
+    ids=["not an object", "no event kind", "event kind is a list"],
+)
+def test_a_journal_line_that_is_no_event_does_not_stop_the_read(
+    project: Path, fake_claude: None, journal_line: str
+) -> None:
+    cut_the_first_plan_node_run(project, build_claude_session_event("plan-1") + "\tINTERRUPT")
+    with JOURNAL_FILE.open("a") as journal_file:
+        journal_file.write(journal_line + "\n")
+    assert find_flag_value(resume_into_the_next_plan_spawn(project), "--resume") == "plan-1"
+
+
+def truncate_stdout_file(stdout_file: Path) -> None:
+    stdout_file.write_text("")
+
+
+def write_undecodable_stdout_file(stdout_file: Path) -> None:
+    stdout_file.write_bytes(b"\xff\n")
+
+
+@pytest.mark.parametrize(
+    "change_stdout_file",
+    [truncate_stdout_file, Path.unlink, write_undecodable_stdout_file],
+    ids=["empty", "deleted", "not utf-8"],
+)
+def test_a_cut_node_run_whose_stdout_names_no_session_is_resumed_from_the_session_it_resumed(
+    project: Path, fake_claude: None, change_stdout_file: Any
+) -> None:
+    write_rework_project(project)
+    queue_responses(
+        project,
+        build_outcome_response("rework", handoff="Again.", cost=0.5, session="plan-1"),
+        "INTERRUPT",
+    )
+    assert main(["run", "rework", "issue #9"]) == 130
+    drop_stored_session("plan", session_cost=0.5)
+    change_stdout_file(build_output_path(Path(), "plan#2", "stdout"))
+    queue_responses(project, build_outcome_response("done", cost=0.75, session="plan-1"))
+    assert main(["resume"]) == 0
+    resumed_argv = read_spawn_argv(project)[2]
+    assert find_flag_value(resumed_argv, "--resume") == "plan-1"
+    assert find_flag_value(resumed_argv, "-p") == "Handoff from plan:\nAgain."
+    assert read_project_state()["spent_cost"] == 0.75
+
+
+def test_a_cut_node_run_that_fell_back_and_names_no_session_starts_fresh(
+    project: Path, fake_claude: None
+) -> None:
+    write_rework_project(project)
+    queue_responses(
+        project,
+        build_outcome_response("rework", handoff="Again.", session="plan-1"),
+        "EXIT1",
+        "INTERRUPT",
+    )
+    assert main(["run", "rework", "issue #9"]) == 130
+    drop_stored_session("plan")
+    fresh_argv = resume_into_the_next_plan_spawn(project, spawn_index=3)
+    assert "--resume" not in fresh_argv
+    assert find_flag_value(fresh_argv, "-p") == "issue #9\n\nHandoff from plan:\nAgain."
+
+
+def test_a_cut_node_run_is_resumed_from_the_session_of_a_start_event_after_its_fallback(
+    project: Path, fake_claude: None
+) -> None:
+    write_rework_project(project)
+    queue_responses(
+        project,
+        build_outcome_response("rework", handoff="Again.", session="plan-1"),
+        "EXIT1",
+        "INTERRUPT",
+    )
+    assert main(["run", "rework", "issue #9"]) == 130
+    drop_stored_session("plan")
+    with JOURNAL_FILE.open("a") as journal_file:
+        journal_file.write(json.dumps({"event": "start", "node": "plan#2", "session": "plan-9"}))
+        journal_file.write("\n")
+    resumed_argv = resume_into_the_next_plan_spawn(project, spawn_index=3)
+    assert find_flag_value(resumed_argv, "--resume") == "plan-9"
+
+
+@pytest.mark.parametrize("start_session", [7, ""], ids=["number", "empty"])
+def test_a_start_event_session_that_is_not_a_non_empty_string_starts_the_node_run_fresh(
+    project: Path, fake_claude: None, start_session: Any
+) -> None:
+    write_rework_project(project)
+    queue_responses(
+        project, build_outcome_response("rework", handoff="Again.", session="plan-1"), "INTERRUPT"
+    )
+    assert main(["run", "rework", "issue #9"]) == 130
+    drop_stored_session("plan")
+    journal = read_journal(Path())
+    journal[-1]["session"] = start_session
+    JOURNAL_FILE.write_text("".join(json.dumps(event) + "\n" for event in journal))
+    assert "--resume" not in resume_into_the_next_plan_spawn(project, spawn_index=2)
