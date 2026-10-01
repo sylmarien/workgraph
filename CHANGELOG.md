@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.3.15 (2026-10-01)
+
+### Patch
+
+- Store the agent session of an interrupted agent node run
+  ([`8c93645`](https://github.com/sylmarien/workgraph/commit/8c936453084eff65243e81937a9b1699e331550a))
+
+
 ## v0.3.14 (2026-10-01)
 
 ### Patch
