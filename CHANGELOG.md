@@ -2,6 +2,17 @@
 
 <!-- version list -->
 
+## v0.3.14 (2026-10-01)
+
+### Patch
+
+- Add a CLI version flag
+  ([`3a076b6`](https://github.com/sylmarien/workgraph/commit/3a076b6d31550142a849079b867696950cb96056))
+
+- Count only new Claude session cost
+  ([`8fc5c02`](https://github.com/sylmarien/workgraph/commit/8fc5c0267652554a9d40a9542507904f47a6427a))
+
+
 ## v0.3.13 (2026-09-30)
 
 ### Patch
