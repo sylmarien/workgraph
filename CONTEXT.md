@@ -87,7 +87,7 @@ One entry of a node by a run, from its start to its outcome or failure. Named `<
 _Avoid_: Visit, execution, attempt
 
 **Agent session**:
-The conversation a harness keeps for an agent node run, named by Claude's session ID or Codex's thread ID. A node run resumes the session of the node's latest node run in the run. The first node run of a node, and a node run following one without an `end` event, start fresh.
+The conversation a harness keeps for an agent node run, named by Claude's session ID or Codex's thread ID. A node run resumes the session of the node's latest node run in the run. The first node run of a node starts fresh. An interruption during an agent node run that is not fanned out stores the session the node run named or resumed, and the node run that follows resumes it.
 _Avoid_: Conversation, thread, context
 
 **Spawn**:

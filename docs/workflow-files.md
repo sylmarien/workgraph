@@ -113,9 +113,14 @@ node run's session is resumed too.
   `codex exec resume <session>`, passes the sandbox as
   `-c sandbox_mode=<value>` because that form has no `--sandbox` flag, and
   passes no `developer_instructions`; the session holds them.
-- The first node run of a node starts fresh, as does a node run following one
-  that has no `end` event, such as one cut by an interrupt. A new `run` wipes
-  the run record, so its first node run of each node starts fresh.
+- The first node run of a node starts fresh. A new `run` wipes the run record,
+  so its first node run of each node starts fresh.
+- An interruption during an agent node run that is not fanned out stores the
+  session the node run's stdout names. When the stdout names none, it stores
+  the session the node run resumed. The grace entry of the following
+  `workgraph resume` resumes the stored session, under the message rules and
+  the fallback of a resumed spawn. Without a stored session, the entry starts
+  fresh.
 - The `start` event carries `session` when the node run resumes one, the `end`
   event carries the session the node run ended with, and the run state keeps
   the latest session per node under `sessions`.

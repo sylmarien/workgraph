@@ -2519,6 +2519,11 @@ def write_rework_project(project: Path) -> None:
     write_agent(project, "planner", PLANNER_AGENT)
 
 
+def build_claude_session_event(session_id: str) -> str:
+    """Return the Claude stream event that names the session."""
+    return json.dumps({"type": "system", "session_id": session_id})
+
+
 def test_a_re_entered_claude_node_resumes_its_latest_session(
     project: Path, fake_claude: None
 ) -> None:
@@ -2604,7 +2609,7 @@ def test_a_grace_entry_resumes_the_session_of_the_failed_node_run(
 ) -> None:
     write_workflow(project, "agents", AGENT_WORKFLOW)
     write_agent(project, "planner", PLANNER_AGENT)
-    queue_responses(project, json.dumps({"type": "system", "session_id": "plan-1"}) + "\tEXIT2")
+    queue_responses(project, build_claude_session_event("plan-1") + "\tEXIT2")
     assert main(["run", "agents", "issue #9"]) == 2
     assert read_project_state()["sessions"] == {"plan": "plan-1"}
     capsys.readouterr()
@@ -2639,7 +2644,105 @@ def test_a_grace_entry_after_a_budget_stop_resumes_the_session(
     assert "fallback" not in JOURNAL_FILE.read_text()
 
 
-def test_a_node_run_cut_before_its_end_leaves_no_session(project: Path, fake_claude: None) -> None:
+def test_an_interrupted_claude_node_run_stores_its_session_for_the_resume(
+    project: Path, fake_claude: None
+) -> None:
+    write_workflow(project, "agents", AGENT_WORKFLOW)
+    write_agent(project, "planner", PLANNER_AGENT)
+    queue_responses(project, build_claude_session_event("plan-1") + "\tINTERRUPT")
+    assert main(["run", "agents", "issue #9"]) == 130
+    assert read_project_state()["sessions"] == {"plan": "plan-1"}
+    queue_responses(project, build_outcome_response("done", session="plan-1"))
+    assert main(["resume"]) == 0
+    resumed_argv = read_spawn_argv(project)[1]
+    assert find_flag_value(resumed_argv, "--resume") == "plan-1"
+    assert find_flag_value(resumed_argv, "-p") == "The run re-entered plan with no handoff."
+    journal = read_journal(Path())
+    start_events = [event for event in journal if event["event"] == "start"]
+    assert start_events[1]["node"] == "plan#2"
+    assert start_events[1]["session"] == "plan-1"
+    assert "fallback" not in [event["event"] for event in journal]
+
+
+def test_an_interrupted_codex_node_run_stores_its_session_for_the_resume(
+    project: Path, fake_codex: None
+) -> None:
+    write_workflow(project, "agents", select_codex_harness(AGENT_WORKFLOW))
+    write_agent(project, "planner", PLANNER_AGENT)
+    queue_responses(project, build_codex_thread_event("plan-1") + "\tINTERRUPT")
+    assert main(["run", "agents", "issue #9"]) == 130
+    assert read_project_state()["sessions"] == {"plan": "plan-1"}
+    queue_responses(
+        project, build_codex_thread_event("plan-1") + "\t" + build_codex_response("done")
+    )
+    assert main(["resume"]) == 0
+    resumed_argv = read_spawn_argv(project, "codex")[1]
+    assert resumed_argv[:3] == ["exec", "resume", "plan-1"]
+    assert resumed_argv[-2:] == ["--", "The run re-entered plan with no handoff."]
+    journal = read_journal(Path())
+    start_events = [event for event in journal if event["event"] == "start"]
+    assert start_events[1]["node"] == "plan#2"
+    assert start_events[1]["session"] == "plan-1"
+    assert "fallback" not in [event["event"] for event in journal]
+
+
+def interrupt_the_second_rework_node_run(project: Path) -> None:
+    """Run the rework workflow until an interruption cuts the second node run of session plan-1."""
+    write_rework_project(project)
+    queue_responses(
+        project,
+        build_outcome_response("rework", handoff="Again.", session="plan-1"),
+        build_claude_session_event("plan-1") + "\tINTERRUPT",
+    )
+    assert main(["run", "rework", "issue #9"]) == 130
+
+
+def test_the_resume_of_an_interrupted_session_receives_the_handoff_alone(
+    project: Path, fake_claude: None
+) -> None:
+    interrupt_the_second_rework_node_run(project)
+    queue_responses(project, build_outcome_response("done", session="plan-1"))
+    assert main(["resume"]) == 0
+    resumed_argv = read_spawn_argv(project)[2]
+    assert find_flag_value(resumed_argv, "--resume") == "plan-1"
+    assert find_flag_value(resumed_argv, "-p") == "Handoff from plan:\nAgain."
+
+
+def test_a_failed_resume_of_an_interrupted_session_falls_back_to_one_fresh_spawn(
+    project: Path, fake_claude: None
+) -> None:
+    interrupt_the_second_rework_node_run(project)
+    queue_responses(project, "EXIT1", build_outcome_response("done", session="plan-2"))
+    assert main(["resume"]) == 0
+    argvs = read_spawn_argv(project)
+    assert len(argvs) == 4
+    assert find_flag_value(argvs[2], "--resume") == "plan-1"
+    assert "--resume" not in argvs[3]
+    assert find_flag_value(argvs[3], "-p") == "issue #9\n\nHandoff from plan:\nAgain."
+    assert [event["event"] for event in read_journal(Path())].count("fallback") == 1
+
+
+def test_a_fresh_node_run_cut_before_its_stdout_names_a_session_stores_none(
+    project: Path, fake_claude: None
+) -> None:
+    write_workflow(project, "agents", AGENT_WORKFLOW)
+    write_agent(project, "planner", PLANNER_AGENT)
+    queue_responses(project, "INTERRUPT")
+    assert main(["run", "agents", "issue #9"]) == 130
+    assert read_project_state().get("sessions", {}) == {}
+    queue_responses(project, build_outcome_response("done"))
+    assert main(["resume"]) == 0
+    fresh_argv = read_spawn_argv(project)[1]
+    assert "--resume" not in fresh_argv
+    assert find_flag_value(fresh_argv, "-p") == "issue #9"
+    start_events = [event for event in read_journal(Path()) if event["event"] == "start"]
+    assert start_events[1]["node"] == "plan#2"
+    assert "session" not in start_events[1]
+
+
+def test_a_node_run_cut_before_its_stdout_names_a_session_stores_the_resumed_session(
+    project: Path, fake_claude: None
+) -> None:
     write_rework_project(project)
     queue_responses(
         project,
@@ -2647,11 +2750,40 @@ def test_a_node_run_cut_before_its_end_leaves_no_session(project: Path, fake_cla
         "INTERRUPT",
     )
     assert main(["run", "rework", "issue #9"]) == 130
-    assert read_project_state()["sessions"] == {}
+    assert read_project_state()["sessions"] == {"plan": "plan-1"}
     queue_responses(project, build_outcome_response("done"))
     assert main(["resume"]) == 0
-    assert "--resume" not in read_spawn_argv(project)[2]
+    assert find_flag_value(read_spawn_argv(project)[2], "--resume") == "plan-1"
     assert "fallback" not in JOURNAL_FILE.read_text()
+
+
+@pytest.mark.parametrize(
+    ("interrupted_session", "stored_session_cost", "spent_cost"),
+    [("plan-1", 0.5, 0.75), ("plan-2", 0, 1.25)],
+)
+def test_an_interruption_keeps_the_session_cost_only_of_the_resumed_session(
+    project: Path,
+    fake_claude: None,
+    interrupted_session: str,
+    stored_session_cost: float,
+    spent_cost: float,
+) -> None:
+    write_rework_project(project)
+    queue_responses(
+        project,
+        build_outcome_response("rework", cost=0.5, session="plan-1"),
+        build_claude_session_event(interrupted_session) + "\tINTERRUPT",
+    )
+    assert main(["run", "rework", "issue #9"]) == 130
+    state = read_project_state()
+    assert state["spent_cost"] == 0.5
+    assert state["sessions"] == {"plan": interrupted_session}
+    assert state["session_costs"] == {"plan": stored_session_cost}
+    queue_responses(project, build_outcome_response("done", cost=0.75, session=interrupted_session))
+    assert main(["resume"]) == 0
+    state = read_project_state()
+    assert state["spent_cost"] == spent_cost
+    assert state["session_costs"] == {"plan": 0.75}
 
 
 def test_a_second_run_starts_its_first_node_run_fresh(project: Path, fake_claude: None) -> None:
