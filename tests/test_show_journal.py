@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 
+from tests.conftest import RunLockHolder
 from tests.test_show_node import (
     PLAN_HANDOFF,
     PLAN_STDOUT,
@@ -203,11 +204,11 @@ IN_PROGRESS_EVENTS = [
 
 
 def test_a_run_in_progress_ends_on_the_untimestamped_running_line(
-    dev_project: Path, capsys: pytest.CaptureFixture[str]
+    dev_project: Path, capsys: pytest.CaptureFixture[str], hold_run_lock: RunLockHolder
 ) -> None:
     write_record(dev_project, IN_PROGRESS_EVENTS)
     write_state(dev_project, node="checks", spent_time=99, spent_cost=1.0213)
-    (dev_project / LOCK_FILE).touch()
+    hold_run_lock(dev_project)
     assert main(["show-journal"]) == 0
     output = capsys.readouterr().out
     assert re.search(
@@ -222,6 +223,7 @@ def test_an_interrupted_run_ends_on_the_interrupted_line(
 ) -> None:
     write_record(dev_project, IN_PROGRESS_EVENTS)
     write_state(dev_project, node="checks", spent_time=99, spent_cost=1.0213)
+    (dev_project / LOCK_FILE).touch()
     assert main(["show-journal"]) == 0
     assert capsys.readouterr().out.endswith(
         "\n"
@@ -261,7 +263,7 @@ WITH_NODES_OUTPUT = (
 
 
 @pytest.fixture
-def in_progress_project(dev_project: Path) -> Path:
+def in_progress_project(dev_project: Path, hold_run_lock: RunLockHolder) -> Path:
     """The run in progress at plan#2, with command and agent output on disk."""
     write_record(
         dev_project,
@@ -274,7 +276,7 @@ def in_progress_project(dev_project: Path) -> Path:
         },
     )
     write_state(dev_project, node="plan", spent_time=90, spent_cost=0.9213)
-    (dev_project / LOCK_FILE).touch()
+    hold_run_lock(dev_project)
     return dev_project
 
 
@@ -311,7 +313,7 @@ def test_with_nodes_raw_prints_the_stream_json_lines(
 
 
 def test_with_nodes_prints_an_interrupted_node_run_output_before_the_resume_line(
-    dev_project: Path, capsys: pytest.CaptureFixture[str]
+    dev_project: Path, capsys: pytest.CaptureFixture[str], hold_run_lock: RunLockHolder
 ) -> None:
     write_record(
         dev_project,
@@ -322,7 +324,7 @@ def test_with_nodes_prints_an_interrupted_node_run_output_before_the_resume_line
         ],
         {"plan#1.stdout": 'Working.\n{"type": "assis'},
     )
-    (dev_project / LOCK_FILE).touch()
+    hold_run_lock(dev_project)
     assert main(["show-journal", "--with-nodes", "--raw"]) == 0
     assert (
         '[plan#1] Working.\n[plan#1] {"type": "assis\n'
@@ -333,10 +335,10 @@ def test_with_nodes_prints_an_interrupted_node_run_output_before_the_resume_line
 
 
 def test_with_nodes_reports_a_missing_output_file(
-    dev_project: Path, capsys: pytest.CaptureFixture[str]
+    dev_project: Path, capsys: pytest.CaptureFixture[str], hold_run_lock: RunLockHolder
 ) -> None:
     write_record(dev_project, IN_PROGRESS_EVENTS)
-    (dev_project / LOCK_FILE).touch()
+    hold_run_lock(dev_project)
     (dev_project / RUN_DIR / "test#2.stdout").unlink()
     assert main(["show-journal", "--with-nodes"]) == 1
     assert capsys.readouterr().err == "no output file .workgraph/run/test#2.stdout\n"

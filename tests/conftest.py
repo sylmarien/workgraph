@@ -1,5 +1,7 @@
 """Shared workflow fixtures, workflows, and helpers."""
 
+import contextlib
+import fcntl
 import json
 import os
 import time
@@ -12,9 +14,10 @@ from pathlib import Path
 import pytest
 
 from workgraph import graph, run, show
-from workgraph.run import STATE_FILE
+from workgraph.run import LOCK_FILE, STATE_FILE
 
 QueuedAction = Callable[[], None]
+RunLockHolder = Callable[[Path], Callable[[], None]]
 
 
 @pytest.fixture
@@ -38,6 +41,20 @@ def queue_actions(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[..., Non
         monkeypatch.setattr(time, "sleep", poll)
         yield queue
     assert not actions, "the follow ended before the last action"
+
+
+@pytest.fixture
+def hold_run_lock() -> Iterator[RunLockHolder]:
+    """Return a function that holds the run lock of a directory and returns its release."""
+    with contextlib.ExitStack() as open_lock_files:
+
+        def hold(directory: Path) -> Callable[[], None]:
+            (directory / LOCK_FILE).parent.mkdir(exist_ok=True)
+            lock_file = open_lock_files.enter_context((directory / LOCK_FILE).open("a"))
+            fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return lock_file.close
+
+        yield hold
 
 
 MINIMAL_WORKFLOW = """

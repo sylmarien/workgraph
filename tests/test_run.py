@@ -1,7 +1,12 @@
 """Tests for running a workflow."""
 
+import fcntl
 import json
+import os
 import re
+import signal
+import subprocess
+import sys
 import time
 import tomllib
 from datetime import UTC, datetime, timedelta
@@ -22,6 +27,7 @@ from tests.conftest import (
     SHARED_CLAUDE_FLAGS,
     SOFT_WORKFLOW,
     SPIN_WORKFLOW,
+    RunLockHolder,
     build_codex_event,
     build_codex_response,
     build_codex_thread_event,
@@ -36,9 +42,9 @@ from tests.conftest import (
     write_agent,
     write_workflow,
 )
-from workgraph import codex
+from workgraph import codex, run
 from workgraph.cli import main
-from workgraph.run import JOURNAL_FILE, LOCK_FILE, STATE_FILE, read_journal
+from workgraph.run import JOURNAL_FILE, LOCK_FILE, STATE_FILE, is_in_progress, read_journal
 
 RESET_WORKFLOW = """
 start = "check"
@@ -174,7 +180,7 @@ def test_loop_of_shell_commands_runs_to_end(
         "spent_time": NEAR_ZERO_SECONDS,
         "spent_cost": 0,
     }
-    assert not LOCK_FILE.exists()
+    assert not is_in_progress(project)
 
 
 def test_visit_limit_takes_the_limit_transition(
@@ -243,19 +249,64 @@ def test_non_spawnable_command_stops_the_run(
     assert "node 'check': spawn failure" in captured.err
     assert read_project_state()["visits"] == {"check": 1}
     assert read_project_state()["stopped"] == "failure"
-    assert not LOCK_FILE.exists()
+    assert not is_in_progress(project)
 
 
+@pytest.mark.parametrize("argv", [["run", "broken", "input"], ["resume"]])
 def test_a_second_run_in_the_same_directory_is_rejected(
-    project: Path, capsys: pytest.CaptureFixture[str]
+    project: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    hold_run_lock: RunLockHolder,
+    argv: list[str],
 ) -> None:
-    write_workflow(project, "spin", SPIN_WORKFLOW)
+    write_workflow(project, "broken", BROKEN_WORKFLOW)
+    assert main(["run", "broken", "input"]) == 2
+    capsys.readouterr()
+    hold_run_lock(project)
+    monkeypatch.setattr(run, "LOCK_RETRY_TIMEOUT_SECONDS", 0)
+    assert main(argv) == 1
+    assert capsys.readouterr() == ("", "a run is already in progress in .\n")
+    assert is_in_progress(project)
+
+
+def test_a_run_is_in_progress_while_a_lock_is_held(
+    project: Path, hold_run_lock: RunLockHolder
+) -> None:
+    release_run_lock = hold_run_lock(project)
+    assert is_in_progress(project)
+    release_run_lock()
+    assert not is_in_progress(project)
+
+
+def test_the_lock_sample_creates_no_lock_file(project: Path) -> None:
+    assert not is_in_progress(project)
+    assert not (project / LOCK_FILE).exists()
+
+
+def test_two_lock_samples_do_not_conflict(project: Path) -> None:
+    LOCK_FILE.parent.mkdir()
     LOCK_FILE.touch()
-    assert main(["run", "spin", "input"]) == 1
-    captured = capsys.readouterr()
-    assert captured.out == ""
-    assert "a run is already in progress" in captured.err
+    with LOCK_FILE.open() as sampling_lock_file:
+        fcntl.flock(sampling_lock_file, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        assert not is_in_progress(project)
+
+
+def test_a_run_starts_with_an_unlocked_lock_file_and_leaves_it(project: Path) -> None:
+    write_workflow(project, "minimal", MINIMAL_WORKFLOW)
+    LOCK_FILE.touch()
+    assert main(["run", "minimal", "input"]) == 0
     assert LOCK_FILE.exists()
+    assert not is_in_progress(project)
+
+
+def test_a_run_starts_when_the_lock_is_released_within_the_retry_time(
+    project: Path, monkeypatch: pytest.MonkeyPatch, hold_run_lock: RunLockHolder
+) -> None:
+    write_workflow(project, "minimal", MINIMAL_WORKFLOW)
+    release_run_lock = hold_run_lock(project)
+    monkeypatch.setattr(time, "sleep", lambda _seconds: release_run_lock())
+    assert main(["run", "minimal", "input"]) == 0
 
 
 def test_state_is_written_before_each_node_run(project: Path) -> None:
@@ -306,7 +357,7 @@ def test_two_agent_loop_runs_to_end(
         "builder": {"description": "", "prompt": "You are the builder."}
     }
     assert "--allowedTools" not in build_argv
-    assert not LOCK_FILE.exists()
+    assert not is_in_progress(project)
 
 
 def test_handoff_appears_labelled_in_successor_prompt(project: Path, fake_claude: None) -> None:
@@ -484,7 +535,7 @@ def test_each_agent_failure_kind_stops_the_run(
     assert "node 'plan'" in captured.err
     assert message in captured.err
     assert read_project_state()["visits"] == {"plan": 1}
-    assert not LOCK_FILE.exists()
+    assert not is_in_progress(project)
     # A first entry has no session to resume, so a non-zero exit has no fallback.
     assert len(read_spawn_argv(project)) == 1
     assert "fallback" not in JOURNAL_FILE.read_text()
@@ -582,7 +633,7 @@ def test_resume_after_a_failure_completes_the_run(
         "spent_time": NEAR_ZERO_SECONDS,
         "spent_cost": 0,
     }
-    assert not LOCK_FILE.exists()
+    assert not is_in_progress(project)
 
 
 def test_entries_after_the_grace_re_entry_are_counted(
@@ -617,7 +668,7 @@ def test_resume_after_an_escalation_grants_one_grace_pass(
     assert captured.out == "spin: pass\nescalation at spin · spent 0s\n"
     assert "node 'spin' reached its visit limit of 2" in captured.err
     assert read_project_state()["visits"] == {"spin": 2}
-    assert not LOCK_FILE.exists()
+    assert not is_in_progress(project)
 
 
 def test_resume_after_a_looping_limit_escalation_grants_one_grace_pass(
@@ -996,7 +1047,7 @@ def test_directory_executes_and_stores_state_in_the_target(
     assert not (project / "marker").exists()
     assert json.loads((target_directory / STATE_FILE).read_text())["node"] == "END"
     assert not (project / STATE_FILE).exists()
-    assert not (target_directory / LOCK_FILE).exists()
+    assert not is_in_progress(target_directory)
 
 
 def test_directory_agents_resolve_from_invocation_and_run_in_the_target(
@@ -1102,7 +1153,7 @@ def test_run_parks_at_a_gate(project: Path, capsys: pytest.CaptureFixture[str]) 
         "spent_time": NEAR_ZERO_SECONDS,
         "spent_cost": 0,
     }
-    assert not LOCK_FILE.exists()
+    assert not is_in_progress(project)
 
 
 def test_accept_forwards_the_pending_handoff_unchanged(
@@ -1131,7 +1182,7 @@ def test_accept_forwards_the_pending_handoff_unchanged(
         "spent_time": NEAR_ZERO_SECONDS,
         "spent_cost": 0,
     }
-    assert not LOCK_FILE.exists()
+    assert not is_in_progress(project)
 
 
 def test_accept_enters_the_target_as_a_grace_entry(
@@ -1355,6 +1406,7 @@ def test_status_reports_the_run_in_progress_from_the_last_start(
     capsys: pytest.CaptureFixture[str],
     events: list[dict[str, Any]],
     expected_line: str,
+    hold_run_lock: RunLockHolder,
 ) -> None:
     STATE_FILE.parent.mkdir(parents=True)
     STATE_FILE.write_text(
@@ -1369,7 +1421,7 @@ def test_status_reports_the_run_in_progress_from_the_last_start(
     JOURNAL_FILE.write_text(
         "".join(json.dumps(event) + "\n" for event in events) + '{"event": "sta'
     )
-    LOCK_FILE.touch()
+    hold_run_lock(project)
     assert main(["status"]) == 0
     assert capsys.readouterr().out == expected_line
 
@@ -1438,8 +1490,9 @@ def test_status_shows_the_review_material_of_a_parked_run(
 def test_status_reports_an_interrupted_run(
     project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    # No lock and no stop event: the process died between events.
+    # No held lock and no stop event: the process died between events.
     write_workflow(project, "loop", LOOP_WORKFLOW)
+    LOCK_FILE.touch()
     STATE_FILE.parent.mkdir()
     STATE_FILE.write_text(
         json.dumps(
@@ -1476,7 +1529,7 @@ def test_interrupt_ends_on_the_interrupted_line(
     write_workflow(project, "self", MINIMAL_WORKFLOW.replace('"true"', interrupt))
     assert main(["run", "self", "input"]) == 130
     assert capsys.readouterr().out == "interrupted at check · spent 0s\n"
-    assert not LOCK_FILE.exists()
+    assert not is_in_progress(project)
 
 
 def test_sigterm_interrupts_the_run_and_releases_the_lock(
@@ -1486,7 +1539,7 @@ def test_sigterm_interrupts_the_run_and_releases_the_lock(
     write_workflow(project, "self", MINIMAL_WORKFLOW.replace('"true"', terminate))
     assert main(["run", "self", "input"]) == 130
     assert capsys.readouterr().out == "interrupted at check · spent 0s\n"
-    assert not LOCK_FILE.exists()
+    assert not is_in_progress(project)
 
 
 def test_status_reports_the_first_node_run_of_a_run_in_progress(
@@ -1500,13 +1553,13 @@ def test_status_reports_the_first_node_run_of_a_run_in_progress(
 
 
 def test_status_reports_a_run_in_progress_before_its_first_node_run(
-    project: Path, capsys: pytest.CaptureFixture[str]
+    project: Path, capsys: pytest.CaptureFixture[str], hold_run_lock: RunLockHolder
 ) -> None:
     STATE_FILE.parent.mkdir(parents=True)
     STATE_FILE.write_text(json.dumps({"workflow": "loop", "input": "i", "node": "check"}))
     started = (datetime.now(UTC) - timedelta(seconds=3)).isoformat(timespec="seconds")
     JOURNAL_FILE.write_text(json.dumps({"event": "run", "time": started}) + "\n")
-    LOCK_FILE.touch()
+    hold_run_lock(project)
     assert main(["status"]) == 0
     assert capsys.readouterr().out == "running check 3s… · spent 0s\n"
 
@@ -1662,7 +1715,7 @@ def test_soft_limit_stops_the_run_before_the_next_node(
         "stopped": "budget",
         "reason": "node 'wait': soft time limit of 0.1 s reached",
     }
-    assert not LOCK_FILE.exists()
+    assert not is_in_progress(project)
 
 
 def test_resume_past_a_limit_needs_a_grant(
@@ -1680,7 +1733,7 @@ def test_resume_past_a_limit_needs_a_grant(
         == "the run is at or past its soft time limit of 0.1 s; pass --add-time to resume\n"
     )
     assert read_project_state() == state_before
-    assert not LOCK_FILE.exists()
+    assert not is_in_progress(project)
 
 
 def test_resume_with_a_grant_that_stays_under_the_spent_time_is_refused(
@@ -1760,7 +1813,7 @@ def test_hard_limit_cuts_the_node_run_as_a_failure(
         "stopped": "failure",
         "reason": "node 'wait': hard time limit of 0.3 s reached",
     }
-    assert not LOCK_FILE.exists()
+    assert not is_in_progress(project)
 
 
 def test_hard_cut_resume_without_a_grant_is_refused(
@@ -1873,7 +1926,7 @@ def test_grant_without_a_declared_time_limit_refuses_the_resume(
     assert captured.out == ""
     assert captured.err == "the workflow declares no time limit; drop --add-time\n"
     assert read_project_state() == state_before
-    assert not LOCK_FILE.exists()
+    assert not is_in_progress(project)
 
 
 def test_unparsable_grant_is_a_usage_error(
@@ -1976,7 +2029,7 @@ def test_cost_stop_resume_needs_a_sufficient_grant(
         "the run is at or past its cost limit of 1.25 USD; pass --add-cost to resume\n"
     )
     assert read_project_state() == state_before
-    assert not LOCK_FILE.exists()
+    assert not is_in_progress(project)
 
 
 def test_cost_grant_enters_the_node_as_a_grace_entry_and_accumulates(
@@ -2424,7 +2477,7 @@ def test_each_codex_failure_kind_stops_the_run(
     assert "node 'plan'" in captured.err
     assert message in captured.err
     assert read_project_state()["visits"] == {"plan": 1}
-    assert not LOCK_FILE.exists()
+    assert not is_in_progress(project)
 
 
 def test_a_codex_node_run_stops_at_the_hard_time_limit(
@@ -2917,3 +2970,41 @@ def test_fanned_out_agent_nodes_resume_their_own_sessions(project: Path, fake_cl
     }
     assert resumed_sessions == {"linter": "lint-1", "reviewer": "review-1"}
     assert read_project_state()["sessions"] == {"lint": "lint-2", "review": "review-2"}
+
+
+def test_the_lock_is_released_when_the_run_process_dies_while_its_node_process_runs(
+    project: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_workflow(project, "minimal", MINIMAL_WORKFLOW)
+    write_workflow(
+        project,
+        "hang",
+        MINIMAL_WORKFLOW.replace('"true"', "\"sh -c 'echo $$ > node.pid; exec sleep 30'\""),
+    )
+    monkeypatch.setattr(run, "LOCK_RETRY_TIMEOUT_SECONDS", 0)
+    node_pid_file = project / "node.pid"
+    node_pid = None
+    run_process = subprocess.Popen(
+        [str(Path(sys.executable).with_name("workgraph")), "run", "hang", "input"],
+        cwd=project,
+        stdout=subprocess.DEVNULL,
+    )
+    try:
+        deadline = time.monotonic() + 10
+        while not (node_pid_file.exists() and node_pid_file.read_text().endswith("\n")):
+            assert time.monotonic() < deadline, "the node process wrote no pid"
+            time.sleep(0.01)
+        node_pid = int(node_pid_file.read_text())
+        assert is_in_progress(project)
+        assert main(["run", "minimal", "input"]) == 1
+        assert capsys.readouterr().err == "a run is already in progress in .\n"
+        run_process.kill()
+        run_process.wait()
+        os.kill(node_pid, 0)
+        assert not is_in_progress(project)
+        assert main(["run", "minimal", "input"]) == 0
+    finally:
+        run_process.kill()
+        run_process.wait()
+        if node_pid is not None:
+            os.kill(node_pid, signal.SIGKILL)

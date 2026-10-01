@@ -16,12 +16,13 @@ directory without one. Use its absolute path when checking run files.
 2. In tmux, read the launch time with `date -u +%Y-%m-%dT%H:%M:%S+00:00`
    immediately before launching the background command. Launch the run and
    print the follow line as the `workflow` skill states.
-3. Wait for `<run directory>/.workgraph/run.lock` to exist and the first
-   line of `<run directory>/.workgraph/run/journal.jsonl`, read with
-   `head -n 1`, to be a `run` event whose `time` is not earlier than the
-   launch time. Compare the times as strings in the format above. The
-   journal check prevents attaching to the previous run before its record
-   is replaced. Stop waiting if the background command stops.
+3. Wait until one of two conditions holds:
+   - The first line of `<run directory>/.workgraph/run/journal.jsonl`, read
+     with `head -n 1`, is a `run` event whose `time` is not earlier than the
+     launch time. Compare the times as strings in the format above. The
+     journal check prevents attaching to the previous run before its record
+     is replaced.
+   - The background command has stopped.
 4. If the background command stopped with exit code 1, open no pane.
    Otherwise, open the viewer once:
 
