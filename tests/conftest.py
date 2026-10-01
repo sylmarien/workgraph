@@ -343,7 +343,12 @@ def build_codex_event(item_type: str, **item_fields: object) -> str:
     return json.dumps({"type": "item.completed", "item": {"type": item_type, **item_fields}})
 
 
-def build_codex_thread_event(thread_id: str) -> str:
+def build_claude_session_event(session_id: object) -> str:
+    """Build a fake Claude stream event naming the session."""
+    return json.dumps({"type": "system", "session_id": session_id})
+
+
+def build_codex_thread_event(thread_id: object) -> str:
     """Build a fake codex thread.started event naming the thread."""
     return json.dumps({"type": "thread.started", "thread_id": thread_id})
 

@@ -7,7 +7,12 @@ from typing import Any
 
 import pytest
 
-from tests.conftest import SHARED_CLAUDE_FLAGS, build_codex_thread_event, find_flag_value
+from tests.conftest import (
+    SHARED_CLAUDE_FLAGS,
+    build_claude_session_event,
+    build_codex_thread_event,
+    find_flag_value,
+)
 from workgraph import claude, codex
 from workgraph.harness import AgentInvocation
 
@@ -60,7 +65,9 @@ def test_a_resumed_codex_argv_names_the_session_and_overrides_the_sandbox() -> N
     assert schema["additionalProperties"] is False
 
 
-CLAUDE_SESSION_EVENT = json.dumps({"type": "system", "session_id": "sess-1"})
+CLAUDE_SESSION_EVENT = build_claude_session_event("sess-1")
+CODEX_SESSION_EVENT = build_codex_thread_event("thread-1")
+MALFORMED_SESSIONS: dict[str, Any] = {"null": None, "number": 7, "empty": ""}
 
 
 @pytest.mark.parametrize(
@@ -71,8 +78,21 @@ CLAUDE_SESSION_EVENT = json.dumps({"type": "system", "session_id": "sess-1"})
         ([json.dumps({"type": "system"})], None),
         (["not json"], None),
         ([], None),
+        *[([build_claude_session_event(session)], None) for session in MALFORMED_SESSIONS.values()],
+        *[
+            ([CLAUDE_SESSION_EVENT, build_claude_session_event(session)], "sess-1")
+            for session in MALFORMED_SESSIONS.values()
+        ],
     ],
-    ids=["one", "last of several", "no session id", "not json", "no lines"],
+    ids=[
+        "one",
+        "last of several",
+        "no session id",
+        "not json",
+        "no lines",
+        *MALFORMED_SESSIONS,
+        *[f"string then {case_name}" for case_name in MALFORMED_SESSIONS],
+    ],
 )
 def test_claude_reads_the_session_of_the_last_event_that_carries_one(
     stdout_lines: list[str], session: str | None
@@ -91,8 +111,21 @@ def test_claude_reads_the_session_of_the_last_event_that_carries_one(
         ([json.dumps({"type": "thread.started"})], None),
         ([json.dumps({"type": "turn.completed", "thread_id": "thread-1"})], None),
         (["not json"], None),
+        *[([build_codex_thread_event(session)], None) for session in MALFORMED_SESSIONS.values()],
+        *[
+            ([CODEX_SESSION_EVENT, build_codex_thread_event(session)], "thread-1")
+            for session in MALFORMED_SESSIONS.values()
+        ],
     ],
-    ids=["one", "last of several", "no thread id", "another event", "not json"],
+    ids=[
+        "one",
+        "last of several",
+        "no thread id",
+        "another event",
+        "not json",
+        *MALFORMED_SESSIONS,
+        *[f"string then {case_name}" for case_name in MALFORMED_SESSIONS],
+    ],
 )
 def test_codex_reads_the_session_of_the_last_thread_started_event(
     stdout_lines: list[str], session: str | None

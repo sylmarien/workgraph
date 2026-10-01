@@ -87,7 +87,7 @@ One entry of a node by a run, from its start to its outcome or failure. Named `<
 _Avoid_: Visit, execution, attempt
 
 **Agent session**:
-The conversation a harness keeps for an agent node run, named by Claude's session ID or Codex's thread ID. A node run resumes the session of the node's latest node run in the run. The first node run of a node starts fresh. An interruption during an agent node run that is not fanned out stores the session the node run named or resumed, and the node run that follows resumes it.
+The conversation a harness keeps for an agent node run, named by Claude's session ID or Codex's thread ID. A node run resumes the session of the node's latest node run in the run. The first node run of a node starts fresh. An interruption during an agent node run that is not fanned out stores the session the node run named or resumed, and the node run that follows resumes it. When the run state stores no session, the entry of the node resumes the session that the stdout file of a cut node run names. When the stdout file names no session, the entry resumes the session the cut node run resumed, unless that node run fell back. Both rules cover fanned-out agent node runs.
 _Avoid_: Conversation, thread, context
 
 **Spawn**:
@@ -141,6 +141,10 @@ _Avoid_: Live, active, alive
 **Interrupted**:
 A run whose process exited between events, leaving no stop. It resumes at the node it was entering.
 _Avoid_: Crashed, killed, aborted
+
+**Cut node run**:
+A node run that has no `end` event in the journal once the run's process has exited. An interrupted run leaves one for each node run that was in progress.
+_Avoid_: Aborted node run, unfinished node run
 
 **Stop line**:
 The one line that reports a stop: `END`, or the stop reason and the node, then the spent amounts. `run`, `resume`, and `show-journal` end on it; `status` prints it first.

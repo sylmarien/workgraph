@@ -119,8 +119,23 @@ node run's session is resumed too.
   session the node run's stdout names. When the stdout names none, it stores
   the session the node run resumed. The grace entry of the following
   `workgraph resume` resumes the stored session, under the message rules and
-  the fallback of a resumed spawn. Without a stored session, the entry starts
-  fresh.
+  the fallback of a resumed spawn.
+- A cut node run that stores no session, such as one a SIGKILL ends, leaves
+  the session in the run record. The entry of an agent node reads it when the
+  run state stores no session for the node and the journal holds no `end`
+  event for the node's latest node run.
+  - The session comes from the stdout file of that node run. When the stdout
+    names none, the session is the one in the node run's last `start` event,
+    provided no `fallback` event of the node run follows that `start` event.
+    Otherwise the spawn is fresh. The entry resumes a stored session before
+    any session it reads.
+  - A stdout session other than the one in the node run's `start` event
+    starts with no session cost. The `start` event's session keeps its stored
+    session cost.
+  - The read covers fanned-out agent node runs on the re-entry of the map
+    node.
+  - A missing or unreadable stdout file names no session. A journal that is
+    not valid JSONL leads to a fresh spawn.
 - The `start` event carries `session` when the node run resumes one, the `end`
   event carries the session the node run ended with, and the run state keeps
   the latest session per node under `sessions`.
