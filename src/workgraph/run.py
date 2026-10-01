@@ -396,8 +396,9 @@ def _run_nodes(
         else:
             visits[current_node] = visits.get(current_node, 0) + 1
         hard_time_limit = time_limits.get("hard")
-        # _take_session runs before _name_next_node_run saves the state, so a node run cut
-        # before its end leaves no session and its re-entry starts fresh.
+        # _take_session runs before _name_next_node_run saves the state, so the saved state holds
+        # no session while the node run is in progress. An interruption stores the session
+        # of the node run.
         resumed_session = _take_session(state, current_node) if "agent" in node_definition else None
         node_run_name = _name_next_node_run(state, directory, current_node)
         _start_node_run(directory, node_run_name, node_definition, handoff, session=resumed_session)
@@ -433,6 +434,10 @@ def _run_nodes(
                 )
         except KeyboardInterrupt:
             # The run record already names the node: no end, no stop.
+            if "agent" in node_definition:
+                _store_interrupted_session(
+                    state, directory, node_run_name, node_definition, defaults, resumed_session
+                )
             echo(format_stop_line(state, "interrupted"))
             raise
         except NodeFailure as error:
@@ -557,6 +562,29 @@ def build_output_path(directory: Path, node_run_name: str, stream: str) -> Path:
 def _take_session(state: dict[str, Any], node_name: str) -> str | None:
     """Pop and return the agent session the node's latest node run ended with."""
     return cast(str | None, state.get("sessions", {}).pop(node_name, None))
+
+
+def _store_interrupted_session(
+    state: dict[str, Any],
+    directory: Path,
+    node_run_name: str,
+    node_definition: dict[str, Any],
+    defaults: dict[str, Any],
+    resumed_session: str | None,
+) -> None:
+    """Store the session an interrupted agent node run's stdout names, else the one it resumed.
+
+    A stored session other than the resumed one starts with no session cost.
+    """
+    harness = find_harness(resolve_agent_settings(node_definition, defaults)["harness"])
+    session = harness.read_session(_read_stdout_lines(directory, node_run_name)) or resumed_session
+    if session is None:
+        return
+    node_name = parse_node_name(node_run_name)
+    state.setdefault("sessions", {})[node_name] = session
+    if session != resumed_session:
+        state.setdefault("session_costs", {})[node_name] = 0.0
+    _save_state(state, directory)
 
 
 def _start_node_run(
