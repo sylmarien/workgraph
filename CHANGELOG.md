@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.3.16 (2026-10-01)
+
+### Patch
+
+- Release the run lock when the run process dies
+  ([`b26c479`](https://github.com/sylmarien/workgraph/commit/b26c4792a76df435713b02dd5723392aec11242b))
+
+
 ## v0.3.15 (2026-10-01)
 
 ### Patch
