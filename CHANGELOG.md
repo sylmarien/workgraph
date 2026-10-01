@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.3.17 (2026-10-01)
+
+### Patch
+
+- Resume the agent session of a cut node run
+  ([`b94880f`](https://github.com/sylmarien/workgraph/commit/b94880fdadfd41d23033141ba80e7281ed059d21))
+
+
 ## v0.3.16 (2026-10-01)
 
 ### Patch
