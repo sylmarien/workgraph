@@ -102,7 +102,7 @@ class _RunRecord:
         """Append the events written since the last read; sample the lock first.
 
         The run writes its stop before it releases the lock, and a resume takes the lock
-        before it writes its event. A read that brings events after an absent lock samples again.
+        before it writes its event. A read that brings events after a free lock samples again.
         """
         while True:
             self.in_progress = is_in_progress(self.directory)

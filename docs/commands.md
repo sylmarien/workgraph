@@ -15,7 +15,8 @@
   - `running <node run> <elapsed>…` with the spent suffix of the stop line
     while the run is in progress; a fanned-out node run reads
     `<map>/<node run>`;
-  - `interrupted at <node> · …` when there is no lock file and no stop.
+  - `interrupted at <node> · …` when no run holds the lock and the journal has no
+    stop.
 
   A stopped or interrupted run then prints:
   - the stop message when the run recorded one;
@@ -169,7 +170,8 @@ resolution from execution:
     [Agent sessions](workflow-files.md#agent-sessions)).
 
   `run` wipes `.workgraph/run/`; `resume` appends to it.
-  `.workgraph/run.lock` exists while the run is in progress.
+  The run holds a lock on `.workgraph/run.lock` while it is in progress. The
+  file stays on disk after the run.
 - `resume` reads the state from `<dir>` and re-resolves the workflow from the
   invocation directory, so a run resumes from the directory it was started
   from.

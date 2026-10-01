@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 
+from tests.conftest import RunLockHolder
 from tests.test_show_journal import (
     AT_PLAN_2_EVENTS,
     ENDED_EVENTS,
@@ -31,7 +32,7 @@ from tests.test_show_node import (
 )
 from workgraph import show
 from workgraph.cli import main
-from workgraph.run import JOURNAL_FILE, LOCK_FILE, RUN_DIR, build_output_path, is_in_progress
+from workgraph.run import JOURNAL_FILE, RUN_DIR, build_output_path, is_in_progress
 
 
 def append_events(project: Path, *events: dict[str, Any]) -> None:
@@ -51,10 +52,13 @@ def append_output(
 
 
 def test_show_journal_follow_ends_after_the_stop_line(
-    dev_project: Path, capsys: pytest.CaptureFixture[str], queue_actions: Callable[..., None]
+    dev_project: Path,
+    capsys: pytest.CaptureFixture[str],
+    queue_actions: Callable[..., None],
+    hold_run_lock: RunLockHolder,
 ) -> None:
     write_record(dev_project, PLAN_2_ENDED_EVENTS)
-    (dev_project / LOCK_FILE).touch()
+    hold_run_lock(dev_project)
     queue_actions(lambda: append_events(dev_project, *PARKED_EVENTS[11:]))
     assert main(["show-journal", "--follow"]) == 0
     followed_output = capsys.readouterr().out
@@ -74,11 +78,14 @@ def test_a_stopped_run_prints_the_same_output_as_without_follow(
 
 
 def test_until_end_follows_through_a_park(
-    dev_project: Path, capsys: pytest.CaptureFixture[str], queue_actions: Callable[..., None]
+    dev_project: Path,
+    capsys: pytest.CaptureFixture[str],
+    queue_actions: Callable[..., None],
+    hold_run_lock: RunLockHolder,
 ) -> None:
     write_record(dev_project, PARKED_EVENTS)
     queue_actions(
-        (dev_project / LOCK_FILE).touch,
+        lambda: hold_run_lock(dev_project),
         lambda: append_events(dev_project, *ENDED_EVENTS[13:26]),
         lambda: append_events(dev_project, *ENDED_EVENTS[26:]),
     )
@@ -91,6 +98,7 @@ def test_until_end_sees_a_resume_that_lands_between_the_lock_sample_and_the_read
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
     queue_actions: Callable[..., None],
+    hold_run_lock: RunLockHolder,
 ) -> None:
     write_record(dev_project, PARKED_EVENTS)
     resumed = False
@@ -100,7 +108,7 @@ def test_until_end_sees_a_resume_that_lands_between_the_lock_sample_and_the_read
         lock_held = is_in_progress(directory)
         if not resumed:
             resumed = True
-            (dev_project / LOCK_FILE).touch()
+            hold_run_lock(dev_project)
             append_events(dev_project, ENDED_EVENTS[13])
         return lock_held
 
@@ -111,12 +119,15 @@ def test_until_end_sees_a_resume_that_lands_between_the_lock_sample_and_the_read
 
 
 def test_until_end_follows_through_an_interruption(
-    dev_project: Path, capsys: pytest.CaptureFixture[str], queue_actions: Callable[..., None]
+    dev_project: Path,
+    capsys: pytest.CaptureFixture[str],
+    queue_actions: Callable[..., None],
+    hold_run_lock: RunLockHolder,
 ) -> None:
     write_record(dev_project, ENDED_EVENTS[:-2])
-    (dev_project / LOCK_FILE).touch()
+    release_run_lock = hold_run_lock(dev_project)
     queue_actions(
-        (dev_project / LOCK_FILE).unlink,
+        release_run_lock,
         lambda: append_events(dev_project, *INTERRUPTED_PR_RESUMED_EVENTS),
     )
     assert main(["show-journal", "--until-end"]) == 0
@@ -124,13 +135,14 @@ def test_until_end_follows_through_an_interruption(
 
 
 def test_a_run_that_exits_without_a_stop_is_an_error(
-    dev_project: Path, capsys: pytest.CaptureFixture[str], queue_actions: Callable[..., None]
+    dev_project: Path,
+    capsys: pytest.CaptureFixture[str],
+    queue_actions: Callable[..., None],
+    hold_run_lock: RunLockHolder,
 ) -> None:
     write_record(dev_project, PLAN_2_ENDED_EVENTS)
-    (dev_project / LOCK_FILE).touch()
-    queue_actions(
-        lambda: append_events(dev_project, PARKED_EVENTS[11]), (dev_project / LOCK_FILE).unlink
-    )
+    release_run_lock = hold_run_lock(dev_project)
+    queue_actions(lambda: append_events(dev_project, PARKED_EVENTS[11]), release_run_lock)
     assert main(["show-journal", "--follow"]) == 1
     output, error_output = capsys.readouterr()
     assert output.endswith("\n2026-08-31T12:01:40+02:00  checks: LIMIT → ship\n")
@@ -180,9 +192,10 @@ def test_a_replaced_run_is_an_error(
     queue_actions: Callable[..., None],
     replace_record: Callable[[Path], None],
     argv: list[str],
+    hold_run_lock: RunLockHolder,
 ) -> None:
     write_record(dev_project, AT_CHECKS_2_EVENTS)
-    (dev_project / LOCK_FILE).touch()
+    hold_run_lock(dev_project)
     queue_actions(lambda: replace_record(dev_project))
     assert main(argv) == 1
     assert capsys.readouterr().err == "the run was replaced\n"
@@ -196,9 +209,10 @@ def test_a_run_replaced_before_the_open_of_its_output_files_is_an_error(
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
     argv: list[str],
+    hold_run_lock: RunLockHolder,
 ) -> None:
     write_record(dev_project, AT_CHECKS_2_EVENTS)
-    (dev_project / LOCK_FILE).touch()
+    hold_run_lock(dev_project)
 
     def wipe_then_build_output_path(directory: Path, node_run_name: str, stream: str) -> Path:
         """Model a new run wiping the record between the read of test#2's start and the open."""
@@ -212,10 +226,13 @@ def test_a_run_replaced_before_the_open_of_its_output_files_is_an_error(
 
 
 def test_ctrl_c_ends_the_follow_silently(
-    dev_project: Path, capsys: pytest.CaptureFixture[str], queue_actions: Callable[..., None]
+    dev_project: Path,
+    capsys: pytest.CaptureFixture[str],
+    queue_actions: Callable[..., None],
+    hold_run_lock: RunLockHolder,
 ) -> None:
     write_record(dev_project, PLAN_2_ENDED_EVENTS)
-    (dev_project / LOCK_FILE).touch()
+    hold_run_lock(dev_project)
     queue_actions(lambda: os.kill(os.getpid(), signal.SIGINT))
     assert main(["show-journal", "--follow"]) == 130
     output, error_output = capsys.readouterr()
@@ -224,10 +241,10 @@ def test_ctrl_c_ends_the_follow_silently(
 
 
 def test_a_closed_stdout_ends_the_follow_quietly(
-    dev_project: Path, queue_actions: Callable[..., None]
+    dev_project: Path, queue_actions: Callable[..., None], hold_run_lock: RunLockHolder
 ) -> None:
     write_record(dev_project, AT_CHECKS_2_EVENTS)
-    (dev_project / LOCK_FILE).touch()
+    hold_run_lock(dev_project)
     read_fd, write_fd = os.pipe()
 
     def close_the_reader() -> None:
@@ -244,10 +261,13 @@ def test_a_closed_stdout_ends_the_follow_quietly(
 
 
 def test_with_nodes_interleaves_the_output_of_the_node_runs_in_progress_by_arrival(
-    dev_project: Path, capsys: pytest.CaptureFixture[str], queue_actions: Callable[..., None]
+    dev_project: Path,
+    capsys: pytest.CaptureFixture[str],
+    queue_actions: Callable[..., None],
+    hold_run_lock: RunLockHolder,
 ) -> None:
     write_record(dev_project, AT_CHECKS_2_EVENTS)
-    (dev_project / LOCK_FILE).touch()
+    hold_run_lock(dev_project)
     assert main(["show-journal", "--with-nodes"]) == 0
     lines_before_follow = "".join(capsys.readouterr().out.splitlines(keepends=True)[:-1])
     queue_actions(
@@ -280,10 +300,13 @@ def test_with_nodes_interleaves_the_output_of_the_node_runs_in_progress_by_arriv
 
 
 def test_show_node_follow_prints_the_output_as_it_arrives_then_the_end_and_the_outcome(
-    dev_project: Path, capsys: pytest.CaptureFixture[str], queue_actions: Callable[..., None]
+    dev_project: Path,
+    capsys: pytest.CaptureFixture[str],
+    queue_actions: Callable[..., None],
+    hold_run_lock: RunLockHolder,
 ) -> None:
     write_record(dev_project, AT_CHECKS_2_EVENTS)
-    (dev_project / LOCK_FILE).touch()
+    hold_run_lock(dev_project)
     queue_actions(
         lambda: append_output(
             dev_project, "test#2.stdout", build_assistant_event(build_text_block("Testing.")) + "\n"
@@ -332,10 +355,13 @@ Green.
 
 
 def test_show_node_follow_prints_command_output_unchanged_and_flushes_the_partial_line_at_the_end(
-    dev_project: Path, capsys: pytest.CaptureFixture[str], queue_actions: Callable[..., None]
+    dev_project: Path,
+    capsys: pytest.CaptureFixture[str],
+    queue_actions: Callable[..., None],
+    hold_run_lock: RunLockHolder,
 ) -> None:
     write_record(dev_project, AT_CHECKS_2_EVENTS)
-    (dev_project / LOCK_FILE).touch()
+    hold_run_lock(dev_project)
     queue_actions(
         lambda: append_output(dev_project, "lint#2.stdout", "progress\rAll checks passed!\n\tok"),
         lambda: append_output(dev_project, "lint#2.stderr", "warn"),
@@ -352,10 +378,10 @@ def test_show_node_follow_prints_command_output_unchanged_and_flushes_the_partia
 
 
 def test_show_node_follow_on_an_ended_node_run_prints_the_same_output_as_without_follow(
-    dev_project: Path, capsys: pytest.CaptureFixture[str]
+    dev_project: Path, capsys: pytest.CaptureFixture[str], hold_run_lock: RunLockHolder
 ) -> None:
     write_record(dev_project, AT_CHECKS_2_EVENTS)
-    (dev_project / LOCK_FILE).touch()
+    hold_run_lock(dev_project)
     assert main(["show-node", "plan#1", "--follow"]) == 0
     followed_output = capsys.readouterr().out
     assert main(["show-node", "plan#1"]) == 0
@@ -363,10 +389,13 @@ def test_show_node_follow_on_an_ended_node_run_prints_the_same_output_as_without
 
 
 def test_show_node_follow_on_a_map_node_run_waits_for_its_end(
-    dev_project: Path, capsys: pytest.CaptureFixture[str], queue_actions: Callable[..., None]
+    dev_project: Path,
+    capsys: pytest.CaptureFixture[str],
+    queue_actions: Callable[..., None],
+    hold_run_lock: RunLockHolder,
 ) -> None:
     write_record(dev_project, AT_CHECKS_2_EVENTS)
-    (dev_project / LOCK_FILE).touch()
+    hold_run_lock(dev_project)
     queue_actions(lambda: append_events(dev_project, *CHECKS_2_ENDED_EVENTS))
     assert main(["show-node", "checks", "--follow"]) == 0
     assert capsys.readouterr().out.endswith(
@@ -389,11 +418,14 @@ pass → END
 
 
 def test_show_node_follow_on_a_run_that_exits_without_a_stop_is_an_error(
-    dev_project: Path, capsys: pytest.CaptureFixture[str], queue_actions: Callable[..., None]
+    dev_project: Path,
+    capsys: pytest.CaptureFixture[str],
+    queue_actions: Callable[..., None],
+    hold_run_lock: RunLockHolder,
 ) -> None:
     write_record(dev_project, AT_CHECKS_2_EVENTS)
-    (dev_project / LOCK_FILE).touch()
-    queue_actions((dev_project / LOCK_FILE).unlink)
+    release_run_lock = hold_run_lock(dev_project)
+    queue_actions(release_run_lock)
     assert main(["show-node", "test", "--follow"]) == 1
     output, error_output = capsys.readouterr()
     assert output.endswith("\n── stdout ──\n")
@@ -470,16 +502,19 @@ FOLLOWED_FALLBACK_STDERR = "resumed warn\nFALLBACK → fresh spawn\n"
 
 
 def test_show_node_follow_attached_before_a_fallback_prints_both_spawns_and_the_markers(
-    dev_project: Path, capsys: pytest.CaptureFixture[str], queue_actions: Callable[..., None]
+    dev_project: Path,
+    capsys: pytest.CaptureFixture[str],
+    queue_actions: Callable[..., None],
+    hold_run_lock: RunLockHolder,
 ) -> None:
     write_record(dev_project, RESUMED_PLAN_2_EVENTS)
-    (dev_project / LOCK_FILE).touch()
+    hold_run_lock(dev_project)
     queue_fallback_actions(dev_project, queue_actions)
     assert main(["show-node", "plan#2", "--follow"]) == 0
     assert capsys.readouterr() == (FOLLOWED_FALLBACK_OUTPUT, FOLLOWED_FALLBACK_STDERR)
 
 
-def write_record_after_the_fallback(project: Path) -> None:
+def write_record_after_the_fallback(project: Path, hold_run_lock: RunLockHolder) -> None:
     """Write the record of a node run whose fresh spawn has not written yet."""
     write_record(
         project,
@@ -489,7 +524,7 @@ def write_record_after_the_fallback(project: Path) -> None:
             "plan#2.resume.stderr": "resumed warn\n",
         },
     )
-    (project / LOCK_FILE).touch()
+    hold_run_lock(project)
 
 
 def queue_fresh_spawn_actions(project: Path, queue_actions: Callable[..., None]) -> None:
@@ -505,18 +540,21 @@ def queue_fresh_spawn_actions(project: Path, queue_actions: Callable[..., None])
 
 
 def test_show_node_follow_attached_after_a_fallback_prints_the_same_output(
-    dev_project: Path, capsys: pytest.CaptureFixture[str], queue_actions: Callable[..., None]
+    dev_project: Path,
+    capsys: pytest.CaptureFixture[str],
+    queue_actions: Callable[..., None],
+    hold_run_lock: RunLockHolder,
 ) -> None:
-    write_record_after_the_fallback(dev_project)
+    write_record_after_the_fallback(dev_project, hold_run_lock)
     queue_fresh_spawn_actions(dev_project, queue_actions)
     assert main(["show-node", "plan#2", "--follow"]) == 0
     assert capsys.readouterr() == (FOLLOWED_FALLBACK_OUTPUT, FOLLOWED_FALLBACK_STDERR)
 
 
 def test_show_node_follow_on_an_ended_node_run_that_fell_back_prints_the_same_output(
-    dev_project: Path, capsys: pytest.CaptureFixture[str]
+    dev_project: Path, capsys: pytest.CaptureFixture[str], hold_run_lock: RunLockHolder
 ) -> None:
-    write_record_after_the_fallback(dev_project)
+    write_record_after_the_fallback(dev_project, hold_run_lock)
     append_output(
         dev_project,
         "plan#2.stdout",
@@ -530,19 +568,25 @@ def test_show_node_follow_on_an_ended_node_run_that_fell_back_prints_the_same_ou
 
 
 def test_with_nodes_follow_attached_before_a_fallback_prints_both_spawns_output(
-    dev_project: Path, capsys: pytest.CaptureFixture[str], queue_actions: Callable[..., None]
+    dev_project: Path,
+    capsys: pytest.CaptureFixture[str],
+    queue_actions: Callable[..., None],
+    hold_run_lock: RunLockHolder,
 ) -> None:
     write_record(dev_project, RESUMED_PLAN_2_EVENTS)
-    (dev_project / LOCK_FILE).touch()
+    hold_run_lock(dev_project)
     queue_fallback_actions(dev_project, queue_actions)
     assert main(["show-journal", "--with-nodes", "--follow"]) == 0
     assert FALLBACK_WITH_NODES_LINES in capsys.readouterr().out
 
 
 def test_with_nodes_follow_attached_after_a_fallback_prints_the_same_lines(
-    dev_project: Path, capsys: pytest.CaptureFixture[str], queue_actions: Callable[..., None]
+    dev_project: Path,
+    capsys: pytest.CaptureFixture[str],
+    queue_actions: Callable[..., None],
+    hold_run_lock: RunLockHolder,
 ) -> None:
-    write_record_after_the_fallback(dev_project)
+    write_record_after_the_fallback(dev_project, hold_run_lock)
     queue_fresh_spawn_actions(dev_project, queue_actions)
     assert main(["show-journal", "--with-nodes", "--follow"]) == 0
     assert FALLBACK_WITH_NODES_LINES in capsys.readouterr().out

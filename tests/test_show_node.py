@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from tests.conftest import build_codex_event, write_workflow
+from tests.conftest import RunLockHolder, build_codex_event, write_workflow
 from workgraph.cli import main
 from workgraph.run import LOCK_FILE, RUN_DIR
 
@@ -408,10 +408,10 @@ def test_node_alone_names_its_last_node_run(
 
 
 def test_node_run_in_progress_shows_running_and_exits_zero(
-    recorded_project: Path, capsys: pytest.CaptureFixture[str]
+    recorded_project: Path, capsys: pytest.CaptureFixture[str], hold_run_lock: RunLockHolder
 ) -> None:
     write_record(recorded_project, TEST_2_RUNNING_EVENTS)
-    (recorded_project / LOCK_FILE).touch()
+    hold_run_lock(recorded_project)
     (recorded_project / RUN_DIR / "test#2.stdout").write_text(
         build_assistant_event(build_text_block("Working.")) + '\n{"type": "assis'
     )
@@ -426,10 +426,10 @@ def test_node_run_in_progress_shows_running_and_exits_zero(
 
 
 def test_map_node_run_in_progress_lists_its_fanned_out_node_runs(
-    recorded_project: Path, capsys: pytest.CaptureFixture[str]
+    recorded_project: Path, capsys: pytest.CaptureFixture[str], hold_run_lock: RunLockHolder
 ) -> None:
     write_record(recorded_project, TEST_2_RUNNING_EVENTS)
-    (recorded_project / LOCK_FILE).touch()
+    hold_run_lock(recorded_project)
     assert main(["show-node", "checks"]) == 0
     outcome_section = capsys.readouterr().out.partition("── outcome ──\n")[2]
     assert re.fullmatch(
@@ -443,6 +443,7 @@ def test_an_interrupted_node_run_shows_interrupted_without_a_duration(
     recorded_project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     write_record(recorded_project, TEST_2_RUNNING_EVENTS)
+    (recorded_project / LOCK_FILE).touch()
     assert main(["show-node", "test"]) == 0
     output = capsys.readouterr().out
     assert output.startswith("checks/test#2\nstarted  2026-08-31T12:01:40+02:00\ninterrupted\n\n")

@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 
+from tests.conftest import RunLockHolder
 from tests.test_follow import (
     AT_CHECKS_2_EVENTS,
     CHECKS_2_ENDED_EVENTS,
@@ -99,10 +100,13 @@ GRAPH_IN_PROGRESS_OUTPUT = """run: dev "issue #5" · spent 1m59s · $1.02 · run
 
 
 def test_a_run_in_progress_shows_the_current_rows_and_the_running_header(
-    dev_project: Path, frozen_clock: None, capsys: pytest.CaptureFixture[str]
+    dev_project: Path,
+    frozen_clock: None,
+    capsys: pytest.CaptureFixture[str],
+    hold_run_lock: RunLockHolder,
 ) -> None:
     write_record(dev_project, IN_PROGRESS_EVENTS)
-    (dev_project / LOCK_FILE).touch()
+    hold_run_lock(dev_project)
     assert main(["show-journal", "--graph"]) == 0
     assert capsys.readouterr().out == GRAPH_IN_PROGRESS_OUTPUT
 
@@ -145,6 +149,7 @@ def test_an_interrupted_run_names_its_node_and_drops_the_running_durations(
         ],
     )
     write_state(dev_project, node="checks", spent_time=99, spent_cost=1.0213)
+    (dev_project / LOCK_FILE).touch()
     assert main(["show-journal", "--graph"]) == 0
     output = capsys.readouterr().out
     assert output.startswith('run: dev "issue #5" · spent 1m39s · $1.02 · interrupted at checks\n')
@@ -241,11 +246,12 @@ def test_graph_follow_advances_the_current_row_and_ends_on_the_punctual_output(
     queue_actions: Callable[..., None],
     one_poll_per_frame: None,
     monkeypatch: pytest.MonkeyPatch,
+    hold_run_lock: RunLockHolder,
 ) -> None:
     monkeypatch.setenv("TERM", "xterm-256color")
     monkeypatch.setenv("COLORTERM", "truecolor")
     write_record(dev_project, AT_CHECKS_2_EVENTS)
-    (dev_project / LOCK_FILE).touch()
+    hold_run_lock(dev_project)
     queue_actions(
         lambda: None,
         lambda: append_events(dev_project, *CHECKS_2_ENDED_EVENTS),
@@ -279,10 +285,11 @@ def test_graph_until_end_follows_through_a_park(
     capsys: pytest.CaptureFixture[str],
     queue_actions: Callable[..., None],
     one_poll_per_frame: None,
+    hold_run_lock: RunLockHolder,
 ) -> None:
     write_record(dev_project, PARKED_EVENTS)
     queue_actions(
-        (dev_project / LOCK_FILE).touch,
+        lambda: hold_run_lock(dev_project),
         lambda: append_events(dev_project, *ENDED_EVENTS[13:]),
     )
     exit_code, output = run_on_pty(["show-journal", "--graph", "--until-end"])
@@ -297,11 +304,12 @@ def test_graph_until_end_follows_through_an_interruption(
     capsys: pytest.CaptureFixture[str],
     queue_actions: Callable[..., None],
     one_poll_per_frame: None,
+    hold_run_lock: RunLockHolder,
 ) -> None:
     write_record(dev_project, ENDED_EVENTS[:-2])
-    (dev_project / LOCK_FILE).touch()
+    release_run_lock = hold_run_lock(dev_project)
     queue_actions(
-        (dev_project / LOCK_FILE).unlink,
+        release_run_lock,
         lambda: append_events(dev_project, *INTERRUPTED_PR_RESUMED_EVENTS),
     )
     exit_code, output = run_on_pty(["show-journal", "--graph", "--until-end"])
@@ -314,10 +322,11 @@ def test_graph_follow_on_a_run_that_exits_without_a_stop_is_an_error(
     capsys: pytest.CaptureFixture[str],
     queue_actions: Callable[..., None],
     one_poll_per_frame: None,
+    hold_run_lock: RunLockHolder,
 ) -> None:
     write_record(dev_project, AT_CHECKS_2_EVENTS)
-    (dev_project / LOCK_FILE).touch()
-    queue_actions((dev_project / LOCK_FILE).unlink)
+    release_run_lock = hold_run_lock(dev_project)
+    queue_actions(release_run_lock)
     exit_code, output = run_on_pty(["show-journal", "--graph", "--follow"])
     assert exit_code == 1
     assert capsys.readouterr().err == "the run stopped without a stop event\n"
@@ -362,9 +371,10 @@ def test_a_resumed_node_run_in_progress_draws_its_glyph_and_its_suffix(
     capsys: pytest.CaptureFixture[str],
     events: list[dict[str, Any]],
     plan_2_row: str,
+    hold_run_lock: RunLockHolder,
 ) -> None:
     write_record(dev_project, events)
-    (dev_project / LOCK_FILE).touch()
+    hold_run_lock(dev_project)
     assert main(["show-journal", "--graph"]) == 0
     output = capsys.readouterr().out
     assert output.startswith('run: dev "issue #5" · spent 1m59s · $0.92 · running plan#2 29s…\n')
@@ -430,11 +440,12 @@ def test_graph_follow_pulses_the_resumed_glyph_until_the_fallback(
     queue_actions: Callable[..., None],
     one_poll_per_frame: None,
     monkeypatch: pytest.MonkeyPatch,
+    hold_run_lock: RunLockHolder,
 ) -> None:
     monkeypatch.setenv("TERM", "xterm-256color")
     monkeypatch.setenv("COLORTERM", "truecolor")
     write_record(dev_project, RESUMED_EVENTS_AT_PLAN_2)
-    (dev_project / LOCK_FILE).touch()
+    hold_run_lock(dev_project)
     queue_actions(
         lambda: None,
         lambda: append_events(

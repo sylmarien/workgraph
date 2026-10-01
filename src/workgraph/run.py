@@ -1,5 +1,6 @@
 """Run a workflow of agent, command, map, and gate nodes."""
 
+import fcntl
 import json
 import shlex
 import shutil
@@ -24,6 +25,8 @@ RUN_DIR = Path(".workgraph") / "run"
 STATE_FILE = RUN_DIR / "state.json"
 JOURNAL_FILE = RUN_DIR / "journal.jsonl"
 LOCK_FILE = Path(".workgraph") / "run.lock"
+LOCK_RETRY_TIMEOUT_SECONDS = 1.0
+LOCK_RETRY_INTERVAL_SECONDS = 0.05
 
 # Secondary text style.
 GREY = "grey66"
@@ -79,8 +82,8 @@ def run_workflow(
     - JOURNAL_FILE as events happen
     - one output file per stream per node run
     A run wipes the previous run record. Prints one progress line per node run
-    and ends on the stop line. Holds LOCK_FILE in directory for the whole run;
-    one run per directory.
+    and ends on the stop line. Holds the lock on LOCK_FILE in directory for the
+    whole run; one run per directory.
     """
     state: dict[str, Any] = {
         "workflow": workflow_name,
@@ -287,24 +290,32 @@ def _check_decision(
 
 def is_in_progress(directory: Path) -> bool:
     """Return whether a run holds the lock in the directory."""
-    return (directory / LOCK_FILE).exists()
+    try:
+        with (directory / LOCK_FILE).open() as lock_file:
+            fcntl.flock(lock_file, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except FileNotFoundError:
+        return False
+    except BlockingIOError:
+        return True
+    return False
 
 
 @contextmanager
 def _lock(directory: Path) -> Iterator[None]:
-    lock_file = directory / LOCK_FILE
-    lock_file.parent.mkdir(exist_ok=True)
-    try:
-        # ponytail: a killed process leaves a stale lock; store a pid if this bites.
-        lock_file.touch(exist_ok=False)
-    except FileExistsError:
-        raise RunInProgress(
-            f"a run is already in progress in {directory}; delete {lock_file} if it is stale"
-        ) from None
-    try:
+    """Hold the exclusive lock on LOCK_FILE. The kernel releases the lock when the process dies."""
+    (directory / LOCK_FILE).parent.mkdir(exist_ok=True)
+    deadline = time.monotonic() + LOCK_RETRY_TIMEOUT_SECONDS
+    with (directory / LOCK_FILE).open("a") as lock_file:
+        while True:
+            try:
+                fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                # A lock sample holds the lock for an instant.
+                if time.monotonic() >= deadline:
+                    raise RunInProgress(f"a run is already in progress in {directory}") from None
+                time.sleep(LOCK_RETRY_INTERVAL_SECONDS)
         yield
-    finally:
-        lock_file.unlink()
 
 
 def _run_nodes(
