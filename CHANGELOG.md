@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.3.18 (2026-10-03)
+
+### Patch
+
+- Request escalation for Codex workflow runs
+  ([`3c48859`](https://github.com/sylmarien/workgraph/commit/3c488595c891c5d73df7a2d59c43e779b10163e5))
+
+
 ## v0.3.17 (2026-10-01)
 
 ### Patch
