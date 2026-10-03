@@ -16,8 +16,10 @@ passed verbatim as one argument.
    `--directory <directory>` before `run` when a directory was given.
    In Claude Code, set the Bash tool's `timeout` to its maximum,
    `7200000`. Claude Code stops a background command at its `timeout`.
-   In Codex, keep the shell tool's session ID and poll it for output and
-   the exit code until the process stops.
+   In Codex, request that the shell tool run outside the sandbox so nested
+   agent harnesses can write to their homes. Do this for every resume too.
+   Keep the shell tool's session ID and poll it for output and the exit code
+   until the process stops.
    Never cd: `--directory` keeps workflow and agent file resolution in the
    session's directory while the run executes in the target.
 2. Print `Follow from another terminal: workgraph --directory <directory>
