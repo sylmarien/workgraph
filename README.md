@@ -63,6 +63,10 @@ codex plugin add workgraph@workgraph
 
 Start a new Codex session and invoke `$workflow <workflow> "#<issue>"`.
 `$workflow-orca` and `$workflow-tmux` take the arguments of `$workflow`.
+In a sandboxed Codex session, the workflow skill requests permission to run
+`workgraph` outside the sandbox. You may need to allow the `workgraph`
+command in your [Codex command rules](https://learn.chatgpt.com/docs/agent-configuration/rules)
+and restart Codex.
 The plugin shares the `install`, `update`, `workflow`, `workflow-orca`, and
 `workflow-tmux` skills with the Claude Code plugin. The bundled workflows run nodes on the Claude harness, so they
 require `claude` and `uv` on `PATH` in Codex too.
