@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.3.19 (2026-10-14)
+
+### Patch
+
+- Make targeted test runs pass and enforce the test interface policy
+  ([`348c6a0`](https://github.com/sylmarien/workgraph/commit/348c6a0635996ae8f17a7e5ab52d943a7198251f))
+
+
 ## v0.3.18 (2026-10-03)
 
 ### Patch
