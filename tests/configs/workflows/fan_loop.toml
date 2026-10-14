@@ -1,0 +1,19 @@
+start = "checks"
+
+[nodes.checks]
+map = ["lint", "typecheck"]
+resolve = "all"
+
+[nodes.checks.limits]
+visits = 2
+
+[nodes.checks.transitions]
+pass = "checks"
+fail = "checks"
+LIMIT = "END"
+
+[nodes.lint]
+command = "true"
+
+[nodes.typecheck]
+command = "true"

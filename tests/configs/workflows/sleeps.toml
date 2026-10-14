@@ -1,0 +1,15 @@
+start = "checks"
+
+[nodes.checks]
+map = ["slow", "slower"]
+resolve = "all"
+
+[nodes.checks.transitions]
+pass = "END"
+fail = "checks"
+
+[nodes.slow]
+command = "sleep 0.3"
+
+[nodes.slower]
+command = "sleep 0.3"

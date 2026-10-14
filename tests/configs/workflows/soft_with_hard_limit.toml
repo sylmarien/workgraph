@@ -1,0 +1,16 @@
+start = "wait"
+
+[budget]
+time_soft = 0.1
+time_hard = "1h"
+
+[nodes.wait]
+command = "sleep 0.2"
+
+[nodes.wait.limits]
+visits = 3
+
+[nodes.wait.transitions]
+pass = "wait"
+fail = "wait"
+LIMIT = "END"

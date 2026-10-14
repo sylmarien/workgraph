@@ -1,0 +1,21 @@
+start = "plan"
+
+[defaults]
+harness = "claude"
+model = "opus"
+effort = "high"
+
+[nodes.plan]
+agent = "planner"
+outcomes = ["done"]
+
+[nodes.plan.transitions]
+done = "build"
+
+[nodes.build]
+agent = "builder"
+outcomes = ["done", "rework"]
+
+[nodes.build.transitions]
+done = "END"
+rework = "plan"

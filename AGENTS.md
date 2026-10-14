@@ -54,3 +54,11 @@ Names of variables, functions, classes, files, and other objects state what the 
 The longer a name lives, the more specific and explicit it is. A shorter name is acceptable for a value used on the next line. A value passed through the whole codebase needs a name that states exactly what it is. The further away the context that explains what a value is, the more detail its name carries.
 
 A function name includes a verb, because a function does something. `get_lines()` reads or computes lines and returns them. An accessory function that only returns a stored member is a rare exception: `lines()` communicates that it hands back the member as-is, without doing work to get it.
+
+## Testing
+
+- `uv run pytest tests/unit` runs the unit tests.
+- `uv run pytest tests/functional` runs the functional tests.
+- `uv run pytest --cov` runs both suites and enforces the coverage floor.
+
+Unit tests live in `tests/unit/`. Functional tests live in `tests/functional/`. A test imports shared test code from `tests.helpers` only. The test policy is `docs/adr/0002-test-policy.md`.

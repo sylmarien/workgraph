@@ -1,0 +1,24 @@
+start = "plan"
+
+[defaults]
+harness = "claude"
+model = "opus"
+effort = "high"
+allowed_tools = "Read"
+sandbox = "read-only"
+web_search = false
+
+[nodes.plan]
+agent = "planner"
+outcomes = ["done"]
+
+[nodes.plan.transitions]
+done = "build"
+
+[nodes.build]
+agent = "builder"
+harness = "codex"
+outcomes = ["done"]
+
+[nodes.build.transitions]
+done = "END"

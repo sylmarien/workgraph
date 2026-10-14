@@ -1,0 +1,16 @@
+{"type": "system", "subtype": "init", "tools": ["Read"]}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "thinking", "thinking": "Read first."}, {"type": "text", "text": "The handoff names run.py.\nReading it."}]}}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "toolu_01", "name": "Read", "input": {"file_path": "src/workgraph/run.py"}}]}}
+{"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "content": "ok"}]}}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "toolu_01", "name": "Bash", "input": {"command": "uv run pytest -q", "description": "Run the tests"}}]}}
+{"type": "system", "subtype": "task_summary", "detail": "Running tests"}
+{"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "content": "ok"}]}}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "toolu_01", "name": "Grep", "input": {"pattern": "def _journal", "path": "src"}}]}}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "toolu_01", "name": "WebFetch", "input": {"url": "https://example.com"}}]}}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "toolu_01", "name": "Agent", "input": {"description": "Explore", "prompt": "Find the journal writer."}}]}}
+{"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "content": "ok"}]}}
+{"type": "rate_limit_event", "rate_limit_info": {"status": "allowed"}}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "Done."}]}}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "toolu_01", "name": "StructuredOutput", "input": {"outcome": "done", "handoff": "Plan.\nTwo steps."}}]}}
+{"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "content": "ok"}]}}
+{"type": "result", "is_error": false, "structured_output": {"outcome": "done", "handoff": "Plan.\nTwo steps."}, "total_cost_usd": 0.4213}

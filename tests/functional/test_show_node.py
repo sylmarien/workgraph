@@ -1,0 +1,512 @@
+"""Tests for show-node, read from a hand-written run record."""
+
+import re
+from pathlib import Path
+
+import pytest
+
+from tests.helpers import (
+    PLAN_HANDOFF,
+    PLAN_STDOUT,
+    PLAN_TRANSCRIPT,
+    RunLockHolder,
+    build_assistant_event,
+    build_start_event,
+    build_text_block,
+    find_event_index,
+    read_journal_fixture,
+    read_transcript,
+    write_record,
+    write_workflow,
+)
+from workgraph.cli import main
+from workgraph.run import LOCK_FILE, RUN_DIR
+
+CHECKS_HANDOFF = "test:\nGreen."
+
+
+def read_stdout_section(output: str) -> str:
+    """Return the stdout section of a show-node output."""
+    return output.partition("── stdout ──\n")[2].partition("\n── stderr ──")[0]
+
+
+CHECKS_DELIVERED_HANDOFF = {"source": "checks", "text": CHECKS_HANDOFF}
+# The run through checks#2, which passes into END.
+TEST_2_ENDED_EVENTS = read_journal_fixture("observed_checks_2_ended")
+# The run up to checks#2 in progress: lint#2 has ended, test#2 is running.
+TEST_2_RUNNING_EVENTS = TEST_2_ENDED_EVENTS[:-3]
+# plan#2 resumed the session of plan#1, fell back to a fresh spawn, and ended with a new session.
+PLAN_2_FELL_BACK_EVENTS = read_journal_fixture("observed_plan_2_fell_back")
+# plan#2 resumed the session of plan#1 and ended without falling back.
+PLAN_2_RESUMED_EVENTS = [
+    journal_event
+    for journal_event in PLAN_2_FELL_BACK_EVENTS
+    if journal_event["event"] != "fallback"
+]
+
+
+LINT_STDOUT = "progress\rAll checks passed!\n\tok\n"
+
+
+@pytest.fixture
+def recorded_project(dev_project: Path) -> Path:
+    """Write the observed workflow and the record of a run that ended after checks#2."""
+    write_record(dev_project, TEST_2_ENDED_EVENTS, {"checks"})
+    return dev_project
+
+
+def test_ended_agent_node_run(recorded_project: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["show-node", "plan#1"]) == 0
+    assert (
+        capsys.readouterr().out
+        == f"""plan#1
+started  2026-08-31T12:00:01+02:00
+ended    2026-08-31T12:00:31+02:00  30s
+cost     $0.42  spent $0.42
+session  plan-1
+
+── input ──
+issue #5
+
+── stdout ──
+{PLAN_TRANSCRIPT}
+── stderr ──
+(empty)
+
+── outcome ──
+done → checks
+
+── handoff ──
+Plan.
+Two steps.
+
+"""
+    )
+
+
+def test_raw_prints_the_stream_json_file_unchanged(
+    recorded_project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    stdout = PLAN_STDOUT + "partial\r\t"
+    write_record(recorded_project, TEST_2_ENDED_EVENTS, {"checks"}, {"plan#1.stdout": stdout})
+    assert main(["show-node", "--raw", "plan#1"]) == 0
+    stdout_section = read_stdout_section(capsys.readouterr().out)
+    # The file lacks a final newline; show-node adds one so the next section starts on its own line.
+    assert stdout_section == stdout + "\n"
+
+
+def test_bytes_that_are_not_utf8_print_as_the_replacement_character(
+    recorded_project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (recorded_project / RUN_DIR / "lint#1.stdout").write_bytes(b"caf\xe9\n")
+    assert main(["show-node", "lint#1"]) == 0
+    assert "\n── stdout ──\ncaf�\n\n── stderr ──\n" in capsys.readouterr().out
+
+
+def test_a_transcript_without_text_or_tool_calls_prints_none(
+    recorded_project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_record(
+        recorded_project,
+        TEST_2_ENDED_EVENTS,
+        {"checks"},
+        {"plan#1.stdout": PLAN_STDOUT.splitlines()[0] + "\n"},
+    )
+    assert main(["show-node", "plan#1"]) == 0
+    assert "\n── stdout ──\n(none)\n\n── stderr ──\n" in capsys.readouterr().out
+
+
+def test_command_node_run_prints_both_streams_unchanged(
+    recorded_project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_record(
+        recorded_project,
+        TEST_2_ENDED_EVENTS,
+        {"checks"},
+        {"lint#1.stdout": LINT_STDOUT, "lint#1.stderr": "warn: [x]\n"},
+    )
+    assert main(["show-node", "lint#1"]) == 0
+    assert (
+        capsys.readouterr().out
+        == f"""checks/lint#1
+started  2026-08-31T12:00:31+02:00
+ended    2026-08-31T12:00:33+02:00  2s
+cost     $0.00
+
+── input ──
+issue #5
+
+Handoff from plan:
+{PLAN_HANDOFF}
+
+── stdout ──
+{LINT_STDOUT}
+── stderr ──
+warn: [x]
+
+── outcome ──
+pass
+
+── handoff ──
+(none)
+
+"""
+    )
+
+
+def test_map_node_run_lists_its_fanned_out_node_runs_under_outcome(
+    recorded_project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["show-node", "checks#2"]) == 0
+    assert (
+        capsys.readouterr().out
+        == f"""checks#2
+started  2026-08-31T12:01:40+02:00
+ended    2026-08-31T13:01:40+02:00  1h00m
+cost     $0.75  spent $1.77
+
+── input ──
+issue #5
+
+── stdout ──
+(none: map node)
+
+── stderr ──
+(none: map node)
+
+── outcome ──
+pass → END
+  checks/lint#2  pass  1s
+  checks/test#2  pass  1h00m
+
+── handoff ──
+{CHECKS_HANDOFF}
+
+"""
+    )
+
+
+def test_failure_shows_in_the_outcome_and_the_fanned_out_node_runs(
+    recorded_project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["show-node", "test#1"]) == 0
+    output = capsys.readouterr().out
+    assert output.startswith("checks/test#1\n")
+    assert "\n── outcome ──\nfailure: node 'test': agent reported an error\n" in output
+    assert main(["show-node", "checks#1"]) == 0
+    assert (
+        capsys.readouterr().out.partition("── outcome ──\n")[2]
+        == """fail → plan
+  checks/lint#1  pass  2s
+  checks/test#1  failure: node 'test': agent reported an error  1m00s
+
+── handoff ──
+(none)
+
+"""
+    )
+
+
+def test_node_alone_names_its_last_node_run(
+    recorded_project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["show-node", "plan"]) == 0
+    output = capsys.readouterr().out
+    assert output.startswith("plan#2\n")
+    assert f"── input ──\nissue #5\n\nHandoff from checks:\n{CHECKS_HANDOFF}\n" in output
+
+
+def test_node_run_in_progress_shows_running_and_exits_zero(
+    recorded_project: Path, capsys: pytest.CaptureFixture[str], hold_run_lock: RunLockHolder
+) -> None:
+    write_record(recorded_project, TEST_2_RUNNING_EVENTS, {"checks"})
+    hold_run_lock(recorded_project)
+    (recorded_project / RUN_DIR / "test#2.stdout").write_text(
+        build_assistant_event(build_text_block("Working.")) + '\n{"type": "assis'
+    )
+    assert main(["show-node", "test"]) == 0
+    output = capsys.readouterr().out
+    assert re.match(
+        r"checks/test#2\nstarted  2026-08-31T12:01:40\+02:00\nrunning  \S+…\n\n── input ──\n",
+        output,
+    )
+    assert "\n── stdout ──\nWorking.\n\n── stderr ──\n(empty)\n\n── outcome ──\nrunning " in output
+    assert output.endswith("…\n\n── handoff ──\n(none)\n\n")
+
+
+def test_map_node_run_in_progress_lists_its_fanned_out_node_runs(
+    recorded_project: Path, capsys: pytest.CaptureFixture[str], hold_run_lock: RunLockHolder
+) -> None:
+    write_record(recorded_project, TEST_2_RUNNING_EVENTS, {"checks"})
+    hold_run_lock(recorded_project)
+    assert main(["show-node", "checks"]) == 0
+    outcome_section = capsys.readouterr().out.partition("── outcome ──\n")[2]
+    assert re.fullmatch(
+        r"running \S+…\n  checks/lint#2  pass  1s\n  checks/test#2  running \S+…\n\n"
+        r"── handoff ──\n\(none\)\n\n",
+        outcome_section,
+    )
+
+
+def test_an_interrupted_node_run_shows_interrupted_without_a_duration(
+    recorded_project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_record(recorded_project, TEST_2_RUNNING_EVENTS, {"checks"})
+    (recorded_project / LOCK_FILE).touch()
+    assert main(["show-node", "test"]) == 0
+    output = capsys.readouterr().out
+    assert output.startswith("checks/test#2\nstarted  2026-08-31T12:01:40+02:00\ninterrupted\n\n")
+    assert output.endswith("\n── outcome ──\ninterrupted\n\n── handoff ──\n(none)\n\n")
+
+
+def test_an_interrupted_map_node_run_lists_its_fanned_out_node_runs(
+    recorded_project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_record(recorded_project, TEST_2_RUNNING_EVENTS, {"checks"})
+    assert main(["show-node", "checks"]) == 0
+    assert capsys.readouterr().out.endswith(
+        "\n── outcome ──\ninterrupted\n  checks/lint#2  pass  1s\n  checks/test#2  interrupted\n\n"
+        "── handoff ──\n(none)\n\n"
+    )
+
+
+def test_a_trailing_partial_journal_line_is_dropped(
+    recorded_project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    journal_file = recorded_project / RUN_DIR / "journal.jsonl"
+    journal_file.write_text(journal_file.read_text() + '{"event": "sto')
+    assert main(["show-node", "checks#2"]) == 0
+    assert capsys.readouterr().out.startswith("checks#2\n")
+
+
+@pytest.mark.parametrize(
+    ("node_run_argument", "message"),
+    [
+        ("ghost", "no node run of 'ghost'"),
+        ("12", "no node run of '12'"),
+        ("plan#3", "no node run 'plan#3'"),
+    ],
+)
+def test_missing_node_run_is_an_error(
+    recorded_project: Path, capsys: pytest.CaptureFixture[str], node_run_argument: str, message: str
+) -> None:
+    assert main(["show-node", node_run_argument]) == 1
+    assert capsys.readouterr().err == message + "\n"
+
+
+@pytest.mark.parametrize("stream", ["stdout", "stderr"])
+def test_a_missing_output_file_is_an_error(
+    recorded_project: Path, capsys: pytest.CaptureFixture[str], stream: str
+) -> None:
+    (recorded_project / RUN_DIR / f"test#2.{stream}").unlink()
+    assert main(["show-node", "test#2"]) == 1
+    output, error_output = capsys.readouterr()
+    assert error_output == f"no output file .workgraph/run/test#2.{stream}\n"
+    assert output == ""
+
+
+def test_no_run_is_an_error(project: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    elsewhere = project / "elsewhere"
+    elsewhere.mkdir()
+    assert main(["--directory", str(elsewhere), "show-node", "plan"]) == 1
+    assert capsys.readouterr().err == f"no run in {elsewhere}\n"
+
+
+def test_secondary_text_is_grey66_on_a_terminal(
+    recorded_project: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FORCE_COLOR", "1")
+    # Pin the color system: rich downgrades grey66 to white on a 16-color terminal.
+    monkeypatch.setenv("TERM", "xterm-256color")
+    monkeypatch.delenv("COLORTERM", raising=False)
+    assert main(["show-node", "lint#1"]) == 0
+    output = capsys.readouterr().out
+    assert "\x1b[38;5;248m── input ──\x1b[0m" in output
+    assert "\x1b[32mpass\x1b[0m" in output
+    assert "\x1b[2m" not in output
+
+
+CODEX_STDOUT = read_transcript("plan_codex")
+CODEX_TRANSCRIPT = """▸ command_execution: bash -lc ls
+Reading run.py.
+Done.
+Now editing.
+{"note": "prose that is a JSON object"}
+▸ file_change: src/workgraph/run.py
+Plan.
+Two steps.
+"""
+
+
+@pytest.fixture
+def codex_project(project: Path, utc_plus_2: None) -> Path:
+    """Write the observed workflow with a Codex plan node and a run record holding Codex stdout."""
+    write_workflow(project, "observed", {"nodes.plan.harness": "codex"})
+    write_record(project, TEST_2_ENDED_EVENTS, {"checks"}, {"plan#1.stdout": CODEX_STDOUT})
+    return project
+
+
+def test_codex_node_run_renders_its_agent_messages(
+    codex_project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["show-node", "plan#1"]) == 0
+    assert read_stdout_section(capsys.readouterr().out) == CODEX_TRANSCRIPT
+
+
+def test_codex_raw_prints_the_file_unchanged(
+    codex_project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["show-node", "--raw", "plan#1"]) == 0
+    assert read_stdout_section(capsys.readouterr().out) == CODEX_STDOUT
+
+
+def test_an_ended_node_run_without_a_session_prints_no_session_line(
+    recorded_project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["show-node", "plan#2"]) == 0
+    assert "\ncost     $0.10  spent $1.02\n\n── input ──\n" in capsys.readouterr().out
+
+
+def test_a_resumed_node_run_that_did_not_fall_back_names_its_predecessor(
+    recorded_project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_record(recorded_project, PLAN_2_RESUMED_EVENTS, {"checks"})
+    assert main(["show-node", "plan#2"]) == 0
+    assert (
+        capsys.readouterr().out
+        == f"""plan#2
+started  2026-08-31T12:01:31+02:00  resumed plan#1
+ended    2026-08-31T12:01:40+02:00  9s
+cost     $0.10  spent $1.02
+session  plan-2
+
+── input ──
+issue #5
+
+Handoff from checks:
+{CHECKS_HANDOFF}
+
+── stdout ──
+(empty)
+
+── stderr ──
+(empty)
+
+── outcome ──
+done → checks
+
+── handoff ──
+(none)
+
+"""
+    )
+
+
+RESUMED_SPAWN_OUTPUT = {
+    "plan#2.resume.stdout": build_assistant_event(build_text_block("Resuming.")) + "\n",
+    "plan#2.resume.stderr": "resumed warn\n",
+    "plan#2.stdout": build_assistant_event(build_text_block("Starting over.")) + "\n",
+}
+
+
+def test_a_node_run_that_fell_back_shows_both_spawns_around_the_marker(
+    recorded_project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_record(recorded_project, PLAN_2_FELL_BACK_EVENTS, {"checks"}, RESUMED_SPAWN_OUTPUT)
+    assert main(["show-node", "plan#2"]) == 0
+    assert (
+        capsys.readouterr().out
+        == f"""plan#2
+started  2026-08-31T12:01:31+02:00  resumed plan#1
+fallback 2026-08-31T12:01:35+02:00  boom
+ended    2026-08-31T12:01:40+02:00  9s
+cost     $0.10  spent $1.02
+session  plan-2
+
+── input ──
+issue #5
+
+Handoff from checks:
+{CHECKS_HANDOFF}
+
+── stdout ──
+Resuming.
+FALLBACK → fresh spawn  boom
+Starting over.
+
+── stderr ──
+resumed warn
+FALLBACK → fresh spawn
+
+── outcome ──
+done → checks
+
+── handoff ──
+(none)
+
+"""
+    )
+
+
+def test_an_empty_resumed_spawn_still_shows_the_marker(
+    recorded_project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_record(
+        recorded_project,
+        PLAN_2_FELL_BACK_EVENTS,
+        {"checks"},
+        {**RESUMED_SPAWN_OUTPUT, "plan#2.resume.stdout": "", "plan#2.resume.stderr": ""},
+    )
+    assert main(["show-node", "plan#2"]) == 0
+    output = capsys.readouterr().out
+    assert read_stdout_section(output) == "FALLBACK → fresh spawn  boom\nStarting over.\n"
+    assert "\n── stderr ──\nFALLBACK → fresh spawn\n\n── outcome ──\n" in output
+
+
+def test_raw_prints_both_spawns_json_lines_around_the_marker(
+    recorded_project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_record(recorded_project, PLAN_2_FELL_BACK_EVENTS, {"checks"}, RESUMED_SPAWN_OUTPUT)
+    assert main(["show-node", "--raw", "plan#2"]) == 0
+    assert read_stdout_section(capsys.readouterr().out) == (
+        RESUMED_SPAWN_OUTPUT["plan#2.resume.stdout"]
+        + "FALLBACK → fresh spawn  boom\n"
+        + RESUMED_SPAWN_OUTPUT["plan#2.stdout"]
+    )
+
+
+def test_a_session_that_matches_no_end_prints_the_identifier(
+    recorded_project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    events = list(PLAN_2_FELL_BACK_EVENTS)
+    events[find_event_index(events, "plan#2", "start")] = build_start_event(
+        "plan#2", 91, CHECKS_DELIVERED_HANDOFF, session="lost-1"
+    )
+    write_record(recorded_project, events, {"checks"}, RESUMED_SPAWN_OUTPUT)
+    assert main(["show-node", "plan#2"]) == 0
+    assert capsys.readouterr().out.startswith(
+        "plan#2\nstarted  2026-08-31T12:01:31+02:00  resumed lost-1\n"
+    )
+
+
+def test_the_marker_and_the_status_lines_are_colored_on_a_terminal(
+    recorded_project: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FORCE_COLOR", "1")
+    monkeypatch.setenv("TERM", "xterm-256color")
+    monkeypatch.delenv("COLORTERM", raising=False)
+    write_record(recorded_project, PLAN_2_FELL_BACK_EVENTS, {"checks"}, RESUMED_SPAWN_OUTPUT)
+    assert main(["show-node", "plan#2"]) == 0
+    output = capsys.readouterr().out
+    assert "\x1b[33mFALLBACK → fresh spawn\x1b[0m\x1b[38;5;248m  boom\x1b[0m\n" in output
+    assert "\x1b[38;5;248mfallback 2026-08-31T12:01:35+02:00  boom\x1b[0m\n" in output
+    assert "\x1b[38;5;248msession  plan-2\x1b[0m\n" in output
+
+
+def test_a_missing_resumed_output_file_is_an_error(
+    recorded_project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_record(recorded_project, PLAN_2_FELL_BACK_EVENTS, {"checks"}, RESUMED_SPAWN_OUTPUT)
+    (recorded_project / RUN_DIR / "plan#2.resume.stdout").unlink()
+    assert main(["show-node", "plan#2"]) == 1
+    assert capsys.readouterr().err == "no output file .workgraph/run/plan#2.resume.stdout\n"

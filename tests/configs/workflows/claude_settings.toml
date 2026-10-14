@@ -1,0 +1,17 @@
+start = "plan"
+
+[defaults]
+harness = "claude"
+model = "opus"
+effort = "high"
+allowed_tools = "default"
+
+[nodes.plan]
+agent = "planner"
+harness = "claude"
+model = "haiku"
+allowed_tools = "default"
+outcomes = ["done"]
+
+[nodes.plan.transitions]
+done = "END"

@@ -1,0 +1,397 @@
+"""Shared run records, builders, and helpers of the test suites."""
+
+import json
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import tomlkit
+
+from workgraph.run import JOURNAL_FILE, RUN_DIR, STATE_FILE
+
+RunLockHolder = Callable[[Path], Callable[[], None]]
+
+FIXTURES_DIR = Path(__file__).parent / "fixtures"
+WORKFLOW_CONFIGS_DIR = Path(__file__).parent / "configs" / "workflows"
+
+
+def install_script(script_path: Path, target_path: Path) -> None:
+    """Copy the script to the target path as an executable."""
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    target_path.write_text(script_path.read_text())
+    target_path.chmod(0o755)
+
+
+FROZEN_NOW = datetime(2026, 8, 31, 10, 2, 0, tzinfo=UTC)
+
+
+def write_workflow_text(base_directory: Path, workflow_name: str, workflow_toml: str) -> None:
+    """Write a workflow file into .workgraph/workflows under the base directory."""
+    directory = base_directory / ".workgraph" / "workflows"
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / f"{workflow_name}.toml").write_text(workflow_toml)
+
+
+PLANNER_DEFINITION = (Path(__file__).parent / "configs" / "agents" / "planner.md").read_text()
+
+
+def write_agent(base_directory: Path, agent_name: str, definition_text: str) -> None:
+    """Write an agent definition into .workgraph/agents under the base directory."""
+    directory = base_directory / ".workgraph" / "agents"
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / f"{agent_name}.md").write_text(definition_text)
+
+
+def remove_agent(base_directory: Path, agent_name: str) -> None:
+    """Delete an agent definition from .workgraph/agents under the base directory."""
+    (base_directory / ".workgraph" / "agents" / f"{agent_name}.md").unlink()
+
+
+def write_workflow(
+    base_directory: Path,
+    name: str,
+    overrides: dict[str, object] | None = None,
+    workflow_name: str | None = None,
+) -> None:
+    """Write the scenario file with the overrides and a one-line definition per missing agent.
+
+    Each override key is a dotted key path that must exist; a None value deletes the key.
+    """
+    workflow_document = tomlkit.parse((WORKFLOW_CONFIGS_DIR / f"{name}.toml").read_text())
+    for key_path, value in (overrides or {}).items():
+        *table_keys, last_key = key_path.split(".")
+        table: Any = workflow_document
+        for key in table_keys:
+            if key not in table:
+                raise KeyError(key_path)
+            table = table[key]
+        if last_key not in table:
+            raise KeyError(key_path)
+        if value is None:
+            del table[last_key]
+        else:
+            table[last_key] = value
+    write_workflow_text(base_directory, workflow_name or name, workflow_document.as_string())
+    for node_definition in workflow_document["nodes"].values():
+        agent_name = node_definition.get("agent")
+        agents_directory = base_directory / ".workgraph" / "agents"
+        if agent_name and not (agents_directory / f"{agent_name}.md").exists():
+            write_agent(base_directory, agent_name, f"You are the {agent_name}.")
+
+
+def queue_responses(project: Path, *responses: str) -> None:
+    """Queue one fake-claude response per upcoming spawn."""
+    (project / "responses").write_text("\n".join(responses) + "\n")
+
+
+def queue_agent_responses(project: Path, agent_name: str, *responses: str) -> None:
+    """Queue fake-claude responses for one agent; parallel spawns need per-agent queues."""
+    (project / f"responses-{agent_name}").write_text("\n".join(responses) + "\n")
+
+
+def build_outcome_response(
+    outcome: str,
+    handoff: str | None = None,
+    cost: float | None = None,
+    session: str | None = None,
+) -> str:
+    """Build a fake claude result JSON reporting the outcome and an optional handoff, cost, session."""
+    structured_output: dict[str, str] = {"outcome": outcome}
+    if handoff is not None:
+        structured_output["handoff"] = handoff
+    result_event: dict[str, object] = {
+        "type": "result",
+        "is_error": False,
+        "structured_output": structured_output,
+    }
+    if cost is not None:
+        result_event["total_cost_usd"] = cost
+    if session is not None:
+        result_event["session_id"] = session
+    return json.dumps(result_event)
+
+
+def build_codex_event(item_type: str, **item_fields: object) -> str:
+    """Build a fake codex completed item event of the type, carrying the fields."""
+    return json.dumps({"type": "item.completed", "item": {"type": item_type, **item_fields}})
+
+
+def build_claude_session_event(session_id: object) -> str:
+    """Build a fake Claude stream event naming the session."""
+    return json.dumps({"type": "system", "session_id": session_id})
+
+
+def build_codex_thread_event(thread_id: object) -> str:
+    """Build a fake codex thread.started event naming the thread."""
+    return json.dumps({"type": "thread.started", "thread_id": thread_id})
+
+
+def build_codex_response(outcome: str, handoff: str | None = None) -> str:
+    """Build a fake codex agent message reporting the outcome; strict mode nulls an absent handoff."""
+    structured_output = {"outcome": outcome, "handoff": handoff}
+    return build_codex_event("agent_message", text=json.dumps(structured_output))
+
+
+def read_spawn_argv(project: Path, harness_name: str = "claude") -> list[list[str]]:
+    """Read the argv of each fake-harness spawn, in order."""
+    calls_text = (project / f"{harness_name}-calls.txt").read_text()
+    return [call.split("\0") for call in calls_text.split("\0===\0") if call]
+
+
+def find_flag_value(argv: list[str], flag: str) -> str:
+    """Return the value following the flag in the argv."""
+    return argv[argv.index(flag) + 1]
+
+
+# Every Claude flag a fresh and a resumed spawn of the same agent node carry with the same value.
+SHARED_CLAUDE_FLAGS = (
+    "--output-format",
+    "--json-schema",
+    "--agents",
+    "--agent",
+    "--permission-mode",
+    "--model",
+    "--effort",
+    "--allowedTools",
+)
+
+
+def read_project_state() -> dict[str, object]:
+    """Read the run state file from the working directory."""
+    return dict(json.loads(STATE_FILE.read_text()))
+
+
+class NonNegativeSeconds:
+    """Equal to any non-negative number of seconds, since a real run takes a variable time."""
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, int | float) and not isinstance(other, bool) and other >= 0
+
+    def __repr__(self) -> str:
+        return "<non-negative seconds>"
+
+
+ANY_SPENT_SECONDS = NonNegativeSeconds()
+
+
+def set_up_cost_run(project: Path, *costs: float | None) -> None:
+    """Write the cost workflow and queue one planner or builder response per cost."""
+    write_workflow(project, "cost")
+    queue_responses(
+        project,
+        *(
+            build_outcome_response("done", f"plan {index}", cost)
+            for index, cost in enumerate(costs)
+        ),
+    )
+
+
+PLAN_HANDOFF = "Plan.\nTwo steps."
+
+
+def build_event(kind: str, offset_seconds: int, **fields: Any) -> dict[str, Any]:
+    """Build one journal event <offset_seconds> seconds after 10:00:00 UTC."""
+    event_time = datetime(2026, 8, 31, 10, tzinfo=UTC) + timedelta(seconds=offset_seconds)
+    return {"event": kind, "time": event_time.isoformat(timespec="seconds"), **fields}
+
+
+def build_start_event(
+    node_run_name: str, offset_seconds: int, handoff: dict[str, str] | None = None, **fields: Any
+) -> dict[str, Any]:
+    return build_event("start", offset_seconds, node=node_run_name, handoff=handoff, **fields)
+
+
+def build_end_event(node_run_name: str, offset_seconds: int, **fields: Any) -> dict[str, Any]:
+    return build_event(
+        "end",
+        offset_seconds,
+        node=node_run_name,
+        **{"handoff": None, "target": None, "map": None, **fields},
+    )
+
+
+def build_assistant_event(*blocks: dict[str, Any]) -> str:
+    return json.dumps(
+        {"type": "assistant", "message": {"role": "assistant", "content": list(blocks)}}
+    )
+
+
+def build_text_block(text: str) -> dict[str, Any]:
+    return {"type": "text", "text": text}
+
+
+def build_tool_use_block(name: str, **fields: Any) -> dict[str, Any]:
+    return {"type": "tool_use", "id": "toolu_01", "name": name, "input": fields}
+
+
+def read_journal_fixture(name: str) -> list[dict[str, Any]]:
+    """Read the events of a prepared journal under fixtures/journals."""
+    journal_text = (FIXTURES_DIR / "journals" / f"{name}.jsonl").read_text()
+    return [json.loads(line) for line in journal_text.splitlines()]
+
+
+def read_transcript(name: str) -> str:
+    """Read a recorded harness stream under fixtures/transcripts."""
+    return (FIXTURES_DIR / "transcripts" / f"{name}.jsonl").read_text()
+
+
+PLAN_STDOUT = read_transcript("plan_claude")
+
+
+PLAN_TRANSCRIPT = """The handoff names run.py.
+Reading it.
+▸ Read: src/workgraph/run.py
+▸ Bash: uv run pytest -q
+▸ Grep: def _journal
+▸ WebFetch: https://example.com
+▸ Agent: {"description": "Explore", "prompt": "Find the journal writer."}
+Done.
+"""
+
+
+def find_event_index(events: list[dict[str, Any]], node_run_name: str, event_name: str) -> int:
+    """Return the index of the node run's event of that name."""
+    return next(
+        index
+        for index, event in enumerate(events)
+        if event.get("node") == node_run_name and event["event"] == event_name
+    )
+
+
+def write_record(
+    base_directory: Path,
+    events: list[dict[str, Any]],
+    map_node_names: set[str],
+    output_files: dict[str, str] | None = None,
+) -> None:
+    """Write the journal, the given output files, and an empty file per other stream.
+
+    A map node run has no output files.
+    """
+    run_dir = base_directory / RUN_DIR
+    run_dir.mkdir(parents=True, exist_ok=True)
+    (run_dir / "journal.jsonl").write_text(
+        "".join(json.dumps(journal_event) + "\n" for journal_event in events)
+    )
+    for journal_event in events:
+        node_name = str(journal_event.get("node", "")).partition("#")[0]
+        if journal_event["event"] == "start" and node_name not in map_node_names:
+            for stream in ("stdout", "stderr"):
+                (run_dir / f"{journal_event['node']}.{stream}").touch()
+    for file_name, content in {"plan#1.stdout": PLAN_STDOUT, **(output_files or {})}.items():
+        (run_dir / file_name).write_bytes(content.encode())
+
+
+# A loop through plan and checks, a LIMIT diversion into the ship gate, which parks, a reject
+# with a cost grant, one more loop, an accept, then END.
+ENDED_EVENTS = read_journal_fixture("observed_ended")
+PARKED_EVENTS = ENDED_EVENTS[:13]
+PLAN_1_STARTED_EVENTS = PARKED_EVENTS[:2]
+AT_PLAN_2_EVENTS = PARKED_EVENTS[:10]
+PLAN_2_ENDED_EVENTS = PARKED_EVENTS[:11]
+LIMITED_EVENTS = PARKED_EVENTS[:12]
+
+
+JOURNAL_ENDED_OUTPUT = """2026-08-31T12:00:00+02:00  run: observed "issue #5"
+2026-08-31T12:00:01+02:00  plan#1: started
+2026-08-31T12:00:31+02:00  plan#1: done → checks  30s  $0.42
+2026-08-31T12:00:31+02:00  checks#1: started
+2026-08-31T12:00:31+02:00  checks/lint#1: started
+2026-08-31T12:00:31+02:00  checks/test#1: started
+2026-08-31T12:00:33+02:00  checks/lint#1: pass  2s
+2026-08-31T12:01:31+02:00  checks/test#1: failure: node 'test': agent reported an error  1m00s
+2026-08-31T12:01:31+02:00  checks#1: fail → plan  1m00s
+2026-08-31T12:01:31+02:00  plan#2: started
+2026-08-31T12:01:40+02:00  plan#2: done → checks  9s  $0.10
+2026-08-31T12:01:40+02:00  checks: LIMIT → ship
+2026-08-31T12:01:40+02:00  parked at ship: Ship it? · spent 1m39s · $1.02
+2026-08-31T12:03:20+02:00  ship: reject  +$1.00
+2026-08-31T12:03:20+02:00  plan#3: started
+2026-08-31T12:03:50+02:00  plan#3: done → checks  30s  $0.50
+2026-08-31T12:03:50+02:00  checks#2: started
+2026-08-31T12:03:50+02:00  checks/lint#2: started
+2026-08-31T12:03:50+02:00  checks/test#2: started
+2026-08-31T12:03:51+02:00  checks/lint#2: pass  1s
+2026-08-31T13:03:50+02:00  checks/test#2: pass  1h00m  $0.75
+2026-08-31T13:03:50+02:00  checks#2: pass → ship  1h00m
+2026-08-31T13:03:50+02:00  parked at ship: Ship it? · spent 1h02m · $2.27
+2026-08-31T13:06:40+02:00  ship: accept
+2026-08-31T13:06:40+02:00  pr#1: started
+2026-08-31T13:06:50+02:00  pr#1: done → END  10s  $0.20
+2026-08-31T13:06:50+02:00  END · spent 1h02m · $2.47
+"""
+
+
+def write_state(project: Path, **state: Any) -> None:
+    (project / STATE_FILE).write_text(json.dumps({"workflow": "observed", **state}))
+
+
+FAILED_EVENTS = read_journal_fixture("observed_failed")
+# checks#2 in progress: lint#2 has ended, test#2 is running.
+IN_PROGRESS_EVENTS = read_journal_fixture("observed_in_progress")
+# The plan#2 node run resumed the session of plan#1 and ended with it.
+RESUMED_EVENTS = read_journal_fixture("observed_resumed")
+# The plan#2 node run resumed a session no end event carries.
+UNMATCHED_SESSION_EVENTS = read_journal_fixture("observed_unmatched_session")
+# The plan#2 node run resumed the session of plan#1, then fell back to a fresh spawn.
+FALLBACK_EVENTS = read_journal_fixture("observed_fallback")
+
+
+FALLBACK_WITH_NODES_LINES = """[plan#2] Resuming.
+[plan#2 stderr] resumed warn
+[workgraph#] 2026-08-31T12:01:35+02:00  plan#2: FALLBACK → fresh spawn  boom
+[plan#2] Starting over.
+[workgraph#] 2026-08-31T12:01:40+02:00  plan#2: done → checks  9s  $0.10
+"""
+
+
+def append_events(project: Path, *events: dict[str, Any]) -> None:
+    """Append events to the journal, one write per line as the run does."""
+    with (project / JOURNAL_FILE).open("a") as journal_file:
+        for journal_event in events:
+            journal_file.write(json.dumps(journal_event) + "\n")
+
+
+# checks#2 in progress: lint#2 and test#2 are running.
+AT_CHECKS_2_EVENTS = IN_PROGRESS_EVENTS[:-1]
+
+
+CHECKS_2_ENDED_EVENTS = [
+    IN_PROGRESS_EVENTS[-1],
+    build_end_event("test#2", 102, outcome="pass", map="checks", cost=0.75),
+    build_end_event(
+        "checks#2", 102, outcome="pass", target="END", cost=0.75, spent_time=101, spent_cost=1.7713
+    ),
+    build_event("stop", 102, reason="end", node="checks"),
+]
+
+
+# Follows ENDED_EVENTS[:-2]: the run was interrupted during pr#1, then resumed.
+INTERRUPTED_PR_RESUMED_EVENTS = [
+    build_event("resume", 4020),
+    build_start_event("pr#2", 4020),
+    build_end_event(
+        "pr#2", 4030, outcome="done", target="END", cost=0.2, spent_time=3739, spent_cost=2.4713
+    ),
+    build_event("stop", 4030, reason="end", node="pr"),
+]
+
+
+def write_rework_project(project: Path) -> None:
+    """Write the workflow whose single agent node loops back into itself."""
+    write_workflow(project, "rework")
+    write_agent(project, "planner", PLANNER_DEFINITION)
+
+
+FALLBACK_RESPONSES = (
+    build_outcome_response("rework", handoff="Again.", cost=0.2, session="plan-1"),
+    "\t".join(
+        [
+            build_outcome_response("done", cost=0.45, session="plan-1"),
+            "SLEEP0.4",
+            "EXIT1",
+        ]
+    ),
+    build_outcome_response("done", cost=0.5, session="plan-2"),
+)

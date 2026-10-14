@@ -1,0 +1,368 @@
+"""Tests for agent node runs: spawn argv, agent definition resolution, and failure kinds."""
+
+import json
+import tomllib
+from pathlib import Path
+
+import pytest
+
+from tests.helpers import (
+    PLANNER_DEFINITION,
+    build_codex_event,
+    build_codex_response,
+    build_outcome_response,
+    find_flag_value,
+    queue_responses,
+    read_project_state,
+    read_spawn_argv,
+    remove_agent,
+    write_agent,
+    write_workflow,
+)
+from workgraph.cli import main
+from workgraph.run import (
+    JOURNAL_FILE,
+    STATE_FILE,
+    is_in_progress,
+)
+
+
+def test_spawn_flags_follow_the_decisions(
+    project: Path, fake_claude: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "claude_settings")
+    write_agent(project, "planner", PLANNER_DEFINITION)
+    queue_responses(project, build_outcome_response("done"))
+    assert main(["run", "claude_settings", "issue #9"]) == 0
+    assert capsys.readouterr().out == "plan: done\nEND · spent 0s\n"
+    [argv] = read_spawn_argv(project)
+    assert "--bare" not in argv
+    assert find_flag_value(argv, "-p") == "issue #9"
+    assert find_flag_value(argv, "--output-format") == "stream-json"
+    assert "--verbose" in argv
+    schema = json.loads(find_flag_value(argv, "--json-schema"))
+    assert schema["properties"]["outcome"] == {"enum": ["done"]}
+    assert schema["properties"]["handoff"]["type"] == "string"
+    assert schema["required"] == ["outcome"]
+    assert json.loads(find_flag_value(argv, "--agents")) == {
+        "planner": {"description": "Plans the work.", "prompt": "You are the planner."}
+    }
+    assert find_flag_value(argv, "--agent") == "planner"
+    assert find_flag_value(argv, "--permission-mode") == "dontAsk"
+    assert find_flag_value(argv, "--allowedTools") == "Read, Grep"
+    assert find_flag_value(argv, "--model") == "haiku"
+    assert find_flag_value(argv, "--effort") == "high"
+    assert "sonnet" not in " ".join(argv)
+
+
+@pytest.mark.parametrize("allowed_tools", ["Read, BogusTool", "", "Bash(echo *)"])
+@pytest.mark.parametrize("on_node", [False, True])
+@pytest.mark.parametrize("definition_tools", [None, "Read, Grep", ""])
+def test_claude_allowed_tools_resolve_with_definition_precedence(
+    project: Path,
+    fake_claude: None,
+    allowed_tools: str,
+    on_node: bool,
+    definition_tools: str | None,
+) -> None:
+    if on_node:
+        overrides: dict[str, object] = {"nodes.plan.allowed_tools": allowed_tools}
+    else:
+        overrides = {"defaults.allowed_tools": allowed_tools, "nodes.plan.allowed_tools": None}
+    definition = "You are the planner."
+    if definition_tools is not None:
+        definition = f"---\ntools: {definition_tools}\n---\n{definition}"
+    write_workflow(project, "claude_settings", overrides)
+    write_agent(project, "planner", definition)
+    queue_responses(project, build_outcome_response("done"))
+    assert main(["run", "claude_settings", "input"]) == 0
+    [argv] = read_spawn_argv(project)
+    assert argv.count("--allowedTools") == 1
+    assert find_flag_value(argv, "--allowedTools") == (
+        allowed_tools if definition_tools is None else definition_tools
+    )
+
+
+@pytest.mark.parametrize(
+    ("response", "message"),
+    [
+        ("EXIT2", "exited with code 2"),
+        (json.dumps({"type": "result", "is_error": True}), "reported an error"),
+        (json.dumps({"type": "result", "result": "done"}), "reported no outcome"),
+        (
+            json.dumps({"type": "result", "structured_output": {"outcome": "maybe"}}),
+            "reported no outcome",
+        ),
+        (json.dumps({"type": "system", "subtype": "task_summary"}), "holds no result event"),
+        ("not json", "holds no result event"),
+        ("5", "holds no result event"),
+    ],
+)
+def test_each_agent_failure_kind_stops_the_run(
+    project: Path,
+    fake_claude: None,
+    capsys: pytest.CaptureFixture[str],
+    response: str,
+    message: str,
+) -> None:
+    write_workflow(project, "agents")
+    write_agent(project, "planner", PLANNER_DEFINITION)
+    queue_responses(project, response)
+    assert main(["run", "agents", "input"]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == "plan: failure\nfailure at plan · spent 0s\n"
+    assert "node 'plan'" in captured.err
+    assert message in captured.err
+    assert read_project_state()["visits"] == {"plan": 1}
+    assert not is_in_progress(project)
+    # A first entry has no session to resume, so a non-zero exit has no fallback.
+    assert len(read_spawn_argv(project)) == 1
+    assert "fallback" not in JOURNAL_FILE.read_text()
+
+
+def test_project_agent_definition_shadows_user_scope(
+    project: Path, home: Path, fake_claude: None
+) -> None:
+    write_workflow(project, "agents")
+    write_agent(home, "planner", "You are the home planner.")
+    write_agent(project, "planner", "You are the project planner.")
+    queue_responses(project, build_outcome_response("done"))
+    assert main(["run", "agents", "input"]) == 0
+    [argv] = read_spawn_argv(project)
+    assert "project planner" in find_flag_value(argv, "--agents")
+
+
+def test_user_scope_agent_definition_is_found(project: Path, home: Path, fake_claude: None) -> None:
+    write_workflow(project, "agents")
+    remove_agent(project, "planner")
+    write_agent(home, "planner", "You are the home planner.")
+    queue_responses(project, build_outcome_response("done"))
+    assert main(["run", "agents", "input"]) == 0
+    [argv] = read_spawn_argv(project)
+    assert "home planner" in find_flag_value(argv, "--agents")
+
+
+def test_bundled_agent_definition_is_found(project: Path, home: Path, fake_claude: None) -> None:
+    write_workflow(project, "agents", {"nodes.plan.agent": "wg_plan"})
+    remove_agent(project, "wg_plan")
+    queue_responses(project, build_outcome_response("done"))
+    assert main(["run", "agents", "input"]) == 0
+    [argv] = read_spawn_argv(project)
+    assert "wg_plan" in find_flag_value(argv, "--agents")
+
+
+def test_user_scope_agent_definition_shadows_bundled(
+    project: Path, home: Path, fake_claude: None
+) -> None:
+    write_workflow(project, "agents", {"nodes.plan.agent": "wg_plan"})
+    remove_agent(project, "wg_plan")
+    write_agent(home, "wg_plan", "You are the home planner.")
+    queue_responses(project, build_outcome_response("done"))
+    assert main(["run", "agents", "input"]) == 0
+    [argv] = read_spawn_argv(project)
+    assert "home planner" in find_flag_value(argv, "--agents")
+
+
+def test_missing_agent_definition_stops_the_run(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "agents")
+    remove_agent(project, "planner")
+    assert main(["run", "agents", "input"]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == "plan: failure\nfailure at plan · spent 0s\n"
+    assert "agent definition 'planner' not found" in captured.err
+    assert read_project_state()["visits"] == {"plan": 1}
+
+
+@pytest.mark.parametrize(
+    "overrides", [None, {"defaults.harness": "codex"}], ids=["claude", "codex"]
+)
+def test_unspawnable_harness_stops_the_run(
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    overrides: dict[str, object] | None,
+) -> None:
+    write_workflow(project, "agents", overrides)
+    write_agent(project, "planner", PLANNER_DEFINITION)
+    empty_bin_dir = project / "empty_bin_dir-bin"
+    empty_bin_dir.mkdir()
+    monkeypatch.setenv("PATH", str(empty_bin_dir))
+    assert main(["run", "agents", "input"]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == "plan: failure\nfailure at plan · spent 0s\n"
+    assert "node 'plan': spawn failure" in captured.err
+
+
+def test_codex_argv_carries_the_definition_model_effort_and_schema(
+    project: Path, fake_codex: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "agents", {"defaults.harness": "codex", "defaults.model": "gpt-5"})
+    write_agent(project, "planner", PLANNER_DEFINITION)
+    queue_responses(project, build_codex_response("done"))
+    assert main(["run", "agents", "issue #9"]) == 0
+    assert capsys.readouterr().out == "plan: done\nEND · spent 0s\n"
+    # read_spawn_argv drops the executable name; codex-calls.txt names it.
+    [argv] = read_spawn_argv(project, "codex")
+    assert argv[:2] == ["exec", "--json"]
+    assert "--skip-git-repo-check" in argv
+    assert find_flag_value(argv, "--sandbox") == "workspace-write"
+    assert find_flag_value(argv, "--model") == "gpt-5"
+    assert [argv[index + 1] for index, arg in enumerate(argv) if arg == "-c"] == [
+        'model_reasoning_effort="high"',
+        'developer_instructions="You are the planner."',
+    ]
+    assert argv[-2:] == ["--", "issue #9"]
+    # Codex ignores the definition's tools.
+    assert "Read, Grep" not in argv
+    # The response holds no usage event, so the node run adds nothing to the spent cost.
+    assert read_project_state()["spent_cost"] == 0
+    # Codex structured output is OpenAI strict mode.
+    schema = json.loads((project / "output-schema.json").read_text())
+    assert schema["properties"]["outcome"] == {"enum": ["done"]}
+    assert schema["properties"]["handoff"]["type"] == ["string", "null"]
+    assert schema["required"] == ["outcome", "handoff"]
+    assert schema["additionalProperties"] is False
+    assert not Path(find_flag_value(argv, "--output-schema")).exists()
+
+
+@pytest.mark.parametrize("sandbox", ["read-only", "", "future-sandbox"])
+@pytest.mark.parametrize("on_node", [False, True])
+def test_codex_sandbox_passes_through(
+    project: Path, fake_codex: None, sandbox: str, on_node: bool
+) -> None:
+    if on_node:
+        overrides: dict[str, object] = {"nodes.plan.sandbox": sandbox}
+    else:
+        overrides = {"defaults.sandbox": sandbox, "nodes.plan.sandbox": None}
+    write_workflow(project, "codex_settings", overrides)
+    write_agent(project, "planner", PLANNER_DEFINITION)
+    queue_responses(project, build_codex_response("done"))
+    assert main(["run", "codex_settings", "input"]) == 0
+    [argv] = read_spawn_argv(project, "codex")
+    assert argv.count("--sandbox") == 1
+    assert find_flag_value(argv, "--sandbox") == sandbox
+
+
+@pytest.mark.parametrize("on_node", [False, True])
+@pytest.mark.parametrize(
+    "web_search_toml",
+    [
+        "false",
+        "true",
+        '"future mode 😀"',
+        '""',
+        '"false"',
+        "42",
+        "1.25",
+        "inf",
+        "2026-09-05",
+        "12:34:56",
+        "2026-09-05T12:34:56Z",
+        '[false, "cached"]',
+        '{mode = "future", options = {enabled = false}}',
+        '[{mode = "future"}]',
+    ],
+)
+def test_codex_web_search_preserves_toml_values(
+    project: Path, fake_codex: None, on_node: bool, web_search_toml: str
+) -> None:
+    web_search = tomllib.loads(f"value = {web_search_toml}")["value"]
+    if on_node:
+        overrides: dict[str, object] = {"nodes.plan.web_search": web_search}
+    else:
+        overrides = {"defaults.web_search": web_search, "nodes.plan.web_search": None}
+    write_workflow(project, "codex_settings", overrides)
+    write_agent(project, "planner", PLANNER_DEFINITION)
+    queue_responses(project, build_codex_response("done"))
+    assert main(["run", "codex_settings", "--", "-input"]) == 0
+    [argv] = read_spawn_argv(project, "codex")
+    [override] = [
+        argv[index + 1]
+        for index, argument in enumerate(argv)
+        if argument == "-c" and argv[index + 1].startswith("tools.web_search=")
+    ]
+    assert tomllib.loads(override)["tools"]["web_search"] == web_search
+    assert argv[-2:] == ["--", "-input"]
+
+
+def test_mixed_harness_defaults_apply_only_to_the_owning_harness(
+    project: Path, fake_claude: None, fake_codex: None
+) -> None:
+    write_workflow(project, "mixed_harnesses")
+    queue_responses(project, build_outcome_response("done"), build_codex_response("done"))
+    assert main(["run", "mixed_harnesses", "input"]) == 0
+    [claude_argv] = read_spawn_argv(project)
+    [codex_argv] = read_spawn_argv(project, "codex")
+    assert find_flag_value(claude_argv, "--allowedTools") == "Read"
+    assert "--sandbox" not in claude_argv
+    assert "-c" not in claude_argv
+    assert find_flag_value(codex_argv, "--sandbox") == "read-only"
+    assert "tools.web_search=false" in codex_argv
+    assert "--allowedTools" not in codex_argv
+
+
+def test_codex_developer_instructions_survive_toml_parsing(project: Path, fake_codex: None) -> None:
+    agent_body = 'You are the planner.\nUse "quotes" and é.'
+    write_workflow(project, "agents", {"defaults.harness": "codex"})
+    write_agent(project, "planner", agent_body)
+    queue_responses(project, build_codex_response("done"))
+    assert main(["run", "agents", "issue #9"]) == 0
+    [argv] = read_spawn_argv(project, "codex")
+    setting = next(
+        argv[index + 1]
+        for index, arg in enumerate(argv)
+        if arg == "-c" and argv[index + 1].startswith("developer_instructions=")
+    )
+    assert tomllib.loads(setting)["developer_instructions"] == agent_body
+
+
+@pytest.mark.parametrize(
+    ("response", "message"),
+    [
+        ("EXIT2", "exited with code 2"),
+        (
+            json.dumps({"type": "turn.failed", "error": {"message": "boom"}}),
+            "reported an error: boom",
+        ),
+        (json.dumps({"type": "error", "message": "boom"}), "reported an error: boom"),
+        (json.dumps({"type": "turn.failed", "error": "boom"}), "reported an error: boom"),
+        (json.dumps({"type": "turn.failed", "error": None}), "reported an error: None"),
+        (json.dumps({"type": "item.completed", "item": None}), "holds no agent message"),
+        (build_codex_event("agent_message"), "holds no agent message"),
+        (build_codex_event("agent_message", text=5), "holds no agent message"),
+        (build_codex_event("agent_message", text="not json"), "reported no outcome"),
+        (build_codex_event("agent_message", text='{"outcome": "maybe"}'), "reported no outcome"),
+        (json.dumps({"type": "turn.completed"}), "holds no agent message"),
+        ("not json", "holds no agent message"),
+    ],
+)
+def test_each_codex_failure_kind_stops_the_run(
+    project: Path,
+    fake_codex: None,
+    capsys: pytest.CaptureFixture[str],
+    response: str,
+    message: str,
+) -> None:
+    write_workflow(project, "agents", {"defaults.harness": "codex"})
+    write_agent(project, "planner", PLANNER_DEFINITION)
+    queue_responses(project, response)
+    assert main(["run", "agents", "input"]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == "plan: failure\nfailure at plan · spent 0s\n"
+    assert "node 'plan'" in captured.err
+    assert message in captured.err
+    assert read_project_state()["visits"] == {"plan": 1}
+    assert not is_in_progress(project)
+
+
+def test_a_codex_node_run_keeps_the_jsonl_in_its_stdout_file(
+    project: Path, fake_codex: None
+) -> None:
+    write_workflow(project, "agents", {"defaults.harness": "codex"})
+    write_agent(project, "planner", PLANNER_DEFINITION)
+    response = build_codex_response("done")
+    queue_responses(project, response)
+    assert main(["run", "agents", "input"]) == 0
+    assert (STATE_FILE.parent / "plan#1.stdout").read_text() == f"{response}\n"

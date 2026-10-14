@@ -1,0 +1,28 @@
+start = "checks"
+
+[budget]
+cost = 1.0
+
+[defaults]
+harness = "claude"
+model = "opus"
+effort = "high"
+
+[nodes.checks]
+map = ["lint", "test", "review"]
+resolve = "all"
+
+[nodes.checks.transitions]
+pass = "END"
+fail = "END"
+
+[nodes.lint]
+command = "true"
+
+[nodes.test]
+agent = "tester"
+outcomes = ["pass"]
+
+[nodes.review]
+agent = "reviewer"
+outcomes = ["pass"]

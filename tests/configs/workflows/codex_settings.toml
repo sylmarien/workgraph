@@ -1,0 +1,18 @@
+start = "plan"
+
+[defaults]
+harness = "codex"
+model = "opus"
+effort = "high"
+sandbox = "default"
+web_search = "default"
+
+[nodes.plan]
+agent = "planner"
+harness = "codex"
+sandbox = "default"
+web_search = "default"
+outcomes = ["done"]
+
+[nodes.plan.transitions]
+done = "END"

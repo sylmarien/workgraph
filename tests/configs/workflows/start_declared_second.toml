@@ -1,0 +1,15 @@
+start = "second"
+
+[nodes.first]
+command = "true"
+
+[nodes.first.transitions]
+pass = "END"
+fail = "END"
+
+[nodes.second]
+command = "true"
+
+[nodes.second.transitions]
+pass = "END"
+fail = "END"

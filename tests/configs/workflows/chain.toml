@@ -1,0 +1,15 @@
+start = "first"
+
+[nodes.first]
+command = "true"
+
+[nodes.first.transitions]
+pass = "second"
+fail = "second"
+
+[nodes.second]
+command = "cp .workgraph/run/state.json snapshot.json"
+
+[nodes.second.transitions]
+pass = "END"
+fail = "END"

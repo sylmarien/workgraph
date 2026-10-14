@@ -1,0 +1,9 @@
+start = "check"
+
+[nodes.check]
+command = "true"
+agent = "worker"
+
+[nodes.check.transitions]
+pass = "END"
+fail = "END"

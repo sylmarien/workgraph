@@ -1,0 +1,8 @@
+start = "check"
+
+[nodes.check]
+command = "sh -c 'test -f flag || { touch flag; exit 1; }'"
+
+[nodes.check.transitions]
+pass = "END"
+fail = "check"

@@ -219,3 +219,12 @@ _Avoid_: Top-up, extension
 **Budget stop**:
 Stopping a run because a spent amount reached a limit of its budget: spent time against the time budget, or spent cost against the cost budget.
 _Avoid_: Timeout, abort
+
+**Test interface**:
+The boundary a test drives, either the CLI boundary or a public module function.
+
+**Unit test**:
+A test that drives a public module function with controlled inputs.
+
+**Functional test**:
+A test that drives the CLI boundary with real files, processes, and deterministic fake agents.

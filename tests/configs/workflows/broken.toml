@@ -1,0 +1,8 @@
+start = "check"
+
+[nodes.check]
+command = "workgraph-no-such-cmd"
+
+[nodes.check.transitions]
+pass = "END"
+fail = "END"

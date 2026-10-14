@@ -1,0 +1,28 @@
+start = "checks"
+
+[defaults]
+harness = "claude"
+model = "opus"
+effort = "high"
+
+[nodes.checks]
+map = ["lint", "review"]
+resolve = "all"
+
+[nodes.checks.transitions]
+pass = "approve"
+fail = "approve"
+
+[nodes.lint]
+command = "echo '{\"session_id\": \"lint-1\"}'"
+
+[nodes.review]
+agent = "reviewer"
+outcomes = ["pass"]
+
+[nodes.approve]
+gate = "Ship it?"
+
+[nodes.approve.transitions]
+accept = "END"
+reject = "checks"

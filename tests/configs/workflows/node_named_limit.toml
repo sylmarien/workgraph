@@ -1,0 +1,8 @@
+start = "LIMIT"
+
+[nodes.LIMIT]
+command = "true"
+
+[nodes.LIMIT.transitions]
+pass = "END"
+fail = "END"

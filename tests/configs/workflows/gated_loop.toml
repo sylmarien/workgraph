@@ -1,0 +1,18 @@
+start = "check"
+
+[nodes.check]
+command = "true"
+
+[nodes.check.limits]
+visits = 1
+
+[nodes.check.transitions]
+pass = "approve"
+fail = "END"
+
+[nodes.approve]
+gate = "Ship it?"
+
+[nodes.approve.transitions]
+accept = "check"
+reject = "check"

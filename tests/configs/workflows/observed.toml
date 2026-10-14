@@ -1,0 +1,50 @@
+start = "plan"
+
+[budget]
+cost = 1.0
+
+[defaults]
+harness = "claude"
+model = "opus"
+effort = "high"
+
+[nodes.plan]
+agent = "planner"
+harness = "claude"
+outcomes = ["done"]
+
+[nodes.plan.transitions]
+done = "checks"
+
+[nodes.checks]
+map = ["lint", "test"]
+resolve = "all"
+
+[nodes.checks.limits]
+visits = 2
+
+[nodes.checks.transitions]
+pass = "ship"
+fail = "plan"
+LIMIT = "ship"
+
+[nodes.lint]
+command = "ruff check ."
+
+[nodes.test]
+agent = "tester"
+outcomes = ["pass"]
+
+[nodes.ship]
+gate = "Ship it?"
+
+[nodes.ship.transitions]
+accept = "pr"
+reject = "plan"
+
+[nodes.pr]
+agent = "publisher"
+outcomes = ["done"]
+
+[nodes.pr.transitions]
+done = "END"

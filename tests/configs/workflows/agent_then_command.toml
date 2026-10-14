@@ -1,0 +1,20 @@
+start = "review"
+
+[defaults]
+harness = "claude"
+model = "opus"
+effort = "high"
+
+[nodes.review]
+agent = "reviewer"
+outcomes = ["done"]
+
+[nodes.review.transitions]
+done = "snapshot"
+
+[nodes.snapshot]
+command = "cp .workgraph/run/state.json snapshot.json"
+
+[nodes.snapshot.transitions]
+pass = "END"
+fail = "END"

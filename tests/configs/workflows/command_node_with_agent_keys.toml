@@ -1,0 +1,13 @@
+start = "check"
+
+[nodes.check]
+command = "true"
+outcomes = ["pass"]
+model = "opus"
+allowed_tools = "Read"
+sandbox = "read-only"
+web_search = false
+
+[nodes.check.transitions]
+pass = "END"
+fail = "END"

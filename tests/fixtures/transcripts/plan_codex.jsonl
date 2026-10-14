@@ -1,0 +1,13 @@
+{"type": "thread.started", "thread_id": "thread_1"}
+{"type": "turn.started"}
+{"type": "item.completed", "item": null}
+{"type": "item.completed", "item": {"type": "reasoning", "text": "Read first."}}
+{"type": "item.started", "item": {"type": "command_execution", "command": "bash -lc ls"}}
+{"type": "item.completed", "item": {"type": "command_execution", "command": "bash -lc ls", "aggregated_output": "run.py\n", "exit_code": 0, "status": "completed"}}
+{"type": "item.completed", "item": {"type": "agent_message", "text": "Reading run.py.\nDone."}}
+{"type": "item.completed", "item": {"type": "agent_message", "text": "{\"outcome\": \"done\", \"handoff\": \"Now editing.\"}"}}
+{"type": "item.completed", "item": {"type": "agent_message", "text": "{\"outcome\": \"done\", \"handoff\": null}"}}
+{"type": "item.completed", "item": {"type": "agent_message", "text": "{\"note\": \"prose that is a JSON object\"}"}}
+{"type": "item.completed", "item": {"type": "file_change", "changes": [{"path": "src/workgraph/run.py", "kind": "update"}], "status": "completed"}}
+{"type": "item.completed", "item": {"type": "agent_message", "text": "{\"outcome\": \"done\", \"handoff\": \"Plan.\\nTwo steps.\"}"}}
+{"type": "turn.completed"}

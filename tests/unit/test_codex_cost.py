@@ -1,0 +1,59 @@
+"""Tests for the Codex cost estimate, called without a run."""
+
+import json
+from pathlib import Path
+
+import pytest
+
+from workgraph import codex
+
+
+@pytest.mark.parametrize(
+    ("auth_mode", "cost"),
+    [("chatgpt", 0.0244), ("apikey", 0.0294), (None, 0.0294)],
+    ids=["chatgpt", "apikey", "no auth file"],
+)
+def test_codex_cache_writes_are_priced_by_the_login(
+    home: Path, auth_mode: str | None, cost: float
+) -> None:
+    if auth_mode is not None:
+        auth_file = home / ".codex" / "auth.json"
+        auth_file.parent.mkdir()
+        auth_file.write_text(json.dumps({"auth_mode": auth_mode}))
+    usage = {"input_tokens": 3_000, "cached_input_tokens": 1_000, "cache_write_input_tokens": 1_000}
+    assert codex.estimate_cost_usd(
+        "gpt-5.6-sol", {**usage, "output_tokens": 1_000}
+    ) == pytest.approx(cost)
+
+
+def test_codex_rates_cover_pro_cached_input() -> None:
+    cached_only = {"input_tokens": 1_000_000, "cached_input_tokens": 1_000_000, "output_tokens": 0}
+    assert codex.estimate_cost_usd("gpt-5.5-pro", cached_only) == 30.0
+
+
+@pytest.mark.parametrize(
+    ("alias", "model"),
+    [
+        ("gpt-5.6", "gpt-5.6-sol"),
+        ("gpt-daybreak-blue-latest", "gpt-5.6-sol"),
+        ("gpt-daybreak-red-latest", "gpt-5.6-cyber"),
+    ],
+)
+def test_codex_alias_costs_the_same_as_its_model(alias: str, model: str) -> None:
+    assert codex.MODEL_RATES[alias] == codex.MODEL_RATES[model]
+
+
+@pytest.mark.parametrize(
+    ("model", "usage"),
+    [
+        ("unknown-model", {"input_tokens": 100, "output_tokens": 10}),
+        ("gpt-5.4", None),
+        ("gpt-5.4", {"output_tokens": 10}),
+        ("gpt-5.4", {"input_tokens": "many", "output_tokens": 10}),
+        ("gpt-5.4", {"input_tokens": -1, "output_tokens": 10}),
+        ("gpt-5.4", {"input_tokens": 10, "cached_input_tokens": 20, "output_tokens": 10}),
+    ],
+    ids=["unknown model", "no usage", "missing count", "non-numeric", "negative", "over-cached"],
+)
+def test_codex_cost_degrades_to_zero(model: str, usage: object) -> None:
+    assert codex.estimate_cost_usd(model, usage) == 0.0

@@ -1,0 +1,30 @@
+start = "plan"
+
+[budget]
+time_soft = "0.1s"
+
+[defaults]
+harness = "claude"
+model = "opus"
+effort = "high"
+
+[nodes.plan]
+agent = "planner"
+outcomes = ["done"]
+
+[nodes.plan.transitions]
+done = "wait"
+
+[nodes.wait]
+command = "sleep 0.2"
+
+[nodes.wait.transitions]
+pass = "build"
+fail = "build"
+
+[nodes.build]
+agent = "builder"
+outcomes = ["done"]
+
+[nodes.build.transitions]
+done = "END"

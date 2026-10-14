@@ -35,7 +35,12 @@ dev = [
 line-length = 100
 
 [tool.ruff.lint]
-select = ["E", "F", "W", "I", "UP", "B", "SIM", "SLF001"]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "SLF001", "TID251"]
+
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"tests.conftest".msg = "Import shared test code from tests.helpers."
+"tests.unit".msg = "Import shared test code from tests.helpers."
+"tests.functional".msg = "Import shared test code from tests.helpers."
 
 [tool.ruff.lint.pycodestyle]
 max-line-length = 120

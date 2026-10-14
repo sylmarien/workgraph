@@ -1,0 +1,22 @@
+start = "check"
+
+[nodes.check]
+command = "true"
+
+[nodes.check.transitions]
+pass = "approve"
+fail = "END"
+
+[nodes.approve]
+gate = "Ship it?"
+
+[nodes.approve.transitions]
+accept = "END"
+reject = "probe"
+
+[nodes.probe]
+command = "workgraph status"
+
+[nodes.probe.transitions]
+pass = "END"
+fail = "END"

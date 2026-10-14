@@ -1,0 +1,32 @@
+start = "plan"
+
+[defaults]
+harness = "claude"
+model = "opus"
+effort = "high"
+
+[nodes.plan]
+agent = "planner"
+outcomes = ["done"]
+
+[nodes.plan.limits]
+visits = 2
+
+[nodes.plan.transitions]
+done = "approve"
+LIMIT = "approve"
+
+[nodes.approve]
+gate = "Ship the plan?"
+
+[nodes.approve.transitions]
+accept = "build"
+reject = "plan"
+
+[nodes.build]
+agent = "builder"
+outcomes = ["done", "rework"]
+
+[nodes.build.transitions]
+done = "END"
+rework = "plan"

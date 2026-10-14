@@ -1,0 +1,12 @@
+start = "spin"
+
+[nodes.spin]
+command = "true"
+
+[nodes.spin.limits]
+visits = 2
+
+[nodes.spin.transitions]
+pass = "spin"
+fail = "spin"
+LIMIT = "END"
