@@ -1,0 +1,15 @@
+start = "checks"
+
+[nodes.checks]
+map = ["left", "right"]
+resolve = "all"
+
+[nodes.checks.transitions]
+pass = "END"
+fail = "END"
+
+[nodes.left]
+command = "sh -c 'touch left-here; ./await right-here'"
+
+[nodes.right]
+command = "sh -c 'touch right-here; ./await left-here'"

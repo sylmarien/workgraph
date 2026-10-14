@@ -1,0 +1,8 @@
+start = "END"
+
+[nodes.END]
+command = "true"
+
+[nodes.END.transitions]
+pass = "END"
+fail = "END"

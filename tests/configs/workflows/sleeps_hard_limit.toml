@@ -1,0 +1,18 @@
+start = "checks"
+
+[budget]
+time_hard = 0.5
+
+[nodes.checks]
+map = ["slow", "slower"]
+resolve = "all"
+
+[nodes.checks.transitions]
+pass = "END"
+fail = "checks"
+
+[nodes.slow]
+command = "sleep 5"
+
+[nodes.slower]
+command = "sleep 0.3"

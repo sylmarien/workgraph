@@ -1,0 +1,388 @@
+"""Tests for visit limits, time budgets, and time grants."""
+
+import json
+import time
+from pathlib import Path
+
+import pytest
+
+from tests.helpers import (
+    PLANNER_DEFINITION,
+    build_outcome_response,
+    find_flag_value,
+    queue_responses,
+    read_project_state,
+    read_spawn_argv,
+    write_agent,
+    write_workflow,
+)
+from workgraph.cli import main
+from workgraph.run import (
+    STATE_FILE,
+    is_in_progress,
+)
+
+
+def test_visit_limit_takes_the_limit_transition(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "spin")
+    assert main(["run", "spin", "input"]) == 0
+    assert capsys.readouterr().out == "spin: pass\nspin: pass\nEND · spent 0s\n"
+    assert read_project_state()["visits"] == {"spin": 2}
+
+
+def test_visit_limit_without_limit_transition_escalates(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "spin", {"nodes.spin.transitions.LIMIT": None})
+    assert main(["run", "spin", "input"]) == 3
+    captured = capsys.readouterr()
+    assert captured.out == "spin: pass\nspin: pass\nescalation at spin · spent 0s\n"
+    assert "node 'spin' reached its visit limit of 2" in captured.err
+    assert "has no LIMIT transition" in captured.err
+    assert read_project_state()["stopped"] == "escalation"
+
+
+def test_reset_outcome_clears_the_visit_count(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "reset")
+    assert main(["run", "reset", "input"]) == 0
+    assert capsys.readouterr().out == (
+        "check: fail\ncheck: pass\nrecheck: fail\ncheck: fail\ncheck: pass\nrecheck: pass\n"
+        "END · spent 0s\n"
+    )
+    assert read_project_state()["visits"] == {"recheck": 2}
+
+
+def test_limit_trips_without_an_intervening_reset_outcome(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "spin_with_reset")
+    assert main(["run", "spin_with_reset", "input"]) == 0
+    assert capsys.readouterr().out == "spin: pass\nspin: pass\nEND · spent 0s\n"
+    assert read_project_state()["visits"] == {"spin": 2}
+
+
+def test_looping_limit_transitions_escalate(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "spin", {"nodes.spin.transitions.LIMIT": "spin"})
+    assert main(["run", "spin", "input"]) == 3
+    captured = capsys.readouterr()
+    assert captured.out == "spin: pass\nspin: pass\nescalation at spin · spent 0s\n"
+    assert "LIMIT transitions loop without running a node" in captured.err
+    assert read_project_state()["stopped"] == "escalation"
+
+
+def test_entries_after_the_grace_re_entry_are_counted(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(
+        project,
+        "broken",
+        {"nodes.check.command": "./fixit", "nodes.check.transitions.fail": "check"},
+    )
+    assert main(["run", "broken", "input"]) == 2
+    fixit = project / "fixit"
+    fixit.write_text("#!/bin/sh\ntest -f flag || { touch flag; exit 1; }\n")
+    fixit.chmod(0o755)
+    assert main(["resume"]) == 0
+    assert capsys.readouterr().out == (
+        "check: failure\nfailure at check · spent 0s\ncheck: fail\ncheck: pass\nEND · spent 0s\n"
+    )
+    assert read_project_state()["visits"] == {"check": 2}
+
+
+def test_resume_after_an_escalation_grants_one_grace_pass(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "spin", {"nodes.spin.transitions.LIMIT": None})
+    assert main(["run", "spin", "input"]) == 3
+    capsys.readouterr()
+    assert main(["resume"]) == 3
+    captured = capsys.readouterr()
+    assert captured.out == "spin: pass\nescalation at spin · spent 0s\n"
+    assert "node 'spin' reached its visit limit of 2" in captured.err
+    assert read_project_state()["visits"] == {"spin": 2}
+    assert not is_in_progress(project)
+
+
+def test_resume_after_a_looping_limit_escalation_grants_one_grace_pass(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "spin", {"nodes.spin.transitions.LIMIT": "spin"})
+    assert main(["run", "spin", "input"]) == 3
+    capsys.readouterr()
+    assert main(["resume"]) == 3
+    captured = capsys.readouterr()
+    assert captured.out == "spin: pass\nescalation at spin · spent 0s\n"
+    assert "LIMIT transitions loop without running a node" in captured.err
+    assert read_project_state()["visits"] == {"spin": 2}
+
+
+def read_spent_time() -> float:
+    return float(str(read_project_state()["spent_time"]))
+
+
+def test_soft_limit_stops_the_run_before_the_next_node(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "soft")
+    assert main(["run", "soft", "input"]) == 5
+    captured = capsys.readouterr()
+    assert captured.out == "wait: pass\nwait: budget\nbudget at wait · spent 0s\n"
+    assert captured.err == "node 'wait': soft time limit of 0.1 s reached\n"
+    assert read_project_state() == {
+        "workflow": "soft",
+        "input": "input",
+        "node": "wait",
+        "visits": {"wait": 1},
+        "node_runs": {"wait": 1},
+        "spent_time": pytest.approx(0.3, abs=0.1),
+        "spent_cost": 0,
+        "stopped": "budget",
+        "reason": "node 'wait': soft time limit of 0.1 s reached",
+    }
+    assert not is_in_progress(project)
+
+
+def test_resume_past_a_limit_needs_a_grant(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "soft")
+    assert main(["run", "soft", "input"]) == 5
+    state_before = read_project_state()
+    capsys.readouterr()
+    assert main(["resume"]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert (
+        captured.err
+        == "the run is at or past its soft time limit of 0.1 s; pass --add-time to resume\n"
+    )
+    assert read_project_state() == state_before
+    assert not is_in_progress(project)
+
+
+def test_resume_with_a_grant_that_stays_under_the_spent_time_is_refused(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "soft")
+    assert main(["run", "soft", "input"]) == 5
+    state_before = read_project_state()
+    capsys.readouterr()
+    assert main(["resume", "--add-time", "0.05"]) == 1
+    assert "soft time limit of 0.15 s" in capsys.readouterr().err
+    assert read_project_state() == state_before
+
+
+def test_budget_stop_resume_with_a_grant_enters_the_node_as_a_grace_entry(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "soft")
+    assert main(["run", "soft", "input"]) == 5
+    capsys.readouterr()
+    assert main(["resume", "--add-time", "0.25"]) == 5
+    assert capsys.readouterr().out == "wait: pass\nwait: budget\nbudget at wait · spent 0s\n"
+    assert read_project_state()["visits"] == {"wait": 1}
+    assert read_spent_time() == pytest.approx(0.5, abs=0.1)
+
+
+def test_budget_stop_keeps_the_pending_handoff_for_the_resume(
+    project: Path, fake_claude: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "soft_handoff")
+    write_agent(project, "planner", PLANNER_DEFINITION)
+    queue_responses(project, build_outcome_response("done", handoff="Split the work in two."))
+    assert main(["run", "soft_handoff", "issue #9"]) == 5
+    assert (
+        capsys.readouterr().out
+        == "plan: done\nwait: pass\nbuild: budget\nbudget at build · spent 0s\n"
+    )
+    assert read_project_state()["handoff"] == ["plan", "Split the work in two."]
+    queue_responses(project, build_outcome_response("done"))
+    assert main(["resume", "--add-time", "1s"]) == 0
+    assert capsys.readouterr().out == "build: done\nEND · spent 0s\n"
+    prompts = [find_flag_value(argv, "-p") for argv in read_spawn_argv(project)]
+    assert prompts == ["issue #9", "issue #9\n\nHandoff from plan:\nSplit the work in two."]
+    assert read_project_state()["node"] == "END"
+
+
+def test_time_stopped_does_not_count_as_spent(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "soft", {"nodes.wait.command": "true"})
+    assert main(["run", "soft", "input"]) == 0
+    STATE_FILE.write_text(json.dumps({**read_project_state(), "node": "wait", "stopped": "budget"}))
+    time.sleep(0.3)
+    assert main(["resume"]) == 0
+    assert read_spent_time() < 0.2
+
+
+def test_hard_limit_cuts_the_node_run_as_a_failure(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "hard")
+    assert main(["run", "hard", "input"]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == "wait: failure\nfailure at wait · spent 0s\n"
+    assert captured.err == "node 'wait': hard time limit of 0.3 s reached\n"
+    assert read_project_state() == {
+        "workflow": "hard",
+        "input": "input",
+        "node": "wait",
+        "visits": {"wait": 1},
+        "node_runs": {"wait": 1},
+        "spent_time": pytest.approx(0.4, abs=0.1),
+        "spent_cost": 0,
+        "stopped": "failure",
+        "reason": "node 'wait': hard time limit of 0.3 s reached",
+    }
+    assert not is_in_progress(project)
+
+
+def test_hard_cut_resume_without_a_grant_is_refused(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "hard")
+    assert main(["run", "hard", "input"]) == 2
+    state_before = read_project_state()
+    capsys.readouterr()
+    assert main(["resume"]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert (
+        captured.err
+        == "the run is at or past its hard time limit of 0.3 s; pass --add-time to resume\n"
+    )
+    assert read_project_state() == state_before
+
+
+def test_hard_cut_resume_with_a_grant_is_a_grace_entry(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "hard")
+    assert main(["run", "hard", "input"]) == 2
+    capsys.readouterr()
+    assert main(["resume", "--add-time", "1s"]) == 0
+    assert capsys.readouterr().out == "wait: pass\nEND · spent 0s\n"
+    assert read_project_state()["visits"] == {"wait": 1}
+
+
+def test_map_run_counts_the_wall_clock_of_the_fan_out(project: Path) -> None:
+    write_workflow(project, "sleeps")
+    assert main(["run", "sleeps", "input"]) == 0
+    assert 0.3 <= read_spent_time() < 0.5
+
+
+def test_fanned_out_node_run_cut_by_the_hard_limit_fails_and_the_run_stops_before_the_next_node(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "sleeps_hard_limit")
+    assert main(["run", "sleeps_hard_limit", "input"]) == 5
+    captured = capsys.readouterr()
+    assert sorted(captured.out.splitlines()) == [
+        "budget at checks · spent 0s",
+        "checks/slow: fail",
+        "checks/slower: pass",
+        "checks: budget",
+        "checks: fail",
+    ]
+    assert captured.err == "node 'checks': hard time limit of 0.5 s reached\n"
+    assert read_project_state()["stopped"] == "budget"
+    assert read_spent_time() == pytest.approx(0.6, abs=0.1)
+
+
+def test_grants_accumulate_across_resumes(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "soft", {"nodes.wait.limits.visits": 5})
+    assert main(["run", "soft", "input"]) == 5
+    assert main(["resume", "--add-time", "0.3"]) == 5
+    assert main(["resume", "--add-time", "0.3"]) == 5
+    capsys.readouterr()
+    assert read_project_state()["added_time"] == pytest.approx(0.6)
+    assert main(["status"]) == 0
+    output = capsys.readouterr().out
+    assert output.startswith("budget at wait · spent ")
+    assert output.endswith(
+        "node 'wait': soft time limit of 0.7 s reached\nspent time: 1 s\nsoft limit: 0.7 s\n"
+    )
+
+
+def test_grant_lets_a_budget_stopped_run_pass_the_old_limit(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "soft")
+    assert main(["run", "soft", "input"]) == 5
+    capsys.readouterr()
+    assert main(["resume", "--add-time", "1s"]) == 0
+    assert capsys.readouterr().out.startswith("wait: pass\nwait: pass\nwait: pass\nEND · spent ")
+    assert read_project_state()["visits"] == {"wait": 3}
+    assert read_spent_time() == pytest.approx(0.9, abs=0.15)
+
+
+def test_grant_raises_only_the_declared_limits(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "hard")
+    assert main(["run", "hard", "input"]) == 2
+    STATE_FILE.write_text(json.dumps({**read_project_state(), "added_time": 100}))
+    capsys.readouterr()
+    assert main(["status"]) == 0
+    assert capsys.readouterr().out.endswith("spent time: 0 s\nhard limit: 100.3 s\n")
+
+
+def test_grant_without_a_declared_time_limit_refuses_the_resume(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "broken")
+    assert main(["run", "broken", "input"]) == 2
+    state_before = read_project_state()
+    capsys.readouterr()
+    assert main(["resume", "--add-time", "5m"]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == "the workflow declares no time limit; drop --add-time\n"
+    assert read_project_state() == state_before
+    assert not is_in_progress(project)
+
+
+def test_unparsable_grant_is_a_usage_error(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "soft")
+    assert main(["run", "soft", "input"]) == 5
+    capsys.readouterr()
+    with pytest.raises(SystemExit) as excinfo:
+        main(["resume", "--add-time", "5x"])
+    assert excinfo.value.code == 2
+    assert "invalid duration '5x'" in capsys.readouterr().err
+    assert read_project_state()["visits"] == {"wait": 1}
+
+
+def test_status_reports_a_budget_stop_with_the_limits(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "soft_with_hard_limit")
+    assert main(["run", "soft_with_hard_limit", "input"]) == 5
+    capsys.readouterr()
+    assert main(["status"]) == 0
+    assert capsys.readouterr().out == (
+        "budget at wait · spent 0s\nnode 'wait': soft time limit of 0.1 s reached\n"
+        "spent time: 0 s\nsoft limit: 0.1 s\nhard limit: 3600 s\n"
+    )
+
+
+def test_a_codex_node_run_stops_at_the_hard_time_limit(
+    project: Path, fake_codex: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "rework_hard_limit", {"defaults.harness": "codex"})
+    write_agent(project, "planner", PLANNER_DEFINITION)
+    queue_responses(project, "SLEEP5")
+    assert main(["run", "rework_hard_limit", "input"]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == "plan: failure\nfailure at plan · spent 0s\n"
+    assert captured.err == "node 'plan': hard time limit of 0.3 s reached\n"

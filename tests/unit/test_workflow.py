@@ -1,0 +1,613 @@
+"""Tests for workflow discovery, loading, and validation."""
+
+from pathlib import Path
+
+import pytest
+
+from tests.helpers import WORKFLOW_CONFIGS_DIR, write_workflow, write_workflow_text
+from workgraph.harness import HARNESS_NAMES
+from workgraph.workflow import (
+    ListedWorkflow,
+    WorkflowError,
+    list_workflows,
+    load_workflow,
+    parse_duration,
+    render_mermaid,
+)
+
+VALID_MERMAID = """\
+flowchart TD
+    implement([implement])
+    implement -->|done| test
+    implement -->|LIMIT| END
+    test -->|pass| review
+    test -->|fail| implement
+    review -->|approved| END
+    review -->|changes_requested| implement"""
+
+
+def test_valid_workflow_renders_expected_mermaid(project: Path) -> None:
+    write_workflow(project, "valid")
+    assert render_mermaid(load_workflow("valid")) == VALID_MERMAID
+
+
+@pytest.mark.parametrize("harness_name", HARNESS_NAMES)
+def test_every_accepted_harness_loads(project: Path, harness_name: str) -> None:
+    write_workflow(project, "valid", {"defaults.harness": harness_name})
+    assert load_workflow("valid")["defaults"]["harness"] == harness_name
+
+
+def test_a_node_selects_a_harness_over_the_default(project: Path) -> None:
+    write_workflow(project, "codex_settings", {"defaults.harness": "claude"})
+    assert load_workflow("codex_settings")["nodes"]["plan"]["harness"] == "codex"
+
+
+@pytest.mark.parametrize(
+    ("name", "setting", "owner", "harness", "other_settings"),
+    [
+        ("claude_settings", "allowed_tools", "claude", "codex", ()),
+        ("codex_settings", "sandbox", "codex", "claude", ("web_search",)),
+        ("codex_settings", "web_search", "codex", "claude", ("sandbox",)),
+    ],
+)
+@pytest.mark.parametrize("harness_on_node", [False, True])
+def test_agent_rejects_another_harness_setting(
+    project: Path,
+    name: str,
+    setting: str,
+    owner: str,
+    harness: str,
+    other_settings: tuple[str, ...],
+    harness_on_node: bool,
+) -> None:
+    overrides: dict[str, object] = {f"nodes.plan.{other}": None for other in other_settings}
+    if harness_on_node:
+        overrides["nodes.plan.harness"] = harness
+    else:
+        overrides |= {"defaults.harness": harness, "nodes.plan.harness": None}
+    write_workflow(project, name, overrides)
+    with pytest.raises(WorkflowError) as error:
+        load_workflow(name)
+    assert str(error.value) == (
+        f"{name}: node 'plan': '{setting}' belongs to harness '{owner}', "
+        f"but the node uses '{harness}'"
+    )
+
+
+FAN_MERMAID = """\
+flowchart TD
+    checks([checks])
+    checks --> lint
+    checks --> typecheck
+    checks -->|pass| END
+    checks -->|fail| END"""
+
+
+def test_map_workflow_renders_fan_out_edges(project: Path) -> None:
+    write_workflow(project, "fan")
+    assert render_mermaid(load_workflow("fan")) == FAN_MERMAID
+
+
+GATED_MERMAID = """\
+flowchart TD
+    check([check])
+    check -->|pass| approve
+    check -->|fail| END
+    approve{{approve}}
+    approve -->|accept| END
+    approve -->|reject| check"""
+
+
+def test_gate_workflow_renders_a_hexagon(project: Path) -> None:
+    write_workflow(project, "gated")
+    assert render_mermaid(load_workflow("gated")) == GATED_MERMAID
+
+
+AGENT_KEYS = ("outcomes", "model", "allowed_tools", "sandbox", "web_search")
+
+
+@pytest.mark.parametrize(
+    ("name", "node_name", "kind", "key"),
+    [
+        *(("command_node_with_agent_keys", "check", "command", key) for key in AGENT_KEYS),
+        *(("map_node_with_agent_keys", "checks", "map", key) for key in AGENT_KEYS),
+        *(("gate_node_with_agent_keys", "approve", "gate", key) for key in (*AGENT_KEYS, "limits")),
+    ],
+)
+def test_non_agent_node_rejects_agent_keys(
+    project: Path, name: str, node_name: str, kind: str, key: str
+) -> None:
+    node_keys = (*AGENT_KEYS, "limits") if kind == "gate" else AGENT_KEYS
+    write_workflow(
+        project, name, {f"nodes.{node_name}.{other}": None for other in node_keys if other != key}
+    )
+    with pytest.raises(WorkflowError) as error:
+        load_workflow(name)
+    assert str(error.value) == f"{name}: node '{node_name}': a {kind} node cannot declare '{key}'"
+
+
+def test_start_node_is_marked_even_when_declared_second(
+    project: Path,
+) -> None:
+    write_workflow(project, "start_declared_second")
+    mermaid = render_mermaid(load_workflow("start_declared_second"))
+    assert mermaid.splitlines()[1] == "    second([second])"
+
+
+def test_project_workflow_shadows_global(project: Path, home: Path) -> None:
+    write_workflow(project, "minimal")
+    write_workflow(home, "spin", workflow_name="minimal")
+    assert load_workflow("minimal")["start"] == "check"
+
+
+def test_global_workflow_loads_without_project_one(project: Path, home: Path) -> None:
+    write_workflow(home, "minimal")
+    assert load_workflow("minimal")["start"] == "check"
+
+
+def test_global_workflow_shadows_bundled(project: Path, home: Path) -> None:
+    write_workflow(home, "minimal", workflow_name="wg")
+    assert load_workflow("wg")["start"] == "check"
+
+
+@pytest.mark.parametrize(
+    "description",
+    ["Builds the project.", "", "Builds the project.\nRuns the checks.\n"],
+    ids=["one-line", "empty", "multi-line"],
+)
+def test_workflow_description_loads(project: Path, description: str) -> None:
+    write_workflow(project, "described", {"description": description})
+    assert load_workflow("described")["description"] == description
+
+
+def test_workflow_without_description_loads_without_one(project: Path) -> None:
+    write_workflow(project, "minimal")
+    assert "description" not in load_workflow("minimal")
+
+
+@pytest.mark.parametrize("description", [3, True, ["text"], {"text": "text"}])
+def test_non_string_description_is_an_error(project: Path, description: object) -> None:
+    write_workflow(project, "described", {"description": description})
+    with pytest.raises(WorkflowError) as excinfo:
+        load_workflow("described")
+    assert str(excinfo.value) == "described: 'description' must be a string"
+
+
+def test_workflow_is_not_searched_in_parent_directories(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_workflow(project, "minimal")
+    subdirectory = project / "src" / "deep"
+    subdirectory.mkdir(parents=True)
+    monkeypatch.chdir(subdirectory)
+    with pytest.raises(WorkflowError, match="workflow 'minimal' not found"):
+        load_workflow("minimal")
+
+
+def test_unknown_workflow_is_an_error(project: Path) -> None:
+    with pytest.raises(WorkflowError, match="workflow 'ghost' not found"):
+        load_workflow("ghost")
+
+
+def test_list_workflows_lists_the_bundled_workflows(project: Path, home: Path) -> None:
+    assert list_workflows() == [
+        ListedWorkflow("wg", "bundled", load_workflow("wg")["description"], None),
+        ListedWorkflow("wg-eco", "bundled", load_workflow("wg-eco")["description"], None),
+        ListedWorkflow("wg_codex", "bundled", load_workflow("wg_codex")["description"], None),
+    ]
+
+
+def list_sources_by_name() -> dict[str, str]:
+    """Return the source of each listed workflow, keyed by its name, in listing order."""
+    return {listed_workflow.name: listed_workflow.source for listed_workflow in list_workflows()}
+
+
+def test_list_workflows_names_the_project_and_home_sources(project: Path, home: Path) -> None:
+    write_workflow(project, "minimal", workflow_name="zeta")
+    write_workflow(home, "minimal", workflow_name="alpha")
+    assert list(list_sources_by_name().items()) == [
+        ("alpha", "home"),
+        ("wg", "bundled"),
+        ("wg-eco", "bundled"),
+        ("wg_codex", "bundled"),
+        ("zeta", "project"),
+    ]
+
+
+def test_list_workflows_describes_the_file_run_uses(project: Path, home: Path) -> None:
+    write_workflow(project, "described", {"description": "project"}, workflow_name="wg")
+    write_workflow(home, "described", {"description": "home"}, workflow_name="wg")
+    assert list_workflows()[0] == ListedWorkflow("wg", "project", "project", None)
+    assert list(list_sources_by_name()) == ["wg", "wg-eco", "wg_codex"]
+
+
+def test_list_workflows_shadows_the_bundled_file_with_the_home_one(
+    project: Path, home: Path
+) -> None:
+    write_workflow(home, "minimal", workflow_name="wg")
+    assert list_sources_by_name() == {"wg": "home", "wg-eco": "bundled", "wg_codex": "bundled"}
+
+
+def test_list_workflows_without_description_has_neither_description_nor_error(
+    project: Path, home: Path
+) -> None:
+    write_workflow(project, "minimal")
+    assert list_workflows()[0] == ListedWorkflow("minimal", "project", None, None)
+
+
+def test_list_workflows_reports_invalid_toml(project: Path, home: Path) -> None:
+    write_workflow_text(project, "build", "start = \n")
+    listed_workflow = list_workflows()[0]
+    assert listed_workflow.name == "build"
+    assert listed_workflow.description is None
+    assert listed_workflow.error is not None
+    assert listed_workflow.error.startswith("build: invalid TOML:")
+
+
+def test_list_workflows_reports_a_failed_validation_rule(project: Path, home: Path) -> None:
+    write_workflow(project, "minimal", {"start": None})
+    assert list_workflows()[0] == ListedWorkflow(
+        "minimal", "project", None, "minimal: missing top-level 'start'"
+    )
+
+
+def test_list_workflows_ignores_directories_other_extensions_and_a_bare_extension(
+    project: Path, home: Path
+) -> None:
+    minimal_toml = (WORKFLOW_CONFIGS_DIR / "minimal.toml").read_text()
+    workflows_directory = project / ".workgraph" / "workflows"
+    (workflows_directory / "nested").mkdir(parents=True)
+    (workflows_directory / "nested" / "inner.toml").write_text(minimal_toml)
+    (workflows_directory / "folder.toml").mkdir()
+    (workflows_directory / "notes.txt").write_text(minimal_toml)
+    (workflows_directory / ".toml").write_text(minimal_toml)
+    assert list(list_sources_by_name()) == ["wg", "wg-eco", "wg_codex"]
+
+
+def test_budget_limits_load_as_seconds(project: Path) -> None:
+    write_workflow(project, "budgeted", {"budget.cost": None})
+    assert load_workflow("budgeted")["budget"] == {"time_soft": 1800.0, "time_hard": 2700.0}
+
+
+def test_cost_limit_loads_as_usd_with_or_without_time_limits(
+    project: Path,
+) -> None:
+    write_workflow(project, "budgeted")
+    assert load_workflow("budgeted")["budget"] == {
+        "time_soft": 1800.0,
+        "time_hard": 2700.0,
+        "cost": 5.0,
+    }
+    write_workflow(
+        project,
+        "budgeted",
+        {"budget.time_soft": None, "budget.time_hard": None, "budget.cost": 0.5},
+    )
+    assert load_workflow("budgeted")["budget"] == {"cost": 0.5}
+
+
+def test_one_budget_limit_loads_alone(project: Path) -> None:
+    write_workflow(
+        project,
+        "budgeted",
+        {"budget.time_soft": None, "budget.time_hard": "1h", "budget.cost": None},
+    )
+    assert load_workflow("budgeted")["budget"] == {"time_hard": 3600.0}
+
+
+@pytest.mark.parametrize(
+    ("value", "seconds"),
+    [(90, 90.0), (1.5, 1.5), ("90", 90.0), ("90s", 90.0), ("1.5m", 90.0), ("2h", 7200.0)],
+)
+def test_parse_duration_accepts_seconds_and_units(value: object, seconds: float) -> None:
+    assert parse_duration(value) == seconds
+
+
+@pytest.mark.parametrize(
+    ("value", "message"),
+    [
+        ("30x", "expected seconds or a number with unit s, m, or h"),
+        ("", "expected seconds"),
+        ("-5", "expected seconds"),
+        ("m", "expected seconds"),
+        (True, "expected seconds"),
+        (None, "expected seconds"),
+        (0, "must be positive"),
+        ("0s", "must be positive"),
+        (-1, "must be positive"),
+    ],
+)
+def test_parse_duration_rejects_other_input(value: object, message: str) -> None:
+    with pytest.raises(ValueError, match=message):
+        parse_duration(value)
+
+
+INVALID_WORKFLOWS = [
+    pytest.param(
+        "budgeted",
+        {"budget.time_hard": 1700},
+        "[budget]: time_hard is below time_soft",
+        id="hard-below-soft",
+    ),
+    pytest.param(
+        "budgeted",
+        {"budget.time_hard": 0},
+        "[budget]: time_hard: invalid duration 0: must be positive",
+        id="non-positive-limit",
+    ),
+    pytest.param(
+        "budgeted",
+        {"budget.time_soft": "30x"},
+        "[budget]: time_soft: invalid duration '30x': expected seconds",
+        id="unparsable-limit",
+    ),
+    pytest.param(
+        "budgeted",
+        {"budget.time_soft": True},
+        "[budget]: time_soft: invalid duration True",
+        id="boolean-limit",
+    ),
+    pytest.param(
+        "unknown_budget_key", None, "[budget]: unknown key 'tokens'", id="unknown-budget-key"
+    ),
+    pytest.param(
+        "budgeted",
+        {"budget.cost": 0},
+        "[budget]: cost: invalid cost 0: expected a positive USD number",
+        id="zero-cost",
+    ),
+    pytest.param(
+        "budgeted",
+        {"budget.cost": -1.5},
+        "[budget]: cost: invalid cost -1.5: expected a positive USD number",
+        id="negative-cost",
+    ),
+    pytest.param(
+        "budgeted",
+        {"budget.cost": "5 USD"},
+        "[budget]: cost: invalid cost '5 USD': expected a positive USD number",
+        id="cost-not-a-number",
+    ),
+    pytest.param(
+        "budgeted",
+        {"budget.cost": True},
+        "[budget]: cost: invalid cost True: expected a positive USD number",
+        id="cost-bool",
+    ),
+    pytest.param("budgeted", {"budget": 5}, "[budget] must be a table", id="budget-not-a-table"),
+    pytest.param("minimal", {"start": None}, "missing top-level 'start'", id="missing-start"),
+    pytest.param(
+        "minimal",
+        {"start": "ghost"},
+        "start node 'ghost' does not exist",
+        id="start-node-missing",
+    ),
+    pytest.param(
+        "node_named_limit",
+        None,
+        "node 'LIMIT': 'LIMIT' is reserved and cannot name a node",
+        id="limit-as-node-name",
+    ),
+    pytest.param(
+        "node_named_end",
+        None,
+        "node 'END': 'END' is reserved and cannot name a node",
+        id="end-as-node-name",
+    ),
+    pytest.param(
+        "node_name_ending_with_hash",
+        None,
+        "node 'check#': a node name cannot end with '#'",
+        id="hash-at-end-of-node-name",
+    ),
+    pytest.param(
+        "agent_and_command",
+        None,
+        "node 'check': declare exactly one of 'agent', 'command', 'map', or 'gate'",
+        id="agent-and-command",
+    ),
+    pytest.param(
+        "minimal",
+        {"nodes.check.command": None},
+        "node 'check': declare exactly one of 'agent', 'command', 'map', or 'gate'",
+        id="neither-agent-nor-command",
+    ),
+    pytest.param(
+        "agents",
+        {"nodes.plan.outcomes": None},
+        "node 'plan': an agent node must declare a non-empty 'outcomes' list",
+        id="missing-outcomes",
+    ),
+    pytest.param(
+        "agents",
+        {"nodes.plan.outcomes": ["END"]},
+        "node 'plan': 'END' is reserved and cannot name an outcome",
+        id="end-as-outcome-name",
+    ),
+    pytest.param(
+        "agents",
+        {"nodes.plan.outcomes": ["LIMIT"]},
+        "node 'plan': 'LIMIT' is reserved and cannot name an outcome",
+        id="limit-as-outcome-name",
+    ),
+    pytest.param(
+        "agents",
+        {"defaults.effort": None},
+        "node 'plan': 'effort' is set neither on the node nor in [defaults]",
+        id="unresolved-setting",
+    ),
+    pytest.param(
+        "agents",
+        {"defaults.harness": "gemini"},
+        "node 'plan': harness 'gemini' is not supported; accepted: 'claude', 'codex'",
+        id="unsupported-harness",
+    ),
+    pytest.param(
+        "minimal",
+        {"nodes.check.transitions.fail": None},
+        "node 'check': missing a transition for outcome 'fail'",
+        id="transitions-not-total",
+    ),
+    pytest.param(
+        "unknown_transition_key",
+        None,
+        "node 'check': transition key 'bogus' is not an outcome",
+        id="unknown-transition-key",
+    ),
+    pytest.param(
+        "minimal",
+        {"nodes.check.transitions.fail": "ghost"},
+        "node 'check': transition target 'ghost' does not exist",
+        id="transition-target-missing",
+    ),
+    pytest.param(
+        "end_as_transition_key",
+        None,
+        "node 'check': transition key 'END' is not an outcome",
+        id="end-as-transition-key",
+    ),
+    pytest.param(
+        "minimal",
+        {"nodes.check.transitions.fail": "LIMIT"},
+        "node 'check': transition target 'LIMIT' does not exist",
+        id="limit-as-transition-target",
+    ),
+    pytest.param(
+        "map_and_command",
+        None,
+        "node 'checks': declare exactly one of 'agent', 'command', 'map', or 'gate'",
+        id="map-and-command",
+    ),
+    pytest.param(
+        "fan",
+        {"nodes.checks.map": []},
+        "node 'checks': 'map' must list at least one node",
+        id="empty-map",
+    ),
+    pytest.param(
+        "fan",
+        {"nodes.checks.resolve": "some"},
+        "node 'checks': 'resolve' must be 'any' or 'all'",
+        id="invalid-resolve",
+    ),
+    pytest.param(
+        "fan",
+        {"nodes.checks.resolve": None},
+        "node 'checks': 'resolve' must be 'any' or 'all'",
+        id="missing-resolve",
+    ),
+    pytest.param(
+        "fan",
+        {"nodes.checks.map": ["lint", "ghost"]},
+        "node 'checks': fanned-out node 'ghost' does not exist",
+        id="fanned-out-node-missing",
+    ),
+    pytest.param(
+        "map_node_fanned_out",
+        None,
+        "node 'checks': fanned-out node 'typecheck' is a map node",
+        id="map-node-fanned-out",
+    ),
+    pytest.param(
+        "fanned_out_twice",
+        None,
+        "node 'rechecks': fanned-out node 'lint' is already fanned out by map node 'checks'",
+        id="fanned-out-twice",
+    ),
+    pytest.param(
+        "transitions_on_fanned_out_node",
+        None,
+        "node 'lint': a fanned-out node cannot declare 'transitions'",
+        id="transitions-on-fanned-out-node",
+    ),
+    pytest.param(
+        "limits_on_fanned_out_node",
+        None,
+        "node 'lint': a fanned-out node cannot declare 'limits'",
+        id="limits-on-fanned-out-node",
+    ),
+    pytest.param(
+        "spin_with_reset",
+        {"nodes.spin.limits.visits": None},
+        "node 'spin': 'reset' requires 'visits' in the same limits table",
+        id="reset-without-visits",
+    ),
+    pytest.param(
+        "spin_with_reset",
+        {"nodes.spin.limits.reset": "done"},
+        "node 'spin': reset outcome 'done' is not an outcome of the node",
+        id="reset-outcome-not-in-outcome-set",
+    ),
+    pytest.param(
+        "handoff_into_fan",
+        {"nodes.lint.outcomes": ["done"]},
+        "node 'lint': a fanned-out node must have 'pass' in its outcomes",
+        id="fanned-out-node-without-pass",
+    ),
+    pytest.param(
+        "fan",
+        {"nodes.checks.transitions.fail": "lint"},
+        "node 'checks': transition target 'lint' is fanned out by map node 'checks'",
+        id="fanned-out-node-as-transition-target",
+    ),
+    pytest.param(
+        "fan",
+        {"start": "lint"},
+        "start node 'lint' is fanned out by map node 'checks'",
+        id="fanned-out-node-as-start",
+    ),
+    pytest.param(
+        "gate_and_command",
+        None,
+        "node 'approve': declare exactly one of 'agent', 'command', 'map', or 'gate'",
+        id="gate-and-command",
+    ),
+    pytest.param(
+        "gated",
+        {"nodes.approve.gate": ""},
+        "node 'approve': 'gate' must be a non-empty question",
+        id="empty-gate-question",
+    ),
+    pytest.param(
+        "gated",
+        {"nodes.approve.gate": True},
+        "node 'approve': 'gate' must be a non-empty question",
+        id="non-string-gate-question",
+    ),
+    pytest.param(
+        "gated",
+        {"nodes.approve.transitions.reject": None},
+        "node 'approve': missing a transition for outcome 'reject'",
+        id="gate-transitions-not-total",
+    ),
+    pytest.param(
+        "unknown_transition_key_on_gate",
+        None,
+        "node 'approve': transition key 'pass' is not an outcome",
+        id="unknown-transition-key-on-gate",
+    ),
+    pytest.param(
+        "gate_fanned_out",
+        None,
+        "node 'checks': fanned-out node 'typecheck' is a gate node",
+        id="gate-fanned-out",
+    ),
+]
+
+
+@pytest.mark.parametrize(("name", "overrides", "message"), INVALID_WORKFLOWS)
+def test_invalid_workflow_names_node_and_rule(
+    project: Path, name: str, overrides: dict[str, object] | None, message: str
+) -> None:
+    write_workflow(project, name, overrides)
+    with pytest.raises(WorkflowError) as excinfo:
+        load_workflow(name)
+    assert message in str(excinfo.value)
+    assert str(excinfo.value).startswith(f"{name}:")
+
+
+def test_invalid_toml_names_the_file_and_the_rule(project: Path) -> None:
+    write_workflow_text(project, "bad", "start =\n")
+    with pytest.raises(WorkflowError) as excinfo:
+        load_workflow("bad")
+    assert str(excinfo.value).startswith("bad: invalid TOML")

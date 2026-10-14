@@ -1,0 +1,23 @@
+start = "check"
+
+[nodes.check]
+command = "true"
+
+[nodes.check.transitions]
+pass = "approve"
+fail = "END"
+
+[nodes.approve]
+gate = "Ship it?"
+outcomes = ["pass"]
+model = "opus"
+allowed_tools = "Read"
+sandbox = "read-only"
+web_search = false
+
+[nodes.approve.limits]
+visits = 2
+
+[nodes.approve.transitions]
+accept = "END"
+reject = "check"

@@ -1,0 +1,20 @@
+start = "checks"
+
+[nodes.checks]
+map = ["lint", "typecheck"]
+resolve = "all"
+outcomes = ["pass"]
+model = "opus"
+allowed_tools = "Read"
+sandbox = "read-only"
+web_search = false
+
+[nodes.checks.transitions]
+pass = "END"
+fail = "END"
+
+[nodes.lint]
+command = "true"
+
+[nodes.typecheck]
+command = "true"

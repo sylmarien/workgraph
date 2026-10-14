@@ -1,0 +1,19 @@
+start = "check"
+
+[nodes.check]
+command = "sh -c 'test -f flag || { touch flag; exit 1; }'"
+
+[nodes.check.limits]
+visits = 2
+reset = "pass"
+
+[nodes.check.transitions]
+pass = "recheck"
+fail = "check"
+
+[nodes.recheck]
+command = "sh -c 'test -f flag2 || { touch flag2; rm flag; exit 1; }'"
+
+[nodes.recheck.transitions]
+pass = "END"
+fail = "check"

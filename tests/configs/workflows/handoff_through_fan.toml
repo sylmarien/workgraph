@@ -1,0 +1,31 @@
+start = "plan"
+
+[defaults]
+harness = "claude"
+model = "opus"
+effort = "high"
+
+[nodes.plan]
+agent = "planner"
+outcomes = ["done"]
+
+[nodes.plan.transitions]
+done = "checks"
+
+[nodes.checks]
+map = ["lint"]
+resolve = "all"
+
+[nodes.checks.transitions]
+pass = "build"
+fail = "build"
+
+[nodes.lint]
+command = "true"
+
+[nodes.build]
+agent = "builder"
+outcomes = ["done"]
+
+[nodes.build.transitions]
+done = "END"

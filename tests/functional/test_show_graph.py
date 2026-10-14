@@ -1,0 +1,495 @@
+"""Tests for show-journal --graph, read from a hand-written run record."""
+
+import contextlib
+import os
+import pty
+import re
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from tests.helpers import (
+    AT_CHECKS_2_EVENTS,
+    CHECKS_2_ENDED_EVENTS,
+    ENDED_EVENTS,
+    FAILED_EVENTS,
+    FALLBACK_EVENTS,
+    IN_PROGRESS_EVENTS,
+    INTERRUPTED_PR_RESUMED_EVENTS,
+    LIMITED_EVENTS,
+    PARKED_EVENTS,
+    PLAN_2_ENDED_EVENTS,
+    RESUMED_EVENTS,
+    UNMATCHED_SESSION_EVENTS,
+    RunLockHolder,
+    append_events,
+    build_end_event,
+    build_event,
+    build_start_event,
+    find_event_index,
+    write_record,
+    write_state,
+)
+from workgraph import graph, show
+from workgraph.cli import main
+from workgraph.run import LOCK_FILE
+
+GRAPH_ENDED_OUTPUT = """run: observed "issue #5" · spent 1h02m · $2.47 · END
+
+◇ plan#1    30s  $0.42
+│ done
+✗ checks#1  1m00s ─────┬ ✓ lint#1  2s  pass
+│ fail                 └ ✗ test#1  1m00s  $0.50  failure
+◇ plan#2    9s  $0.10
+│ done
+┆ checks → LIMIT
+⬡ ship      1m40s
+│ reject
+◇ plan#3    30s  $0.50
+│ done
+✓ checks#2  1h00m ─────┬ ✓ lint#2  1s  pass
+│ pass                 └ ◇ test#2  1h00m  $0.75  pass
+⬡ ship      2m50s
+│ accept
+◇ pr#1      10s  $0.20
+│ done
+END
+"""
+
+
+def test_ended_run_draws_the_chain_with_costs_and_the_header(
+    dev_project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_record(dev_project, ENDED_EVENTS, {"checks"})
+    assert main(["show-journal", "--graph"]) == 0
+    output = capsys.readouterr().out
+    assert output == GRAPH_ENDED_OUTPUT
+    assert "\x1b" not in output
+
+
+def test_a_parked_run_shows_the_gate_waiting(
+    dev_project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_record(dev_project, PARKED_EVENTS, {"checks"})
+    assert main(["show-journal", "--graph"]) == 0
+    output = capsys.readouterr().out
+    assert re.search(
+        r'^run: observed "issue #5" · spent 1m39s · \$1\.02 · parked at ship for \S+: Ship it\?\n',
+        output,
+    )
+    assert re.search(r"\n⬡ ship {6}parked \S+\n$", output)
+
+
+GRAPH_IN_PROGRESS_OUTPUT = """run: observed "issue #5" · spent 1m59s · $1.02 · running checks#2 20s…
+
+◇ plan#1    30s  $0.42
+│ done
+✗ checks#1  1m00s ─────┬ ✓ lint#1  2s  pass
+│ fail                 └ ✗ test#1  1m00s  $0.50  failure
+◇ plan#2    9s  $0.10
+│ done
+◆ checks#2  20s… ──────┬ ✓ lint#2  1s  pass
+                       └ ◆ test#2  20s…
+"""
+
+
+def test_a_run_in_progress_shows_the_current_rows_and_the_running_header(
+    dev_project: Path,
+    frozen_clock: None,
+    capsys: pytest.CaptureFixture[str],
+    hold_run_lock: RunLockHolder,
+) -> None:
+    write_record(dev_project, IN_PROGRESS_EVENTS, {"checks"})
+    hold_run_lock(dev_project)
+    assert main(["show-journal", "--graph"]) == 0
+    assert capsys.readouterr().out == GRAPH_IN_PROGRESS_OUTPUT
+
+
+def test_a_failed_run_ends_on_the_failure_row(
+    dev_project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_record(dev_project, FAILED_EVENTS, {"checks"})
+    assert main(["show-journal", "--graph"]) == 0
+    assert capsys.readouterr().out == (
+        'run: observed "issue #5" · spent 30s · $0.42 · failure at plan\n'
+        "\n"
+        "✗ plan#1  30s  $0.42\n"
+        "✗ failure: node 'plan': agent exited with code 1\n"
+    )
+
+
+def test_an_escalation_ends_on_the_warn_row(
+    dev_project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_record(
+        dev_project,
+        [*PLAN_2_ENDED_EVENTS, build_event("stop", 100, reason="escalation", node="checks")],
+        {"checks"},
+    )
+    assert main(["show-journal", "--graph"]) == 0
+    output = capsys.readouterr().out
+    assert output.startswith(
+        'run: observed "issue #5" · spent 1m39s · $1.02 · escalation at checks\n'
+    )
+    assert output.endswith("\n⚠ escalation at checks\n")
+
+
+def test_an_interrupted_run_names_its_node_and_drops_the_running_durations(
+    dev_project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_record(
+        dev_project,
+        [
+            *PLAN_2_ENDED_EVENTS,
+            build_start_event("checks#2", 100),
+            build_start_event("lint#2", 100, map="checks"),
+        ],
+        {"checks"},
+    )
+    write_state(dev_project, node="checks", spent_time=99, spent_cost=1.0213)
+    (dev_project / LOCK_FILE).touch()
+    assert main(["show-journal", "--graph"]) == 0
+    output = capsys.readouterr().out
+    assert output.startswith(
+        'run: observed "issue #5" · spent 1m39s · $1.02 · interrupted at checks\n'
+    )
+    assert re.search(r"\n◆ checks#2 +─+ ◆ lint#2\n$", output)
+
+
+def test_a_run_interrupted_before_its_state_names_the_start_node(
+    dev_project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_record(dev_project, PARKED_EVENTS[:1], {"checks"})
+    assert main(["show-journal", "--graph"]) == 0
+    assert (
+        capsys.readouterr().out == 'run: observed "issue #5" · spent 0s · interrupted at plan\n\n'
+    )
+
+
+def test_a_grant_only_resume_draws_a_resumed_edge(
+    dev_project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    budget_stop = build_event("stop", 100, reason="budget", node="ship")
+    write_record(
+        dev_project,
+        [*LIMITED_EVENTS, budget_stop, build_event("resume", 400, add_cost=1.0)],
+        {"checks"},
+    )
+    write_state(dev_project, node="ship", spent_time=99, spent_cost=1.0213)
+    assert main(["show-journal", "--graph"]) == 0
+    assert capsys.readouterr().out.endswith("\n⚠ budget at ship\n│ resumed\n")
+
+
+def test_colors_on_a_terminal(
+    dev_project: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FORCE_COLOR", "1")
+    monkeypatch.setenv("TERM", "xterm-256color")
+    monkeypatch.delenv("COLORTERM", raising=False)
+    write_record(dev_project, ENDED_EVENTS, {"checks"})
+    assert main(["show-journal", "--graph"]) == 0
+    output = capsys.readouterr().out
+    assert "\x1b[31m✗ checks#1\x1b[0m" in output
+    assert "\x1b[32m✓ checks#2\x1b[0m" in output
+    assert "\x1b[38;5;248m│ \x1b[0m\x1b[31mfail\x1b[0m" in output
+    assert "\x1b[38;5;248m│ \x1b[0mdone" in output
+    assert "\x1b[38;5;248m└ \x1b[0m◇ test#2" in output
+    assert "\x1b[33m┆ checks → LIMIT\x1b[0m" in output
+    assert "\x1b[31m⬡ ship    \x1b[0m" in output
+    assert "\x1b[32m⬡ ship    \x1b[0m" in output
+    assert "\x1b[32mEND\x1b[0m" in output
+    assert "\x1b[38;5;248m  $0.42\x1b[0m" in output
+
+
+def test_graph_follow_without_a_terminal_is_an_error(
+    dev_project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_record(dev_project, ENDED_EVENTS, {"checks"})
+    assert main(["show-journal", "--graph", "--follow"]) == 1
+    assert capsys.readouterr().err == "--graph --follow needs a terminal\n"
+
+
+def run_on_pty(argv: list[str]) -> tuple[int, str]:
+    """Run main with stdout on a pseudo-terminal; return the exit code and the terminal output."""
+    parent_fd, child_fd = pty.openpty()
+    with os.fdopen(child_fd, "w") as stdout, contextlib.redirect_stdout(stdout):
+        exit_code = main(argv)
+    terminal_output = b""
+    while True:
+        try:
+            chunk = os.read(parent_fd, 65536)
+        except OSError:
+            break
+        if not chunk:
+            break
+        terminal_output += chunk
+    os.close(parent_fd)
+    return exit_code, terminal_output.decode()
+
+
+def split_frames(follow_output: str) -> list[str]:
+    """Split the follow output into frames, each stripped of escape codes."""
+    assert follow_output.startswith("\x1b[2J")
+    plain_frames = [
+        re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", frame).replace("\r", "")
+        for frame in follow_output.split("\x1b[H")
+    ]
+    assert plain_frames[0] == ""
+    return plain_frames[1:]
+
+
+@pytest.fixture
+def one_poll_per_frame(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make every redraw poll the journal, so one queued action advances one frame."""
+    monkeypatch.setattr(graph, "REDRAW_INTERVAL", show.POLL_INTERVAL)
+
+
+def test_graph_follow_advances_the_current_row_and_ends_on_the_punctual_output(
+    dev_project: Path,
+    capsys: pytest.CaptureFixture[str],
+    queue_actions: Callable[..., None],
+    one_poll_per_frame: None,
+    monkeypatch: pytest.MonkeyPatch,
+    hold_run_lock: RunLockHolder,
+) -> None:
+    monkeypatch.setenv("TERM", "xterm-256color")
+    monkeypatch.setenv("COLORTERM", "truecolor")
+    write_record(dev_project, AT_CHECKS_2_EVENTS, {"checks"})
+    hold_run_lock(dev_project)
+    queue_actions(
+        lambda: None,
+        lambda: append_events(dev_project, *CHECKS_2_ENDED_EVENTS),
+    )
+    exit_code, output = run_on_pty(["show-journal", "--graph", "--follow"])
+    assert exit_code == 0
+    frames = split_frames(output)
+    assert len(frames) == 3
+    assert "◆ checks#2" in frames[0]
+    # The current glyph fades: frame pulses 0 and 0.25 give distinct grey levels.
+    assert "38;2;175;175;175" in output.split("\x1b[H")[1]
+    assert "38;2;255;255;255" in output.split("\x1b[H")[2]
+    assert main(["show-journal", "--graph"]) == 0
+    assert frames[-1] == capsys.readouterr().out
+
+
+def test_graph_follow_redraws_between_polls(
+    dev_project: Path,
+    queue_actions: Callable[..., None],
+    monkeypatch: pytest.MonkeyPatch,
+    hold_run_lock: RunLockHolder,
+) -> None:
+    monkeypatch.setattr(graph, "REDRAW_INTERVAL", show.POLL_INTERVAL / 2)
+    write_record(dev_project, AT_CHECKS_2_EVENTS, {"checks"})
+    hold_run_lock(dev_project)
+    queue_actions(
+        lambda: append_events(dev_project, *CHECKS_2_ENDED_EVENTS),
+        lambda: None,
+    )
+    exit_code, output = run_on_pty(["show-journal", "--graph", "--follow"])
+    assert exit_code == 0
+    frames = split_frames(output)
+    assert len(frames) == 3
+    # The second frame skips the poll, so it still shows the run in progress.
+    assert "◆ checks#2" in frames[1]
+    assert frames[-1].rstrip("\n").endswith("END")
+
+
+def test_graph_follow_on_a_stopped_run_draws_one_frame(
+    dev_project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_record(dev_project, ENDED_EVENTS, {"checks"})
+    exit_code, output = run_on_pty(["show-journal", "--graph", "--follow"])
+    assert exit_code == 0
+    frames = split_frames(output)
+    assert len(frames) == 1
+    assert main(["show-journal", "--graph"]) == 0
+    assert frames[0].rstrip("\n") + "\n" == capsys.readouterr().out
+
+
+def test_graph_until_end_follows_through_a_park(
+    dev_project: Path,
+    capsys: pytest.CaptureFixture[str],
+    queue_actions: Callable[..., None],
+    one_poll_per_frame: None,
+    hold_run_lock: RunLockHolder,
+) -> None:
+    write_record(dev_project, PARKED_EVENTS, {"checks"})
+    queue_actions(
+        lambda: hold_run_lock(dev_project),
+        lambda: append_events(dev_project, *ENDED_EVENTS[13:]),
+    )
+    exit_code, output = run_on_pty(["show-journal", "--graph", "--until-end"])
+    assert exit_code == 0
+    frames = split_frames(output)
+    assert "parked" in frames[0]
+    assert frames[-1].rstrip("\n").endswith("END")
+
+
+def test_graph_until_end_follows_through_an_interruption(
+    dev_project: Path,
+    capsys: pytest.CaptureFixture[str],
+    queue_actions: Callable[..., None],
+    one_poll_per_frame: None,
+    hold_run_lock: RunLockHolder,
+) -> None:
+    write_record(dev_project, ENDED_EVENTS[:-2], {"checks"})
+    release_run_lock = hold_run_lock(dev_project)
+    queue_actions(
+        release_run_lock,
+        lambda: append_events(dev_project, *INTERRUPTED_PR_RESUMED_EVENTS),
+    )
+    exit_code, output = run_on_pty(["show-journal", "--graph", "--until-end"])
+    assert exit_code == 0
+    assert split_frames(output)[-1].rstrip("\n").endswith("END")
+
+
+def test_graph_follow_on_a_run_that_exits_without_a_stop_is_an_error(
+    dev_project: Path,
+    capsys: pytest.CaptureFixture[str],
+    queue_actions: Callable[..., None],
+    one_poll_per_frame: None,
+    hold_run_lock: RunLockHolder,
+) -> None:
+    write_record(dev_project, AT_CHECKS_2_EVENTS, {"checks"})
+    release_run_lock = hold_run_lock(dev_project)
+    queue_actions(release_run_lock)
+    exit_code, output = run_on_pty(["show-journal", "--graph", "--follow"])
+    assert exit_code == 1
+    assert capsys.readouterr().err == "the run stopped without a stop event\n"
+
+
+@pytest.mark.parametrize(
+    ("events", "plan_2_row"),
+    [
+        (RESUMED_EVENTS, "↻ plan#2    9s  $0.10  resumed plan#1"),
+        (FALLBACK_EVENTS, "◇ plan#2    9s  $0.10  resumed plan#1  fallback"),
+        (UNMATCHED_SESSION_EVENTS, "↻ plan#2    9s  $0.10  resumed lost-1"),
+    ],
+)
+def test_an_ended_resumed_node_run_draws_its_glyph_and_its_suffix(
+    dev_project: Path,
+    capsys: pytest.CaptureFixture[str],
+    events: list[dict[str, Any]],
+    plan_2_row: str,
+) -> None:
+    write_record(dev_project, events, {"checks"})
+    assert main(["show-journal", "--graph"]) == 0
+    assert f"\n{plan_2_row}\n" in capsys.readouterr().out
+
+
+# The run in progress at plan#2, which resumed the session of plan#1.
+RESUMED_EVENTS_AT_PLAN_2 = RESUMED_EVENTS[:10]
+
+
+@pytest.mark.parametrize(
+    ("events", "plan_2_row"),
+    [
+        (RESUMED_EVENTS_AT_PLAN_2, "↻ plan#2    29s…  resumed plan#1"),
+        (
+            [*RESUMED_EVENTS_AT_PLAN_2, build_event("fallback", 95, node="plan#2", error="boom")],
+            "◆ plan#2    29s…  resumed plan#1  fallback",
+        ),
+    ],
+)
+def test_a_resumed_node_run_in_progress_draws_its_glyph_and_its_suffix(
+    dev_project: Path,
+    frozen_clock: None,
+    capsys: pytest.CaptureFixture[str],
+    events: list[dict[str, Any]],
+    plan_2_row: str,
+    hold_run_lock: RunLockHolder,
+) -> None:
+    write_record(dev_project, events, {"checks"})
+    hold_run_lock(dev_project)
+    assert main(["show-journal", "--graph"]) == 0
+    output = capsys.readouterr().out
+    assert output.startswith(
+        'run: observed "issue #5" · spent 1m59s · $0.92 · running plan#2 29s…\n'
+    )
+    assert output.endswith(f"\n{plan_2_row}\n")
+
+
+def test_a_resumed_node_run_that_failed_draws_the_failure_glyph(
+    dev_project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_record(
+        dev_project,
+        [
+            *RESUMED_EVENTS_AT_PLAN_2,
+            build_end_event(
+                "plan#2", 100, failure="node 'plan': agent exited with code 1", cost=0.1
+            ),
+            build_event("stop", 100, reason="failure", node="plan"),
+        ],
+        {"checks"},
+    )
+    assert main(["show-journal", "--graph"]) == 0
+    assert capsys.readouterr().out.endswith(
+        "\n✗ plan#2    9s  $0.10  resumed plan#1\n"
+        "✗ failure: node 'plan': agent exited with code 1\n"
+    )
+
+
+def test_a_fanned_out_node_run_carries_its_suffix_before_its_outcome(
+    dev_project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    events = list(ENDED_EVENTS)
+    events[find_event_index(events, "test#1", "end")] = build_end_event(
+        "test#1",
+        91,
+        failure="node 'test': agent reported an error",
+        map="checks",
+        cost=0.5,
+        session="test-1",
+    )
+    events[find_event_index(events, "test#2", "start")] = build_start_event(
+        "test#2", 230, map="checks", session="test-1"
+    )
+    write_record(dev_project, events, {"checks"})
+    assert main(["show-journal", "--graph"]) == 0
+    assert "└ ↻ test#2  1h00m  $0.75  resumed test#1  pass\n" in capsys.readouterr().out
+
+
+def test_the_row_suffix_is_colored_on_a_terminal(
+    dev_project: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FORCE_COLOR", "1")
+    monkeypatch.setenv("TERM", "xterm-256color")
+    monkeypatch.delenv("COLORTERM", raising=False)
+    write_record(dev_project, FALLBACK_EVENTS, {"checks"})
+    assert main(["show-journal", "--graph"]) == 0
+    assert (
+        "\x1b[38;5;248m  resumed plan#1\x1b[0m\x1b[33m  fallback\x1b[0m" in capsys.readouterr().out
+    )
+
+
+def test_graph_follow_pulses_the_resumed_glyph_until_the_fallback(
+    dev_project: Path,
+    capsys: pytest.CaptureFixture[str],
+    queue_actions: Callable[..., None],
+    one_poll_per_frame: None,
+    monkeypatch: pytest.MonkeyPatch,
+    hold_run_lock: RunLockHolder,
+) -> None:
+    monkeypatch.setenv("TERM", "xterm-256color")
+    monkeypatch.setenv("COLORTERM", "truecolor")
+    write_record(dev_project, RESUMED_EVENTS_AT_PLAN_2, {"checks"})
+    hold_run_lock(dev_project)
+    queue_actions(
+        lambda: None,
+        lambda: append_events(
+            dev_project, build_event("fallback", 95, node="plan#2", error="boom")
+        ),
+        lambda: append_events(dev_project, *RESUMED_EVENTS[10:]),
+    )
+    exit_code, output = run_on_pty(["show-journal", "--graph", "--follow"])
+    assert exit_code == 0
+    frames = split_frames(output)
+    assert "↻ plan#2" in frames[0]
+    assert "38;2;175;175;175" in output.split("\x1b[H")[1]
+    assert "◆ plan#2" in frames[2]
+    assert "fallback" in frames[2]
+    assert main(["show-journal", "--graph"]) == 0
+    assert frames[-1] == capsys.readouterr().out

@@ -1,0 +1,733 @@
+"""Tests for routing a run: handoffs, the run lock, the state file, status, and the stop line."""
+
+import fcntl
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import time
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from tests.helpers import (
+    ANY_SPENT_SECONDS,
+    FROZEN_NOW,
+    PLANNER_DEFINITION,
+    RunLockHolder,
+    build_codex_response,
+    build_outcome_response,
+    find_flag_value,
+    queue_responses,
+    read_project_state,
+    read_spawn_argv,
+    write_agent,
+    write_record,
+    write_workflow,
+)
+from workgraph import run
+from workgraph.cli import main
+from workgraph.run import (
+    JOURNAL_FILE,
+    LOCK_FILE,
+    STATE_FILE,
+    is_in_progress,
+)
+
+
+def test_loop_of_shell_commands_runs_to_end(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "loop")
+    assert main(["run", "loop", "issue #5"]) == 0
+    assert capsys.readouterr().out == "check: fail\ncheck: pass\nEND · spent 0s\n"
+    assert read_project_state() == {
+        "workflow": "loop",
+        "input": "issue #5",
+        "node": "END",
+        "visits": {"check": 2},
+        "node_runs": {"check": 2},
+        "spent_time": ANY_SPENT_SECONDS,
+        "spent_cost": 0,
+    }
+    assert not is_in_progress(project)
+
+
+@pytest.mark.parametrize("command", ["workgraph-no-such-cmd", "", "sh -c 'unterminated"])
+def test_non_spawnable_command_stops_the_run(
+    project: Path, capsys: pytest.CaptureFixture[str], command: str
+) -> None:
+    write_workflow(project, "broken", {"nodes.check.command": command})
+    assert main(["run", "broken", "input"]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == "check: failure\nfailure at check · spent 0s\n"
+    assert "node 'check': spawn failure" in captured.err
+    assert read_project_state()["visits"] == {"check": 1}
+    assert read_project_state()["stopped"] == "failure"
+    assert not is_in_progress(project)
+
+
+@pytest.mark.parametrize("argv", [["run", "broken", "input"], ["resume"]])
+def test_a_second_run_in_the_same_directory_is_rejected(
+    project: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    hold_run_lock: RunLockHolder,
+    argv: list[str],
+) -> None:
+    write_workflow(project, "broken")
+    assert main(["run", "broken", "input"]) == 2
+    capsys.readouterr()
+    hold_run_lock(project)
+    monkeypatch.setattr(run, "LOCK_RETRY_TIMEOUT_SECONDS", 0)
+    assert main(argv) == 1
+    assert capsys.readouterr() == ("", "a run is already in progress in .\n")
+    assert is_in_progress(project)
+
+
+def test_a_run_is_in_progress_while_a_lock_is_held(
+    project: Path, hold_run_lock: RunLockHolder
+) -> None:
+    release_run_lock = hold_run_lock(project)
+    assert is_in_progress(project)
+    release_run_lock()
+    assert not is_in_progress(project)
+
+
+def test_the_lock_sample_creates_no_lock_file(project: Path) -> None:
+    assert not is_in_progress(project)
+    assert not (project / LOCK_FILE).exists()
+
+
+def test_two_lock_samples_do_not_conflict(project: Path) -> None:
+    LOCK_FILE.parent.mkdir()
+    LOCK_FILE.touch()
+    with LOCK_FILE.open() as sampling_lock_file:
+        fcntl.flock(sampling_lock_file, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        assert not is_in_progress(project)
+
+
+def test_a_run_starts_with_an_unlocked_lock_file_and_leaves_it(project: Path) -> None:
+    write_workflow(project, "minimal")
+    LOCK_FILE.touch()
+    assert main(["run", "minimal", "input"]) == 0
+    assert LOCK_FILE.exists()
+    assert not is_in_progress(project)
+
+
+def test_a_run_starts_when_the_lock_is_released_within_the_retry_time(
+    project: Path, monkeypatch: pytest.MonkeyPatch, hold_run_lock: RunLockHolder
+) -> None:
+    write_workflow(project, "minimal")
+    release_run_lock = hold_run_lock(project)
+    monkeypatch.setattr(time, "sleep", lambda _seconds: release_run_lock())
+    assert main(["run", "minimal", "input"]) == 0
+
+
+def test_state_is_written_before_each_node_run(project: Path) -> None:
+    write_workflow(project, "chain")
+    assert main(["run", "chain", "input"]) == 0
+    snapshot = json.loads((project / "snapshot.json").read_text())
+    assert snapshot == {
+        "workflow": "chain",
+        "input": "input",
+        "node": "second",
+        "visits": {"first": 1, "second": 1},
+        "node_runs": {"first": 1, "second": 1},
+        "spent_time": ANY_SPENT_SECONDS,
+        "spent_cost": 0,
+    }
+    assert read_project_state()["visits"] == {"first": 1, "second": 1}
+
+
+def test_two_agent_loop_runs_to_end(
+    project: Path, fake_claude: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "pair")
+    write_agent(project, "planner", PLANNER_DEFINITION)
+    queue_responses(
+        project,
+        build_outcome_response("done"),
+        build_outcome_response("rework"),
+        build_outcome_response("done"),
+        build_outcome_response("done"),
+    )
+    assert main(["run", "pair", "issue #9"]) == 0
+    assert (
+        capsys.readouterr().out
+        == "plan: done\nbuild: rework\nplan: done\nbuild: done\nEND · spent 0s\n"
+    )
+    assert read_project_state() == {
+        "workflow": "pair",
+        "input": "issue #9",
+        "node": "END",
+        "visits": {"plan": 2, "build": 2},
+        "node_runs": {"plan": 2, "build": 2},
+        "spent_time": ANY_SPENT_SECONDS,
+        "spent_cost": 0,
+    }
+    build_argv = read_spawn_argv(project)[1]
+    assert json.loads(find_flag_value(build_argv, "--agents")) == {
+        "builder": {"description": "", "prompt": "You are the builder."}
+    }
+    assert "--allowedTools" not in build_argv
+    assert not is_in_progress(project)
+
+
+def test_handoff_appears_labelled_in_successor_prompt(project: Path, fake_claude: None) -> None:
+    write_workflow(project, "pair")
+    write_agent(project, "planner", PLANNER_DEFINITION)
+    queue_responses(
+        project,
+        build_outcome_response("done", handoff="Split the work in two."),
+        build_outcome_response("rework"),
+        build_outcome_response("done"),
+        build_outcome_response("done"),
+    )
+    assert main(["run", "pair", "issue #9"]) == 0
+    prompts = [find_flag_value(argv, "-p") for argv in read_spawn_argv(project)]
+    assert prompts == [
+        "issue #9",
+        "issue #9\n\nHandoff from plan:\nSplit the work in two.",
+        "issue #9",
+        "issue #9",
+    ]
+    assert "handoff" not in read_project_state()
+
+
+def test_handoff_reported_at_end_is_discarded(project: Path, fake_claude: None) -> None:
+    write_workflow(project, "agents")
+    write_agent(project, "planner", PLANNER_DEFINITION)
+    queue_responses(project, build_outcome_response("done", handoff="Nobody follows."))
+    assert main(["run", "agents", "issue #9"]) == 0
+    assert "handoff" not in read_project_state()
+
+
+def test_command_before_end_discards_the_handoff(
+    project: Path, fake_claude: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "agent_then_command")
+    queue_responses(project, build_outcome_response("done", handoff="Ship it."))
+    assert main(["run", "agent_then_command", "issue #9"]) == 0
+    assert capsys.readouterr().out == "review: done\nsnapshot: pass\nEND · spent 0s\n"
+    snapshot = json.loads((project / "snapshot.json").read_text())
+    assert snapshot["handoff"] == ["review", "Ship it."]
+    assert "handoff" not in read_project_state()
+
+
+def test_command_forwards_the_handoff_it_received(project: Path, fake_claude: None) -> None:
+    write_workflow(project, "sandwich")
+    write_agent(project, "planner", PLANNER_DEFINITION)
+    queue_responses(
+        project,
+        build_outcome_response("done", handoff="Split the work in two."),
+        build_outcome_response("done"),
+    )
+    assert main(["run", "sandwich", "issue #9"]) == 0
+    prompts = [find_flag_value(argv, "-p") for argv in read_spawn_argv(project)]
+    assert prompts == ["issue #9", "issue #9\n\nHandoff from plan:\nSplit the work in two."]
+    assert "handoff" not in read_project_state()
+
+
+def test_handoff_forwarded_by_a_command_is_delivered_on_resume(
+    project: Path, fake_claude: None
+) -> None:
+    write_workflow(project, "sandwich")
+    write_agent(project, "planner", PLANNER_DEFINITION)
+    queue_responses(
+        project, build_outcome_response("done", handoff="Split the work in two."), "EXIT2"
+    )
+    assert main(["run", "sandwich", "issue #9"]) == 2
+    assert read_project_state()["handoff"] == ["plan", "Split the work in two."]
+    queue_responses(project, build_outcome_response("done"))
+    assert main(["resume"]) == 0
+    prompts = [find_flag_value(argv, "-p") for argv in read_spawn_argv(project)]
+    assert prompts == [
+        "issue #9",
+        "issue #9\n\nHandoff from plan:\nSplit the work in two.",
+        "issue #9\n\nHandoff from plan:\nSplit the work in two.",
+    ]
+
+
+def test_resume_after_a_failure_completes_the_run(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "broken", {"nodes.check.command": "./fixit"})
+    assert main(["run", "broken", "issue #5"]) == 2
+    fixit = project / "fixit"
+    fixit.write_text("#!/bin/sh\nexit 0\n")
+    fixit.chmod(0o755)
+    assert main(["resume"]) == 0
+    assert capsys.readouterr().out == (
+        "check: failure\nfailure at check · spent 0s\ncheck: pass\nEND · spent 0s\n"
+    )
+    assert read_project_state() == {
+        "workflow": "broken",
+        "input": "issue #5",
+        "node": "END",
+        "visits": {"check": 1},
+        "node_runs": {"check": 2},
+        "spent_time": ANY_SPENT_SECONDS,
+        "spent_cost": 0,
+    }
+    assert not is_in_progress(project)
+
+
+def test_resume_after_end_exits_with_an_error(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "loop")
+    assert main(["run", "loop", "input"]) == 0
+    capsys.readouterr()
+    assert main(["resume"]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "reached END" in captured.err
+
+
+def test_resume_without_a_stopped_run_exits_with_an_error(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["resume"]) == 1
+    assert "nothing to resume" in capsys.readouterr().err
+
+
+def test_undelivered_handoff_is_delivered_on_resume(project: Path, fake_claude: None) -> None:
+    write_workflow(project, "pair")
+    write_agent(project, "planner", PLANNER_DEFINITION)
+    queue_responses(
+        project, build_outcome_response("done", handoff="Split the work in two."), "EXIT2"
+    )
+    assert main(["run", "pair", "issue #9"]) == 2
+    queue_responses(project, build_outcome_response("done"))
+    assert main(["resume"]) == 0
+    prompts = [find_flag_value(argv, "-p") for argv in read_spawn_argv(project)]
+    assert prompts == [
+        "issue #9",
+        "issue #9\n\nHandoff from plan:\nSplit the work in two.",
+        "issue #9\n\nHandoff from plan:\nSplit the work in two.",
+    ]
+    assert read_project_state()["visits"] == {"plan": 1, "build": 1}
+
+
+@pytest.fixture
+def target_directory(project: Path) -> Path:
+    """Create a target directory next to the project dir."""
+    directory = project.parent / "target"
+    directory.mkdir()
+    return directory
+
+
+def test_directory_executes_and_stores_state_in_the_target(
+    project: Path, target_directory: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(
+        project,
+        "loop",
+        {"nodes.check.command": "sh -c 'test -f flag && touch marker || { touch flag; exit 1; }'"},
+    )
+    assert main(["--directory", str(target_directory), "run", "loop", "input"]) == 0
+    assert capsys.readouterr().out == "check: fail\ncheck: pass\nEND · spent 0s\n"
+    assert (target_directory / "marker").exists()
+    assert not (project / "marker").exists()
+    assert json.loads((target_directory / STATE_FILE).read_text())["node"] == "END"
+    assert not (project / STATE_FILE).exists()
+    assert not is_in_progress(target_directory)
+
+
+def test_directory_agents_resolve_from_invocation_and_run_in_the_target(
+    project: Path, target_directory: Path, fake_claude: None
+) -> None:
+    write_workflow(project, "agents")
+    write_agent(project, "planner", PLANNER_DEFINITION)
+    queue_responses(target_directory, build_outcome_response("done"))
+    assert main(["--directory", str(target_directory), "run", "agents", "input"]) == 0
+    [argv] = read_spawn_argv(target_directory)
+    assert "You are the planner." in find_flag_value(argv, "--agents")
+
+
+def test_directory_resume_reads_target_state_and_invocation_workflow(
+    project: Path, target_directory: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "broken", {"nodes.check.command": "./fixit"})
+    assert main(["--directory", str(target_directory), "run", "broken", "input"]) == 2
+    fixit = target_directory / "fixit"
+    fixit.write_text("#!/bin/sh\nexit 0\n")
+    fixit.chmod(0o755)
+    capsys.readouterr()
+    assert main(["--directory", str(target_directory), "resume"]) == 0
+    assert capsys.readouterr().out == "check: pass\nEND · spent 0s\n"
+    assert json.loads((target_directory / STATE_FILE).read_text())["node"] == "END"
+
+
+def test_unknown_workflow_returns_one(project: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["run", "ghost", "input"]) == 1
+    assert "workflow 'ghost' not found" in capsys.readouterr().err
+
+
+def test_status_without_a_run_exits_with_an_error(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["status"]) == 1
+    assert capsys.readouterr().err == "no run in .\n"
+
+
+@pytest.mark.parametrize(
+    ("events", "expected_line"),
+    [
+        pytest.param(
+            [
+                {"event": "start", "ago": 60, "node": "verify#1"},
+                {"event": "start", "ago": 7, "node": "lint#1", "map": "verify"},
+            ],
+            "running verify/lint#1 7s… · spent 1m05s\n",
+            id="ends-on-start",
+        ),
+        pytest.param(
+            [
+                {"event": "start", "ago": 60, "node": "verify#1"},
+                {"event": "start", "ago": 60, "node": "lint#1", "map": "verify"},
+                {"event": "start", "ago": 50, "node": "test#1", "map": "verify"},
+                {"event": "end", "ago": 2, "node": "lint#1", "map": "verify"},
+            ],
+            "running verify/test#1 50s… · spent 1m05s\n",
+            id="ends-on-a-fanned-out-end",
+        ),
+        pytest.param(
+            [
+                {"event": "start", "ago": 20, "node": "verify#1"},
+                {"event": "end", "ago": 10, "node": "verify#1"},
+                {"event": "limit", "ago": 10, "node": "verify", "target": "END"},
+            ],
+            "running verify#1 20s… · spent 1m05s\n",
+            id="ends-on-limit",
+        ),
+        pytest.param(
+            [
+                {"event": "start", "ago": 20, "node": "verify#1"},
+                {"event": "end", "ago": 10, "node": "verify#1"},
+                {"event": "stop", "ago": 10, "reason": "failure", "node": "verify"},
+                {"event": "resume", "ago": 3},
+            ],
+            "running verify 3s… · spent 1m05s\n",
+            id="ends-on-resume",
+        ),
+    ],
+)
+def test_status_reports_the_run_in_progress_from_the_last_start(
+    project: Path,
+    frozen_clock: None,
+    capsys: pytest.CaptureFixture[str],
+    events: list[dict[str, Any]],
+    expected_line: str,
+    hold_run_lock: RunLockHolder,
+) -> None:
+    # Each event's `ago` is its age in seconds, resolved against the frozen clock.
+    events = [{"event": "run", "ago": 60, "workflow": "fan", "input": "i"}, *events]
+    for event in events:
+        event["time"] = (FROZEN_NOW - timedelta(seconds=event.pop("ago"))).isoformat(
+            timespec="seconds"
+        )
+    write_record(project, events, {"verify"})
+    STATE_FILE.write_text(
+        json.dumps({"workflow": "fan", "input": "i", "node": "verify", "spent_time": 65})
+    )
+    with JOURNAL_FILE.open("a") as journal_file:
+        journal_file.write('{"event": "sta')
+    hold_run_lock(project)
+    assert main(["status"]) == 0
+    assert capsys.readouterr().out == expected_line
+
+
+def test_status_reports_a_run_that_reached_end(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "loop")
+    assert main(["run", "loop", "input"]) == 0
+    capsys.readouterr()
+    assert main(["status"]) == 0
+    assert capsys.readouterr().out == "END · spent 0s\n"
+
+
+@pytest.mark.parametrize(
+    ("name", "overrides", "expected_line"),
+    [
+        (
+            "broken",
+            None,
+            "failure at check · spent 0s\nnode 'check': spawn failure:"
+            " [Errno 2] No such file or directory: 'workgraph-no-such-cmd'\nspent time: 0 s\n",
+        ),
+        (
+            "spin",
+            {"nodes.spin.transitions.LIMIT": None},
+            "escalation at spin · spent 0s\nnode 'spin' reached its visit limit of 2"
+            " and has no LIMIT transition\nspent time: 0 s\n",
+        ),
+        (
+            "gated",
+            None,
+            "parked at approve: Ship it? · spent 0s\nNo review material.\nspent time: 0 s\n",
+        ),
+    ],
+)
+def test_status_reports_the_stop_reason(
+    project: Path,
+    capsys: pytest.CaptureFixture[str],
+    name: str,
+    overrides: dict[str, object] | None,
+    expected_line: str,
+) -> None:
+    write_workflow(project, name, overrides)
+    main(["run", name, "input"])
+    capsys.readouterr()
+    assert main(["status"]) == 0
+    assert capsys.readouterr().out == expected_line
+
+
+def test_status_shows_the_review_material_of_a_parked_run(
+    project: Path, fake_claude: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "gated_agents")
+    write_agent(project, "planner", PLANNER_DEFINITION)
+    queue_responses(project, build_outcome_response("done", handoff="Split the work in two."))
+    assert main(["run", "gated_agents", "issue #9"]) == 4
+    capsys.readouterr()
+    assert main(["status"]) == 0
+    assert capsys.readouterr().out == (
+        "parked at approve: Ship the plan? · spent 0s\n"
+        "Review material from plan:\nSplit the work in two.\nspent time: 0 s\n"
+    )
+
+
+def test_status_reports_an_interrupted_run(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # No held lock and no stop event: the process died between events.
+    write_workflow(project, "loop")
+    LOCK_FILE.touch()
+    STATE_FILE.parent.mkdir()
+    STATE_FILE.write_text(
+        json.dumps(
+            {
+                "workflow": "loop",
+                "input": "i",
+                "node": "check",
+                "spent_time": 3725,
+                "spent_cost": 0.5,
+            }
+        )
+    )
+    JOURNAL_FILE.write_text('{"event": "run", "time": "2026-08-30T10:00:00+00:00"}\n')
+    assert main(["status"]) == 0
+    assert capsys.readouterr().out == (
+        "interrupted at check · spent 1h02m · $0.50\nspent time: 3725 s\n"
+    )
+
+
+def test_status_reports_an_interrupted_run_without_a_journal(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "loop")
+    STATE_FILE.parent.mkdir()
+    STATE_FILE.write_text(json.dumps({"workflow": "loop", "input": "i", "node": "check"}))
+    assert main(["status"]) == 0
+    assert capsys.readouterr().out == "interrupted at check · spent 0s\nspent time: 0 s\n"
+
+
+def test_interrupt_ends_on_the_interrupted_line(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "minimal", {"nodes.check.command": "sh -c 'kill -INT $PPID; sleep 5'"})
+    assert main(["run", "minimal", "input"]) == 130
+    assert capsys.readouterr().out == "interrupted at check · spent 0s\n"
+    assert not is_in_progress(project)
+
+
+def test_sigterm_interrupts_the_run_and_releases_the_lock(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "minimal", {"nodes.check.command": "sh -c 'kill -TERM $PPID; sleep 5'"})
+    assert main(["run", "minimal", "input"]) == 130
+    assert capsys.readouterr().out == "interrupted at check · spent 0s\n"
+    assert not is_in_progress(project)
+
+
+def test_status_reports_the_first_node_run_of_a_run_in_progress(
+    project: Path,
+) -> None:
+    write_workflow(project, "minimal", {"nodes.check.command": "workgraph status"})
+    assert main(["run", "minimal", "input"]) == 0
+    stdout = (STATE_FILE.parent / "check#1.stdout").read_text()
+    # Journal times hold whole seconds, so the elapsed time reads 0s or 1s.
+    assert re.fullmatch("running check#1 [01]s… · spent 0s\n", stdout)
+
+
+def test_status_reports_a_run_in_progress_before_its_first_node_run(
+    project: Path, capsys: pytest.CaptureFixture[str], hold_run_lock: RunLockHolder
+) -> None:
+    STATE_FILE.parent.mkdir(parents=True)
+    STATE_FILE.write_text(json.dumps({"workflow": "loop", "input": "i", "node": "check"}))
+    started = (datetime.now(UTC) - timedelta(seconds=3)).isoformat(timespec="seconds")
+    JOURNAL_FILE.write_text(json.dumps({"event": "run", "time": started}) + "\n")
+    hold_run_lock(project)
+    assert main(["status"]) == 0
+    assert capsys.readouterr().out == "running check 3s… · spent 0s\n"
+
+
+def test_status_after_a_resume_drops_the_previous_stop(project: Path) -> None:
+    write_workflow(project, "gated_probe")
+    assert main(["run", "gated_probe", "input"]) == 4
+    assert main(["resume", "--decision", "reject", "--feedback", "no"]) == 0
+    stdout = (STATE_FILE.parent / "probe#1.stdout").read_text()
+    assert re.fullmatch("running probe#1 [01]s… · spent 0s\n", stdout)
+
+
+def test_status_reads_the_stop_from_the_journal(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # A stop in the state without a stop event in the journal is an interruption.
+    write_workflow(project, "loop")
+    STATE_FILE.parent.mkdir()
+    state = {"workflow": "loop", "input": "i", "node": "check", "stopped": "failure"}
+    STATE_FILE.write_text(json.dumps(state))
+    JOURNAL_FILE.write_text('{"event": "run", "time": "2026-08-30T10:00:00+00:00"}\n')
+    assert main(["status"]) == 0
+    assert capsys.readouterr().out == "interrupted at check · spent 0s\nspent time: 0 s\n"
+
+
+def test_status_needs_no_workflow_for_a_run_at_end(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "loop")
+    assert main(["run", "loop", "input"]) == 0
+    (project / ".workgraph" / "workflows" / "loop.toml").unlink()
+    capsys.readouterr()
+    assert main(["status"]) == 0
+    assert capsys.readouterr().out == "END · spent 0s\n"
+
+
+def test_status_honors_the_directory_flag(
+    project: Path, target_directory: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "gated")
+    assert main(["--directory", str(target_directory), "run", "gated", "input"]) == 4
+    capsys.readouterr()
+    assert main(["status"]) == 1
+    assert main(["--directory", str(target_directory), "status"]) == 0
+    assert capsys.readouterr().out.startswith("parked at approve: Ship it?")
+
+
+def test_stop_line_is_styled_on_a_terminal(
+    project: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    write_workflow(project, "loop")
+    assert main(["run", "loop", "input"]) == 0
+    capsys.readouterr()
+    monkeypatch.setenv("FORCE_COLOR", "1")
+    assert main(["status"]) == 0
+    assert capsys.readouterr().out.startswith("\x1b[32mEND\x1b[0m")
+
+
+@pytest.mark.parametrize(
+    ("name", "overrides", "exit_code", "expected_output"),
+    [
+        ("broken", None, 2, "check: failure\nfailure at check · spent 0s\n"),
+        (
+            "spin",
+            {"nodes.spin.transitions.LIMIT": None},
+            3,
+            "spin: pass\nspin: pass\nescalation at spin · spent 0s\n",
+        ),
+        (
+            "gated",
+            None,
+            4,
+            "check: pass\napprove: parked\nparked at approve: Ship it? · spent 0s\n"
+            "No review material.\n",
+        ),
+        ("soft", None, 5, "wait: pass\nwait: budget\nbudget at wait · spent 0s\n"),
+    ],
+)
+def test_every_stop_ends_on_the_stop_line(
+    project: Path,
+    capsys: pytest.CaptureFixture[str],
+    name: str,
+    overrides: dict[str, object] | None,
+    exit_code: int,
+    expected_output: str,
+) -> None:
+    write_workflow(project, name, overrides)
+    assert main(["run", name, "input"]) == exit_code
+    assert capsys.readouterr().out == expected_output
+
+
+def test_codex_run_delivers_the_input_and_the_handoff(
+    project: Path, fake_codex: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "pair", {"defaults.harness": "codex"})
+    write_agent(project, "planner", PLANNER_DEFINITION)
+    queue_responses(
+        project,
+        build_codex_response("done", handoff="Split the work in two."),
+        build_codex_response("rework"),
+        build_codex_response("done"),
+        build_codex_response("done"),
+    )
+    assert main(["run", "pair", "issue #9"]) == 0
+    assert (
+        capsys.readouterr().out
+        == "plan: done\nbuild: rework\nplan: done\nbuild: done\nEND · spent 0s\n"
+    )
+    assert [argv[-1] for argv in read_spawn_argv(project, "codex")] == [
+        "issue #9",
+        "issue #9\n\nHandoff from plan:\nSplit the work in two.",
+        "issue #9",
+        "issue #9",
+    ]
+    assert "handoff" not in read_project_state()
+
+
+def test_the_lock_is_released_when_the_run_process_dies_while_its_node_process_runs(
+    project: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_workflow(project, "minimal")
+    write_workflow(
+        project,
+        "minimal",
+        {"nodes.check.command": "sh -c 'echo $$ > node.pid; exec sleep 30'"},
+        workflow_name="hang",
+    )
+    monkeypatch.setattr(run, "LOCK_RETRY_TIMEOUT_SECONDS", 0)
+    node_pid_file = project / "node.pid"
+    node_pid = None
+    run_process = subprocess.Popen(
+        [str(Path(sys.executable).with_name("workgraph")), "run", "hang", "input"],
+        cwd=project,
+        stdout=subprocess.DEVNULL,
+    )
+    try:
+        deadline = time.monotonic() + 10
+        while not (node_pid_file.exists() and node_pid_file.read_text().endswith("\n")):
+            assert time.monotonic() < deadline, "the node process wrote no pid"
+            time.sleep(0.01)
+        node_pid = int(node_pid_file.read_text())
+        assert is_in_progress(project)
+        assert main(["run", "minimal", "input"]) == 1
+        assert capsys.readouterr().err == "a run is already in progress in .\n"
+        run_process.kill()
+        run_process.wait()
+        os.kill(node_pid, 0)
+        assert not is_in_progress(project)
+        assert main(["run", "minimal", "input"]) == 0
+    finally:
+        run_process.kill()
+        run_process.wait()
+        if node_pid is not None:
+            os.kill(node_pid, signal.SIGKILL)

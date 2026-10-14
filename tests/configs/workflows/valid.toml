@@ -1,0 +1,33 @@
+start = "implement"
+
+[defaults]
+harness = "claude"
+model = "opus"
+effort = "high"
+
+[nodes.implement]
+agent = "implementer"
+outcomes = ["done"]
+
+[nodes.implement.limits]
+visits = 10
+
+[nodes.implement.transitions]
+done = "test"
+LIMIT = "END"
+
+[nodes.test]
+command = "pytest"
+
+[nodes.test.transitions]
+pass = "review"
+fail = "implement"
+
+[nodes.review]
+agent = "reviewer"
+model = "sonnet"
+outcomes = ["approved", "changes_requested"]
+
+[nodes.review.transitions]
+approved = "END"
+changes_requested = "implement"

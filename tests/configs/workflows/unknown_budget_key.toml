@@ -1,0 +1,14 @@
+start = "check"
+
+[budget]
+time_soft = "30m"
+time_hard = 2700
+cost = 5
+tokens = 5
+
+[nodes.check]
+command = "true"
+
+[nodes.check.transitions]
+pass = "END"
+fail = "END"

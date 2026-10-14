@@ -1,0 +1,9 @@
+start = "check"
+
+[nodes.check]
+command = "true"
+
+[nodes.check.transitions]
+pass = "END"
+fail = "END"
+END = "check"
