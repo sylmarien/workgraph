@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.3.21 (2026-10-14)
+
+### Patch
+
+- Assert on parsed record fields and fix the test environment
+  ([`89c2a5a`](https://github.com/sylmarien/workgraph/commit/89c2a5aa9f3dd195c9793a2a84819b3e85d842d9))
+
+
 ## v0.3.20 (2026-10-14)
 
 ### Patch
