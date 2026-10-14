@@ -16,7 +16,7 @@ for field in $response; do
   case "$field" in
     EXIT*) exit "${field#EXIT}" ;;
     SLEEP*) sleep "${field#SLEEP}" ;;
-    INTERRUPT) kill -INT "$PPID"; sleep 5 ;;
+    INTERRUPT) kill -INT "$PPID"; sleep 10 ;;
     *) printf '%s\n' "$field" ;;
   esac
 done

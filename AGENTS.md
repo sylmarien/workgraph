@@ -60,5 +60,6 @@ A function name includes a verb, because a function does something. `get_lines()
 - `uv run pytest tests/unit` runs the unit tests.
 - `uv run pytest tests/functional` runs the functional tests.
 - `uv run pytest --cov` runs both suites and enforces the coverage floor.
+- `pytest-timeout` fails a test after 30 s. The CI `gate` job ends after 10 minutes.
 
 Unit tests live in `tests/unit/`. Functional tests live in `tests/functional/`. A test imports shared test code from `tests.helpers` only. The test policy is `docs/adr/0002-test-policy.md`.

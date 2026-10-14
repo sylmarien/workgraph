@@ -186,8 +186,6 @@ def test_colors_on_a_terminal(
     dev_project: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("FORCE_COLOR", "1")
-    monkeypatch.setenv("TERM", "xterm-256color")
-    monkeypatch.delenv("COLORTERM", raising=False)
     write_record(dev_project, ENDED_EVENTS, {"checks"})
     assert main(["show-journal", "--graph"]) == 0
     output = capsys.readouterr().out
@@ -254,7 +252,6 @@ def test_graph_follow_advances_the_current_row_and_ends_on_the_punctual_output(
     monkeypatch: pytest.MonkeyPatch,
     hold_run_lock: RunLockHolder,
 ) -> None:
-    monkeypatch.setenv("TERM", "xterm-256color")
     monkeypatch.setenv("COLORTERM", "truecolor")
     write_record(dev_project, AT_CHECKS_2_EVENTS, {"checks"})
     hold_run_lock(dev_project)
@@ -456,8 +453,6 @@ def test_the_row_suffix_is_colored_on_a_terminal(
     dev_project: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("FORCE_COLOR", "1")
-    monkeypatch.setenv("TERM", "xterm-256color")
-    monkeypatch.delenv("COLORTERM", raising=False)
     write_record(dev_project, FALLBACK_EVENTS, {"checks"})
     assert main(["show-journal", "--graph"]) == 0
     assert (
@@ -473,7 +468,6 @@ def test_graph_follow_pulses_the_resumed_glyph_until_the_fallback(
     monkeypatch: pytest.MonkeyPatch,
     hold_run_lock: RunLockHolder,
 ) -> None:
-    monkeypatch.setenv("TERM", "xterm-256color")
     monkeypatch.setenv("COLORTERM", "truecolor")
     write_record(dev_project, RESUMED_EVENTS_AT_PLAN_2, {"checks"})
     hold_run_lock(dev_project)

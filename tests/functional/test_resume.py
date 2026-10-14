@@ -17,6 +17,8 @@ from tests.helpers import (
     find_flag_value,
     queue_agent_responses,
     queue_responses,
+    read_project_journal,
+    read_project_output,
     read_project_state,
     read_spawn_argv,
     write_agent,
@@ -28,7 +30,6 @@ from workgraph.run import (
     JOURNAL_FILE,
     STATE_FILE,
     build_output_path,
-    read_journal,
 )
 
 
@@ -95,7 +96,7 @@ def test_a_re_entered_codex_node_resumes_its_session(project: Path, fake_codex: 
         assert find_flag_value(second_plan_argv, flag) == find_flag_value(first_plan_argv, flag)
     assert second_plan_argv[-2:] == ["--", "Handoff from build:\nRedo the plan."]
     assert read_project_state()["sessions"] == {"plan": "plan-2", "build": "build-2"}
-    end_events = [event for event in read_journal(Path()) if event["event"] == "end"]
+    end_events = [event for event in read_project_journal() if event["event"] == "end"]
     assert [event["session"] for event in end_events] == ["plan-1", "build-1", "plan-2", "build-2"]
 
 
@@ -133,7 +134,7 @@ def test_a_grace_entry_resumes_the_session_of_the_failed_node_run(
     queue_responses(project, build_outcome_response("done", session="plan-2"))
     assert main(["resume"]) == 0
     assert find_flag_value(read_spawn_argv(project)[1], "--resume") == "plan-1"
-    assert "fallback" not in JOURNAL_FILE.read_text()
+    assert "fallback" not in [event["event"] for event in read_project_journal()]
 
 
 def test_a_grace_entry_after_a_budget_stop_resumes_the_session(
@@ -154,7 +155,7 @@ def test_a_grace_entry_after_a_budget_stop_resumes_the_session(
     resumed_argv = read_spawn_argv(project)[1]
     assert find_flag_value(resumed_argv, "--resume") == "plan-1"
     assert find_flag_value(resumed_argv, "-p") == "Handoff from plan:\nAgain."
-    assert "fallback" not in JOURNAL_FILE.read_text()
+    assert "fallback" not in [event["event"] for event in read_project_journal()]
 
 
 def test_an_interrupted_claude_node_run_stores_its_session_for_the_resume(
@@ -170,7 +171,7 @@ def test_an_interrupted_claude_node_run_stores_its_session_for_the_resume(
     resumed_argv = read_spawn_argv(project)[1]
     assert find_flag_value(resumed_argv, "--resume") == "plan-1"
     assert find_flag_value(resumed_argv, "-p") == "The run re-entered plan with no handoff."
-    journal = read_journal(Path())
+    journal = read_project_journal()
     start_events = [event for event in journal if event["event"] == "start"]
     assert start_events[1]["node"] == "plan#2"
     assert start_events[1]["session"] == "plan-1"
@@ -192,7 +193,7 @@ def test_an_interrupted_codex_node_run_stores_its_session_for_the_resume(
     resumed_argv = read_spawn_argv(project, "codex")[1]
     assert resumed_argv[:3] == ["exec", "resume", "plan-1"]
     assert resumed_argv[-2:] == ["--", "The run re-entered plan with no handoff."]
-    journal = read_journal(Path())
+    journal = read_project_journal()
     start_events = [event for event in journal if event["event"] == "start"]
     assert start_events[1]["node"] == "plan#2"
     assert start_events[1]["session"] == "plan-1"
@@ -232,7 +233,7 @@ def test_a_failed_resume_of_an_interrupted_session_falls_back_to_one_fresh_spawn
     assert find_flag_value(argvs[2], "--resume") == "plan-1"
     assert "--resume" not in argvs[3]
     assert find_flag_value(argvs[3], "-p") == "issue #9\n\nHandoff from plan:\nAgain."
-    assert [event["event"] for event in read_journal(Path())].count("fallback") == 1
+    assert [event["event"] for event in read_project_journal()].count("fallback") == 1
 
 
 def test_a_fresh_node_run_cut_before_its_stdout_names_a_session_stores_none(
@@ -248,7 +249,7 @@ def test_a_fresh_node_run_cut_before_its_stdout_names_a_session_stores_none(
     fresh_argv = read_spawn_argv(project)[1]
     assert "--resume" not in fresh_argv
     assert find_flag_value(fresh_argv, "-p") == "issue #9"
-    start_events = [event for event in read_journal(Path()) if event["event"] == "start"]
+    start_events = [event for event in read_project_journal() if event["event"] == "start"]
     assert start_events[1]["node"] == "plan#2"
     assert "session" not in start_events[1]
 
@@ -267,7 +268,7 @@ def test_a_node_run_cut_before_its_stdout_names_a_session_stores_the_resumed_ses
     queue_responses(project, build_outcome_response("done"))
     assert main(["resume"]) == 0
     assert find_flag_value(read_spawn_argv(project)[2], "--resume") == "plan-1"
-    assert "fallback" not in JOURNAL_FILE.read_text()
+    assert "fallback" not in [event["event"] for event in read_project_journal()]
 
 
 @pytest.mark.parametrize(
@@ -347,7 +348,7 @@ def test_a_failed_fresh_spawn_after_a_fallback_stops_the_run(
     assert captured.out == "plan: rework\nplan: failure\nfailure at plan · spent 0s\n"
     assert captured.err == "node 'plan': agent exited with code 2\n"
     assert len(read_spawn_argv(project)) == 3
-    assert [event["event"] for event in read_journal(Path())[3:]] == [
+    assert [event["event"] for event in read_project_journal()[3:]] == [
         "start",
         "fallback",
         "end",
@@ -363,14 +364,14 @@ def test_a_resumed_spawn_cut_at_the_hard_time_limit_fails_the_node(
     queue_responses(
         project,
         build_outcome_response("rework", handoff="Again.", session="plan-1"),
-        "SLEEP5",
+        "SLEEP10",
     )
     assert main(["run", "rework_hard_limit", "issue #9"]) == 2
     captured = capsys.readouterr()
     assert captured.out == "plan: rework\nplan: failure\nfailure at plan · spent 0s\n"
     assert captured.err == "node 'plan': hard time limit of 0.3 s reached\n"
     assert len(read_spawn_argv(project)) == 2
-    assert "fallback" not in JOURNAL_FILE.read_text()
+    assert "fallback" not in [event["event"] for event in read_project_journal()]
 
 
 def test_a_failed_codex_resume_falls_back_to_a_fresh_session(
@@ -416,7 +417,7 @@ def test_fanned_out_agent_nodes_resume_their_own_sessions(project: Path, fake_cl
 
 def drop_stored_session(node_name: str, session_cost: float | None = None) -> None:
     """Rewrite the run state without the node's stored session, as a cut node run can leave it."""
-    state = json.loads(STATE_FILE.read_text())
+    state: dict[str, Any] = read_project_state()
     state.get("sessions", {}).pop(node_name, None)
     if session_cost is not None:
         state["session_costs"] = {node_name: session_cost}
@@ -425,12 +426,12 @@ def drop_stored_session(node_name: str, session_cost: float | None = None) -> No
 
 def drop_journal_events(node_run_name: str, event_kind: str) -> None:
     """Rewrite the journal without the node run's events of the kind."""
-    kept_lines = [
-        line
-        for line in JOURNAL_FILE.read_text().splitlines(keepends=True)
-        if (json.loads(line).get("node"), json.loads(line)["event"]) != (node_run_name, event_kind)
+    kept_events = [
+        event
+        for event in read_project_journal()
+        if (event.get("node"), event["event"]) != (node_run_name, event_kind)
     ]
-    JOURNAL_FILE.write_text("".join(kept_lines))
+    JOURNAL_FILE.write_text("".join(json.dumps(event) + "\n" for event in kept_events))
 
 
 def cut_the_first_plan_node_run(
@@ -461,7 +462,7 @@ def test_a_cut_claude_node_run_is_resumed_from_the_session_its_stdout_names(
     resumed_argv = resume_into_the_next_plan_spawn(project)
     assert find_flag_value(resumed_argv, "--resume") == "plan-1"
     assert find_flag_value(resumed_argv, "-p") == "The run re-entered plan with no handoff."
-    journal = read_journal(Path())
+    journal = read_project_journal()
     start_events = [event for event in journal if event["event"] == "start"]
     assert start_events[1]["node"] == "plan#2"
     assert start_events[1]["session"] == "plan-1"
@@ -534,11 +535,11 @@ def test_a_cut_fanned_out_agent_node_run_is_resumed_and_a_command_runs_as_before
     assert main(["resume", "--decision", "reject", "--feedback", "Again."]) == 4
     assert find_flag_value(read_spawn_argv(project)[1], "--resume") == "review-1"
     start_events = {
-        event["node"]: event for event in read_journal(Path()) if event["event"] == "start"
+        event["node"]: event for event in read_project_journal() if event["event"] == "start"
     }
     assert start_events["review#2"]["session"] == "review-1"
     assert "session" not in start_events["lint#2"]
-    assert build_output_path(Path(), "lint#2", "stdout").read_text() == '{"session_id": "lint-1"}\n'
+    assert read_project_output("lint#2", "stdout") == '{"session_id": "lint-1"}\n'
 
 
 @pytest.mark.parametrize(("cut_session", "spent_cost"), [("plan-1", 0.75), ("plan-2", 1.25)])
@@ -616,7 +617,7 @@ def test_a_read_session_the_harness_cannot_resume_falls_back_to_one_fresh_spawn(
     assert find_flag_value(argvs[1], "--resume") == "plan-1"
     assert "--resume" not in argvs[2]
     assert find_flag_value(argvs[2], "-p") == "issue #9"
-    assert [event["event"] for event in read_journal(Path())].count("fallback") == 1
+    assert [event["event"] for event in read_project_journal()].count("fallback") == 1
 
 
 def test_a_cut_node_run_with_neither_a_start_event_nor_a_stdout_file_starts_fresh(
@@ -731,7 +732,7 @@ def test_a_start_event_session_that_is_not_a_non_empty_string_starts_the_node_ru
     )
     assert main(["run", "rework", "issue #9"]) == 130
     drop_stored_session("plan")
-    journal = read_journal(Path())
+    journal = read_project_journal()
     journal[-1]["session"] = start_session
     JOURNAL_FILE.write_text("".join(json.dumps(event) + "\n" for event in journal))
     assert "--resume" not in resume_into_the_next_plan_spawn(project, spawn_index=2)

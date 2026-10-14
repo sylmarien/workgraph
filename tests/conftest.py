@@ -12,16 +12,31 @@ from workgraph import graph, run, show
 
 
 @pytest.fixture
-def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """Create a fake home dir and point HOME at it."""
+def home(tmp_path: Path) -> Path:
+    """Create a fake home dir."""
     home = tmp_path / "home"
     home.mkdir()
-    monkeypatch.setenv("HOME", str(home))
     return home
 
 
+@pytest.fixture(autouse=True)
+def fixed_environment(home: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Fix the color, terminal size, time zone, and home of every test."""
+    for name in ("NO_COLOR", "FORCE_COLOR", "COLORTERM"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("TERM", "xterm-256color")
+    monkeypatch.setenv("COLUMNS", "80")
+    monkeypatch.setenv("LINES", "24")
+    monkeypatch.setenv("TZ", "TEST-2")
+    monkeypatch.setenv("HOME", str(home))
+    time.tzset()
+    yield
+    monkeypatch.undo()
+    time.tzset()
+
+
 @pytest.fixture
-def project(tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Create a project dir and make it the cwd."""
     project = tmp_path / "project"
     project.mkdir()
@@ -42,13 +57,3 @@ def frozen_clock(monkeypatch: pytest.MonkeyPatch) -> None:
     """Freeze the wall clock of every module that reads it."""
     for module in (graph, run, show):
         monkeypatch.setattr(module, "datetime", FrozenDatetime)
-
-
-@pytest.fixture
-def utc_plus_2(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """Fix the local time zone to UTC+2."""
-    monkeypatch.setenv("TZ", "TEST-2")
-    time.tzset()
-    yield
-    monkeypatch.undo()
-    time.tzset()

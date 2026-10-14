@@ -20,7 +20,7 @@ from tests.helpers import (
     write_workflow,
 )
 from workgraph.cli import main
-from workgraph.run import LOCK_FILE, RUN_DIR
+from workgraph.run import JOURNAL_FILE, LOCK_FILE, RUN_DIR
 
 CHECKS_HANDOFF = "test:\nGreen."
 
@@ -273,8 +273,8 @@ def test_an_interrupted_map_node_run_lists_its_fanned_out_node_runs(
 def test_a_trailing_partial_journal_line_is_dropped(
     recorded_project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    journal_file = recorded_project / RUN_DIR / "journal.jsonl"
-    journal_file.write_text(journal_file.read_text() + '{"event": "sto')
+    with (recorded_project / JOURNAL_FILE).open("a") as journal_file:
+        journal_file.write('{"event": "sto')
     assert main(["show-node", "checks#2"]) == 0
     assert capsys.readouterr().out.startswith("checks#2\n")
 
@@ -316,9 +316,6 @@ def test_secondary_text_is_grey66_on_a_terminal(
     recorded_project: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("FORCE_COLOR", "1")
-    # Pin the color system: rich downgrades grey66 to white on a 16-color terminal.
-    monkeypatch.setenv("TERM", "xterm-256color")
-    monkeypatch.delenv("COLORTERM", raising=False)
     assert main(["show-node", "lint#1"]) == 0
     output = capsys.readouterr().out
     assert "\x1b[38;5;248m── input ──\x1b[0m" in output
@@ -339,7 +336,7 @@ Two steps.
 
 
 @pytest.fixture
-def codex_project(project: Path, utc_plus_2: None) -> Path:
+def codex_project(project: Path) -> Path:
     """Write the observed workflow with a Codex plan node and a run record holding Codex stdout."""
     write_workflow(project, "observed", {"nodes.plan.harness": "codex"})
     write_record(project, TEST_2_ENDED_EVENTS, {"checks"}, {"plan#1.stdout": CODEX_STDOUT})
@@ -493,8 +490,6 @@ def test_the_marker_and_the_status_lines_are_colored_on_a_terminal(
     recorded_project: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("FORCE_COLOR", "1")
-    monkeypatch.setenv("TERM", "xterm-256color")
-    monkeypatch.delenv("COLORTERM", raising=False)
     write_record(recorded_project, PLAN_2_FELL_BACK_EVENTS, {"checks"}, RESUMED_SPAWN_OUTPUT)
     assert main(["show-node", "plan#2"]) == 0
     output = capsys.readouterr().out

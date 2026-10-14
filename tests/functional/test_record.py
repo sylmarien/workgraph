@@ -16,6 +16,8 @@ from tests.helpers import (
     install_script,
     queue_agent_responses,
     queue_responses,
+    read_project_journal,
+    read_project_output,
     read_project_state,
     read_spawn_argv,
     set_up_cost_run,
@@ -24,7 +26,7 @@ from tests.helpers import (
     write_workflow,
 )
 from workgraph.cli import main
-from workgraph.run import RUN_DIR, read_journal
+from workgraph.run import RUN_DIR
 
 TIME_PATTERN = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+00:00")
 COMMAND_END_FIELDS = {
@@ -38,15 +40,10 @@ COMMAND_END_FIELDS = {
 
 def read_journal_events() -> list[dict[str, object]]:
     """Read the journal events; check and drop each time stamp."""
-    events = read_journal(Path())
+    events = read_project_journal()
     for event in events:
         assert TIME_PATTERN.fullmatch(str(event.pop("time")))
     return events
-
-
-def read_output(node_run_name: str, stream: str) -> str:
-    """Read one output file of a node run."""
-    return (RUN_DIR / f"{node_run_name}.{stream}").read_text()
 
 
 def list_record_files() -> list[str]:
@@ -89,8 +86,8 @@ def test_command_node_runs_leave_both_output_files(
     write_workflow(project, "minimal", {"nodes.check.command": "sh -c 'echo out; echo err >&2'"})
     assert main(["run", "minimal", "input"]) == 0
     assert capfd.readouterr() == ("check: pass\nEND · spent 0s\n", "")
-    assert read_output("check#1", "stdout") == "out\n"
-    assert read_output("check#1", "stderr") == "err\n"
+    assert read_project_output("check#1", "stdout") == "out\n"
+    assert read_project_output("check#1", "stderr") == "err\n"
 
 
 def test_agent_node_runs_keep_the_raw_stream_json(
@@ -111,8 +108,8 @@ def test_agent_node_runs_keep_the_raw_stream_json(
     )
     assert main(["run", "agents", "issue #9"]) == 0
     assert capfd.readouterr() == ("plan: done\nEND · spent 0s · $0.50\n", "")
-    assert read_output("plan#1", "stdout") == "\n".join(lines) + "\n"
-    assert read_output("plan#1", "stderr") == "warning\n"
+    assert read_project_output("plan#1", "stdout") == "\n".join(lines) + "\n"
+    assert read_project_output("plan#1", "stderr") == "warning\n"
     [argv] = read_spawn_argv(project)
     assert find_flag_value(argv, "--output-format") == "stream-json"
     assert "--verbose" in argv
@@ -133,7 +130,7 @@ def test_node_runs_read_no_stdin(project: Path) -> None:
     # ponytail: /proc is Linux-only; the test suite already assumes a POSIX sh.
     write_workflow(project, "minimal", {"nodes.check.command": "sh -c 'readlink /proc/$$/fd/0'"})
     assert main(["run", "minimal", "input"]) == 0
-    assert read_output("check#1", "stdout") == "/dev/null\n"
+    assert read_project_output("check#1", "stdout") == "/dev/null\n"
 
 
 def test_fanned_out_ends_carry_map_and_no_spent_amounts_and_a_gate_parks(
@@ -323,15 +320,15 @@ def test_show_node_reads_the_stopped_node_of_a_failed_run(
 
 def test_resume_after_an_interruption_starts_the_next_node_run(project: Path) -> None:
     write_workflow(
-        project, "minimal", {"nodes.check.command": "sh -c 'echo first; kill -INT $PPID; sleep 5'"}
+        project, "minimal", {"nodes.check.command": "sh -c 'echo first; kill -INT $PPID; sleep 10'"}
     )
     assert main(["run", "minimal", "input"]) == 130
     write_workflow(project, "minimal", {"nodes.check.command": "echo second"})
     assert main(["resume"]) == 0
     start_events = [event for event in read_journal_events() if event["event"] == "start"]
     assert [event["node"] for event in start_events] == ["check#1", "check#2"]
-    assert read_output("check#1", "stdout") == "first\n"
-    assert read_output("check#2", "stdout") == "second\n"
+    assert read_project_output("check#1", "stdout") == "first\n"
+    assert read_project_output("check#2", "stdout") == "second\n"
     assert read_project_state()["visits"] == {"check": 1}
 
 
@@ -379,9 +376,9 @@ def test_a_fallback_journals_its_event_and_moves_the_resume_output_aside(
         },
         {"event": "stop", "reason": "end", "node": "plan"},
     ]
-    resume_stdout = read_output("plan#2", "resume.stdout")
+    resume_stdout = read_project_output("plan#2", "resume.stdout")
     assert json.loads(resume_stdout)["session_id"] == "plan-1"
-    assert read_output("plan#2", "resume.stderr") == ""
-    assert json.loads(read_output("plan#2", "stdout"))["session_id"] == "plan-2"
-    assert read_output("plan#2", "stderr") == ""
+    assert read_project_output("plan#2", "resume.stderr") == ""
+    assert json.loads(read_project_output("plan#2", "stdout"))["session_id"] == "plan-2"
+    assert read_project_output("plan#2", "stderr") == ""
     assert "plan#1.resume.stdout" not in list_record_files()

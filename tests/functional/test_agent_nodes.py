@@ -13,6 +13,8 @@ from tests.helpers import (
     build_outcome_response,
     find_flag_value,
     queue_responses,
+    read_project_journal,
+    read_project_output,
     read_project_state,
     read_spawn_argv,
     remove_agent,
@@ -20,11 +22,7 @@ from tests.helpers import (
     write_workflow,
 )
 from workgraph.cli import main
-from workgraph.run import (
-    JOURNAL_FILE,
-    STATE_FILE,
-    is_in_progress,
-)
+from workgraph.run import is_in_progress
 
 
 def test_spawn_flags_follow_the_decisions(
@@ -117,7 +115,7 @@ def test_each_agent_failure_kind_stops_the_run(
     assert not is_in_progress(project)
     # A first entry has no session to resume, so a non-zero exit has no fallback.
     assert len(read_spawn_argv(project)) == 1
-    assert "fallback" not in JOURNAL_FILE.read_text()
+    assert "fallback" not in [event["event"] for event in read_project_journal()]
 
 
 def test_project_agent_definition_shadows_user_scope(
@@ -365,4 +363,4 @@ def test_a_codex_node_run_keeps_the_jsonl_in_its_stdout_file(
     response = build_codex_response("done")
     queue_responses(project, response)
     assert main(["run", "agents", "input"]) == 0
-    assert (STATE_FILE.parent / "plan#1.stdout").read_text() == f"{response}\n"
+    assert read_project_output("plan#1", "stdout") == f"{response}\n"

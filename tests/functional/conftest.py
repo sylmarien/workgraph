@@ -73,7 +73,7 @@ def fake_codex(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
-def dev_project(project: Path, utc_plus_2: None) -> Path:
+def dev_project(project: Path) -> Path:
     """Write the observed workflow, whose run record the observe commands read."""
     write_workflow(project, "observed")
     return project

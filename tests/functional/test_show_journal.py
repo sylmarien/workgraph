@@ -250,8 +250,6 @@ def test_colors_on_a_terminal(
     dev_project: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("FORCE_COLOR", "1")
-    monkeypatch.setenv("TERM", "xterm-256color")
-    monkeypatch.delenv("COLORTERM", raising=False)
     write_record(dev_project, ENDED_EVENTS, {"checks"})
     assert main(["show-journal"]) == 0
     output = capsys.readouterr().out
@@ -304,8 +302,6 @@ def test_a_fallback_prints_its_line_between_the_start_and_the_end(
     dev_project: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("FORCE_COLOR", "1")
-    monkeypatch.setenv("TERM", "xterm-256color")
-    monkeypatch.delenv("COLORTERM", raising=False)
     write_record(dev_project, FALLBACK_EVENTS, {"checks"})
     assert main(["show-journal"]) == 0
     assert (
