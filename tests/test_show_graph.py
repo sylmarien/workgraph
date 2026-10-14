@@ -268,6 +268,28 @@ def test_graph_follow_advances_the_current_row_and_ends_on_the_punctual_output(
     assert frames[-1] == capsys.readouterr().out
 
 
+def test_graph_follow_redraws_between_polls(
+    dev_project: Path,
+    queue_actions: Callable[..., None],
+    monkeypatch: pytest.MonkeyPatch,
+    hold_run_lock: RunLockHolder,
+) -> None:
+    monkeypatch.setattr(graph, "REDRAW_INTERVAL", show.POLL_INTERVAL / 2)
+    write_record(dev_project, AT_CHECKS_2_EVENTS)
+    hold_run_lock(dev_project)
+    queue_actions(
+        lambda: append_events(dev_project, *CHECKS_2_ENDED_EVENTS),
+        lambda: None,
+    )
+    exit_code, output = run_on_pty(["show-journal", "--graph", "--follow"])
+    assert exit_code == 0
+    frames = split_frames(output)
+    assert len(frames) == 3
+    # The second frame skips the poll, so it still shows the run in progress.
+    assert "◆ checks#2" in frames[1]
+    assert frames[-1].rstrip("\n").endswith("END")
+
+
 def test_graph_follow_on_a_stopped_run_draws_one_frame(
     dev_project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

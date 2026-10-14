@@ -2369,14 +2369,14 @@ def test_codex_cache_writes_are_priced_by_the_login(
         auth_file.parent.mkdir()
         auth_file.write_text(json.dumps({"auth_mode": auth_mode}))
     usage = {"input_tokens": 3_000, "cached_input_tokens": 1_000, "cache_write_input_tokens": 1_000}
-    assert codex._estimate_cost_usd(
+    assert codex.estimate_cost_usd(
         "gpt-5.6-sol", {**usage, "output_tokens": 1_000}
     ) == pytest.approx(cost)
 
 
 def test_codex_rates_cover_pro_cached_input() -> None:
     cached_only = {"input_tokens": 1_000_000, "cached_input_tokens": 1_000_000, "output_tokens": 0}
-    assert codex._estimate_cost_usd("gpt-5.5-pro", cached_only) == 30.0
+    assert codex.estimate_cost_usd("gpt-5.5-pro", cached_only) == 30.0
 
 
 @pytest.mark.parametrize(
@@ -2404,7 +2404,7 @@ def test_codex_alias_costs_the_same_as_its_model(alias: str, model: str) -> None
     ids=["unknown model", "no usage", "missing count", "non-numeric", "negative", "over-cached"],
 )
 def test_codex_cost_degrades_to_zero(model: str, usage: object) -> None:
-    assert codex._estimate_cost_usd(model, usage) == 0.0
+    assert codex.estimate_cost_usd(model, usage) == 0.0
 
 
 def test_codex_developer_instructions_survive_toml_parsing(project: Path, fake_codex: None) -> None:
