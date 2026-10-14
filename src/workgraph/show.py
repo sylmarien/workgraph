@@ -506,6 +506,8 @@ class _JournalRenderer:
                 question = record.nodes[event["node"]].get("gate")
                 self.stopped_at_node = event["node"]
                 event_text = format_stop_line(run_state, event["reason"], question)
+            case _:
+                raise RecordError(f"unknown event kind: {event['event']}")
         return Text().append(_format_time_column(event["time"]), GREY).append_text(event_text)
 
 

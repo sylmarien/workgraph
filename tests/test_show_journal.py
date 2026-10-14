@@ -193,6 +193,14 @@ def test_a_resume_without_a_decision_lists_its_grants(
     )
 
 
+def test_show_journal_rejects_an_unknown_event_kind(
+    dev_project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_record(dev_project, [ENDED_EVENTS[0], build_event("heartbeat", 1)])
+    assert main(["show-journal"]) == 1
+    assert capsys.readouterr().err == "unknown event kind: heartbeat\n"
+
+
 # checks#2 in progress: lint#2 has ended, test#2 is running.
 IN_PROGRESS_EVENTS = [
     *PLAN_2_ENDED_EVENTS,

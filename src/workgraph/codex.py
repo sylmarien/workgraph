@@ -127,7 +127,7 @@ def _read_auth_mode() -> str:
         return "apikey"
 
 
-def _estimate_cost_usd(model: str, usage: Any) -> float:
+def estimate_cost_usd(model: str, usage: Any) -> float:
     """Estimate the USD cost of the usage at list API prices for the model.
 
     Cost is secondary to the run: an unknown model or unexpected usage yields 0, never a failure.
@@ -187,7 +187,7 @@ def read_result(invocation: AgentInvocation, stdout_lines: Sequence[str]) -> tup
         structured_output = json.loads(last_agent_message)
     except json.JSONDecodeError:
         structured_output = None
-    return structured_output, _estimate_cost_usd(invocation.model, usage)
+    return structured_output, estimate_cost_usd(invocation.model, usage)
 
 
 def read_session(stdout_lines: Sequence[str]) -> str | None:
