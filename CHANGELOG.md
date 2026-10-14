@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.3.20 (2026-10-14)
+
+### Patch
+
+- Split the tests into unit and functional suites
+  ([`8828425`](https://github.com/sylmarien/workgraph/commit/882842523771582ec3f29f7b5c42be1aaee08a1d))
+
+
 ## v0.3.19 (2026-10-14)
 
 ### Patch
