@@ -12,7 +12,7 @@ pass = "END"
 fail = "checks"
 
 [nodes.slow]
-command = "sleep 5"
+command = "sleep 10"
 
 [nodes.slower]
 command = "sleep 0.3"

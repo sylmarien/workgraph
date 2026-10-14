@@ -249,8 +249,6 @@ def test_list_workflows_styles_only_the_source_on_a_terminal(
     project: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("FORCE_COLOR", "1")
-    monkeypatch.setenv("TERM", "xterm-256color")
-    monkeypatch.delenv("COLORTERM", raising=False)
     assert main(["list-workflows"]) == 0
     output = capsys.readouterr().out
     assert "wg  \x1b[38;5;248mbundled\x1b[0m" in output

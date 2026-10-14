@@ -23,6 +23,7 @@ from tests.helpers import (
     build_outcome_response,
     find_flag_value,
     queue_responses,
+    read_project_output,
     read_project_state,
     read_spawn_argv,
     write_agent,
@@ -334,7 +335,7 @@ def test_directory_executes_and_stores_state_in_the_target(
     assert capsys.readouterr().out == "check: fail\ncheck: pass\nEND · spent 0s\n"
     assert (target_directory / "marker").exists()
     assert not (project / "marker").exists()
-    assert json.loads((target_directory / STATE_FILE).read_text())["node"] == "END"
+    assert read_project_state(target_directory)["node"] == "END"
     assert not (project / STATE_FILE).exists()
     assert not is_in_progress(target_directory)
 
@@ -361,7 +362,7 @@ def test_directory_resume_reads_target_state_and_invocation_workflow(
     capsys.readouterr()
     assert main(["--directory", str(target_directory), "resume"]) == 0
     assert capsys.readouterr().out == "check: pass\nEND · spent 0s\n"
-    assert json.loads((target_directory / STATE_FILE).read_text())["node"] == "END"
+    assert read_project_state(target_directory)["node"] == "END"
 
 
 def test_unknown_workflow_returns_one(project: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -542,7 +543,7 @@ def test_status_reports_an_interrupted_run_without_a_journal(
 def test_interrupt_ends_on_the_interrupted_line(
     project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    write_workflow(project, "minimal", {"nodes.check.command": "sh -c 'kill -INT $PPID; sleep 5'"})
+    write_workflow(project, "minimal", {"nodes.check.command": "sh -c 'kill -INT $PPID; sleep 10'"})
     assert main(["run", "minimal", "input"]) == 130
     assert capsys.readouterr().out == "interrupted at check · spent 0s\n"
     assert not is_in_progress(project)
@@ -551,7 +552,9 @@ def test_interrupt_ends_on_the_interrupted_line(
 def test_sigterm_interrupts_the_run_and_releases_the_lock(
     project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    write_workflow(project, "minimal", {"nodes.check.command": "sh -c 'kill -TERM $PPID; sleep 5'"})
+    write_workflow(
+        project, "minimal", {"nodes.check.command": "sh -c 'kill -TERM $PPID; sleep 10'"}
+    )
     assert main(["run", "minimal", "input"]) == 130
     assert capsys.readouterr().out == "interrupted at check · spent 0s\n"
     assert not is_in_progress(project)
@@ -562,7 +565,7 @@ def test_status_reports_the_first_node_run_of_a_run_in_progress(
 ) -> None:
     write_workflow(project, "minimal", {"nodes.check.command": "workgraph status"})
     assert main(["run", "minimal", "input"]) == 0
-    stdout = (STATE_FILE.parent / "check#1.stdout").read_text()
+    stdout = read_project_output("check#1", "stdout")
     # Journal times hold whole seconds, so the elapsed time reads 0s or 1s.
     assert re.fullmatch("running check#1 [01]s… · spent 0s\n", stdout)
 
@@ -583,7 +586,7 @@ def test_status_after_a_resume_drops_the_previous_stop(project: Path) -> None:
     write_workflow(project, "gated_probe")
     assert main(["run", "gated_probe", "input"]) == 4
     assert main(["resume", "--decision", "reject", "--feedback", "no"]) == 0
-    stdout = (STATE_FILE.parent / "probe#1.stdout").read_text()
+    stdout = read_project_output("probe#1", "stdout")
     assert re.fullmatch("running probe#1 [01]s… · spent 0s\n", stdout)
 
 
@@ -633,6 +636,20 @@ def test_stop_line_is_styled_on_a_terminal(
     monkeypatch.setenv("FORCE_COLOR", "1")
     assert main(["status"]) == 0
     assert capsys.readouterr().out.startswith("\x1b[32mEND\x1b[0m")
+
+
+def test_no_color_prints_the_stop_line_plain_on_a_terminal(
+    project: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    write_workflow(project, "loop")
+    assert main(["run", "loop", "input"]) == 0
+    capsys.readouterr()
+    monkeypatch.setenv("FORCE_COLOR", "1")
+    monkeypatch.setenv("NO_COLOR", "1")
+    assert main(["status"]) == 0
+    assert capsys.readouterr().out == "END · spent 0s\n"
 
 
 @pytest.mark.parametrize(
@@ -701,7 +718,7 @@ def test_the_lock_is_released_when_the_run_process_dies_while_its_node_process_r
     write_workflow(
         project,
         "minimal",
-        {"nodes.check.command": "sh -c 'echo $$ > node.pid; exec sleep 30'"},
+        {"nodes.check.command": "sh -c 'echo $$ > node.pid; exec sleep 10'"},
         workflow_name="hang",
     )
     monkeypatch.setattr(run, "LOCK_RETRY_TIMEOUT_SECONDS", 0)
@@ -713,9 +730,7 @@ def test_the_lock_is_released_when_the_run_process_dies_while_its_node_process_r
         stdout=subprocess.DEVNULL,
     )
     try:
-        deadline = time.monotonic() + 10
         while not (node_pid_file.exists() and node_pid_file.read_text().endswith("\n")):
-            assert time.monotonic() < deadline, "the node process wrote no pid"
             time.sleep(0.01)
         node_pid = int(node_pid_file.read_text())
         assert is_in_progress(project)

@@ -157,22 +157,37 @@ SHARED_CLAUDE_FLAGS = (
 )
 
 
-def read_project_state() -> dict[str, object]:
-    """Read the run state file from the working directory."""
-    return dict(json.loads(STATE_FILE.read_text()))
+def read_project_state(directory: Path = Path()) -> dict[str, object]:
+    """Read the run state file of the directory."""
+    return dict(json.loads((directory / STATE_FILE).read_text()))
 
 
-class NonNegativeSeconds:
-    """Equal to any non-negative number of seconds, since a real run takes a variable time."""
+def read_project_journal(directory: Path = Path()) -> list[dict[str, Any]]:
+    """Read the journal events of the directory."""
+    return [json.loads(line) for line in (directory / JOURNAL_FILE).read_text().splitlines()]
+
+
+def read_project_output(node_run_name: str, stream: str, directory: Path = Path()) -> str:
+    """Read the output file of the node run's stream in the directory."""
+    return (directory / RUN_DIR / f"{node_run_name}.{stream}").read_text()
+
+
+class AtLeastSeconds:
+    """Equal to any number of seconds at or above the minimum, since a real run takes a variable time."""
+
+    def __init__(self, minimum: float) -> None:
+        self.minimum = minimum
 
     def __eq__(self, other: object) -> bool:
-        return isinstance(other, int | float) and not isinstance(other, bool) and other >= 0
+        return (
+            isinstance(other, int | float) and not isinstance(other, bool) and other >= self.minimum
+        )
 
     def __repr__(self) -> str:
-        return "<non-negative seconds>"
+        return f"<at least {self.minimum} seconds>"
 
 
-ANY_SPENT_SECONDS = NonNegativeSeconds()
+ANY_SPENT_SECONDS = AtLeastSeconds(0)
 
 
 def set_up_cost_run(project: Path, *costs: float | None) -> None:

@@ -4,7 +4,7 @@ start = "wait"
 time_hard = 0.3
 
 [nodes.wait]
-command = "sh -c 'test -f flag || { touch flag; exec sleep 5; }'"
+command = "sh -c 'test -f flag || { touch flag; exec sleep 10; }'"
 
 [nodes.wait.transitions]
 pass = "END"
