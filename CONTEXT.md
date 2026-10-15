@@ -228,3 +228,7 @@ A test that drives a public module function with controlled inputs.
 
 **Functional test**:
 A test that drives the CLI boundary with real files, processes, and deterministic fake agents.
+
+**Workflow sanity check**:
+A functional test that runs a bundled workflow with fake harnesses and asserts its routing and its limits at their shipped values. It does not evaluate the agent definitions.
+_Avoid_: Smoke test, bundled scenario, workflow test

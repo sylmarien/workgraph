@@ -85,9 +85,17 @@ def queue_responses(project: Path, *responses: str) -> None:
     (project / "responses").write_text("\n".join(responses) + "\n")
 
 
-def queue_agent_responses(project: Path, agent_name: str, *responses: str) -> None:
-    """Queue fake-claude responses for one agent; parallel spawns need per-agent queues."""
-    (project / f"responses-{agent_name}").write_text("\n".join(responses) + "\n")
+def queue_agent_responses(project: Path, response_key: str, *responses: str) -> None:
+    """Queue fake-harness responses under one response file key; parallel spawns need their own.
+
+    The response key is a Claude agent name, the first word of a Codex agent definition, or a Codex thread id.
+    """
+    (project / f"responses-{response_key}").write_text("\n".join(responses) + "\n")
+
+
+def queue_uv_exits(project: Path, *exit_codes: int) -> None:
+    """Queue the exit codes of the fake uv calls, one per call."""
+    (project / "uv-exits").write_text("".join(f"{exit_code}\n" for exit_code in exit_codes))
 
 
 def build_outcome_response(

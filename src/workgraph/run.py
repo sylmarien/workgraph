@@ -18,7 +18,13 @@ from typing import Any, cast
 from rich.console import Console
 from rich.text import Text
 
-from workgraph.harness import AgentInvocation, NodeFailure, find_harness, read_last_value
+from workgraph.harness import (
+    AgentInvocation,
+    Harness,
+    NodeFailure,
+    find_harness,
+    read_last_value,
+)
 from workgraph.workflow import END, LIMIT, list_definition_directories, resolve_agent_settings
 
 RUN_DIR = Path(".workgraph") / "run"
@@ -897,6 +903,16 @@ def _record_fallback(directory: Path, node_run_name: str, exit_message: str) -> 
     _append_journal_event(directory, "fallback", node=node_run_name, error=exit_message)
 
 
+def _read_output_cost(
+    harness: Harness, invocation: AgentInvocation, directory: Path, node_run_name: str
+) -> float:
+    """Return what the spawn spent, whether or not its output holds a result."""
+    try:
+        return harness.read_result(invocation, _read_stdout_lines(directory, node_run_name))[1]
+    except NodeFailure as read_failure:
+        return read_failure.cost
+
+
 def _run_agent(
     node_run_name: str,
     node_definition: dict[str, Any],
@@ -945,13 +961,7 @@ def _run_agent(
         with harness.build_argv(invocation) as argv:
             completed_process = _spawn(node_run_name, argv, directory, hard_time_limit, spent_time)
         if resumed_session is not None and completed_process.returncode != 0:
-            # The resumed spawn counts what it spent, whether or not its output holds a result.
-            try:
-                resumed_cost = harness.read_result(
-                    invocation, _read_stdout_lines(directory, node_run_name)
-                )[1]
-            except NodeFailure as read_failure:
-                resumed_cost = read_failure.cost
+            resumed_cost = _read_output_cost(harness, invocation, directory, node_run_name)
             _record_fallback(
                 directory,
                 node_run_name,
@@ -973,7 +983,8 @@ def _run_agent(
                 )
         if completed_process.returncode != 0:
             raise NodeFailure(
-                f"node '{agent_node_name}': agent exited with code {completed_process.returncode}"
+                f"node '{agent_node_name}': agent exited with code {completed_process.returncode}",
+                _read_output_cost(harness, invocation, directory, node_run_name),
             )
         stdout_lines = _read_stdout_lines(directory, node_run_name)
         structured_output, cost = harness.read_result(invocation, stdout_lines)

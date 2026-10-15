@@ -1,8 +1,9 @@
-"""Fixtures of the functional suite: fake harnesses, run locks, and the observed project."""
+"""Fixtures of the functional suite: fake executables, run locks, and the test projects."""
 
 import contextlib
 import fcntl
 import os
+import subprocess
 import time
 from collections import deque
 from collections.abc import Callable, Iterator
@@ -54,22 +55,58 @@ def hold_run_lock() -> Iterator[RunLockHolder]:
         yield hold
 
 
-def install_fake_harness(project: Path, monkeypatch: pytest.MonkeyPatch, harness_name: str) -> None:
-    """Put a fake harness CLI on PATH that logs its argv and replays queued responses."""
-    install_script(FIXTURES_DIR / "harness" / "fake_harness.sh", project / "bin" / harness_name)
+def install_fake_executable(
+    project: Path, monkeypatch: pytest.MonkeyPatch, script_path: Path, executable_name: str
+) -> None:
+    """Put the script on PATH as the executable."""
+    install_script(script_path, project / "bin" / executable_name)
     monkeypatch.setenv("PATH", f"{project / 'bin'}{os.pathsep}{os.environ['PATH']}")
 
 
 @pytest.fixture
 def fake_claude(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Put a fake claude on PATH."""
-    install_fake_harness(project, monkeypatch, "claude")
+    """Put a fake claude on PATH that logs its argv and replays queued responses."""
+    install_fake_executable(
+        project, monkeypatch, FIXTURES_DIR / "harness" / "fake_harness.sh", "claude"
+    )
 
 
 @pytest.fixture
 def fake_codex(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Put a fake codex on PATH."""
-    install_fake_harness(project, monkeypatch, "codex")
+    """Put a fake codex on PATH that logs its argv and replays queued responses."""
+    install_fake_executable(
+        project, monkeypatch, FIXTURES_DIR / "harness" / "fake_harness.sh", "codex"
+    )
+
+
+@pytest.fixture
+def fake_uv(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Put a fake uv on PATH that exits with the queued exit codes."""
+    install_fake_executable(project, monkeypatch, FIXTURES_DIR / "scripts" / "fake_uv.sh", "uv")
+
+
+@pytest.fixture
+def bundled_project(project: Path, fake_claude: None, fake_codex: None, fake_uv: None) -> Path:
+    """Make the project a git repository with one commit, run by fake claude, codex, and uv."""
+    subprocess.run(["git", "init", "-q", "-b", "main"], check=True, cwd=project)
+    # The fake home has no git config, so the commit names its author.
+    subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.name=workgraph",
+            "-c",
+            "user.email=workgraph@example.com",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "init",
+        ],
+        check=True,
+        cwd=project,
+    )
+    return project
 
 
 @pytest.fixture

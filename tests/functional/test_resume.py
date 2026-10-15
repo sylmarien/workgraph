@@ -100,6 +100,48 @@ def test_a_re_entered_codex_node_resumes_its_session(project: Path, fake_codex: 
     assert [event["session"] for event in end_events] == ["plan-1", "build-1", "plan-2", "build-2"]
 
 
+def test_fanned_out_codex_nodes_replay_their_own_streams_and_resume_their_own_threads(
+    project: Path, fake_codex: None
+) -> None:
+    write_workflow(project, "gated_fan_agents", {"defaults.harness": "codex"})
+    # The fake codex keys a fresh spawn's responses on the first word of its definition.
+    write_agent(project, "linter", "linter checks the code.")
+    write_agent(project, "reviewer", "reviewer reads the diff.")
+    for agent_name, node_name in (("linter", "lint"), ("reviewer", "review")):
+        thread_event = build_codex_thread_event(f"{node_name}-1")
+        queue_agent_responses(
+            project,
+            agent_name,
+            f"{thread_event}\t{build_codex_response('pass', handoff=f'{node_name} findings')}",
+        )
+        queue_agent_responses(
+            project,
+            f"{node_name}-1",
+            f"{thread_event}\t{build_codex_response('pass', handoff=f'{node_name} again')}",
+        )
+    assert main(["run", "gated_fan_agents", "issue #9"]) == 4
+    end_events = {
+        event["node"]: event for event in read_project_journal() if event["event"] == "end"
+    }
+    assert (end_events["lint#1"]["session"], end_events["lint#1"]["handoff"]) == (
+        "lint-1",
+        "lint findings",
+    )
+    assert (end_events["review#1"]["session"], end_events["review#1"]["handoff"]) == (
+        "review-1",
+        "review findings",
+    )
+    assert main(["resume", "--decision", "reject", "--feedback", "Again."]) == 4
+    resumed_threads = [argv[2] for argv in read_spawn_argv(project, "codex") if argv[1] == "resume"]
+    assert sorted(resumed_threads) == ["lint-1", "review-1"]
+    end_events = {
+        event["node"]: event for event in read_project_journal() if event["event"] == "end"
+    }
+    assert end_events["lint#2"]["handoff"] == "lint again"
+    assert end_events["review#2"]["handoff"] == "review again"
+    assert read_project_state()["sessions"] == {"lint": "lint-1", "review": "review-1"}
+
+
 def test_a_re_entry_without_a_handoff_sends_the_fixed_line(
     project: Path, fake_claude: None
 ) -> None:
