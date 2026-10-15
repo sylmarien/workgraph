@@ -251,9 +251,14 @@ Rules, all validated at load time:
   `transitions` and no `limits`. It cannot be the start node, a transition
   target, a map node, or fanned out twice. Its failure counts as not
   passing and never stops the run.
-- Fanned-out handoffs concatenate in `map` order, each block prefixed with
-  its node's name; the successor sees the map node as the handoff source.
-  A handoff delivered to the map node is forwarded to every fanned-out node.
+- A map node's handoff holds one block per fanned-out node, in `map`
+  order, separated by one blank line. A block opens with
+  `<node>: <outcome>`. The node's handoff text follows on the next lines
+  when there is any. A failed node's block opens with
+  `<node>: failure`, and its body is the failure string. The successor sees
+  the map node as the handoff source. A map node never forwards the handoff
+  it received. A handoff delivered to the map node is forwarded to every
+  fanned-out node.
 - A gate node has the fixed outcomes `accept` and `reject`. `gate` is a
   non-empty question. It declares no `outcomes`, `limits`, or agent settings,
   and cannot be fanned out. It may be a `LIMIT` transition target.
@@ -273,5 +278,5 @@ Rules, all validated at load time:
   reset. `reset` requires `visits` and must be one of the node's outcomes.
 - An agent node may report a free-text handoff with its outcome. workgraph
   appends it to the run input as the next node's prompt, then discards it.
-  A command node, or a map node whose fanned-out nodes report none, forwards
-  it unchanged, with its original source, to its own successor.
+  A command node forwards it unchanged, with its original source, to its own
+  successor.

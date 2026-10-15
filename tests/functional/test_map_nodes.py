@@ -144,7 +144,9 @@ def test_map_delivers_its_incoming_handoff_to_fanned_out_nodes(
     assert find_flag_value(lint_argv, "-p") == "issue #9\n\nHandoff from plan:\nWatch the edges."
 
 
-def test_map_of_commands_forwards_the_handoff_it_received(project: Path, fake_claude: None) -> None:
+def test_map_reports_one_header_per_node_and_does_not_forward_the_handoff_it_received(
+    project: Path, fake_claude: None
+) -> None:
     write_workflow(project, "handoff_through_fan")
     queue_responses(
         project,
@@ -153,7 +155,7 @@ def test_map_of_commands_forwards_the_handoff_it_received(project: Path, fake_cl
     )
     assert main(["run", "handoff_through_fan", "issue #9"]) == 0
     build_argv = read_spawn_argv(project)[-1]
-    assert find_flag_value(build_argv, "-p") == "issue #9\n\nHandoff from plan:\nWatch the edges."
+    assert find_flag_value(build_argv, "-p") == "issue #9\n\nHandoff from checks:\nlint: pass"
 
 
 def test_map_handoffs_concatenate_in_declaration_order(
@@ -175,6 +177,32 @@ def test_map_handoffs_concatenate_in_declaration_order(
         if find_flag_value(argv, "--agent") == "summarizer"
     ]
     assert find_flag_value(summarize_args, "-p") == (
-        "issue #9\n\nHandoff from checks:\nlint:\nLint clean.\n\nreview:\nTwo nits."
+        "issue #9\n\nHandoff from checks:\n"
+        "lint: pass\nLint clean.\n\nreview: pass\nTwo nits.\n\nsmoke: pass"
     )
     assert "handoff" not in read_project_state()
+
+
+def test_map_reports_every_fanned_out_node_outcome_and_failure(
+    project: Path, fake_claude: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "fan_agents", {"nodes.smoke.command": "workgraph-no-such-cmd"})
+    queue_agent_responses(project, "linter", build_outcome_response("pass", handoff="Lint clean."))
+    queue_agent_responses(project, "reviewer", build_outcome_response("fail"))
+    queue_agent_responses(project, "summarizer", build_outcome_response("done"))
+    assert main(["run", "fan_agents", "issue #9"]) == 0
+    expected_handoff = (
+        "lint: pass\nLint clean.\n\nreview: fail\n\nsmoke: failure\n"
+        "node 'smoke': spawn failure: [Errno 2] No such file or directory: 'workgraph-no-such-cmd'"
+    )
+    [summarize_args] = [
+        argv
+        for argv in read_spawn_argv(project)
+        if find_flag_value(argv, "--agent") == "summarizer"
+    ]
+    assert find_flag_value(summarize_args, "-p") == (
+        f"issue #9\n\nHandoff from checks:\n{expected_handoff}"
+    )
+    capsys.readouterr()
+    assert main(["show-node", "checks"]) == 0
+    assert capsys.readouterr().out.endswith(f"\n── handoff ──\n{expected_handoff}\n\n")
