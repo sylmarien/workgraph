@@ -297,7 +297,9 @@ def test_a_failed_review_reruns_implement_with_the_findings(
     ]
     assert read_last_stop(bundled_project) == ("end", "pr")
     # The map node joins the handoffs of its fanned-out nodes, and review-loop forwards them.
-    assert build_prompt("review", "code-review:\nFindings.") in read_prompts(bundled_project)
+    assert build_prompt(
+        "review", "code-review: fail\nFindings.\n\noverengineering-review: pass"
+    ) in read_prompts(bundled_project)
 
 
 @for_each_bundled_workflow
@@ -350,5 +352,8 @@ def test_exhausted_review_attempts_divert_to_summary(
     ]
     assert read_last_stop(bundled_project) == ("end", "pr")
     prompts = read_prompts(bundled_project)
-    assert build_prompt("review", "code-review:\nFindings 3.") in prompts
+    assert (
+        build_prompt("review", "code-review: fail\nFindings 3.\n\noverengineering-review: pass")
+        in prompts
+    )
     assert build_prompt("summary", "Summary.") in prompts

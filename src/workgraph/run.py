@@ -491,7 +491,7 @@ def _run_nodes(
             state,
             target,
         )
-        # A command or map node that reports no handoff forwards the one it received.
+        # A command node that reports no handoff forwards the one it received.
         if target == END:
             handoff = None
         elif result.handoff is not None:
@@ -793,7 +793,7 @@ def _run_map(
 
     def run_fanned_out(
         fanned_out_node: str, fanned_out_run_name: str, resumed_session: str | None
-    ) -> NodeRunResult:
+    ) -> tuple[NodeRunResult, str]:
         fanned_out_definition = nodes[fanned_out_node]
         _start_node_run(
             directory,
@@ -826,10 +826,14 @@ def _run_map(
                     spent_time,
                 )
             end_fields: dict[str, Any] = {"outcome": result.outcome}
+            block_header = f"{fanned_out_node}: {result.outcome}"
+            block_body = result.handoff
         except NodeFailure as error:
             # A fanned-out node's failure counts as not passing; the run continues.
             result = NodeRunResult("fail", None, error.cost, error.session)
             end_fields = {"failure": str(error)}
+            block_header = f"{fanned_out_node}: failure"
+            block_body = str(error)
         _end_node_run(
             directory,
             fanned_out_run_name,
@@ -841,7 +845,8 @@ def _run_map(
             state,
             map_name=map_name,
         )
-        return result
+        handoff_block = block_header if block_body is None else f"{block_header}\n{block_body}"
+        return result, handoff_block
 
     fanned_out_nodes = node_definition["map"]
     fanned_out_sessions = [
@@ -853,18 +858,14 @@ def _run_map(
         for fanned_out_node in fanned_out_nodes
     ]
     with ThreadPoolExecutor(max_workers=len(fanned_out_nodes)) as pool:
-        fanned_out_results = list(
-            pool.map(run_fanned_out, fanned_out_nodes, fanned_out_runs, fanned_out_sessions)
+        fanned_out_results, handoff_blocks = zip(
+            *pool.map(run_fanned_out, fanned_out_nodes, fanned_out_runs, fanned_out_sessions),
+            strict=True,
         )
     resolve = all if node_definition["resolve"] == "all" else any
-    handoff_blocks = [
-        f"{fanned_out_node}:\n{result.handoff}"
-        for fanned_out_node, result in zip(fanned_out_nodes, fanned_out_results, strict=True)
-        if result.handoff is not None
-    ]
     return NodeRunResult(
         "pass" if resolve(result.outcome == "pass" for result in fanned_out_results) else "fail",
-        "\n\n".join(handoff_blocks) if handoff_blocks else None,
+        "\n\n".join(handoff_blocks),
         sum(result.cost for result in fanned_out_results),
     )
 

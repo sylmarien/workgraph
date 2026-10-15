@@ -175,7 +175,10 @@ def test_fanned_out_ends_carry_map_and_no_spent_amounts_and_a_gate_parks(
             "event": "end",
             "node": "checks#1",
             "outcome": "fail",
-            "handoff": "test:\nTests green.",
+            "handoff": (
+                "lint: pass\n\ntest: pass\nTests green.\n\n"
+                "review: failure\nnode 'review': agent reported an error"
+            ),
             "target": "approve",
             "map": None,
             "cost": 1.25,
@@ -212,7 +215,12 @@ def test_decisions_and_grants_are_fields_of_the_resume_event(
         {
             "event": "start",
             "node": "checks#2",
-            "handoff": {"source": "approve", "text": '{"received": null, "feedback": "Again."}'},
+            "handoff": {
+                "source": "approve",
+                "text": json.dumps(
+                    {"received": "lint: pass\n\ntest: pass\n\nreview: pass", "feedback": "Again."}
+                ),
+            },
         },
     ]
     assert events[-1] == {"event": "stop", "reason": "gate", "node": "approve"}
