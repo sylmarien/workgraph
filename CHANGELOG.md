@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.3.22 (2026-10-15)
+
+### Patch
+
+- Add workflow sanity checks and count the cost of failed agent spawns
+  ([`85ba2c5`](https://github.com/sylmarien/workgraph/commit/85ba2c5bca878b8461edaf9943d94c369d3696bf))
+
+
 ## v0.3.21 (2026-10-14)
 
 ### Patch
