@@ -1,13 +1,23 @@
 #!/bin/sh
 printf '%s\0' "$@" '===' >> "$(basename "$0")-calls.txt"
-agent=
+# The response key is the Claude agent, the Codex thread a spawn resumes, or the first word
+# of a fresh Codex spawn's developer instructions.
+key=
 prev=
 for arg in "$@"; do
-  [ "$prev" = "--agent" ] && agent="$arg"
-  [ "$prev" = "--output-schema" ] && cp "$arg" output-schema.json
+  case "$prev" in
+    --agent | resume) key="$arg" ;;
+    --output-schema) cp "$arg" output-schema.json ;;
+  esac
+  case "$arg" in
+    developer_instructions=*)
+      key="${arg#developer_instructions=\"}"
+      key="${key%%[ \"]*}"
+      ;;
+  esac
   prev="$arg"
 done
-file="responses-$agent"
+file="responses-$key"
 [ -f "$file" ] || file="responses"
 IFS= read -r response < "$file"
 sed -i 1d "$file"

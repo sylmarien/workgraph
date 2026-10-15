@@ -158,8 +158,12 @@ def estimate_cost_usd(model: str, usage: Any) -> float:
 
 
 def read_result(invocation: AgentInvocation, stdout_lines: Sequence[str]) -> tuple[Any, float]:
-    """Return the structured output of the last agent message and the estimated cost."""
+    """Return the structured output of the last agent message and the estimated cost.
+
+    Every NodeFailure it raises carries the estimated cost too.
+    """
     agent_node_name = invocation.agent_node_name
+    error_messages = []
     last_agent_message = None
     usage = None
     for event in iter_jsonl_events(stdout_lines):
@@ -167,10 +171,9 @@ def read_result(invocation: AgentInvocation, stdout_lines: Sequence[str]) -> tup
         if event_type in ("turn.failed", "error"):
             # A turn.failed carries its message under `error`; an error event carries it directly.
             error = event.get("error")
-            error_message = event.get("message") or (
-                error.get("message") if isinstance(error, dict) else error
+            error_messages.append(
+                event.get("message") or (error.get("message") if isinstance(error, dict) else error)
             )
-            raise NodeFailure(f"node '{agent_node_name}': agent reported an error: {error_message}")
         item = event.get("item")
         if (
             event_type == "item.completed"
@@ -181,13 +184,18 @@ def read_result(invocation: AgentInvocation, stdout_lines: Sequence[str]) -> tup
             last_agent_message = item["text"]
         if event_type == "turn.completed":
             usage = event.get("usage")
+    cost = estimate_cost_usd(invocation.model, usage)
+    if error_messages:
+        raise NodeFailure(
+            f"node '{agent_node_name}': agent reported an error: {error_messages[0]}", cost
+        )
     if last_agent_message is None:
-        raise NodeFailure(f"node '{agent_node_name}': agent output holds no agent message")
+        raise NodeFailure(f"node '{agent_node_name}': agent output holds no agent message", cost)
     try:
         structured_output = json.loads(last_agent_message)
     except json.JSONDecodeError:
         structured_output = None
-    return structured_output, estimate_cost_usd(invocation.model, usage)
+    return structured_output, cost
 
 
 def read_session(stdout_lines: Sequence[str]) -> str | None:
