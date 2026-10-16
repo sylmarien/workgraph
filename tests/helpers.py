@@ -15,6 +15,10 @@ RunLockHolder = Callable[[Path], Callable[[], None]]
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
 WORKFLOW_CONFIGS_DIR = Path(__file__).parent / "configs" / "workflows"
+# What a command prints on stderr for an empty state file in the working directory.
+EMPTY_STATE_ERROR = (
+    "malformed run state at .workgraph/run/state.json: Expecting value: line 1 column 1 (char 0)\n"
+)
 
 
 def install_script(script_path: Path, target_path: Path) -> None:

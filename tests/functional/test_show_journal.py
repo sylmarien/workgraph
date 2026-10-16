@@ -8,6 +8,7 @@ import pytest
 
 from tests.helpers import (
     AT_PLAN_2_EVENTS,
+    EMPTY_STATE_ERROR,
     ENDED_EVENTS,
     FAILED_EVENTS,
     FALLBACK_EVENTS,
@@ -33,7 +34,7 @@ from tests.helpers import (
     write_workflow,
 )
 from workgraph.cli import main
-from workgraph.run import JOURNAL_FILE, LOCK_FILE, RUN_DIR
+from workgraph.run import JOURNAL_FILE, LOCK_FILE, RUN_DIR, STATE_FILE
 
 
 def test_lists_every_event_with_its_local_time(
@@ -131,6 +132,15 @@ def test_a_run_interrupted_before_its_state_names_the_start_node(
     assert capsys.readouterr().out.endswith(
         "\n" + " " * len("2026-08-31T12:00:00+02:00  ") + "interrupted at plan · spent 0s\n"
     )
+
+
+def test_a_malformed_run_state_is_an_error(
+    dev_project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_record(dev_project, PARKED_EVENTS[:1], {"checks"})
+    (dev_project / STATE_FILE).write_text("")
+    assert main(["show-journal"]) == 1
+    assert capsys.readouterr() == ("", EMPTY_STATE_ERROR)
 
 
 WITH_NODES_OUTPUT = (

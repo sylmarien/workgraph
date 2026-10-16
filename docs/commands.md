@@ -10,7 +10,9 @@
   [Time budget](workflow-files.md#time-budget)); `--add-cost <usd>` grants
   it more cost (see [Cost budget](workflow-files.md#cost-budget)).
 - `workgraph status` — report the run in the current directory. Without a
-  run: `no run in <dir>` on stderr, exit 1. The first line is one of:
+  run: `no run in <dir>` on stderr, exit 1. With a malformed run state:
+  `malformed run state at <path>: <reason>` on stderr, exit 1. The first
+  line is one of:
   - the stop line (see below) when the journal ends on a stop;
   - `running <node run> <elapsed>…` with the spent suffix of the stop line
     while the run is in progress; a fanned-out node run reads
@@ -103,6 +105,8 @@
   - `no run in <dir>`
   - `no output file <path>`, under `--with-nodes` when a node run output file
     is gone
+  - `malformed run state at <path>: <reason>`, when the run has no stop event
+    and its run state is not a JSON object with string `workflow` and `node`
 
   `--follow` keeps the view current while the run writes. `show-journal
   --follow` prints, in order:
@@ -195,8 +199,8 @@ The output ends on the stop line:
 The line is colored on a terminal and plain when piped. Exit codes:
 
 - `0` — the run reached `END`.
-- `1` — usage error, invalid workflow, a run already in progress, or nothing
-  to resume.
+- `1` — usage error, invalid workflow, a run already in progress, nothing
+  to resume, or a malformed run state.
 - `2` — failure: a node run ended without an outcome. The error names the
   node and the failure kind.
 - `3` — escalation: a node hit its visit limit and has no `LIMIT` transition.

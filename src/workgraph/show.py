@@ -14,6 +14,7 @@ from workgraph.harness import Harness, find_harness, split_lines
 from workgraph.run import (
     GREY,
     JOURNAL_FILE,
+    RecordError,
     build_output_path,
     format_duration,
     format_running_line,
@@ -37,10 +38,6 @@ Line = Text | str
 
 class StderrLine(str):
     """A line that prints verbatim on stderr: the followed node run's stderr."""
-
-
-class RecordError(Exception):
-    """The run record does not hold what the command asks for."""
 
 
 class _LineReader:

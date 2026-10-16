@@ -16,6 +16,7 @@ import pytest
 
 from tests.helpers import (
     ANY_SPENT_SECONDS,
+    EMPTY_STATE_ERROR,
     FROZEN_NOW,
     PLANNER_DEFINITION,
     RunLockHolder,
@@ -368,6 +369,16 @@ def test_directory_resume_reads_target_state_and_invocation_workflow(
 def test_unknown_workflow_returns_one(project: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert main(["run", "ghost", "input"]) == 1
     assert "workflow 'ghost' not found" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("command", ["status", "resume"])
+def test_a_malformed_run_state_exits_with_an_error(
+    project: Path, capsys: pytest.CaptureFixture[str], command: str
+) -> None:
+    STATE_FILE.parent.mkdir(parents=True)
+    STATE_FILE.write_text("")
+    assert main([command]) == 1
+    assert capsys.readouterr() == ("", EMPTY_STATE_ERROR)
 
 
 def test_status_without_a_run_exits_with_an_error(

@@ -1,5 +1,6 @@
-"""Tests for the limit computations of a run and the commit of its directory."""
+"""Tests for the limit computations of a run, its run state, and the commit of its directory."""
 
+import os
 import re
 from collections.abc import Callable
 from pathlib import Path
@@ -8,7 +9,16 @@ from typing import Any
 import pytest
 
 from tests.helpers import commit_empty, init_repository, read_repository_head
-from workgraph.run import compute_cost_limit, compute_time_limits, read_head
+from workgraph.run import (
+    RUN_DIR,
+    STATE_FILE,
+    RecordError,
+    compute_cost_limit,
+    compute_time_limits,
+    read_head,
+    read_state,
+    save_state,
+)
 
 
 @pytest.mark.parametrize(
@@ -87,3 +97,108 @@ def test_read_head_returns_none_without_a_commit_or_git(
 
     assert read_head(tmp_path) is None
     assert capfd.readouterr() == ("", "")
+
+
+FIRST_STATE = {"workflow": "loop", "node": "check"}
+SECOND_STATE = {"workflow": "loop", "node": "fix"}
+
+
+def save_first_state(directory: Path) -> None:
+    (directory / RUN_DIR).mkdir(parents=True)
+    save_state(FIRST_STATE, directory)
+
+
+def list_run_directory(directory: Path) -> list[str]:
+    return sorted(path.name for path in (directory / RUN_DIR).iterdir())
+
+
+def test_save_state_shows_a_reader_the_previous_state_until_it_replaces_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    save_first_state(tmp_path)
+    original_replace = os.replace
+    states_read_during_replace = []
+
+    def read_then_replace(source: str, destination: Path) -> None:
+        states_read_during_replace.append(read_state(tmp_path))
+        original_replace(source, destination)
+
+    monkeypatch.setattr(os, "replace", read_then_replace)
+
+    save_state(SECOND_STATE, tmp_path)
+
+    assert states_read_during_replace == [FIRST_STATE]
+    assert read_state(tmp_path) == SECOND_STATE
+
+
+def test_save_state_keeps_the_previous_state_and_leaves_no_temporary_file_when_the_replace_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    save_first_state(tmp_path)
+
+    def fail_to_replace(source: str, destination: Path) -> None:
+        raise OSError("disk failure")
+
+    monkeypatch.setattr(os, "replace", fail_to_replace)
+
+    with pytest.raises(OSError, match="disk failure"):
+        save_state(SECOND_STATE, tmp_path)
+
+    assert read_state(tmp_path) == FIRST_STATE
+    assert list_run_directory(tmp_path) == ["state.json"]
+
+
+def test_nested_saves_keep_the_outer_state_and_leave_no_temporary_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    save_first_state(tmp_path)
+    original_replace = os.replace
+    third_state = {"workflow": "loop", "node": "done"}
+    replaced_sources = []
+
+    def save_then_replace(source: str, destination: Path) -> None:
+        replaced_sources.append(source)
+        if len(replaced_sources) == 1:
+            save_state(third_state, tmp_path)
+        original_replace(source, destination)
+
+    monkeypatch.setattr(os, "replace", save_then_replace)
+
+    save_state(SECOND_STATE, tmp_path)
+
+    assert read_state(tmp_path) == SECOND_STATE
+    assert list_run_directory(tmp_path) == ["state.json"]
+
+
+SHAPE_REASON = 'expected a JSON object with string "workflow" and "node"'
+
+
+@pytest.mark.parametrize(
+    ("content", "reason"),
+    [
+        (b"", "Expecting value: line 1 column 1 (char 0)"),
+        (
+            b'{"workflow": "loop", "no',
+            "Unterminated string starting at: line 1 column 22 (char 21)",
+        ),
+        (b"\xff", "'utf-8' codec can't decode byte 0xff in position 0: invalid start byte"),
+        (b'["loop", "check"]', SHAPE_REASON),
+        (b'{"workflow": "loop"}', SHAPE_REASON),
+        (b'{"workflow": 7, "node": "check"}', SHAPE_REASON),
+    ],
+    ids=["empty", "truncated", "not-utf-8", "array", "no-node", "numeric-workflow"],
+)
+def test_read_state_rejects_a_malformed_state_file(
+    tmp_path: Path, content: bytes, reason: str
+) -> None:
+    (tmp_path / RUN_DIR).mkdir(parents=True)
+    (tmp_path / STATE_FILE).write_bytes(content)
+
+    with pytest.raises(RecordError) as error_info:
+        read_state(tmp_path)
+
+    assert str(error_info.value) == (f"malformed run state at {tmp_path / STATE_FILE}: {reason}")
+
+
+def test_read_state_returns_none_without_a_state_file(tmp_path: Path) -> None:
+    assert read_state(tmp_path) is None
