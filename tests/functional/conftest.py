@@ -3,7 +3,6 @@
 import contextlib
 import fcntl
 import os
-import subprocess
 import time
 from collections import deque
 from collections.abc import Callable, Iterator
@@ -12,7 +11,14 @@ from pathlib import Path
 
 import pytest
 
-from tests.helpers import FIXTURES_DIR, RunLockHolder, install_script, write_workflow
+from tests.helpers import (
+    FIXTURES_DIR,
+    RunLockHolder,
+    commit_empty,
+    init_repository,
+    install_script,
+    write_workflow,
+)
 from workgraph.run import LOCK_FILE
 
 QueuedAction = Callable[[], None]
@@ -88,24 +94,8 @@ def fake_uv(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture
 def bundled_project(project: Path, fake_claude: None, fake_codex: None, fake_uv: None) -> Path:
     """Make the project a git repository with one commit, run by fake claude, codex, and uv."""
-    subprocess.run(["git", "init", "-q", "-b", "main"], check=True, cwd=project)
-    # The fake home has no git config, so the commit names its author.
-    subprocess.run(
-        [
-            "git",
-            "-c",
-            "user.name=workgraph",
-            "-c",
-            "user.email=workgraph@example.com",
-            "commit",
-            "-q",
-            "--allow-empty",
-            "-m",
-            "init",
-        ],
-        check=True,
-        cwd=project,
-    )
+    init_repository(project)
+    commit_empty(project, "init")
     return project
 
 

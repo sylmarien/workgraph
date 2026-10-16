@@ -1,6 +1,7 @@
 """Shared run records, builders, and helpers of the test suites."""
 
 import json
+import subprocess
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -21,6 +22,40 @@ def install_script(script_path: Path, target_path: Path) -> None:
     target_path.parent.mkdir(parents=True, exist_ok=True)
     target_path.write_text(script_path.read_text())
     target_path.chmod(0o755)
+
+
+def init_repository(directory: Path) -> None:
+    """Make the directory a git repository with no commit."""
+    subprocess.run(["git", "init", "-q", "-b", "main"], check=True, cwd=directory)
+
+
+def commit_empty(directory: Path, message: str) -> None:
+    """Commit nothing in the directory's repository."""
+    # The fake home has no git config, so the commit names its author.
+    subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.name=workgraph",
+            "-c",
+            "user.email=workgraph@example.com",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            message,
+        ],
+        check=True,
+        cwd=directory,
+    )
+
+
+def read_repository_head(directory: Path) -> str:
+    """Return the SHA of HEAD in the directory's repository."""
+    completed_process = subprocess.run(
+        ["git", "rev-parse", "HEAD"], check=True, cwd=directory, capture_output=True, text=True
+    )
+    return completed_process.stdout.strip()
 
 
 FROZEN_NOW = datetime(2026, 8, 31, 10, 2, 0, tzinfo=UTC)

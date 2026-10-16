@@ -73,7 +73,9 @@
     resumed an agent session. The predecessor is the node run whose end
     carried that session, or the session identifier when no end did.
   - `<node run>: <outcome> → <target>  <duration>`, then `$<cost>` for an
-    agent node run; `<node run>: failure: <message>  <duration>`
+    agent node run; `<node run>: failure: <message>  <duration>`. Both end
+    on `<start head>..<end head>`, seven characters each, when the node run's
+    `start` and `end` events both carry `head` and the two differ.
   - `<node>: LIMIT → <target>`
   - `<node run>: FALLBACK → fresh spawn  <error>` when a resumed spawn exits
     non-zero

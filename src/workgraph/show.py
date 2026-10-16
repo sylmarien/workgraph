@@ -483,6 +483,10 @@ class _JournalRenderer:
                 )
                 if "agent" in record.find_node_definition(event["node"]) and "failure" not in event:
                     event_text.append(f"  ${event['cost']:.2f}", GREY)
+                start_head = record.start_events[event["node"]].get("head")
+                end_head = event.get("head")
+                if start_head and end_head and start_head != end_head:
+                    event_text.append(f"  {start_head[:7]}..{end_head[:7]}", GREY)
             case "limit":
                 event_text = Text(f"{event['node']}: LIMIT → {event['target']}", "yellow")
             case "fallback":

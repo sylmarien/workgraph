@@ -139,6 +139,11 @@ node run's session is resumed too.
 - The `start` event carries `session` when the node run resumes one, the `end`
   event carries the session the node run ended with, and the run state keeps
   the latest session per node under `sessions`.
+- The `start` and `end` events of a command or agent node run carry `head`,
+  the output of `git rev-parse HEAD` in the run directory just before the
+  event. The field is absent when the directory is not a git work tree, when
+  the work tree has no commit, or when `git` is not on `PATH`. The `start` and
+  `end` events of a map node run carry no `head`.
 
 When a resumed spawn exits non-zero, the same node run spawns once more as a
 fresh agent with the full prompt of a fresh spawn: the run input, then the

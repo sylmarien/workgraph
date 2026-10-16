@@ -19,6 +19,7 @@ from tests.helpers import (
     read_project_journal,
     read_project_output,
     read_project_state,
+    read_repository_head,
     read_spawn_argv,
     set_up_cost_run,
     write_agent,
@@ -390,3 +391,73 @@ def test_a_fallback_journals_its_event_and_moves_the_resume_output_aside(
     assert json.loads(read_project_output("plan#2", "stdout"))["session_id"] == "plan-2"
     assert read_project_output("plan#2", "stderr") == ""
     assert "plan#1.resume.stdout" not in list_record_files()
+
+
+HEAD_PATTERN = re.compile("[0-9a-f]{40}")
+
+
+def test_command_node_runs_record_the_head_at_start_and_end(bundled_project: Path) -> None:
+    commit_command = "git -c user.name=workgraph -c user.email=workgraph@example.com"
+    write_workflow(
+        bundled_project,
+        "minimal",
+        {"nodes.check.command": f"{commit_command} commit -q --allow-empty -m next"},
+    )
+    start_head = read_repository_head(bundled_project)
+    assert main(["run", "minimal", "input"]) == 0
+    end_head = read_repository_head(bundled_project)
+    assert start_head != end_head
+    assert HEAD_PATTERN.fullmatch(start_head)
+    assert HEAD_PATTERN.fullmatch(end_head)
+    assert read_journal_events()[1:3] == [
+        {"event": "start", "node": "check#1", "handoff": None, "head": start_head},
+        {
+            "event": "end",
+            "node": "check#1",
+            "outcome": "pass",
+            "target": "END",
+            **COMMAND_END_FIELDS,
+            "head": end_head,
+        },
+    ]
+
+
+def test_agent_node_runs_record_the_head_at_start_and_end(bundled_project: Path) -> None:
+    write_workflow(bundled_project, "agents")
+    write_agent(bundled_project, "planner", PLANNER_DEFINITION)
+    queue_responses(bundled_project, build_outcome_response("done"))
+    assert main(["run", "agents", "input"]) == 0
+    head = read_repository_head(bundled_project)
+    start_event, end_event = read_journal_events()[1:3]
+    assert start_event["head"] == head
+    assert end_event["head"] == head
+
+
+def test_fanned_out_node_runs_record_the_head_and_map_node_runs_do_not(
+    bundled_project: Path,
+) -> None:
+    write_workflow(bundled_project, "fan")
+    assert main(["run", "fan", "input"]) == 0
+    head = read_repository_head(bundled_project)
+    node_run_events = [event for event in read_journal_events() if "node" in event]
+    heads = {
+        (event["node"], event["event"]): event.get("head")
+        for event in node_run_events
+        if event["event"] in ("start", "end")
+    }
+    assert heads == {
+        ("checks#1", "start"): None,
+        ("checks#1", "end"): None,
+        ("lint#1", "start"): head,
+        ("lint#1", "end"): head,
+        ("typecheck#1", "start"): head,
+        ("typecheck#1", "end"): head,
+    }
+
+
+def test_a_failure_end_records_the_head(bundled_project: Path) -> None:
+    write_workflow(bundled_project, "broken", {"nodes.check.command": "./fixit"})
+    assert main(["run", "broken", "input"]) == 2
+    end_event = read_journal_events()[2]
+    assert "failure" in end_event
+    assert end_event["head"] == read_repository_head(bundled_project)
