@@ -2,6 +2,7 @@
 
 import os
 import re
+import subprocess
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -13,12 +14,17 @@ from workgraph.run import (
     RUN_DIR,
     STATE_FILE,
     RecordError,
+    cancel_spawn,
+    cancel_spawns_in_progress,
     compute_cost_limit,
     compute_time_limits,
     read_head,
+    read_journal,
     read_state,
+    run_workflow,
     save_state,
 )
+from workgraph.workflow import END
 
 
 @pytest.mark.parametrize(
@@ -202,3 +208,47 @@ def test_read_state_rejects_a_malformed_state_file(
 
 def test_read_state_returns_none_without_a_state_file(tmp_path: Path) -> None:
     assert read_state(tmp_path) is None
+
+
+def test_cancel_spawn_accepts_a_spawn_whose_group_is_gone() -> None:
+    process = subprocess.Popen(["true"], start_new_session=True)
+    process.wait()
+
+    cancel_spawn(process)
+
+    assert process.returncode == 0
+
+
+FAN_OUT_WORKFLOW = {
+    "start": "checks",
+    "nodes": {
+        "checks": {
+            "map": ["touch_ran"],
+            "resolve": "all",
+            "transitions": {"pass": END, "fail": END},
+        },
+        "touch_ran": {"command": "touch ran"},
+    },
+}
+
+
+def test_a_fan_out_refuses_its_spawns_after_the_spawns_in_progress_are_cancelled(
+    tmp_path: Path,
+) -> None:
+    cancel_spawns_in_progress()
+
+    with pytest.raises(KeyboardInterrupt):
+        run_workflow("fan", FAN_OUT_WORKFLOW, "input", tmp_path)
+
+    assert not (tmp_path / "ran").exists()
+    assert [event for event in read_journal(tmp_path) if event["event"] == "end"] == []
+
+
+def test_the_refusal_of_spawns_ends_with_the_fan_out(tmp_path: Path) -> None:
+    cancel_spawns_in_progress()
+    with pytest.raises(KeyboardInterrupt):
+        run_workflow("fan", FAN_OUT_WORKFLOW, "input", tmp_path)
+
+    run_workflow("fan", FAN_OUT_WORKFLOW, "input", tmp_path)
+
+    assert (tmp_path / "ran").exists()

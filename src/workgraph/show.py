@@ -14,6 +14,7 @@ from workgraph.harness import Harness, find_harness, split_lines
 from workgraph.run import (
     GREY,
     JOURNAL_FILE,
+    SPENT_AMOUNT_KEYS,
     RecordError,
     build_output_path,
     format_duration,
@@ -461,6 +462,10 @@ class _JournalRenderer:
     def _render_row(self, event: Event) -> Text:
         """Render one event as `<local time>  <event text>`."""
         record = self.record
+        # A fanned-out end and a stop other than an interrupt carry no spent amounts.
+        self.spent_amounts = {
+            key: event[key] for key in SPENT_AMOUNT_KEYS if key in event
+        } or self.spent_amounts
         match event["event"]:
             case "run":
                 event_text = Text(f'run: {event["workflow"]} "{event["input"]}"')
@@ -468,10 +473,6 @@ class _JournalRenderer:
                 resumed_suffix = format_resumed_suffix(record, event["node"])
                 event_text = Text(f"{_format_display_name(event)}: started{resumed_suffix}", GREY)
             case "end":
-                # A fanned-out end carries no spent amounts.
-                self.spent_amounts = {
-                    key: event[key] for key in ("spent_time", "spent_cost") if key in event
-                } or self.spent_amounts
                 event_text = Text(f"{_format_display_name(event)}: ").append_text(
                     _render_end_text(record, event["node"])
                 )

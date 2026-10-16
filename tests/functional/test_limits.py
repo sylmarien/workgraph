@@ -1,6 +1,7 @@
 """Tests for visit limits, time budgets, and time grants."""
 
 import json
+import time
 from pathlib import Path
 
 import pytest
@@ -249,6 +250,18 @@ def test_hard_limit_cuts_the_node_run_as_a_failure(
     assert not is_in_progress(project)
 
 
+def test_the_hard_limit_kills_the_descendants_of_the_node_run(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(
+        project, "hard", {"nodes.wait.command": "sh -c '(sleep 1; touch marker) & wait'"}
+    )
+    assert main(["run", "hard", "input"]) == 2
+    assert capsys.readouterr().err == "node 'wait': hard time limit of 0.3 s reached\n"
+    time.sleep(1.5)
+    assert not (project / "marker").exists()
+
+
 def test_hard_cut_resume_without_a_grant_is_refused(
     project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -275,6 +288,65 @@ def test_hard_cut_resume_with_a_grant_is_a_grace_entry(
     assert main(["resume", "--add-time", "1s"]) == 0
     assert capsys.readouterr().out == "wait: pass\nEND · spent 0s\n"
     assert read_project_state()["visits"] == {"wait": 1}
+
+
+INTERRUPT_AT_A_TIME_LIMIT_CASES = pytest.mark.parametrize(
+    ("limit_kind", "run_overrides", "resume_overrides"),
+    [
+        ("soft", {}, {"nodes.wait.transitions.pass": "END"}),
+        ("hard", {"budget.time_hard": 5}, {"budget.time_hard": 0.1}),
+    ],
+)
+
+
+def interrupt_the_run_at_a_time_limit(
+    project: Path,
+    limit_kind: str,
+    run_overrides: dict[str, object],
+    resume_overrides: dict[str, object],
+) -> None:
+    """Interrupt the run after 0.2 s, then rewrite the workflow so the run is past its limit."""
+    write_workflow(
+        project,
+        limit_kind,
+        {"nodes.wait.command": "sh -c 'sleep 0.2; kill -INT $PPID; sleep 60'", **run_overrides},
+    )
+    assert main(["run", limit_kind, "input"]) == 130
+    write_workflow(project, limit_kind, {"nodes.wait.command": "true", **resume_overrides})
+
+
+@INTERRUPT_AT_A_TIME_LIMIT_CASES
+def test_a_resume_after_an_interrupt_at_or_past_a_time_limit_is_refused_without_a_grant(
+    project: Path,
+    capsys: pytest.CaptureFixture[str],
+    limit_kind: str,
+    run_overrides: dict[str, object],
+    resume_overrides: dict[str, object],
+) -> None:
+    interrupt_the_run_at_a_time_limit(project, limit_kind, run_overrides, resume_overrides)
+    state_before = read_project_state()
+    capsys.readouterr()
+    assert main(["resume"]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == (
+        f"the run is at or past its {limit_kind} time limit of 0.1 s; pass --add-time to resume\n"
+    )
+    assert read_project_state() == state_before
+
+
+@INTERRUPT_AT_A_TIME_LIMIT_CASES
+def test_a_resume_after_an_interrupt_at_or_past_a_time_limit_runs_with_a_grant(
+    project: Path,
+    capsys: pytest.CaptureFixture[str],
+    limit_kind: str,
+    run_overrides: dict[str, object],
+    resume_overrides: dict[str, object],
+) -> None:
+    interrupt_the_run_at_a_time_limit(project, limit_kind, run_overrides, resume_overrides)
+    capsys.readouterr()
+    assert main(["resume", "--add-time", "1s"]) == 0
+    assert capsys.readouterr().out == "wait: pass\nEND · spent 0s\n"
 
 
 def test_map_run_counts_the_wall_clock_of_the_fan_out(project: Path) -> None:

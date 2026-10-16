@@ -14,6 +14,7 @@ from tests.helpers import (
     FALLBACK_EVENTS,
     FALLBACK_WITH_NODES_LINES,
     IN_PROGRESS_EVENTS,
+    INTERRUPTED_EVENTS,
     JOURNAL_ENDED_OUTPUT,
     LIMITED_EVENTS,
     PARKED_EVENTS,
@@ -68,6 +69,16 @@ def test_every_stop_reason_ends_on_the_stop_line(
     write_record(dev_project, events, {"checks"})
     assert main(["show-journal"]) == 0
     assert capsys.readouterr().out.endswith(f"\n{last_line}\n")
+
+
+def test_an_interrupted_stop_renders_its_own_spent_amounts(
+    dev_project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_record(dev_project, INTERRUPTED_EVENTS, {"checks"})
+    assert main(["show-journal"]) == 0
+    assert capsys.readouterr().out.endswith(
+        "\n2026-08-31T12:02:40+02:00  interrupted at checks · spent 2m39s · $1.50\n"
+    )
 
 
 def test_a_resume_without_a_decision_lists_its_grants(
