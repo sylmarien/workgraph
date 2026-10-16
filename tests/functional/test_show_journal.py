@@ -24,11 +24,13 @@ from tests.helpers import (
     UNMATCHED_SESSION_EVENTS,
     RunLockHolder,
     build_assistant_event,
+    build_end_event,
     build_event,
     build_start_event,
     build_text_block,
     write_record,
     write_state,
+    write_workflow,
 )
 from workgraph.cli import main
 from workgraph.run import JOURNAL_FILE, LOCK_FILE, RUN_DIR
@@ -327,3 +329,110 @@ def test_with_nodes_prints_both_spawns_output_around_the_fallback_marker(
     )
     assert main(["show-journal", "--with-nodes"]) == 0
     assert FALLBACK_WITH_NODES_LINES in capsys.readouterr().out
+
+
+START_HEAD = "a" * 40
+END_HEAD = "b" * 40
+COMMITTING_CHECK_EVENTS = [
+    build_event("run", 0, workflow="loop", input="issue #5"),
+    build_start_event("check#1", 1, head=START_HEAD),
+    build_end_event(
+        "check#1",
+        3,
+        outcome="pass",
+        target="END",
+        cost=0,
+        spent_time=2,
+        spent_cost=0,
+        head=END_HEAD,
+    ),
+    build_event("stop", 3, reason="end", node="check"),
+]
+
+
+@pytest.mark.parametrize(
+    ("start_fields", "end_fields", "end_text"),
+    [
+        (
+            {"head": START_HEAD},
+            {"outcome": "done", "target": "checks", "head": END_HEAD},
+            "plan#1: done → checks  30s  $0.42  aaaaaaa..bbbbbbb",
+        ),
+        (
+            {"head": START_HEAD},
+            {"failure": "node 'plan': agent reported an error", "head": END_HEAD},
+            "plan#1: failure: node 'plan': agent reported an error  30s  aaaaaaa..bbbbbbb",
+        ),
+        (
+            {"head": START_HEAD},
+            {"outcome": "done", "target": "checks", "head": START_HEAD},
+            "plan#1: done → checks  30s  $0.42",
+        ),
+        (
+            {},
+            {"outcome": "done", "target": "checks", "head": END_HEAD},
+            "plan#1: done → checks  30s  $0.42",
+        ),
+        (
+            {"head": START_HEAD},
+            {"outcome": "done", "target": "checks"},
+            "plan#1: done → checks  30s  $0.42",
+        ),
+    ],
+    ids=["committed", "failure", "equal heads", "no start head", "no end head"],
+)
+def test_an_end_row_shows_the_head_range_when_the_heads_differ(
+    dev_project: Path,
+    capsys: pytest.CaptureFixture[str],
+    start_fields: dict[str, Any],
+    end_fields: dict[str, str],
+    end_text: str,
+) -> None:
+    write_record(
+        dev_project,
+        [
+            ENDED_EVENTS[0],
+            build_start_event("plan#1", 1, **start_fields),
+            build_end_event("plan#1", 31, cost=0.42, spent_time=30, spent_cost=0.42, **end_fields),
+            build_event("stop", 31, reason="failure", node="plan"),
+        ],
+        {"checks"},
+    )
+    assert main(["show-journal"]) == 0
+    assert f"\n2026-08-31T12:00:31+02:00  {end_text}\n" in capsys.readouterr().out
+
+
+def test_a_command_node_run_that_commits_shows_its_head_range(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "loop")
+    write_record(project, COMMITTING_CHECK_EVENTS, set())
+    assert main(["show-journal"]) == 0
+    assert capsys.readouterr().out == (
+        '2026-08-31T12:00:00+02:00  run: loop "issue #5"\n'
+        "2026-08-31T12:00:01+02:00  check#1: started\n"
+        "2026-08-31T12:00:03+02:00  check#1: pass → END  2s  aaaaaaa..bbbbbbb\n"
+        "2026-08-31T12:00:03+02:00  END · spent 2s\n"
+    )
+
+
+def test_with_nodes_shows_the_head_range_on_the_end_row(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "loop")
+    write_record(project, COMMITTING_CHECK_EVENTS, set())
+    assert main(["show-journal", "--with-nodes"]) == 0
+    assert (
+        "[workgraph#] 2026-08-31T12:00:03+02:00  check#1: pass → END  2s  aaaaaaa..bbbbbbb\n"
+        in capsys.readouterr().out
+    )
+
+
+def test_the_head_range_is_grey_on_a_terminal(
+    project: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FORCE_COLOR", "1")
+    write_workflow(project, "loop")
+    write_record(project, COMMITTING_CHECK_EVENTS, set())
+    assert main(["show-journal"]) == 0
+    assert "\x1b[38;5;248m  aaaaaaa..bbbbbbb\x1b[0m" in capsys.readouterr().out

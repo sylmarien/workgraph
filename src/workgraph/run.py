@@ -463,6 +463,7 @@ def _run_nodes(
             _end_node_run(
                 directory,
                 node_run_name,
+                node_definition,
                 "failure",
                 {"failure": str(error)},
                 None,
@@ -483,6 +484,7 @@ def _run_nodes(
         _end_node_run(
             directory,
             node_run_name,
+            node_definition,
             result.outcome,
             {"outcome": result.outcome},
             result.handoff,
@@ -669,7 +671,8 @@ def _start_node_run(
     """Create the output files of a command or agent node run, then journal its start.
 
     A fanned-out node run names its map node; the start event carries map only then.
-    It carries session only when the node run resumes one.
+    It carries session only when the node run resumes one, and head, the SHA of HEAD, only for a
+    command or agent node run in a work tree with a commit.
     """
     if "map" not in node_definition:
         for stream in ("stdout", "stderr"):
@@ -681,12 +684,20 @@ def _start_node_run(
         handoff={"source": handoff[0], "text": handoff[1]} if handoff else None,
         **({} if map_name is None else {"map": map_name}),
         **({} if session is None else {"session": session}),
+        **_build_head_field(directory, node_definition),
     )
+
+
+def _build_head_field(directory: Path, node_definition: dict[str, Any]) -> dict[str, str]:
+    """Return the head field of a command or agent node run's event, empty without a HEAD."""
+    head = None if "map" in node_definition else read_head(directory)
+    return {} if head is None else {"head": head}
 
 
 def _end_node_run(
     directory: Path,
     node_run_name: str,
+    node_definition: dict[str, Any],
     progress_word: str,
     end_fields: dict[str, Any],
     handoff: str | None,
@@ -699,7 +710,8 @@ def _end_node_run(
     """Store the session the node run ended with, then record its end with its progress line.
 
     end_fields holds the one key the event ends with: outcome or failure. A fanned-out end
-    carries no spent amounts, and the event carries session only when the node run has one.
+    carries no spent amounts. The event carries session only when the node run has one, and
+    head, the SHA of HEAD, unless the node is a map node or the directory has no HEAD.
     """
     node_name = parse_node_name(node_run_name)
     if session is not None:
@@ -723,7 +735,25 @@ def _end_node_run(
         cost=cost,
         **({} if session is None else {"session": session}),
         **spent_amounts,
+        **_build_head_field(directory, node_definition),
     )
+
+
+def read_head(directory: Path) -> str | None:
+    """Return the SHA of HEAD in the directory's work tree, or None without a commit or git."""
+    try:
+        completed_process = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            check=False,
+            cwd=directory,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+        )
+    except OSError:
+        return None
+    return completed_process.stdout.strip() if completed_process.returncode == 0 else None
 
 
 def _spawn(
@@ -837,6 +867,7 @@ def _run_map(
         _end_node_run(
             directory,
             fanned_out_run_name,
+            fanned_out_definition,
             result.outcome,
             end_fields,
             result.handoff,

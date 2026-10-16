@@ -1016,7 +1016,7 @@ wheels = [
 
 [[package]]
 name = "workgraph"
-version = "0.3.22"
+version = "0.3.24"
 source = { editable = "." }
 dependencies = [
     { name = "termaid", extra = ["rich"] },
