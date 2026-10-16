@@ -13,6 +13,7 @@ import pytest
 from tests.helpers import (
     AT_CHECKS_2_EVENTS,
     CHECKS_2_ENDED_EVENTS,
+    EMPTY_STATE_ERROR,
     ENDED_EVENTS,
     FAILED_EVENTS,
     FALLBACK_EVENTS,
@@ -34,7 +35,7 @@ from tests.helpers import (
 )
 from workgraph import graph, show
 from workgraph.cli import main
-from workgraph.run import LOCK_FILE
+from workgraph.run import LOCK_FILE, STATE_FILE
 
 GRAPH_ENDED_OUTPUT = """run: observed "issue #5" · spent 1h02m · $2.47 · END
 
@@ -179,6 +180,15 @@ def test_a_run_interrupted_before_its_state_names_the_start_node(
     assert (
         capsys.readouterr().out == 'run: observed "issue #5" · spent 0s · interrupted at plan\n\n'
     )
+
+
+def test_a_malformed_run_state_is_an_error(
+    dev_project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_record(dev_project, PARKED_EVENTS[:1], {"checks"})
+    (dev_project / STATE_FILE).write_text("")
+    assert main(["show-journal", "--graph"]) == 1
+    assert capsys.readouterr() == ("", EMPTY_STATE_ERROR)
 
 
 def test_a_grant_only_resume_draws_a_resumed_edge(

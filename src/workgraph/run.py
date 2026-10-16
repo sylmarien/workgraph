@@ -2,9 +2,11 @@
 
 import fcntl
 import json
+import os
 import shlex
 import shutil
 import subprocess
+import tempfile
 import threading
 import time
 from collections.abc import Iterator, Sequence
@@ -78,6 +80,10 @@ class DecisionError(Exception):
     """The resume flags do not fit the stopped run."""
 
 
+class RecordError(Exception):
+    """The run record does not hold what the command asks for."""
+
+
 def run_workflow(
     workflow_name: str, workflow: dict[str, Any], run_input: str, directory: Path
 ) -> None:
@@ -105,15 +111,33 @@ def run_workflow(
 
 
 def read_state(directory: Path) -> dict[str, Any] | None:
-    """Read the run state from STATE_FILE in directory; None when there is no state file."""
+    """Read the run state from STATE_FILE in directory; None when there is no state file.
+
+    read_state raises RecordError when the file is not a JSON object with string workflow and node.
+    """
     path = directory / STATE_FILE
-    return dict(json.loads(path.read_text())) if path.exists() else None
+    try:
+        state = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise RecordError(f"malformed run state at {path}: {error}") from None
+    if not (
+        isinstance(state, dict)
+        and isinstance(state.get("workflow"), str)
+        and isinstance(state.get("node"), str)
+    ):
+        raise RecordError(
+            f'malformed run state at {path}: expected a JSON object with string "workflow" and "node"'
+        )
+    return cast(dict[str, Any], state)
 
 
 def load_state(directory: Path) -> dict[str, Any]:
     """Read the state of a resumable run.
 
     load_state raises NothingToResume when no state file exists or the run reached END.
+    load_state raises RecordError for a malformed state file.
     """
     state = read_state(directory)
     if state is None:
@@ -564,7 +588,7 @@ def _name_next_node_run(state: dict[str, Any], directory: Path, node_name: str) 
     """
     node_run_counts = state["node_runs"]
     node_run_counts[node_name] = node_run_counts.get(node_name, 0) + 1
-    _save_state(state, directory)
+    save_state(state, directory)
     return f"{node_name}#{node_run_counts[node_name]}"
 
 
@@ -657,7 +681,7 @@ def _store_interrupted_session(
     state.setdefault("sessions", {})[node_name] = session
     if session != resumed_session:
         state.setdefault("session_costs", {})[node_name] = 0.0
-    _save_state(state, directory)
+    save_state(state, directory)
 
 
 def _start_node_run(
@@ -718,7 +742,7 @@ def _end_node_run(
         # A fan-out ends its node runs from several threads.
         with _STATE_LOCK:
             state.setdefault("sessions", {})[node_name] = session
-            _save_state(state, directory)
+            save_state(state, directory)
     spent_amounts = (
         {} if map_name is not None else {key: state[key] for key in ("spent_time", "spent_cost")}
     )
@@ -1091,10 +1115,19 @@ def _write_state(
         stopped=stop_reason,
         reason=error_message,
     )
-    _save_state(state, directory)
+    save_state(state, directory)
 
 
-def _save_state(state: dict[str, Any], directory: Path) -> None:
-    """Write the state to STATE_FILE; None-valued keys are dropped."""
-    written_state = {key: value for key, value in state.items() if value is not None}
-    (directory / STATE_FILE).write_text(json.dumps(written_state))
+def save_state(state: dict[str, Any], directory: Path) -> None:
+    """Replace STATE_FILE with the state; None-valued keys are dropped.
+
+    A reader sees the previous or the next complete state.
+    """
+    written_text = json.dumps({key: value for key, value in state.items() if value is not None})
+    with tempfile.NamedTemporaryFile(
+        "w", dir=directory / RUN_DIR, delete_on_close=False
+    ) as temporary_file:
+        temporary_file.write(written_text)
+        temporary_file.close()
+        # NamedTemporaryFile ignores the missing file when it deletes on exit.
+        os.replace(temporary_file.name, directory / STATE_FILE)

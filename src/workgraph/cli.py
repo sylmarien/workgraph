@@ -22,6 +22,7 @@ from workgraph.run import (
     Escalation,
     NothingToResume,
     Park,
+    RecordError,
     RunInProgress,
     compute_cost_limit,
     compute_time_limits,
@@ -38,7 +39,6 @@ from workgraph.run import (
 )
 from workgraph.show import (
     Line,
-    RecordError,
     StderrLine,
     follow_journal,
     follow_node,
