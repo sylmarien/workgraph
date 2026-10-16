@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.3.25 (2026-10-16)
+
+### Patch
+
+- Record head on the start and end events of every node run
+  ([`2f8ce63`](https://github.com/sylmarien/workgraph/commit/2f8ce635d6e4c518c739469b4cad3e4f2132901d))
+
+
 ## v0.3.24 (2026-10-16)
 
 ### Patch
