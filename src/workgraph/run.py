@@ -980,6 +980,7 @@ def _run_agent(
         allowed_tools=settings.get("allowed_tools"),
         sandbox=settings.get("sandbox", "workspace-write"),
         web_search=settings.get("web_search"),
+        tools=settings.get("tools"),
         session=resumed_session,
         previous_cost=(
             state.get("session_costs", {}).get(agent_node_name, 0.0)

@@ -21,7 +21,7 @@ description = "Implements a change."  # optional free text for list-workflows
 start = "implement"          # entry node, required
 
 [defaults]                   # per-node settings, overridable on each agent node
-harness = "claude"           # "claude" or "codex"
+harness = "claude"           # "claude", "codex", or "pi"
 model = "sonnet"
 effort = "medium"
 
@@ -72,15 +72,17 @@ An agent node can declare these settings or inherit them from `[defaults]`:
 | `allowed_tools` | Claude | `--allowedTools <string>` | No flag |
 | `sandbox` | Codex | `--sandbox <string>` | `--sandbox workspace-write` |
 | `web_search` | Codex | `-c tools.web_search=<TOML value>` | No override |
+| `tools` | Pi | `--tools <string>` | `--no-tools` |
 
 The node's value overrides `[defaults]`. The agent definition's `tools`
-overrides `allowed_tools`. workgraph passes strings unchanged and serializes
-`web_search` as TOML. The harness validates the values.
+overrides `allowed_tools`; it does not apply to Pi. workgraph passes strings
+unchanged and serializes `web_search` as TOML. The harness validates the
+values.
 
 A node can declare only settings owned by its resolved harness. A setting
 in `[defaults]` applies only to nodes of its owning harness. A workflow can
-therefore set `allowed_tools` and `sandbox` together in `[defaults]` for
-Claude and Codex nodes. Command, map, and gate nodes cannot declare harness
+therefore set `allowed_tools`, `sandbox`, and `tools` together in `[defaults]`
+for Claude, Codex, and Pi nodes. Command, map, and gate nodes cannot declare harness
 settings.
 
 ```toml
@@ -112,7 +114,9 @@ node run's session is resumed too.
   and passes the agent definition again. Codex runs
   `codex exec resume <session>`, passes the sandbox as
   `-c sandbox_mode=<value>` because that form has no `--sandbox` flag, and
-  passes no `developer_instructions`; the session holds them.
+  passes no `developer_instructions`; the session holds them. Pi resumes with
+  `--session <session>` and passes every flag of a fresh spawn again,
+  `--system-prompt` included.
 - The first node run of a node starts fresh. A new `run` wipes the run record,
   so its first node run of each node starts fresh.
 - An interruption during an agent node run that is not fanned out stores the
@@ -226,6 +230,9 @@ cost = 5.0                   # stop before the next node once 5 USD are spent
   listed rate. The estimate is not an invoice amount. A model without a
   known rate, usage the estimate cannot read, or a failed Codex node run
   adds nothing.
+- A Pi node run reports the sum of the costs Pi reports per model call and
+  per compaction. A model without rates in Pi costs 0. A failed Pi node run
+  adds its summed cost.
 - Before entering a node, when the spent cost is at or past the limit, the
   run stops with exit 5 and `stopped = "budget"`, like a soft time limit.
   The node run in progress always finishes; there is no mid-node cost check.
@@ -246,7 +253,7 @@ Rules, all validated at load time:
 - A node declares exactly one of `agent`, `command`, `map`, or `gate`.
 - An agent node declares a non-empty `outcomes` list; `harness`, `model`, and
   `effort` must each resolve from the node or `[defaults]`. `harness` is
-  `claude` or `codex`.
+  `claude`, `codex`, or `pi`.
 - A command node has the fixed outcomes `pass` and `fail`. It declares no
   `outcomes` and no agent settings.
 - A map node also has the fixed outcomes `pass` and `fail`, resolved with

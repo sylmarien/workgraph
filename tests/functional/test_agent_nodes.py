@@ -11,6 +11,10 @@ from tests.helpers import (
     build_codex_event,
     build_codex_response,
     build_outcome_response,
+    build_pi_message_end,
+    build_pi_response,
+    build_pi_session_event,
+    build_pi_tool_event,
     find_flag_value,
     queue_responses,
     read_project_journal,
@@ -174,7 +178,9 @@ def test_missing_agent_definition_stops_the_run(
 
 
 @pytest.mark.parametrize(
-    "overrides", [None, {"defaults.harness": "codex"}], ids=["claude", "codex"]
+    "overrides",
+    [None, {"defaults.harness": "codex"}, {"defaults.harness": "pi"}],
+    ids=["claude", "codex", "pi"],
 )
 def test_unspawnable_harness_stops_the_run(
     project: Path,
@@ -364,3 +370,110 @@ def test_a_codex_node_run_keeps_the_jsonl_in_its_stdout_file(
     queue_responses(project, response)
     assert main(["run", "agents", "input"]) == 0
     assert read_project_output("plan#1", "stdout") == f"{response}\n"
+
+
+def test_pi_argv_carries_the_definition_body_model_effort_and_outcome_instruction(
+    project: Path, fake_pi: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "agents", {"defaults.harness": "pi"})
+    write_agent(project, "planner", PLANNER_DEFINITION)
+    queue_responses(project, build_pi_response("done"))
+    assert main(["run", "agents", "issue #9"]) == 0
+    assert capsys.readouterr().out == "plan: done\nEND · spent 0s\n"
+    [argv] = read_spawn_argv(project, "pi")
+    assert argv[:-4] == [
+        "--mode",
+        "json",
+        "--model",
+        "opus",
+        "--thinking",
+        "high",
+        "--system-prompt",
+        "You are the planner.",
+        "--append-system-prompt",
+    ]
+    instruction, no_tools, separator, message = argv[-4:]
+    assert (no_tools, separator, message) == ("--no-tools", "--", "issue #9")
+    assert instruction.startswith("When you finish, your final message is a single JSON object")
+    schema = json.loads(instruction[instruction.index("{") :])
+    assert schema["properties"]["outcome"] == {"enum": ["done"]}
+    assert schema["required"] == ["outcome"]
+    assert "Read, Grep" not in argv
+    assert "Plans the work." not in argv
+
+
+@pytest.mark.parametrize("tools", ["bash", "read,grep", ""])
+@pytest.mark.parametrize("on_node", [False, True])
+def test_pi_tools_pass_through(project: Path, fake_pi: None, tools: str, on_node: bool) -> None:
+    if on_node:
+        overrides: dict[str, object] = {"nodes.plan.tools": tools}
+    else:
+        overrides = {"defaults.tools": tools, "nodes.plan.tools": None}
+    write_workflow(project, "pi_settings", overrides)
+    write_agent(project, "planner", PLANNER_DEFINITION)
+    queue_responses(project, build_pi_response("done"))
+    assert main(["run", "pi_settings", "input"]) == 0
+    [argv] = read_spawn_argv(project, "pi")
+    assert argv.count("--tools") == 1
+    assert find_flag_value(argv, "--tools") == tools
+    assert "--no-tools" not in argv
+
+
+def test_the_pi_handoff_comes_from_the_last_assistant_message(project: Path, fake_pi: None) -> None:
+    write_workflow(project, "agents", {"defaults.harness": "pi"})
+    write_agent(project, "planner", PLANNER_DEFINITION)
+    queue_responses(
+        project,
+        "\t".join(
+            [
+                build_pi_response("done", "Early."),
+                build_pi_tool_event("bash", command="ls"),
+                build_pi_response("done", "Plan."),
+            ]
+        ),
+    )
+    assert main(["run", "agents", "input"]) == 0
+    [end_event] = [
+        event
+        for event in read_project_journal()
+        if event["event"] == "end" and event["node"] == "plan#1"
+    ]
+    assert (end_event["outcome"], end_event["handoff"]) == ("done", "Plan.")
+
+
+@pytest.mark.parametrize(
+    ("response", "message"),
+    [
+        ("EXIT2", "exited with code 2"),
+        (build_pi_message_end('```json\n{"outcome": "done"}\n```'), "reported no outcome"),
+        (build_pi_message_end('{"outcome": "maybe"}'), "reported no outcome"),
+        (
+            build_pi_message_end("", stop_reason="error", error_message="rate limited"),
+            "reported an error: rate limited",
+        ),
+        (
+            build_pi_message_end("", stop_reason="aborted", error_message="Request was aborted"),
+            "reported an error: Request was aborted",
+        ),
+        (build_pi_session_event("pi-session-1"), "holds no assistant message"),
+        (build_pi_message_end('{"outcome": "done"}', role="user"), "holds no assistant message"),
+        ("not json", "holds no assistant message"),
+    ],
+)
+def test_each_pi_failure_kind_stops_the_run(
+    project: Path,
+    fake_pi: None,
+    capsys: pytest.CaptureFixture[str],
+    response: str,
+    message: str,
+) -> None:
+    write_workflow(project, "agents", {"defaults.harness": "pi"})
+    write_agent(project, "planner", PLANNER_DEFINITION)
+    queue_responses(project, response)
+    assert main(["run", "agents", "input"]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == "plan: failure\nfailure at plan · spent 0s\n"
+    assert "node 'plan'" in captured.err
+    assert message in captured.err
+    assert read_project_state()["visits"] == {"plan": 1}
+    assert not is_in_progress(project)

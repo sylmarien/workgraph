@@ -1,0 +1,16 @@
+start = "plan"
+
+[defaults]
+harness = "pi"
+model = "opus"
+effort = "high"
+tools = "read"
+
+[nodes.plan]
+agent = "planner"
+harness = "pi"
+tools = "bash"
+outcomes = ["done"]
+
+[nodes.plan.transitions]
+done = "END"

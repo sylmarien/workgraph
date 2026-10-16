@@ -14,6 +14,9 @@ from tests.helpers import (
     build_codex_response,
     build_codex_thread_event,
     build_outcome_response,
+    build_pi_message_end,
+    build_pi_response,
+    build_pi_session_event,
     find_flag_value,
     queue_agent_responses,
     queue_responses,
@@ -778,3 +781,122 @@ def test_a_start_event_session_that_is_not_a_non_empty_string_starts_the_node_ru
     journal[-1]["session"] = start_session
     JOURNAL_FILE.write_text("".join(json.dumps(event) + "\n" for event in journal))
     assert "--resume" not in resume_into_the_next_plan_spawn(project, spawn_index=2)
+
+
+def split_pi_argv_at_session(argv: list[str]) -> tuple[list[str], str | None]:
+    """Return the argv without its --session pair, and the session it names."""
+    if "--session" not in argv:
+        return argv, None
+    session_index = argv.index("--session")
+    return argv[:session_index] + argv[session_index + 2 :], argv[session_index + 1]
+
+
+def test_a_re_entered_pi_node_resumes_its_session_and_keeps_every_fresh_flag(
+    project: Path, fake_pi: None
+) -> None:
+    write_workflow(project, "pair", {"defaults.harness": "pi"})
+    write_agent(project, "planner", PLANNER_DEFINITION)
+    queue_responses(
+        project,
+        build_pi_session_event("plan-1") + "\t" + build_pi_response("done"),
+        build_pi_session_event("build-1")
+        + "\t"
+        + build_pi_response("rework", handoff="Redo the plan."),
+        build_pi_session_event("plan-2") + "\t" + build_pi_response("done"),
+        build_pi_session_event("build-2") + "\t" + build_pi_response("done"),
+    )
+    assert main(["run", "pair", "issue #9"]) == 0
+    first_plan_argv, _, second_plan_argv, _ = read_spawn_argv(project, "pi")
+    assert split_pi_argv_at_session(first_plan_argv)[1] is None
+    resumed_argv, session = split_pi_argv_at_session(second_plan_argv)
+    assert session == "plan-1"
+    assert resumed_argv[:-1] == first_plan_argv[:-1]
+    assert second_plan_argv[-2:] == ["--", "Handoff from build:\nRedo the plan."]
+    assert read_project_state()["sessions"] == {"plan": "plan-2", "build": "build-2"}
+    end_events = [event for event in read_project_journal() if event["event"] == "end"]
+    assert [event["session"] for event in end_events] == ["plan-1", "build-1", "plan-2", "build-2"]
+
+
+def test_a_failed_pi_resume_falls_back_to_a_fresh_session_and_counts_both_costs(
+    project: Path, fake_pi: None
+) -> None:
+    write_workflow(project, "rework", {"defaults.harness": "pi"})
+    write_agent(project, "planner", PLANNER_DEFINITION)
+    queue_responses(
+        project,
+        build_pi_session_event("plan-1") + "\t" + build_pi_response("rework", handoff="Again."),
+        build_pi_message_end("Working.", cost=0.2) + "\tEXIT1",
+        build_pi_session_event("plan-2") + "\t" + build_pi_response("done", cost=0.3),
+    )
+    assert main(["run", "rework", "issue #9"]) == 0
+    argvs = read_spawn_argv(project, "pi")
+    assert len(argvs) == 3
+    assert split_pi_argv_at_session(argvs[1])[1] == "plan-1"
+    fallback_argv, fallback_session = split_pi_argv_at_session(argvs[2])
+    assert fallback_session is None
+    assert fallback_argv == argvs[2]
+    assert argvs[2][-1] == "issue #9\n\nHandoff from plan:\nAgain."
+    state = read_project_state()
+    assert state["sessions"] == {"plan": "plan-2"}
+    [plan_2_end] = [
+        event
+        for event in read_project_journal()
+        if event["event"] == "end" and event["node"] == "plan#2"
+    ]
+    assert plan_2_end["session"] == "plan-2"
+    assert plan_2_end["cost"] == pytest.approx(0.5)
+
+
+def test_two_pi_node_runs_in_the_same_session_each_count_only_their_own_events(
+    project: Path, fake_pi: None
+) -> None:
+    write_workflow(project, "rework", {"defaults.harness": "pi"})
+    write_agent(project, "planner", PLANNER_DEFINITION)
+    queue_responses(
+        project,
+        build_pi_session_event("plan-1")
+        + "\t"
+        + build_pi_response("rework", handoff="Again.", cost=0.5),
+        build_pi_session_event("plan-1") + "\t" + build_pi_response("done", cost=0.25),
+    )
+    assert main(["run", "rework", "issue #9"]) == 0
+    state = read_project_state()
+    assert state["spent_cost"] == pytest.approx(0.75)
+    assert "session_costs" not in state
+
+
+def test_fanned_out_pi_nodes_replay_their_own_streams_and_resume_their_own_sessions(
+    project: Path, fake_pi: None
+) -> None:
+    write_workflow(project, "gated_fan_agents", {"defaults.harness": "pi"})
+    # The fake pi keys a fresh spawn's responses on the first word of its system prompt.
+    write_agent(project, "linter", "linter checks the code.")
+    write_agent(project, "reviewer", "reviewer reads the diff.")
+    for agent_name, node_name in (("linter", "lint"), ("reviewer", "review")):
+        session_event = build_pi_session_event(f"{node_name}-1")
+        queue_agent_responses(
+            project,
+            agent_name,
+            f"{session_event}\t{build_pi_response('pass', handoff=f'{node_name} findings')}",
+        )
+        queue_agent_responses(
+            project,
+            f"{node_name}-1",
+            f"{session_event}\t{build_pi_response('pass', handoff=f'{node_name} again')}",
+        )
+    assert main(["run", "gated_fan_agents", "issue #9"]) == 4
+    assert main(["resume", "--decision", "reject", "--feedback", "Again."]) == 4
+    resumed_sessions = [
+        session
+        for _, session in map(split_pi_argv_at_session, read_spawn_argv(project, "pi"))
+        if session is not None
+    ]
+    assert sorted(resumed_sessions) == ["lint-1", "review-1"]
+    end_events = {
+        event["node"]: event for event in read_project_journal() if event["event"] == "end"
+    }
+    assert end_events["lint#1"]["handoff"] == "lint findings"
+    assert end_events["review#1"]["handoff"] == "review findings"
+    assert end_events["lint#2"]["handoff"] == "lint again"
+    assert end_events["review#2"]["handoff"] == "review again"
+    assert read_project_state()["sessions"] == {"lint": "lint-1", "review": "review-1"}

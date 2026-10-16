@@ -1,4 +1,5 @@
-"""Tests for the harness argv forms and the session readers, called without a run."""
+"""Tests for the harness argv forms, the session readers, the Pi result reader, and the Pi
+transcript, called without a run."""
 
 import json
 from dataclasses import replace
@@ -11,10 +12,16 @@ from tests.helpers import (
     SHARED_CLAUDE_FLAGS,
     build_claude_session_event,
     build_codex_thread_event,
+    build_pi_compaction_event,
+    build_pi_message_end,
+    build_pi_response,
+    build_pi_session_event,
+    build_pi_tool_event,
     find_flag_value,
+    read_transcript,
 )
-from workgraph import claude, codex
-from workgraph.harness import AgentInvocation
+from workgraph import claude, codex, pi
+from workgraph.harness import AgentInvocation, NodeFailure
 
 
 def build_invocation(**fields: Any) -> AgentInvocation:
@@ -131,3 +138,223 @@ def test_codex_reads_the_session_of_the_last_thread_started_event(
     stdout_lines: list[str], session: str | None
 ) -> None:
     assert codex.read_session(stdout_lines) == session
+
+
+PI_INSTRUCTION_START = (
+    "When you finish, your final message is a single JSON object and nothing else. "
+    "Do not wrap it in a code fence. The object matches this JSON schema: "
+)
+PI_FRESH_ARGV_START = [
+    "pi",
+    "--mode",
+    "json",
+    "--model",
+    "opus",
+    "--thinking",
+    "high",
+    "--system-prompt",
+    "You are the planner.",
+    "--append-system-prompt",
+]
+
+
+def test_a_fresh_pi_argv_carries_the_definition_body_and_the_outcome_instruction() -> None:
+    with pi.build_argv(build_invocation()) as argv:
+        pass
+    assert argv[:-4] == PI_FRESH_ARGV_START
+    instruction, no_tools, separator, prompt = argv[-4:]
+    assert instruction.startswith(PI_INSTRUCTION_START)
+    outcome_schema = json.loads(instruction.removeprefix(PI_INSTRUCTION_START))
+    assert outcome_schema["properties"]["outcome"] == {"enum": ["done"]}
+    assert outcome_schema["required"] == ["outcome"]
+    assert (no_tools, separator, prompt) == ("--no-tools", "--", "issue #9")
+    assert "Plans the work." not in argv
+    assert "Read, Grep" not in argv
+
+
+@pytest.mark.parametrize("tools", ["bash", "read,grep", ""])
+def test_a_pi_argv_with_tools_carries_them_once_in_place_of_no_tools(tools: str) -> None:
+    with pi.build_argv(build_invocation(tools=tools)) as argv:
+        pass
+    assert argv.count("--tools") == 1
+    assert find_flag_value(argv, "--tools") == tools
+    assert "--no-tools" not in argv
+
+
+def test_a_resumed_pi_argv_names_the_session_and_keeps_every_fresh_flag() -> None:
+    invocation = build_invocation()
+    with pi.build_argv(invocation) as fresh_argv:
+        pass
+    with pi.build_argv(replace(invocation, session="sess-1")) as resumed_argv:
+        pass
+    separator_index = resumed_argv.index("--")
+    assert resumed_argv[separator_index - 2 : separator_index] == ["--session", "sess-1"]
+    assert resumed_argv[: separator_index - 2] + resumed_argv[separator_index:] == fresh_argv
+    assert "--session" not in fresh_argv
+
+
+PI_SESSION_EVENT = build_pi_session_event("pi-session-1")
+
+
+@pytest.mark.parametrize(
+    ("stdout_lines", "session"),
+    [
+        ([PI_SESSION_EVENT], "pi-session-1"),
+        ([PI_SESSION_EVENT, build_pi_session_event("pi-session-2")], "pi-session-2"),
+        ([json.dumps({"type": "session"})], None),
+        ([json.dumps({"type": "agent_start", "id": "pi-session-1"})], None),
+        (["not json"], None),
+        *[([build_pi_session_event(session)], None) for session in MALFORMED_SESSIONS.values()],
+        *[
+            ([PI_SESSION_EVENT, build_pi_session_event(session)], "pi-session-1")
+            for session in MALFORMED_SESSIONS.values()
+        ],
+    ],
+    ids=[
+        "one",
+        "last of several",
+        "no id",
+        "another record",
+        "not json",
+        *MALFORMED_SESSIONS,
+        *[f"string then {case_name}" for case_name in MALFORMED_SESSIONS],
+    ],
+)
+def test_pi_reads_the_session_of_the_last_session_header(
+    stdout_lines: list[str], session: str | None
+) -> None:
+    assert pi.read_session(stdout_lines) == session
+
+
+def test_pi_sums_the_cost_of_every_assistant_message_and_compaction_and_reads_the_last_outcome() -> (
+    None
+):
+    stdout_lines = [
+        PI_SESSION_EVENT,
+        build_pi_message_end("Reading.", cost=0.1),
+        build_pi_tool_event("bash", command="ls"),
+        build_pi_message_end('{"outcome": "done"}', cost=5, role="user"),
+        build_pi_compaction_event(0.05),
+        build_pi_response("done", "Plan.", cost=0.2),
+    ]
+    invocation = build_invocation(session="pi-session-1", previous_cost=1.0)
+    structured_output, cost = pi.read_result(invocation, stdout_lines)
+    assert structured_output == {"outcome": "done", "handoff": "Plan."}
+    assert cost == pytest.approx(0.35)
+
+
+def test_pi_joins_the_text_blocks_of_the_last_assistant_message() -> None:
+    stdout_lines = [build_pi_message_end('{"outcome"', ': "done"}')]
+    structured_output, _ = pi.read_result(build_invocation(), stdout_lines)
+    assert structured_output == {"outcome": "done"}
+
+
+def build_message_end_of_content(content: object) -> str:
+    return json.dumps({"type": "message_end", "message": {"role": "assistant", "content": content}})
+
+
+@pytest.mark.parametrize(
+    "last_message",
+    [
+        build_pi_message_end('```json\n{"outcome": "done"}\n```'),
+        build_pi_message_end("Finished the plan."),
+        build_message_end_of_content("not a list"),
+        build_message_end_of_content(["not an object"]),
+        build_message_end_of_content([{"type": "text", "text": 7}]),
+    ],
+    ids=["fenced", "prose", "content not a list", "block not an object", "text not a string"],
+)
+def test_pi_reports_no_structured_output_for_a_last_message_that_is_not_a_json_object(
+    last_message: str,
+) -> None:
+    structured_output, cost = pi.read_result(build_invocation(), [last_message])
+    assert structured_output is None
+    assert cost == 0
+
+
+@pytest.mark.parametrize(
+    "usage",
+    [
+        None,
+        {},
+        {"cost": None},
+        {"cost": {}},
+        {"cost": {"total": "0.4"}},
+        {"cost": {"total": True}},
+    ],
+    ids=["usage null", "no cost", "cost null", "no total", "string total", "boolean total"],
+)
+def test_pi_counts_a_malformed_cost_total_as_zero(usage: Any) -> None:
+    message_end = json.loads(build_pi_message_end('{"outcome": "done"}'))
+    message_end["message"]["usage"] = usage
+    structured_output, cost = pi.read_result(build_invocation(), [json.dumps(message_end)])
+    assert structured_output == {"outcome": "done"}
+    assert cost == 0
+
+
+def test_pi_counts_a_compaction_without_a_result_as_zero() -> None:
+    compaction_event = json.dumps({"type": "compaction_end", "aborted": True})
+    _, cost = pi.read_result(build_invocation(), [compaction_event, build_pi_response("done")])
+    assert cost == 0
+
+
+@pytest.mark.parametrize("stop_reason", ["error", "aborted"])
+def test_pi_fails_on_a_last_assistant_message_that_stopped_with_an_error(
+    stop_reason: str,
+) -> None:
+    stdout_lines = [
+        build_pi_message_end("Working.", cost=0.1),
+        build_pi_message_end("", cost=0.2, stop_reason=stop_reason, error_message="rate limited"),
+    ]
+    with pytest.raises(NodeFailure) as failure:
+        pi.read_result(build_invocation(), stdout_lines)
+    assert str(failure.value) == "node 'plan': agent reported an error: rate limited"
+    assert failure.value.cost == pytest.approx(0.3)
+
+
+def test_pi_reads_the_outcome_that_follows_a_message_that_stopped_with_an_error() -> None:
+    stdout_lines = [
+        build_pi_message_end("", stop_reason="error", error_message="rate limited"),
+        build_pi_response("done"),
+    ]
+    structured_output, _ = pi.read_result(build_invocation(), stdout_lines)
+    assert structured_output == {"outcome": "done"}
+
+
+@pytest.mark.parametrize(
+    ("stdout_lines", "cost"),
+    [
+        ([build_pi_compaction_event(0.1), build_pi_message_end("{}", cost=0.2, role="user")], 0.1),
+        ([], 0),
+    ],
+    ids=["compaction and user message", "no lines"],
+)
+def test_pi_fails_on_output_without_an_assistant_message(
+    stdout_lines: list[str], cost: float
+) -> None:
+    with pytest.raises(NodeFailure) as failure:
+        pi.read_result(build_invocation(), stdout_lines)
+    assert str(failure.value) == "node 'plan': agent output holds no assistant message"
+    assert failure.value.cost == cost
+
+
+def render_pi_transcript(stdout_lines: list[str]) -> list[tuple[str, str]]:
+    return [(str(row), str(row.style)) for row in pi.render_transcript(stdout_lines)]
+
+
+def test_pi_renders_the_text_blocks_and_tool_executions_of_a_stream() -> None:
+    plan_stdout = read_transcript("plan_pi")
+    expected_rows = [
+        ("Reading run.py.", ""),
+        ("Done.", ""),
+        ("▸ bash: ls", "bold"),
+        ('▸ read: {"path": "src/workgraph/run.py"}', "bold"),
+        ('{"note": "prose that is a JSON object"}', ""),
+        ("Plan.", ""),
+        ("Two steps.", ""),
+    ]
+    assert render_pi_transcript(plan_stdout.splitlines()) == expected_rows
+    one_line_at_a_time = [
+        row for line in plan_stdout.splitlines() for row in render_pi_transcript([line])
+    ]
+    assert one_line_at_a_time == expected_rows

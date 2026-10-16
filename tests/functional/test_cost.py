@@ -11,6 +11,10 @@ from tests.helpers import (
     build_codex_event,
     build_codex_response,
     build_outcome_response,
+    build_pi_compaction_event,
+    build_pi_message_end,
+    build_pi_response,
+    build_pi_session_event,
     find_flag_value,
     queue_agent_responses,
     queue_responses,
@@ -245,3 +249,65 @@ def test_a_failed_codex_node_run_counts_its_estimated_cost(
     assert read_project_state()["spent_cost"] == pytest.approx(0.22)
     [end_event] = [event for event in read_project_journal() if event["event"] == "end"]
     assert end_event["cost"] == pytest.approx(0.22)
+
+
+def test_a_pi_node_run_sums_the_costs_pi_reports_per_model_call_and_compaction(
+    project: Path, fake_pi: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "agents", {"defaults.harness": "pi"})
+    write_agent(project, "planner", PLANNER_DEFINITION)
+    # A user message that carries a cost adds nothing.
+    stream = [
+        build_pi_session_event("pi-session-1"),
+        build_pi_message_end("Reading.", cost=0.1),
+        build_pi_message_end('{"outcome": "done"}', cost=5, role="user"),
+        build_pi_compaction_event(0.05),
+        build_pi_response("done", cost=0.2),
+    ]
+    queue_responses(project, "\t".join(stream))
+    assert main(["run", "agents", "issue #9"]) == 0
+    assert capsys.readouterr().out == "plan: done\nEND · spent 0s · $0.35\n"
+    state = read_project_state()
+    assert state["spent_cost"] == pytest.approx(0.35)
+    assert "session_costs" not in state
+
+
+PRICED_PI_TEXT = build_pi_message_end("Working.", cost=0.1)
+
+
+@pytest.mark.parametrize(
+    ("stream", "failure_message"),
+    [
+        (
+            [
+                PRICED_PI_TEXT,
+                build_pi_message_end(
+                    "", cost=0.2, stop_reason="error", error_message="rate limited"
+                ),
+            ],
+            "agent reported an error: rate limited",
+        ),
+        ([build_pi_compaction_event(0.3)], "agent output holds no assistant message"),
+        (
+            [PRICED_PI_TEXT, build_pi_message_end('```json\n{"outcome": "done"}\n```', cost=0.2)],
+            "agent reported no outcome",
+        ),
+        ([build_pi_message_end("Working.", cost=0.3), "EXIT1"], "agent exited with code 1"),
+    ],
+    ids=["error stop reason", "compaction alone", "fenced outcome", "exit code"],
+)
+def test_a_failed_pi_node_run_counts_its_summed_cost(
+    project: Path,
+    fake_pi: None,
+    capsys: pytest.CaptureFixture[str],
+    stream: list[str],
+    failure_message: str,
+) -> None:
+    write_workflow(project, "agents", {"defaults.harness": "pi"})
+    write_agent(project, "planner", PLANNER_DEFINITION)
+    queue_responses(project, "\t".join(stream))
+    assert main(["run", "agents", "issue #9"]) == 2
+    assert failure_message in capsys.readouterr().err
+    assert read_project_state()["spent_cost"] == pytest.approx(0.3)
+    [end_event] = [event for event in read_project_journal() if event["event"] == "end"]
+    assert end_event["cost"] == pytest.approx(0.3)
