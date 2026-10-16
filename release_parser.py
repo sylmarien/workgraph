@@ -16,7 +16,7 @@ from semantic_release.enums import LevelBump
 
 class AlwaysPatchCommitParser(CommitParser[ParsedCommit, ParserOptions]):
     def parse(self, commit: Commit) -> ParsedCommit:
-        subject = force_str(commit.message).strip().splitlines()[0]
+        subject = (force_str(commit.message).strip() or "(empty commit message)").splitlines()[0]
         return ParsedCommit(
             bump=LevelBump.PATCH,
             type="patch",
