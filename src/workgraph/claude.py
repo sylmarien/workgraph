@@ -1,7 +1,6 @@
 """The Claude Code harness: argv, result reading, and transcript rendering."""
 
 import json
-import textwrap
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from typing import Any
@@ -14,6 +13,7 @@ from workgraph.harness import (
     iter_jsonl_events,
     read_last_value,
     split_lines,
+    summarize_tool_input,
 )
 
 
@@ -96,13 +96,6 @@ def render_transcript(stdout_lines: Sequence[str]) -> list[Text]:
                 transcript_rows += split_lines(block["text"])
             elif block["type"] == "tool_use" and block["name"] != "StructuredOutput":
                 transcript_rows.append(
-                    Text(f"▸ {block['name']}: {_summarize_tool_input(block['input'])}", "bold")
+                    Text(f"▸ {block['name']}: {summarize_tool_input(block['input'])}", "bold")
                 )
     return transcript_rows
-
-
-def _summarize_tool_input(tool_input: dict[str, Any]) -> str:
-    for key in ("command", "file_path", "pattern", "url"):
-        if key in tool_input:
-            return str(tool_input[key])
-    return textwrap.shorten(json.dumps(tool_input), 100, placeholder="...")

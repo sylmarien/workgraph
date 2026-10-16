@@ -15,6 +15,7 @@ from workgraph.harness import (
     NodeFailure,
     iter_jsonl_events,
     read_last_value,
+    read_narration,
     split_lines,
 )
 
@@ -206,19 +207,6 @@ def read_session(stdout_lines: Sequence[str]) -> str | None:
     return read_last_value(thread_events, "thread_id")
 
 
-def _read_narration(agent_message_text: str) -> str | None:
-    """Return the handoff of a schema-shaped agent message, else the text itself.
-
-    Under --output-schema Codex shapes every agent message like the outcome, so the narration
-    of a message sits in its handoff.
-    """
-    try:
-        handoff: str | None = json.loads(agent_message_text)["handoff"]
-    except (json.JSONDecodeError, TypeError, KeyError):
-        return agent_message_text
-    return handoff
-
-
 def render_transcript(stdout_lines: Sequence[str]) -> list[Text]:
     """Render the narration of the agent messages, command executions, and file changes.
 
@@ -233,7 +221,7 @@ def render_transcript(stdout_lines: Sequence[str]) -> list[Text]:
     for item in completed_items:
         match item.get("type"):
             case "agent_message":
-                transcript_rows += split_lines(_read_narration(item["text"]))
+                transcript_rows += split_lines(read_narration(item["text"]))
             case "command_execution":
                 transcript_rows.append(Text(f"▸ command_execution: {item['command']}", "bold"))
             case "file_change":

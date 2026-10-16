@@ -1,13 +1,17 @@
 #!/bin/sh
 printf '%s\0' "$@" '===' >> "$(basename "$0")-calls.txt"
-# The response key is the Claude agent, the Codex thread a spawn resumes, or the first word
-# of a fresh Codex spawn's developer instructions.
+# The response key is the Claude agent, the Codex thread a spawn resumes, the first word of a
+# fresh Codex spawn's developer instructions, the Pi session a spawn resumes, or the first word
+# of a fresh Pi spawn's system prompt. A Pi session wins over a system prompt.
 key=
+session=
 prev=
 for arg in "$@"; do
   case "$prev" in
     --agent | resume) key="$arg" ;;
     --output-schema) cp "$arg" output-schema.json ;;
+    --system-prompt) key="${arg%%[[:space:]]*}" ;;
+    --session) session="$arg" ;;
   esac
   case "$arg" in
     developer_instructions=*)
@@ -17,6 +21,7 @@ for arg in "$@"; do
   esac
   prev="$arg"
 done
+[ -n "$session" ] && key="$session"
 file="responses-$key"
 [ -f "$file" ] || file="responses"
 IFS= read -r response < "$file"

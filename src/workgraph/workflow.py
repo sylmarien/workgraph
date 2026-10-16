@@ -13,7 +13,12 @@ END = "END"
 LIMIT = "LIMIT"
 RESERVED_NAMES = frozenset({END, LIMIT})
 AGENT_SETTINGS = ("harness", "model", "effort")
-HARNESS_SETTINGS = {"allowed_tools": "claude", "sandbox": "codex", "web_search": "codex"}
+HARNESS_SETTINGS = {
+    "allowed_tools": "claude",
+    "sandbox": "codex",
+    "web_search": "codex",
+    "tools": "pi",
+}
 NODE_KINDS = ("agent", "command", "map", "gate")
 TIME_KEYS = ("time_soft", "time_hard")
 BUDGET_KEYS = (*TIME_KEYS, "cost")

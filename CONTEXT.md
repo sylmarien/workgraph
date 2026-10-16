@@ -72,10 +72,10 @@ The workflow and agent definitions the package ships. The CLI reads them from it
 _Avoid_: Default definitions
 
 **Harness**:
-The runtime that executes an agent: `claude` (Claude Code) or `codex` (the Codex CLI), selected by the `harness` setting. Claude reports the cost of a node run; Codex reports token usage, from which workgraph estimates the cost.
+The runtime that executes an agent: `claude` (Claude Code), `codex` (the Codex CLI), or `pi` (Pi), selected by the `harness` setting. Claude reports the cost of a node run; Codex reports token usage, from which workgraph estimates the cost. Pi reports the cost of each model call, and workgraph sums them.
 
 **Harness setting**:
-An agent setting that one harness owns: `allowed_tools` (Claude), `sandbox` and `web_search` (Codex). A node declares it directly or inherits it from `[defaults]`. A node cannot declare a harness setting of another harness; a `[defaults]` harness setting applies only to nodes of its harness. The agent definition's `tools` overrides `allowed_tools`.
+An agent setting that one harness owns: `allowed_tools` (Claude), `sandbox` and `web_search` (Codex), `tools` (Pi). A node declares it directly or inherits it from `[defaults]`. A node cannot declare a harness setting of another harness; a `[defaults]` harness setting applies only to nodes of its harness. The agent definition's `tools` overrides `allowed_tools`.
 _Avoid_: Tool setting, permission, capability
 
 **Run**:
@@ -87,7 +87,7 @@ One entry of a node by a run, from its start to its outcome or failure. Named `<
 _Avoid_: Visit, execution, attempt
 
 **Agent session**:
-The conversation a harness keeps for an agent node run, named by Claude's session ID or Codex's thread ID. A node run resumes the session of the node's latest node run in the run. The first node run of a node starts fresh. An interruption during an agent node run that is not fanned out stores the session the node run named or resumed, and the node run that follows resumes it. When the run state stores no session, the entry of the node resumes the session that the stdout file of a cut node run names. When the stdout file names no session, the entry resumes the session the cut node run resumed, unless that node run fell back. Both rules cover fanned-out agent node runs.
+The conversation a harness keeps for an agent node run, named by Claude's session ID, Codex's thread ID, or Pi's session ID. A node run resumes the session of the node's latest node run in the run. The first node run of a node starts fresh. An interruption during an agent node run that is not fanned out stores the session the node run named or resumed, and the node run that follows resumes it. When the run state stores no session, the entry of the node resumes the session that the stdout file of a cut node run names. When the stdout file names no session, the entry resumes the session the cut node run resumed, unless that node run fell back. Both rules cover fanned-out agent node runs.
 _Avoid_: Conversation, thread, context
 
 **Spawn**:
@@ -115,7 +115,7 @@ The stdout and stderr the process of a node run writes. workgraph keeps them for
 _Avoid_: Logs, capture
 
 **Transcript**:
-The rendered view of an agent node run's stdout. A Claude node run renders its text blocks and one `▸ <tool>: <summary>` line per tool call; show-node and show-journal `--with-nodes` drop thinking, the StructuredOutput call, tool results, and the system, rate-limit, and result lines. A Codex node run renders the narration of its agent messages and one `▸ <item type>: <summary>` line per command execution and file change. Reasoning and every other item are dropped.
+The rendered view of an agent node run's stdout. A Claude node run renders its text blocks and one `▸ <tool>: <summary>` line per tool call; show-node and show-journal `--with-nodes` drop thinking, the StructuredOutput call, tool results, and the system, rate-limit, and result lines. A Codex node run renders the narration of its agent messages and one `▸ <item type>: <summary>` line per command execution and file change. Reasoning and every other item are dropped. A Pi node run renders the text blocks of its assistant messages and one `▸ <tool>: <summary>` line per tool execution; a text block that is a JSON object with a `handoff` key renders as that handoff.
 _Avoid_: Log, conversation
 
 **Journal**:

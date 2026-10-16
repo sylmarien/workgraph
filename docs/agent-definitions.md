@@ -3,7 +3,7 @@
 An agent node references an agent definition by name: a file in the Claude
 Code subagent format at `.workgraph/agents/<name>.md` in the invocation
 directory or the home directory, or a `<name>.md` bundled in the package, in
-that order. The bundled agents carry the `wg_` prefix. Both harnesses read
+that order. The bundled agents carry the `wg_` prefix. Every harness reads
 the same format. The file carries no workflow contract.
 
 ```markdown
@@ -16,9 +16,10 @@ The run input names a GitHub issue. Read it, implement it, write tests.
 ```
 
 - The body is the agent's prompt. Claude receives it as the subagent prompt
-  through `--agents`; Codex receives it as `developer_instructions`. The run
-  input, plus any handoff, arrives as the user message of a fresh session; a
-  resumed session receives the handoff alone (see
+  through `--agents`; Codex receives it as `developer_instructions`; Pi
+  receives it as `--system-prompt`. The run input, plus any handoff,
+  arrives as the user message of a fresh session; a resumed session receives
+  the handoff alone (see
   [Agent sessions](workflow-files.md#agent-sessions)).
 - `tools` becomes Claude's `--allowedTools` and overrides the workflow's
   `allowed_tools`. Without either setting, workgraph passes no
@@ -28,14 +29,23 @@ The run input names a GitHub issue. Read it, implement it, write tests.
   `web_search` harness settings. Without `sandbox`, workgraph passes
   `--sandbox workspace-write`. Without `web_search`, Codex applies its
   own web search configuration.
+- Pi ignores the frontmatter `tools` and `description`. The workflow's
+  `tools` harness setting becomes `--tools`. Without it, workgraph passes
+  `--no-tools`. Pi tools run with the caller's permissions. Isolation is a
+  container or a Pi extension that the user installs.
 - The workflow's `model` and `effort` always apply; frontmatter never
-  overrides them. They map to Claude's `--model` and `--effort`, and to
-  Codex's `--model` and `model_reasoning_effort`.
+  overrides them. They map to Claude's `--model` and `--effort`, to
+  Codex's `--model` and `model_reasoning_effort`, and to Pi's `--model` and
+  `--thinking`. workgraph checks neither `model`, `effort`, nor `tools` at
+  load. Pi warns on stderr and continues on an invalid thinking level or an
+  unknown model id under a known provider. Pi runs with no tools on an
+  unknown tool name. Pi exits 1 on an unknown provider.
 - workgraph requires the agent to report an outcome from the node's
   `outcomes` via an injected JSON schema. The schema goes to Claude as
-  `--json-schema` and to Codex as `--output-schema`; the final Codex agent
-  message carries the JSON. A malformed outcome report is a failure, not a
-  misroute.
+  `--json-schema`, to Codex as `--output-schema`, and to Pi in the
+  instruction of `--append-system-prompt`; the final Codex agent message and
+  the final Pi assistant message carry the JSON. A malformed outcome report
+  is a failure, not a misroute.
 
 ## The /workflow skill
 

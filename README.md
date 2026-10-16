@@ -85,10 +85,11 @@ uv tool install workgraph
 `pip install workgraph` installs the same package from PyPI.
 `uv tool upgrade workgraph` upgrades it. Requires Python 3.12+. An agent
 node additionally requires the CLI of its harness on `PATH`: `claude` for
-`harness = "claude"`, `codex` for `harness = "codex"`.
+`harness = "claude"`, `codex` for `harness = "codex"`, `pi` for
+`harness = "pi"`.
 
-workgraph requires Claude Code 2.1.280 or later and Codex CLI 0.156.1 or
-later.
+workgraph requires Claude Code 2.1.280 or later, Codex CLI 0.156.1 or
+later, and Pi 0.84.3 or later.
 
 ## Example
 

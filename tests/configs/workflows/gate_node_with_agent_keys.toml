@@ -14,6 +14,7 @@ model = "opus"
 allowed_tools = "Read"
 sandbox = "read-only"
 web_search = false
+tools = "read"
 
 [nodes.approve.limits]
 visits = 2

@@ -123,7 +123,8 @@ def queue_responses(project: Path, *responses: str) -> None:
 def queue_agent_responses(project: Path, response_key: str, *responses: str) -> None:
     """Queue fake-harness responses under one response file key; parallel spawns need their own.
 
-    The response key is a Claude agent name, the first word of a Codex agent definition, or a Codex thread id.
+    The response key is a Claude agent name, the first word of a Codex agent definition or of a
+    Pi system prompt, a Codex thread id, or a Pi session id.
     """
     (project / f"responses-{response_key}").write_text("\n".join(responses) + "\n")
 
@@ -174,6 +175,49 @@ def build_codex_response(outcome: str, handoff: str | None = None) -> str:
     """Build a fake codex agent message reporting the outcome; strict mode nulls an absent handoff."""
     structured_output = {"outcome": outcome, "handoff": handoff}
     return build_codex_event("agent_message", text=json.dumps(structured_output))
+
+
+def build_pi_session_event(session_id: object) -> str:
+    """Build a fake Pi session header naming the session."""
+    return json.dumps({"type": "session", "id": session_id})
+
+
+def build_pi_message_end(
+    *texts: str,
+    cost: object = None,
+    stop_reason: str = "stop",
+    error_message: str | None = None,
+    role: str = "assistant",
+) -> str:
+    """Build a fake Pi message_end with one text block per text."""
+    message: dict[str, object] = {
+        "role": role,
+        "content": [{"type": "text", "text": text} for text in texts],
+        "stopReason": stop_reason,
+    }
+    if cost is not None:
+        message["usage"] = {"cost": {"total": cost}}
+    if error_message is not None:
+        message["errorMessage"] = error_message
+    return json.dumps({"type": "message_end", "message": message})
+
+
+def build_pi_response(outcome: str, handoff: str | None = None, cost: object = None) -> str:
+    """Build a fake Pi assistant message reporting the outcome and an optional handoff, cost."""
+    structured_output = {"outcome": outcome}
+    if handoff is not None:
+        structured_output["handoff"] = handoff
+    return build_pi_message_end(json.dumps(structured_output), cost=cost)
+
+
+def build_pi_tool_event(tool_name: str, **args: object) -> str:
+    """Build a fake Pi tool_execution_start of the tool, carrying the args."""
+    return json.dumps({"type": "tool_execution_start", "toolName": tool_name, "args": args})
+
+
+def build_pi_compaction_event(cost: object) -> str:
+    """Build a fake Pi compaction_end whose summary call cost the amount."""
+    return json.dumps({"type": "compaction_end", "result": {"usage": {"cost": {"total": cost}}}})
 
 
 def read_spawn_argv(project: Path, harness_name: str = "claude") -> list[list[str]]:

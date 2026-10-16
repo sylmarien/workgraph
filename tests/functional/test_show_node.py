@@ -357,6 +357,39 @@ def test_codex_raw_prints_the_file_unchanged(
     assert read_stdout_section(capsys.readouterr().out) == CODEX_STDOUT
 
 
+PI_STDOUT = read_transcript("plan_pi")
+PI_TRANSCRIPT = """Reading run.py.
+Done.
+▸ bash: ls
+▸ read: {"path": "src/workgraph/run.py"}
+{"note": "prose that is a JSON object"}
+Plan.
+Two steps.
+"""
+
+
+@pytest.fixture
+def pi_project(project: Path) -> Path:
+    """Write the observed workflow with a Pi plan node and a run record holding Pi stdout."""
+    write_workflow(project, "observed", {"nodes.plan.harness": "pi"})
+    write_record(project, TEST_2_ENDED_EVENTS, {"checks"}, {"plan#1.stdout": PI_STDOUT})
+    return project
+
+
+def test_pi_node_run_renders_its_assistant_text_and_tool_executions(
+    pi_project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["show-node", "plan#1"]) == 0
+    assert read_stdout_section(capsys.readouterr().out) == PI_TRANSCRIPT
+
+
+def test_pi_raw_prints_the_file_unchanged(
+    pi_project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["show-node", "--raw", "plan#1"]) == 0
+    assert read_stdout_section(capsys.readouterr().out) == PI_STDOUT
+
+
 def test_an_ended_node_run_without_a_session_prints_no_session_line(
     recorded_project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

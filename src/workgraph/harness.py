@@ -1,6 +1,7 @@
 """The harness interface: the runtimes that execute an agent node run."""
 
 import json
+import textwrap
 from collections.abc import Iterable, Iterator, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
@@ -9,7 +10,7 @@ from typing import Any, Protocol
 from rich.text import Text
 
 # The accepted harness names; find_harness maps each to the module that implements Harness.
-HARNESS_NAMES: tuple[str, ...] = ("claude", "codex")
+HARNESS_NAMES: tuple[str, ...] = ("claude", "codex", "pi")
 
 
 class NodeFailure(Exception):
@@ -37,6 +38,7 @@ class AgentInvocation:
     allowed_tools: str | None = None
     sandbox: str = "workspace-write"
     web_search: Any = None
+    tools: str | None = None
     # The agent session to resume; None spawns a fresh session.
     session: str | None = None
     previous_cost: float = 0.0
@@ -105,10 +107,31 @@ def split_lines(text: str | None) -> list[Text]:
     return [Text(line) for line in lines]
 
 
+def summarize_tool_input(tool_input: dict[str, Any]) -> str:
+    """Return the value of the first well-known key of a tool input, else the input shortened."""
+    for key in ("command", "file_path", "pattern", "url"):
+        if key in tool_input:
+            return str(tool_input[key])
+    return textwrap.shorten(json.dumps(tool_input), 100, placeholder="...")
+
+
+def read_narration(agent_message_text: str) -> str | None:
+    """Return the handoff of a text that is a JSON object with a handoff key, else the text itself.
+
+    Under a structured output a harness shapes every agent message like the outcome, so the
+    narration of a message sits in its handoff.
+    """
+    try:
+        handoff: str | None = json.loads(agent_message_text)["handoff"]
+    except (json.JSONDecodeError, TypeError, KeyError):
+        return agent_message_text
+    return handoff
+
+
 def find_harness(harness_name: str) -> Harness:
     """Return the harness module the name selects."""
     # The harness modules import this module, so the import waits for the call.
-    from workgraph import claude, codex
+    from workgraph import claude, codex, pi
 
-    harnesses: dict[str, Harness] = {"claude": claude, "codex": codex}
+    harnesses: dict[str, Harness] = {"claude": claude, "codex": codex, "pi": pi}
     return harnesses[harness_name]
