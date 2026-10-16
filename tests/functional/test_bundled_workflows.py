@@ -110,23 +110,14 @@ def test_the_accepted_path_reaches_end(
         "Review material from design:",
         "Brief.",
     ]
-    assert main(ACCEPT_ARGV) == 4
-    assert capsys.readouterr().out.splitlines() == [
-        "approve-design: accept",
-        "plan: done",
-        "approve-plan: parked",
-        "parked at approve-plan: Implement this plan? · spent 0s",
-        "Review material from plan:",
-        "Plan.",
-    ]
     assert main(ACCEPT_ARGV) == 0
     lines = capsys.readouterr().out.splitlines()
-    assert lines[:3] == ["approve-plan: accept", "implement: done", "test: pass"]
-    assert sorted(lines[3:5]) == [
+    assert lines[:4] == ["approve-design: accept", "plan: done", "implement: done", "test: pass"]
+    assert sorted(lines[4:6]) == [
         "review/code-review: pass",
         "review/overengineering-review: pass",
     ]
-    assert lines[5:] == ["review: pass", "pr: done", "END · spent 0s"]
+    assert lines[6:] == ["review: pass", "pr: done", "END · spent 0s"]
     assert read_node_run_names(bundled_project) == [
         "design#1",
         "plan#1",
@@ -148,49 +139,13 @@ def test_a_rejected_design_reruns_design_with_the_feedback(
         bundled_project,
         build_node_response(workflow_name, "design", "done", "Brief."),
         build_node_response(workflow_name, "design", "done", "Brief 2."),
-        build_node_response(workflow_name, "plan", "done", "Plan."),
     )
     assert main(["run", workflow_name, RUN_INPUT]) == 4
     assert main(REJECT_ARGV) == 4
-    assert main(ACCEPT_ARGV) == 4
-    assert read_node_run_names(bundled_project) == ["design#1", "design#2", "plan#1"]
-    assert read_last_stop(bundled_project) == ("gate", "approve-plan")
+    assert read_node_run_names(bundled_project) == ["design#1", "design#2"]
+    assert read_last_stop(bundled_project) == ("gate", "approve-design")
     assert build_prompt(
         "approve-design", json.dumps({"received": "Brief.", "feedback": "Rework."})
-    ) in read_prompts(bundled_project)
-
-
-@for_each_bundled_workflow
-def test_a_rejected_plan_reruns_plan_with_the_feedback(
-    bundled_project: Path, workflow_name: str
-) -> None:
-    queue_responses(
-        bundled_project,
-        build_node_response(workflow_name, "design", "done", "Brief."),
-        build_node_response(workflow_name, "plan", "done", "Plan."),
-        build_node_response(workflow_name, "plan", "done", "Plan 2."),
-        build_node_response(workflow_name, "implement", "done"),
-        build_node_response(workflow_name, "pr", "done"),
-    )
-    queue_review_responses(bundled_project, build_outcome_response("pass"))
-    assert main(["run", workflow_name, RUN_INPUT]) == 4
-    assert main(ACCEPT_ARGV) == 4
-    assert main(REJECT_ARGV) == 4
-    assert main(ACCEPT_ARGV) == 0
-    assert read_node_run_names(bundled_project) == [
-        "design#1",
-        "plan#1",
-        "plan#2",
-        "implement#1",
-        "test#1",
-        "review#1",
-        "code-review#1",
-        "overengineering-review#1",
-        "pr#1",
-    ]
-    assert read_last_stop(bundled_project) == ("end", "pr")
-    assert build_prompt(
-        "approve-plan", json.dumps({"received": "Plan.", "feedback": "Rework."})
     ) in read_prompts(bundled_project)
 
 
@@ -209,7 +164,6 @@ def test_a_failed_test_reruns_implement_with_its_handoff(
     )
     queue_review_responses(bundled_project, build_outcome_response("pass"))
     assert main(["run", workflow_name, RUN_INPUT]) == 4
-    assert main(ACCEPT_ARGV) == 4
     assert main(ACCEPT_ARGV) == 0
     assert read_node_run_names(bundled_project) == [
         "design#1",
@@ -240,7 +194,6 @@ def test_a_test_failing_on_every_entry_escalates_on_the_sixth(
         *[build_node_response(workflow_name, "implement", "done")] * 6,
     )
     assert main(["run", workflow_name, RUN_INPUT]) == 4
-    assert main(ACCEPT_ARGV) == 4
     assert main(ACCEPT_ARGV) == 3
     assert read_node_run_names(bundled_project) == [
         "design#1",
@@ -277,7 +230,6 @@ def test_a_failed_review_reruns_implement_with_the_findings(
         build_outcome_response("pass"),
     )
     assert main(["run", workflow_name, RUN_INPUT]) == 4
-    assert main(ACCEPT_ARGV) == 4
     assert main(ACCEPT_ARGV) == 0
     assert read_node_run_names(bundled_project) == [
         "design#1",
@@ -319,7 +271,6 @@ def test_exhausted_review_attempts_divert_to_summary(
         *[build_outcome_response("fail", handoff=f"Findings {attempt}.") for attempt in (1, 2, 3)],
     )
     assert main(["run", workflow_name, RUN_INPUT]) == 4
-    assert main(ACCEPT_ARGV) == 4
     assert main(ACCEPT_ARGV) == 0
     assert read_node_run_names(bundled_project) == [
         "design#1",

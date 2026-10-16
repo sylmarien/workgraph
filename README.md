@@ -16,9 +16,7 @@ flowchart TD
     design -->|done| approve-design
     approve-design -->|accept| plan
     approve-design -->|reject| design
-    plan -->|done| approve-plan
-    approve-plan -->|accept| implement
-    approve-plan -->|reject| plan
+    plan -->|done| implement
     implement -->|done| test
     test -->|pass| review
     test -->|fail| implement
@@ -113,10 +111,13 @@ workgraph resume --decision accept
 ```
 approve-design: accept
 plan: done
-approve-plan: parked
-parked at approve-plan: Implement this plan? · spent 4m05s · $0.42
-Review material from plan:
-<the plan>
+implement: done
+test: pass
+review/code-review: pass
+review/overengineering-review: pass
+review: pass
+pr: done
+END · spent 24m10s · $3.85
 ```
 
 `workgraph resume --decision accept` delivers the decision and resumes the
