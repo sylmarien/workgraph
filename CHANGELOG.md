@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.3.23 (2026-10-16)
+
+### Patch
+
+- Report every fanned-out node's outcome and failure in the map node handoff
+  ([`f9dbbae`](https://github.com/sylmarien/workgraph/commit/f9dbbaef4ec20005a17eee53f64326962e919874))
+
+
 ## v0.3.22 (2026-10-15)
 
 ### Patch
