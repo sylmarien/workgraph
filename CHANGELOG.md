@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.3.24 (2026-10-16)
+
+### Patch
+
+- Remove the plan gate from the bundled workflows
+  ([`38129fc`](https://github.com/sylmarien/workgraph/commit/38129fcc0042b77f2497670406e5c9b738ce07fa))
+
+
 ## v0.3.23 (2026-10-16)
 
 ### Patch
