@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.3.26 (2026-10-16)
+
+### Patch
+
+- Add Pi as a third harness
+  ([`8ebb1c4`](https://github.com/sylmarien/workgraph/commit/8ebb1c4a613bde92b692a8ef54d34230950de00c))
+
+
 ## v0.3.25 (2026-10-16)
 
 ### Patch
