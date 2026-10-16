@@ -378,6 +378,34 @@ def test_a_failed_resume_falls_back_to_one_fresh_spawn(
     assert isinstance(spent_time, float) and spent_time >= 0.4
 
 
+def test_a_failed_fallback_counts_both_spawns_and_a_resume_continues_the_fresh_session(
+    project: Path, fake_claude: None
+) -> None:
+    write_rework_project(project)
+    queue_responses(
+        project,
+        *FALLBACK_RESPONSES[:2],
+        build_outcome_response("done", cost=0.3, session="plan-2") + "\tEXIT2",
+    )
+    assert main(["run", "rework", "issue #9"]) == 2
+    [end_event] = [
+        event
+        for event in read_project_journal()
+        if event["event"] == "end" and event["node"] == "plan#2"
+    ]
+    assert end_event["cost"] == pytest.approx(0.55)
+    state = read_project_state()
+    assert state["spent_cost"] == pytest.approx(0.75)
+    assert state["session_costs"] == {"plan": pytest.approx(0.3)}
+    assert state["sessions"] == {"plan": "plan-2"}
+    queue_responses(project, build_outcome_response("done", cost=0.5, session="plan-2"))
+    assert main(["resume"]) == 0
+    assert find_flag_value(read_spawn_argv(project)[3], "--resume") == "plan-2"
+    state = read_project_state()
+    assert state["spent_cost"] == pytest.approx(0.95)
+    assert state["session_costs"] == {"plan": pytest.approx(0.5)}
+
+
 def test_a_failed_fresh_spawn_after_a_fallback_stops_the_run(
     project: Path, fake_claude: None, capsys: pytest.CaptureFixture[str]
 ) -> None:

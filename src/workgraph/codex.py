@@ -17,6 +17,7 @@ from workgraph.harness import (
     read_last_value,
     read_narration,
     split_lines,
+    zero_invalid_cost,
 )
 
 # USD per million tokens: uncached input, cached input, cache write, output.
@@ -131,7 +132,8 @@ def _read_auth_mode() -> str:
 def estimate_cost_usd(model: str, usage: Any) -> float:
     """Estimate the USD cost of the usage at list API prices for the model.
 
-    Cost is secondary to the run: an unknown model or unexpected usage yields 0, never a failure.
+    Cost is secondary to the run: an unknown model, unexpected usage, or a non-finite estimate
+    yields 0, never a failure.
     """
     if model not in MODEL_RATES or not isinstance(usage, dict):
         return 0.0
@@ -144,18 +146,19 @@ def estimate_cost_usd(model: str, usage: Any) -> float:
         cached_tokens = int(usage.get("cached_input_tokens", 0))
         cache_write_tokens = int(usage.get("cache_write_input_tokens", 0))
         output_tokens = int(usage["output_tokens"])
-    except (KeyError, TypeError, ValueError):
+        # Reasoning tokens are a breakdown of the output tokens, not an addition.
+        uncached_tokens = input_tokens - cached_tokens - cache_write_tokens
+        if min(uncached_tokens, cached_tokens, cache_write_tokens, output_tokens) < 0:
+            return 0.0
+        estimate = (
+            uncached_tokens * input_rate
+            + cached_tokens * cached_rate
+            + cache_write_tokens * cache_write_rate
+            + output_tokens * output_rate
+        ) / 1_000_000
+    except (KeyError, TypeError, ValueError, OverflowError):
         return 0.0
-    # Reasoning tokens are a breakdown of the output tokens, not an addition.
-    uncached_tokens = input_tokens - cached_tokens - cache_write_tokens
-    if min(uncached_tokens, cached_tokens, cache_write_tokens, output_tokens) < 0:
-        return 0.0
-    return (
-        uncached_tokens * input_rate
-        + cached_tokens * cached_rate
-        + cache_write_tokens * cache_write_rate
-        + output_tokens * output_rate
-    ) / 1_000_000
+    return zero_invalid_cost(estimate)
 
 
 def read_result(invocation: AgentInvocation, stdout_lines: Sequence[str]) -> tuple[Any, float]:

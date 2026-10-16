@@ -1,6 +1,7 @@
 """The harness interface: the runtimes that execute an agent node run."""
 
 import json
+import math
 import textwrap
 from collections.abc import Iterable, Iterator, Sequence
 from contextlib import AbstractContextManager
@@ -71,7 +72,8 @@ class Harness(Protocol):
         """Return the structured output the agent reported and the USD cost of the node run.
 
         read_result raises NodeFailure when the output holds no result or the agent reported
-        an error; the failure carries the cost.
+        an error; the failure carries the cost. The cost is finite and 0 or more, both in the
+        returned tuple and in every NodeFailure.
         """
 
     def read_session(self, stdout_lines: Sequence[str]) -> str | None:
@@ -90,6 +92,11 @@ def iter_jsonl_events(lines: Iterable[str]) -> Iterator[dict[str, Any]]:
             continue
         if isinstance(event, dict):
             yield event
+
+
+def zero_invalid_cost(cost: float) -> float:
+    """Return the cost; a negative or non-finite cost counts as 0."""
+    return cost if math.isfinite(cost) and cost >= 0 else 0.0
 
 
 def read_last_value(events: Iterable[dict[str, Any]], key: str) -> str | None:

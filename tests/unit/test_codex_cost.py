@@ -52,8 +52,23 @@ def test_codex_alias_costs_the_same_as_its_model(alias: str, model: str) -> None
         ("gpt-5.4", {"input_tokens": "many", "output_tokens": 10}),
         ("gpt-5.4", {"input_tokens": -1, "output_tokens": 10}),
         ("gpt-5.4", {"input_tokens": 10, "cached_input_tokens": 20, "output_tokens": 10}),
+        ("gpt-5.4", {"input_tokens": float("inf"), "output_tokens": 10}),
+        ("gpt-5.4", {"input_tokens": float("nan"), "output_tokens": 10}),
+        ("gpt-5.4", {"input_tokens": 10**400, "output_tokens": 10}),
+        ("gpt-5.4", {"input_tokens": 1e308, "output_tokens": 10}),
     ],
-    ids=["unknown model", "no usage", "missing count", "non-numeric", "negative", "over-cached"],
+    ids=[
+        "unknown model",
+        "no usage",
+        "missing count",
+        "non-numeric",
+        "negative",
+        "over-cached",
+        "infinite count",
+        "NaN count",
+        "400-digit count",
+        "infinite estimate",
+    ],
 )
 def test_codex_cost_degrades_to_zero(model: str, usage: object) -> None:
     assert codex.estimate_cost_usd(model, usage) == 0.0

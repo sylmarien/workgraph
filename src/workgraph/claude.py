@@ -14,6 +14,7 @@ from workgraph.harness import (
     read_last_value,
     split_lines,
     summarize_tool_input,
+    zero_invalid_cost,
 )
 
 
@@ -69,9 +70,9 @@ def read_result(invocation: AgentInvocation, stdout_lines: Sequence[str]) -> tup
         raise NodeFailure(f"node '{agent_node_name}': agent output holds no result event")
     result_event = result_events[-1]
     try:
-        cost = float(result_event.get("total_cost_usd") or 0)
-    except (TypeError, ValueError):
         # A malformed cost counts as zero; the run continues.
+        cost = zero_invalid_cost(float(result_event.get("total_cost_usd") or 0))
+    except (TypeError, ValueError, OverflowError):
         cost = 0.0
     if invocation.session is not None and read_session(stdout_lines) == invocation.session:
         cost = max(0.0, cost - invocation.previous_cost)
