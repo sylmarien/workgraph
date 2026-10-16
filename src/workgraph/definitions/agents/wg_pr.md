@@ -14,7 +14,9 @@ The run input names a GitHub issue in this repository.
 2. Rewrite the commit message to fit the rules below, amend, and push
    again. Do not just validate — fix any violation yourself.
 3. Create the pull request for the branch with `gh pr create`, or update
-   the existing one with `gh pr edit`. Never merge it.
+   the existing one with `gh pr edit`. Never merge it. Pass the body on
+   stdin with `--body-file -` and a quoted heredoc (`<<'EOF'`); write no
+   file. `gh` takes `--body -` as the literal text `-`.
 4. When the prompt carries a handoff from `summary`, add a `Not addressed`
    section to the PR body that lists every finding in it.
 
