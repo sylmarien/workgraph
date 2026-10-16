@@ -16,7 +16,9 @@ from tests.helpers import (
     CHECKS_2_ENDED_EVENTS,
     ENDED_EVENTS,
     FALLBACK_WITH_NODES_LINES,
+    IN_PROGRESS_EVENTS,
     INTERRUPTED_PR_RESUMED_EVENTS,
+    INTERRUPTED_STOP_EVENT,
     JOURNAL_ENDED_OUTPUT,
     PARKED_EVENTS,
     PLAN_2_ENDED_EVENTS,
@@ -58,6 +60,19 @@ def test_show_journal_follow_ends_after_the_stop_line(
     assert followed_output.endswith("  parked at ship: Ship it? · spent 1m39s · $1.02\n")
     assert main(["show-journal"]) == 0
     assert followed_output == capsys.readouterr().out
+
+
+def test_show_journal_follow_ends_at_an_interrupted_stop(
+    dev_project: Path,
+    capsys: pytest.CaptureFixture[str],
+    queue_actions: Callable[..., None],
+    hold_run_lock: RunLockHolder,
+) -> None:
+    write_record(dev_project, IN_PROGRESS_EVENTS, {"checks"})
+    hold_run_lock(dev_project)
+    queue_actions(lambda: append_events(dev_project, INTERRUPTED_STOP_EVENT))
+    assert main(["show-journal", "--follow"]) == 0
+    assert capsys.readouterr().out.endswith("  interrupted at checks · spent 2m39s · $1.50\n")
 
 
 def test_a_stopped_run_prints_the_same_output_as_without_follow(

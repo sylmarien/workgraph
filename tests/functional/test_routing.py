@@ -19,11 +19,13 @@ from tests.helpers import (
     EMPTY_STATE_ERROR,
     FROZEN_NOW,
     PLANNER_DEFINITION,
+    AtLeastSeconds,
     RunLockHolder,
     build_codex_response,
     build_outcome_response,
     find_flag_value,
     queue_responses,
+    read_project_journal,
     read_project_output,
     read_project_state,
     read_spawn_argv,
@@ -571,6 +573,68 @@ def test_sigterm_interrupts_the_run_and_releases_the_lock(
     assert not is_in_progress(project)
 
 
+def run_until_the_node_run_interrupts_itself_after_a_second(project: Path) -> None:
+    write_workflow(
+        project,
+        "minimal",
+        {"nodes.check.command": "sh -c 'sleep 1; kill -INT $PPID; sleep 60'"},
+    )
+    assert main(["run", "minimal", "input"]) == 130
+
+
+def test_a_handled_interrupt_records_a_stop_that_adds_the_cut_node_run_to_the_spent_time(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run_until_the_node_run_interrupts_itself_after_a_second(project)
+    assert re.fullmatch(r"interrupted at check · spent [1-9]\d*s\n", capsys.readouterr().out)
+    assert read_project_state() == {
+        "workflow": "minimal",
+        "input": "input",
+        "node": "check",
+        "visits": {"check": 1},
+        "node_runs": {"check": 1},
+        "spent_time": AtLeastSeconds(1),
+        "spent_cost": 0,
+        "stopped": "interrupted",
+    }
+    stop_event = read_project_journal()[-1]
+    del stop_event["time"]
+    assert stop_event == {
+        "event": "stop",
+        "reason": "interrupted",
+        "node": "check",
+        "spent_time": AtLeastSeconds(1),
+        "spent_cost": 0,
+    }
+    assert not is_in_progress(project)
+
+
+def test_status_reports_a_handled_interrupt_with_the_spent_time(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run_until_the_node_run_interrupts_itself_after_a_second(project)
+    capsys.readouterr()
+    assert main(["status"]) == 0
+    assert re.fullmatch(
+        r"interrupted at check · spent [1-9]\d*s\nspent time: [1-9]\d* s\n",
+        capsys.readouterr().out,
+    )
+
+
+def test_show_journal_ends_a_handled_interrupt_on_the_first_line_of_status(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run_until_the_node_run_interrupts_itself_after_a_second(project)
+    capsys.readouterr()
+    assert main(["status"]) == 0
+    status_line = capsys.readouterr().out.splitlines()[0]
+    assert main(["show-journal"]) == 0
+    last_line = capsys.readouterr().out.splitlines()[-1]
+    assert re.fullmatch(
+        rf"\d{{4}}-\d\d-\d\dT\d\d:\d\d:\d\d\+02:00  {re.escape(status_line)}", last_line
+    )
+
+
 def test_status_reports_the_first_node_run_of_a_run_in_progress(
     project: Path,
 ) -> None:
@@ -749,11 +813,11 @@ def test_the_lock_is_released_when_the_run_process_dies_while_its_node_process_r
         assert capsys.readouterr().err == "a run is already in progress in .\n"
         run_process.kill()
         run_process.wait()
-        os.kill(node_pid, 0)
+        os.killpg(node_pid, 0)
         assert not is_in_progress(project)
         assert main(["run", "minimal", "input"]) == 0
     finally:
         run_process.kill()
         run_process.wait()
         if node_pid is not None:
-            os.kill(node_pid, signal.SIGKILL)
+            os.killpg(node_pid, signal.SIGKILL)

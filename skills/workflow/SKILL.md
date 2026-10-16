@@ -73,7 +73,12 @@ passed verbatim as one argument.
      continues the run, so the notice's advice against a restart does not
      apply. Otherwise, report the interrupted node and offer to run
      `workgraph resume` with the same `--directory`.
-   - 1: the error line. Nothing is resumable.
+   - 1: the error line. A resume can exit 1 with the error line
+     `the run is at or past its <soft|hard> time limit of <n> s; pass
+     --add-time to resume`, including the automatic resume after a
+     background time limit. Report the error line and offer to run
+     `workgraph resume --add-time <duration>` with the same `--directory`.
+     Every other error line means nothing is resumable.
 4. Run every resume like the run: launch it in the background, poll the
    shell session in Codex, relay no progress lines, and report its stop by
    exit code as step 3 states.

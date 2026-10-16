@@ -436,6 +436,11 @@ def write_state(project: Path, **state: Any) -> None:
 FAILED_EVENTS = read_journal_fixture("observed_failed")
 # checks#2 in progress: lint#2 has ended, test#2 is running.
 IN_PROGRESS_EVENTS = read_journal_fixture("observed_in_progress")
+# The run stopped as interrupted at checks, with the spent amounts of its stop event.
+INTERRUPTED_STOP_EVENT = build_event(
+    "stop", 160, reason="interrupted", node="checks", spent_time=159, spent_cost=1.5
+)
+INTERRUPTED_EVENTS = [*IN_PROGRESS_EVENTS, INTERRUPTED_STOP_EVENT]
 # The plan#2 node run resumed the session of plan#1 and ended with it.
 RESUMED_EVENTS = read_journal_fixture("observed_resumed")
 # The plan#2 node run resumed a session no end event carries.

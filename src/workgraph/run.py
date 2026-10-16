@@ -5,13 +5,14 @@ import json
 import os
 import shlex
 import shutil
+import signal
 import subprocess
 import tempfile
 import threading
 import time
 from collections.abc import Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -35,12 +36,16 @@ JOURNAL_FILE = RUN_DIR / "journal.jsonl"
 LOCK_FILE = Path(".workgraph") / "run.lock"
 LOCK_RETRY_TIMEOUT_SECONDS = 1.0
 LOCK_RETRY_INTERVAL_SECONDS = 0.05
+SPENT_AMOUNT_KEYS = ("spent_time", "spent_cost")
 
 # Secondary text style.
 GREY = "grey66"
 
 _JOURNAL_LOCK = threading.Lock()
 _STATE_LOCK = threading.Lock()
+_SPAWNS_IN_PROGRESS: set[subprocess.Popen[bytes]] = set()
+_SPAWNS_IN_PROGRESS_LOCK = threading.Lock()
+_SPAWNS_REFUSED = threading.Event()
 
 
 @dataclass(frozen=True)
@@ -248,8 +253,8 @@ def resume_run(
 ) -> None:
     """Resume the stopped run from its saved state.
 
-    After a failure, an escalation, or a budget stop, the run enters the stopped
-    node with the undelivered handoff. After a park, the run follows the gate's
+    After a failure, an escalation, a budget stop, or an interrupt, the run enters
+    the stopped node with the undelivered handoff. After a park, the run follows the gate's
     transition for the decision instead: accept forwards the pending handoff,
     reject delivers the feedback as JSON. Every resume causes a grace entry: the
     entry does not count toward the visit limit.
@@ -474,12 +479,13 @@ def _run_nodes(
                     node_run_name, node_definition, directory, hard_time_limit, spent_time
                 )
         except KeyboardInterrupt:
-            # The run record already names the node: no end, no stop.
+            # The node run is cut: it has no end event.
             if "agent" in node_definition:
                 _store_interrupted_session(
                     state, directory, node_run_name, node_definition, defaults, resumed_session
                 )
-            echo(format_stop_line(state, "interrupted"))
+            state["spent_time"] += time.monotonic() - started_monotonic
+            _stop_run(state, directory, current_node, handoff, "interrupted")
             raise
         except NodeFailure as error:
             state["spent_time"] += time.monotonic() - started_monotonic
@@ -542,6 +548,7 @@ def _stop_run(
     """Write the state, record the stop with its progress line, then print the stop line.
 
     node_name is the node the run stops at; a run that reaches END names the last node run's node.
+    The stop event of an interrupt carries the spent amounts, because the cut node run has no end event.
     """
     if stop_reason == "end":
         _write_state(state, directory, END, None)
@@ -555,7 +562,18 @@ def _stop_run(
             stop_reason=stop_reason,
             error_message=error_message,
         )
-    _record_event(directory, node_name, progress_word, "stop", reason=stop_reason, node=node_name)
+    spent_amounts = (
+        {key: state[key] for key in SPENT_AMOUNT_KEYS} if stop_reason == "interrupted" else {}
+    )
+    _record_event(
+        directory,
+        node_name,
+        progress_word,
+        "stop",
+        reason=stop_reason,
+        node=node_name,
+        **spent_amounts,
+    )
     echo(format_stop_line(state, stop_reason, question))
 
 
@@ -743,9 +761,7 @@ def _end_node_run(
         with _STATE_LOCK:
             state.setdefault("sessions", {})[node_name] = session
             save_state(state, directory)
-    spent_amounts = (
-        {} if map_name is not None else {key: state[key] for key in ("spent_time", "spent_cost")}
-    )
+    spent_amounts = {} if map_name is not None else {key: state[key] for key in SPENT_AMOUNT_KEYS}
     _record_event(
         directory,
         node_name if map_name is None else f"{map_name}/{node_name}",
@@ -780,16 +796,34 @@ def read_head(directory: Path) -> str | None:
     return completed_process.stdout.strip() if completed_process.returncode == 0 else None
 
 
+def cancel_spawn(process: subprocess.Popen[bytes]) -> None:
+    """Kill the process group of the spawn, then reap its leader; a group that is gone is no error."""
+    with suppress(ProcessLookupError):
+        os.killpg(process.pid, signal.SIGKILL)
+    process.wait()
+
+
+def cancel_spawns_in_progress() -> None:
+    """Cancel every spawn in progress, then make _spawn refuse new ones until the fan-out ends."""
+    with _SPAWNS_IN_PROGRESS_LOCK:
+        _SPAWNS_REFUSED.set()
+        spawns_in_progress = list(_SPAWNS_IN_PROGRESS)
+    for process in spawns_in_progress:
+        cancel_spawn(process)
+
+
 def _spawn(
     node_run_name: str,
     command: str | list[str],
     directory: Path,
     hard_time_limit: float | None,
     spent_time: float,
-) -> subprocess.CompletedProcess[bytes]:
-    """Run the command in directory; write its stdout and stderr to the node run's files.
+) -> subprocess.Popen[bytes]:
+    """Run the command in its own process group in directory; write its output to the node run's files.
 
-    The command reads no stdin. _spawn kills it when the spent time reaches the hard limit.
+    The command reads no stdin. _spawn cancels the spawn when the spent time reaches the hard
+    limit, and when an interrupt reaches it. _spawn raises KeyboardInterrupt for a spawn that
+    cancel_spawns_in_progress cancelled or refused.
     """
     timeout = None if hard_time_limit is None else hard_time_limit - spent_time
     try:
@@ -797,24 +831,42 @@ def _spawn(
         with (
             build_output_path(directory, node_run_name, "stdout").open("w") as stdout,
             build_output_path(directory, node_run_name, "stderr").open("w") as stderr,
+            # The lock spans the check, the start, and the add: cancel_spawns_in_progress sees the
+            # spawn or _spawn refuses it.
+            _SPAWNS_IN_PROGRESS_LOCK,
         ):
-            return subprocess.run(
+            if _SPAWNS_REFUSED.is_set():
+                raise KeyboardInterrupt
+            process = subprocess.Popen(
                 argv,
-                check=False,
                 cwd=directory,
-                timeout=timeout,
                 stdin=subprocess.DEVNULL,
                 stdout=stdout,
                 stderr=stderr,
+                start_new_session=True,
             )
+            _SPAWNS_IN_PROGRESS.add(process)
     except (OSError, ValueError, IndexError) as error:
         raise NodeFailure(
             f"node '{parse_node_name(node_run_name)}': spawn failure: {error}"
         ) from error
+    try:
+        process.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
+        cancel_spawn(process)
         raise NodeFailure(
             f"node '{parse_node_name(node_run_name)}': hard time limit of {hard_time_limit:g} s reached"
         ) from None
+    except KeyboardInterrupt:
+        cancel_spawn(process)
+        raise
+    finally:
+        with _SPAWNS_IN_PROGRESS_LOCK:
+            _SPAWNS_IN_PROGRESS.discard(process)
+    # A spawn that ended on its own before the cancellation keeps its result.
+    if _SPAWNS_REFUSED.is_set() and process.returncode == -signal.SIGKILL:
+        raise KeyboardInterrupt
+    return process
 
 
 def _run_command(
@@ -825,10 +877,10 @@ def _run_command(
     spent_time: float,
 ) -> NodeRunResult:
     """Run the command; a command node reports no handoff and no cost."""
-    completed_process = _spawn(
+    process = _spawn(
         node_run_name, node_definition["command"], directory, hard_time_limit, spent_time
     )
-    return NodeRunResult("pass" if completed_process.returncode == 0 else "fail", None, 0.0)
+    return NodeRunResult("pass" if process.returncode == 0 else "fail", None, 0.0)
 
 
 def _run_map(
@@ -912,11 +964,21 @@ def _run_map(
         _name_next_node_run(state, directory, fanned_out_node)
         for fanned_out_node in fanned_out_nodes
     ]
-    with ThreadPoolExecutor(max_workers=len(fanned_out_nodes)) as pool:
-        fanned_out_results, handoff_blocks = zip(
-            *pool.map(run_fanned_out, fanned_out_nodes, fanned_out_runs, fanned_out_sessions),
-            strict=True,
-        )
+    try:
+        with ThreadPoolExecutor(max_workers=len(fanned_out_nodes)) as pool:
+            try:
+                fanned_out_results, handoff_blocks = zip(
+                    *pool.map(
+                        run_fanned_out, fanned_out_nodes, fanned_out_runs, fanned_out_sessions
+                    ),
+                    strict=True,
+                )
+            except KeyboardInterrupt:
+                # Leaving the executor waits for the workers: cancel their spawns first.
+                cancel_spawns_in_progress()
+                raise
+    finally:
+        _SPAWNS_REFUSED.clear()
     resolve = all if node_definition["resolve"] == "all" else any
     return NodeRunResult(
         "pass" if resolve(result.outcome == "pass" for result in fanned_out_results) else "fail",
@@ -1016,13 +1078,13 @@ def _run_agent(
     started_monotonic = time.monotonic()
     try:
         with harness.build_argv(invocation) as argv:
-            completed_process = _spawn(node_run_name, argv, directory, hard_time_limit, spent_time)
-        if resumed_session is not None and completed_process.returncode != 0:
+            process = _spawn(node_run_name, argv, directory, hard_time_limit, spent_time)
+        if resumed_session is not None and process.returncode != 0:
             resumed_cost = _read_output_cost(harness, invocation, directory, node_run_name)
             _record_fallback(
                 directory,
                 node_run_name,
-                f"node '{agent_node_name}': agent exited with code {completed_process.returncode}",
+                f"node '{agent_node_name}': agent exited with code {process.returncode}",
             )
             invocation = replace(
                 invocation,
@@ -1031,16 +1093,16 @@ def _run_agent(
                 prompt=_build_agent_message(agent_node_name, run_input, handoff, None),
             )
             with harness.build_argv(invocation) as argv:
-                completed_process = _spawn(
+                process = _spawn(
                     node_run_name,
                     argv,
                     directory,
                     hard_time_limit,
                     spent_time + time.monotonic() - started_monotonic,
                 )
-        if completed_process.returncode != 0:
+        if process.returncode != 0:
             raise NodeFailure(
-                f"node '{agent_node_name}': agent exited with code {completed_process.returncode}",
+                f"node '{agent_node_name}': agent exited with code {process.returncode}",
                 _read_output_cost(harness, invocation, directory, node_run_name),
             )
         stdout_lines = _read_stdout_lines(directory, node_run_name)

@@ -260,6 +260,9 @@ def test_the_resume_of_an_interrupted_session_receives_the_handoff_alone(
     project: Path, fake_claude: None
 ) -> None:
     interrupt_the_second_rework_node_run(project)
+    state = read_project_state()
+    assert state["stopped"] == "interrupted"
+    assert state["handoff"] == ["plan", "Again."]
     queue_responses(project, build_outcome_response("done", session="plan-1"))
     assert main(["resume"]) == 0
     resumed_argv = read_spawn_argv(project)[2]
@@ -458,6 +461,36 @@ def test_fanned_out_agent_nodes_resume_their_own_sessions(project: Path, fake_cl
     }
     assert resumed_sessions == {"linter": "lint-1", "reviewer": "review-1"}
     assert read_project_state()["sessions"] == {"lint": "lint-2", "review": "review-2"}
+
+
+def test_an_interrupted_fan_out_leaves_the_cut_session_for_the_resume(
+    project: Path, fake_claude: None
+) -> None:
+    write_workflow(
+        project, "gated_fan_agents", {"nodes.checks.map": ["lint"], "nodes.review": None}
+    )
+    queue_agent_responses(
+        project,
+        "linter",
+        build_outcome_response("pass", session="lint-1"),
+        "INTERRUPT",
+        build_outcome_response("pass", session="lint-1"),
+    )
+    assert main(["run", "gated_fan_agents", "issue #9"]) == 4
+    assert main(["resume", "--decision", "reject", "--feedback", "Again."]) == 130
+    journal = read_project_journal()
+    assert "lint#2" in [event["node"] for event in journal if event["event"] == "start"]
+    assert [
+        event
+        for event in journal
+        if event.get("node") == "lint#2" and event["event"] in ("end", "fallback")
+    ] == []
+    assert main(["resume"]) == 4
+    assert find_flag_value(read_spawn_argv(project)[2], "--resume") == "lint-1"
+    start_events = {
+        event["node"]: event for event in read_project_journal() if event["event"] == "start"
+    }
+    assert start_events["lint#3"]["session"] == "lint-1"
 
 
 def drop_stored_session(node_name: str, session_cost: float | None = None) -> None:
@@ -778,7 +811,8 @@ def test_a_start_event_session_that_is_not_a_non_empty_string_starts_the_node_ru
     assert main(["run", "rework", "issue #9"]) == 130
     drop_stored_session("plan")
     journal = read_project_journal()
-    journal[-1]["session"] = start_session
+    cut_start_event = next(event for event in journal if event.get("node") == "plan#2")
+    cut_start_event["session"] = start_session
     JOURNAL_FILE.write_text("".join(json.dumps(event) + "\n" for event in journal))
     assert "--resume" not in resume_into_the_next_plan_spawn(project, spawn_index=2)
 

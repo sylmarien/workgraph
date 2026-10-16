@@ -18,6 +18,7 @@ from tests.helpers import (
     FAILED_EVENTS,
     FALLBACK_EVENTS,
     IN_PROGRESS_EVENTS,
+    INTERRUPTED_EVENTS,
     INTERRUPTED_PR_RESUMED_EVENTS,
     LIMITED_EVENTS,
     PARKED_EVENTS,
@@ -148,6 +149,16 @@ def test_an_escalation_ends_on_the_warn_row(
         'run: observed "issue #5" · spent 1m39s · $1.02 · escalation at checks\n'
     )
     assert output.endswith("\n⚠ escalation at checks\n")
+
+
+def test_a_recorded_interrupt_ends_on_the_warn_row(
+    dev_project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_record(dev_project, INTERRUPTED_EVENTS, {"checks"})
+    assert main(["show-journal", "--graph"]) == 0
+    output = capsys.readouterr().out
+    assert output.splitlines()[0].endswith("· interrupted at checks")
+    assert output.endswith("\n⚠ interrupted at checks\n")
 
 
 def test_an_interrupted_run_names_its_node_and_drops_the_running_durations(

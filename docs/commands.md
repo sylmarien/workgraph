@@ -156,7 +156,8 @@ A follow polls the run record every 0.5 s and never writes to it. For a
 stopped run without `--until-end`, or for an ended node run, it prints the
 same output as the command without `--follow`. It exits 0 at its end, and
 130 on Ctrl-C. Two conditions end it with a message on stderr and exit 1:
-- `the run stopped without a stop event`: the run is interrupted.
+- `the run stopped without a stop event`: the run's process exited between
+  events.
 - `the run was replaced`: the journal shrank or is gone; a new `run` wiped
   the record.
 
@@ -210,14 +211,17 @@ The line is colored on a terminal and plain when piped. Exit codes:
 - `5` — budget stop: the spent time or the spent cost reached a limit of a
   budget. The output is the progress line `<node>: budget` and the stop
   line; the error names the limit.
-- `130` — interrupted: Ctrl+C or SIGTERM during a node run. The run record
-  keeps the node; `resume` enters it.
+- `130` — interrupted: Ctrl+C, SIGTERM, or SIGHUP during a node run. A run
+  started under `nohup` ignores SIGHUP. The run
+  kills the process group of every spawn in progress. It records a stop
+  with reason `interrupted` and adds the node run's time to the spent time.
+  `resume` enters the node.
 
 `workgraph resume` restarts a stopped run; a run that reached `END` cannot
 be resumed. What the resume does depends on the stop:
 
-- After a failure, an escalation, or a budget stop, the run enters the
-  stopped node.
+- After a failure, an escalation, a budget stop, or an interrupt, the run
+  enters the stopped node.
 - After a park, `--decision accept|reject` prints `<gate>: <decision>` and
   follows the matching transition without re-running the gate.
 

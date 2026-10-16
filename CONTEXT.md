@@ -79,7 +79,7 @@ An agent setting that one harness owns: `allowed_tools` (Claude), `sandbox` and 
 _Avoid_: Tool setting, permission, capability
 
 **Run**:
-One execution of a workflow, from its start node until `END`, a failure, an escalation, a park, or a budget stop.
+One execution of a workflow, from its start node until `END`, a failure, an escalation, a park, a budget stop, or an interrupt.
 _Avoid_: Execution, instance, job
 
 **Node run**:
@@ -139,12 +139,16 @@ A run whose process is running. The run holds the lock on the lock file while it
 _Avoid_: Live, active, alive
 
 **Interrupted**:
-A run whose process exited between events, leaving no stop. It resumes at the node it was entering.
+A run stopped by a signal workgraph handled, or whose process exited between events. A handled signal records the stop and adds the cut node run's time to the spent time; an exit leaves no stop. It resumes at the node it was entering.
 _Avoid_: Crashed, killed, aborted
 
 **Cut node run**:
 A node run that has no `end` event in the journal once the run's process has exited. An interrupted run leaves one for each node run that was in progress.
 _Avoid_: Aborted node run, unfinished node run
+
+**Cancellation**:
+workgraph killing the process group of every spawn in progress and reaping it, on a hard limit or an interrupt, before it writes the stop and releases the lock.
+_Avoid_: Teardown, shutdown, cleanup
 
 **Stop line**:
 The one line that reports a stop: `END`, or the stop reason and the node, then the spent amounts. `run`, `resume`, and `show-journal` end on it; `status` prints it first.

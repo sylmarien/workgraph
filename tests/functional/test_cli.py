@@ -1,5 +1,6 @@
 """Tests for the command-line entry point."""
 
+import signal
 import subprocess
 import sys
 from importlib.metadata import version
@@ -253,3 +254,12 @@ def test_list_workflows_styles_only_the_source_on_a_terminal(
     output = capsys.readouterr().out
     assert "wg  \x1b[38;5;248mbundled\x1b[0m" in output
     assert not any("\x1b" in line for line in output.splitlines() if line.startswith("    "))
+
+
+def test_an_ignored_sighup_stays_ignored(project: Path) -> None:
+    previous_handler = signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    try:
+        main(["status"])
+        assert signal.getsignal(signal.SIGHUP) is signal.SIG_IGN
+    finally:
+        signal.signal(signal.SIGHUP, previous_handler)
