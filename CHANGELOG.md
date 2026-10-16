@@ -2,6 +2,17 @@
 
 <!-- version list -->
 
+## v0.3.27 (2026-10-16)
+
+### Patch
+
+- Pass the PR body on stdin with --body-file -
+  ([`67d8c49`](https://github.com/sylmarien/workgraph/commit/67d8c490becbb807738c46c1870635cb02357205))
+
+- Replace state.json atomically and reject a malformed run state
+  ([`2efcc1e`](https://github.com/sylmarien/workgraph/commit/2efcc1e25ce7ce6d1dd7ed330769693bfa26fe68))
+
+
 ## v0.3.26 (2026-10-16)
 
 ### Patch
