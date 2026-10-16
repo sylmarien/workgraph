@@ -1,6 +1,6 @@
 description = """
 Implements the change the run input names: design, plan, implementation, tests, review, and pull request.
-A gate node parks the run after the design and after the plan.
+A gate node parks the run after the design.
 Every agent node runs on Claude Code.
 """
 start = "design"
@@ -31,14 +31,7 @@ effort = "xhigh"
 outcomes = ["done"]
 
 [nodes.plan.transitions]
-done = "approve-plan"
-
-[nodes.approve-plan]
-gate = "Implement this plan?"
-
-[nodes.approve-plan.transitions]
-accept = "implement"
-reject = "plan"
+done = "implement"
 
 [nodes.implement]
 agent = "wg_implement"
