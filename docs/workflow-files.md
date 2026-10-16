@@ -218,8 +218,8 @@ cost = 5.0                   # stop before the next node once 5 USD are spent
 - Spent cost is the sum of the `total_cost_usd` values the harness reports
   for the run's agent node runs, fanned-out nodes included, carried across
   resumes. A command node adds nothing; a result without the field, or with
-  a non-numeric one, adds nothing; a failed agent run adds the cost it
-  reported. The run state
+  a non-numeric, negative, non-finite, or too-large one, adds nothing; a
+  failed agent run adds the cost it reported. The run state
   stores it as `spent_cost`.
 - A Claude node run reports `total_cost_usd`, computed at list API prices.
   API-key users pay that amount; subscription users see an accounting figure.
@@ -228,11 +228,12 @@ cost = 5.0                   # stop before the next node once 5 USD are spent
   `~/.codex/auth.json` selects the billing rules: a ChatGPT login pays
   nothing for cache writes; an API key, or no readable auth file, pays the
   listed rate. The estimate is not an invoice amount. A model without a
-  known rate, usage the estimate cannot read, or a failed Codex node run
-  adds nothing.
+  known rate, usage the estimate cannot read, or a non-finite estimate adds
+  nothing. A failed Codex node run adds its estimated cost.
 - A Pi node run reports the sum of the costs Pi reports per model call and
-  per compaction. A model without rates in Pi costs 0. A failed Pi node run
-  adds its summed cost.
+  per compaction. A model without rates in Pi costs 0. A negative,
+  non-finite, or too-large cost of one model call or compaction counts as 0,
+  and the other costs still count. A failed Pi node run adds its summed cost.
 - Before entering a node, when the spent cost is at or past the limit, the
   run stops with exit 5 and `stopped = "budget"`, like a soft time limit.
   The node run in progress always finishes; there is no mid-node cost check.

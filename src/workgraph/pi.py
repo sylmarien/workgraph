@@ -15,6 +15,7 @@ from workgraph.harness import (
     read_narration,
     split_lines,
     summarize_tool_input,
+    zero_invalid_cost,
 )
 
 OUTCOME_INSTRUCTION = (
@@ -72,7 +73,10 @@ def _read_text_blocks(message: dict[str, Any]) -> list[str]:
 
 
 def _read_cost_total(priced_object: Any) -> float:
-    """Return the usage.cost.total of the object; a missing or non-numeric value counts as 0."""
+    """Return the usage.cost.total of the object.
+
+    A missing, non-numeric, negative, non-finite, or too-large value counts as 0.
+    """
     value = priced_object
     for key in ("usage", "cost", "total"):
         if not isinstance(value, dict):
@@ -80,7 +84,10 @@ def _read_cost_total(priced_object: Any) -> float:
         value = value.get(key)
     if isinstance(value, bool) or not isinstance(value, int | float):
         return 0.0
-    return float(value)
+    try:
+        return zero_invalid_cost(float(value))
+    except OverflowError:
+        return 0.0
 
 
 def read_result(invocation: AgentInvocation, stdout_lines: Sequence[str]) -> tuple[Any, float]:

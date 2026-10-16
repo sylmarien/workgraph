@@ -8,6 +8,7 @@ import pytest
 from tests.helpers import (
     ANY_SPENT_SECONDS,
     PLANNER_DEFINITION,
+    build_claude_session_event,
     build_codex_event,
     build_codex_response,
     build_outcome_response,
@@ -115,8 +116,8 @@ def test_map_sums_the_costs_of_its_fanned_out_agents(
     assert read_project_state()["spent_cost"] == 1.25
 
 
-@pytest.mark.parametrize("cost", [None, "abc", [1]])
-def test_a_result_without_a_numeric_cost_adds_nothing(
+@pytest.mark.parametrize("cost", [None, "abc", [1], -0.5, float("nan"), float("inf")])
+def test_a_result_with_a_missing_or_malformed_cost_adds_nothing(
     project: Path,
     fake_claude: None,
     capsys: pytest.CaptureFixture[str],
@@ -144,6 +145,48 @@ def test_a_failed_agent_run_counts_its_cost(
     assert main(["run", "cost", "input"]) == 2
     assert read_project_state()["spent_cost"] == 0.5
     assert read_project_state()["stopped"] == "failure"
+
+
+@pytest.mark.parametrize("exit_code", [0, 1])
+@pytest.mark.parametrize(
+    ("response", "failure_when_exit_0", "cost"),
+    [
+        (build_outcome_response("done", cost=0.5), None, 0.5),
+        (build_outcome_response("done"), None, 0),
+        (build_outcome_response("rework", cost=0.5), "agent reported no outcome", 0.5),
+        (build_outcome_response("rework"), "agent reported no outcome", 0),
+        (build_claude_session_event("plan-1"), "agent output holds no result event", 0),
+    ],
+    ids=[
+        "outcome with cost",
+        "outcome without cost",
+        "unknown outcome with cost",
+        "unknown outcome without cost",
+        "no result event",
+    ],
+)
+def test_a_claude_node_run_counts_its_reported_cost_whatever_its_exit_and_output(
+    project: Path,
+    fake_claude: None,
+    capsys: pytest.CaptureFixture[str],
+    exit_code: int,
+    response: str,
+    failure_when_exit_0: str | None,
+    cost: float,
+) -> None:
+    write_workflow(project, "agents")
+    write_agent(project, "planner", PLANNER_DEFINITION)
+    queue_responses(project, f"{response}\tEXIT1" if exit_code else response)
+    expected_failure = "agent exited with code 1" if exit_code else failure_when_exit_0
+    assert main(["run", "agents", "issue #9"]) == (2 if expected_failure else 0)
+    captured_err = capsys.readouterr().err
+    if expected_failure:
+        assert expected_failure in captured_err
+    else:
+        assert captured_err == ""
+    assert read_project_state()["spent_cost"] == cost
+    [end_event] = [event for event in read_project_journal() if event["event"] == "end"]
+    assert end_event["cost"] == cost
 
 
 def test_spent_cost_and_grants_survive_an_escalation(

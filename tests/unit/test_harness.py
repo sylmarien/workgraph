@@ -1,5 +1,5 @@
-"""Tests for the harness argv forms, the session readers, the Pi result reader, and the Pi
-transcript, called without a run."""
+"""Tests for the harness argv forms, the session readers, the Claude and Pi result readers, and
+the Pi transcript, called without a run."""
 
 import json
 from dataclasses import replace
@@ -105,6 +105,55 @@ def test_claude_reads_the_session_of_the_last_event_that_carries_one(
     stdout_lines: list[str], session: str | None
 ) -> None:
     assert claude.read_session(stdout_lines) == session
+
+
+def build_claude_result_line(cost_json: str, session: str, is_error: bool = False) -> str:
+    """Build a Claude result event whose total_cost_usd is the raw JSON text.
+
+    json.dumps cannot write 1e400, so the text goes in as given.
+    """
+    result_event = json.dumps(
+        {
+            "type": "result",
+            "is_error": is_error,
+            "structured_output": {"outcome": "done"},
+            "session_id": session,
+        }
+    )
+    return f'{result_event[:-1]}, "total_cost_usd": {cost_json}}}'
+
+
+@pytest.mark.parametrize(
+    ("invocation", "session"),
+    [
+        (build_invocation(), "plan-1"),
+        (build_invocation(session="plan-1", previous_cost=0.2), "plan-1"),
+        (build_invocation(session="plan-1", previous_cost=0.2), "plan-2"),
+    ],
+    ids=["fresh", "resumed same session", "resumed other session"],
+)
+@pytest.mark.parametrize(
+    "cost_json",
+    ["-0.5", "NaN", "Infinity", "-Infinity", "1e400", "1" + "0" * 399, '"nan"'],
+    ids=["negative", "NaN", "Infinity", "-Infinity", "1e400", "400-digit integer", "nan string"],
+)
+def test_claude_counts_a_negative_non_finite_or_overflowing_cost_as_zero(
+    invocation: AgentInvocation, session: str, cost_json: str
+) -> None:
+    structured_output, cost = claude.read_result(
+        invocation, [build_claude_result_line(cost_json, session)]
+    )
+    assert structured_output == {"outcome": "done"}
+    assert cost == 0
+
+
+def test_a_claude_error_result_with_a_nan_cost_fails_with_zero_cost() -> None:
+    with pytest.raises(NodeFailure) as failure:
+        claude.read_result(
+            build_invocation(), [build_claude_result_line("NaN", "plan-1", is_error=True)]
+        )
+    assert str(failure.value) == "node 'plan': agent reported an error"
+    assert failure.value.cost == 0
 
 
 @pytest.mark.parametrize(
@@ -281,8 +330,25 @@ def test_pi_reports_no_structured_output_for_a_last_message_that_is_not_a_json_o
         {"cost": {}},
         {"cost": {"total": "0.4"}},
         {"cost": {"total": True}},
+        {"cost": {"total": -0.5}},
+        {"cost": {"total": float("nan")}},
+        {"cost": {"total": float("inf")}},
+        {"cost": {"total": float("-inf")}},
+        {"cost": {"total": 10**400}},
     ],
-    ids=["usage null", "no cost", "cost null", "no total", "string total", "boolean total"],
+    ids=[
+        "usage null",
+        "no cost",
+        "cost null",
+        "no total",
+        "string total",
+        "boolean total",
+        "negative total",
+        "NaN total",
+        "Infinity total",
+        "-Infinity total",
+        "400-digit total",
+    ],
 )
 def test_pi_counts_a_malformed_cost_total_as_zero(usage: Any) -> None:
     message_end = json.loads(build_pi_message_end('{"outcome": "done"}'))
@@ -290,6 +356,15 @@ def test_pi_counts_a_malformed_cost_total_as_zero(usage: Any) -> None:
     structured_output, cost = pi.read_result(build_invocation(), [json.dumps(message_end)])
     assert structured_output == {"outcome": "done"}
     assert cost == 0
+
+
+def test_pi_sums_the_finite_costs_around_a_nan_cost_total() -> None:
+    stdout_lines = [
+        build_pi_message_end("Working.", cost=0.3),
+        build_pi_response("done", cost=float("nan")),
+    ]
+    _, cost = pi.read_result(build_invocation(), stdout_lines)
+    assert cost == pytest.approx(0.3)
 
 
 def test_pi_counts_a_compaction_without_a_result_as_zero() -> None:
