@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.3.28 (2026-10-17)
+
+### Patch
+
+- Parse an empty commit message in the release parser
+  ([`1b3141c`](https://github.com/sylmarien/workgraph/commit/1b3141c44df72bb260508682dd0fb4c5bc43c820))
+
+
 ## v0.3.27 (2026-10-16)
 
 ### Patch
