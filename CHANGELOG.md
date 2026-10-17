@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.3.29 (2026-10-17)
+
+### Patch
+
+- Count the cost of every completed agent attempt and reject non-finite costs
+  ([`c18c146`](https://github.com/sylmarien/workgraph/commit/c18c1461186323f77235cff5844a89c384430d6a))
+
+
 ## v0.3.28 (2026-10-17)
 
 ### Patch
