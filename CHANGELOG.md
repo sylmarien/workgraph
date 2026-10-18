@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.3.32 (2026-10-18)
+
+### Patch
+
+- Validate workflow shapes, closed key sets, and agent definitions at load
+  ([`437878a`](https://github.com/sylmarien/workgraph/commit/437878a12b80a435cfab776ee3a0b8bf94ae38d3))
+
+
 ## v0.3.31 (2026-10-18)
 
 ### Patch
