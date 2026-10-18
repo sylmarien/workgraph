@@ -55,6 +55,47 @@ def recorded_project(dev_project: Path) -> Path:
     return dev_project
 
 
+def read_input_section(output: str) -> str:
+    """Return the input section of a show-node output."""
+    return output.partition("── input ──\n")[2].partition("── stdout ──\n")[0]
+
+
+def test_the_input_section_renders_the_delivered_slots_between_the_run_input_and_the_handoff(
+    recorded_project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    events = list(TEST_2_ENDED_EVENTS)
+    events[find_event_index(events, "plan#2", "start")] = build_start_event(
+        "plan#2",
+        91,
+        CHECKS_DELIVERED_HANDOFF,
+        store={"brief": "Brief.\nTwo lines.", "plan": "Plan."},
+    )
+    write_record(recorded_project, events, {"checks"})
+    assert main(["show-node", "plan#2"]) == 0
+    assert read_input_section(capsys.readouterr().out) == (
+        f"issue #5\n\nStore brief:\nBrief.\nTwo lines.\n\nStore plan:\nPlan.\n\n"
+        f"Handoff from checks:\n{CHECKS_HANDOFF}\n\n"
+    )
+
+
+def test_a_command_node_run_renders_its_delivered_slots(
+    recorded_project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    events = list(TEST_2_ENDED_EVENTS)
+    events[find_event_index(events, "lint#1", "start")] = build_start_event(
+        "lint#1",
+        31,
+        {"source": "plan", "text": PLAN_HANDOFF},
+        map="checks",
+        store={"brief": "Brief."},
+    )
+    write_record(recorded_project, events, {"checks"})
+    assert main(["show-node", "lint#1"]) == 0
+    assert read_input_section(capsys.readouterr().out) == (
+        f"issue #5\n\nStore brief:\nBrief.\n\nHandoff from plan:\n{PLAN_HANDOFF}\n\n"
+    )
+
+
 def test_ended_agent_node_run(recorded_project: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert main(["show-node", "plan#1"]) == 0
     assert (

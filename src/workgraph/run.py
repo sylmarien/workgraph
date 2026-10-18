@@ -477,7 +477,15 @@ def _run_nodes(
         # of the node run.
         resumed_session = _take_session(state, directory, current_node, node_definition, defaults)
         node_run_name = _name_next_node_run(state, directory, current_node)
-        _start_node_run(directory, node_run_name, node_definition, handoff, session=resumed_session)
+        delivered_slots = _collect_delivered_slots(state.get("store", {}), node_definition)
+        _start_node_run(
+            directory,
+            node_run_name,
+            node_definition,
+            handoff,
+            delivered_slots,
+            session=resumed_session,
+        )
         started_monotonic = time.monotonic()
         try:
             if "agent" in node_definition:
@@ -486,6 +494,7 @@ def _run_nodes(
                     node_definition,
                     defaults,
                     run_input,
+                    delivered_slots,
                     handoff,
                     directory,
                     state,
@@ -506,7 +515,13 @@ def _run_nodes(
                 )
             else:
                 result = _run_command(
-                    node_run_name, node_definition, directory, hard_time_limit, spent_time
+                    node_run_name,
+                    node_definition,
+                    directory,
+                    handoff,
+                    delivered_slots,
+                    hard_time_limit,
+                    spent_time,
                 )
         except KeyboardInterrupt:
             # The node run is cut: it has no end event.
@@ -732,19 +747,28 @@ def _store_interrupted_session(
     save_state(state, directory)
 
 
+def _collect_delivered_slots(
+    store: dict[str, str], node_definition: NodeDefinition
+) -> dict[str, str]:
+    """Return the slots the node reads that the store holds, in read order."""
+    return {slot: store[slot] for slot in node_definition.get("read", []) if slot in store}
+
+
 def _start_node_run(
     directory: Path,
     node_run_name: str,
     node_definition: NodeDefinition,
     handoff: tuple[str, str] | None,
+    delivered_slots: dict[str, str],
     map_name: str | None = None,
     session: str | None = None,
 ) -> None:
     """Create the output files of a command or agent node run, then journal its start.
 
     A fanned-out node run names its map node; the start event carries map only then.
-    It carries session only when the node run resumes one, and head, the SHA of HEAD, only for a
-    command or agent node run in a work tree with a commit.
+    It carries store, the delivered slots, only when there are any, session only when the node
+    run resumes one, and head, the SHA of HEAD, only for a command or agent node run in a work
+    tree with a commit.
     """
     if "map" not in node_definition:
         for stream in ("stdout", "stderr"):
@@ -754,6 +778,7 @@ def _start_node_run(
         "start",
         node=node_run_name,
         handoff={"source": handoff[0], "text": handoff[1]} if handoff else None,
+        **({"store": delivered_slots} if delivered_slots else {}),
         **({} if map_name is None else {"map": map_name}),
         **({} if session is None else {"session": session}),
         **_build_head_field(directory, node_definition),
@@ -779,17 +804,22 @@ def _end_node_run(
     target: str | None = None,
     map_name: str | None = None,
 ) -> None:
-    """Store the session the node run ended with, then record its end with its progress line.
+    """Store the session and the slot handoff of the node run, then record its end with its progress line.
 
+    A node with a store slot keeps its handoff there; a node run without a handoff leaves the slot.
     end_fields holds the one key the event ends with: outcome or failure. A fanned-out end
     carries no spent amounts. The event carries session only when the node run has one, and
     head, the SHA of HEAD, unless the node is a map node or the directory has no HEAD.
     """
     node_name = parse_node_name(node_run_name)
-    if session is not None:
+    writes_slot = "store" in node_definition and handoff is not None
+    if session is not None or writes_slot:
         # A fan-out ends its node runs from several threads.
         with _STATE_LOCK:
-            state.setdefault("sessions", {})[node_name] = session
+            if session is not None:
+                state.setdefault("sessions", {})[node_name] = session
+            if writes_slot:
+                state.setdefault("store", {})[node_definition["store"]] = handoff
             save_state(state, directory)
     spent_amounts = {} if map_name is not None else {key: state[key] for key in SPENT_AMOUNT_KEYS}
     _record_event(
@@ -848,12 +878,14 @@ def _spawn(
     directory: Path,
     hard_time_limit: float | None,
     spent_time: float,
+    env: dict[str, str] | None = None,
 ) -> subprocess.Popen[bytes]:
     """Run the command in its own process group in directory; write its output to the node run's files.
 
-    The command reads no stdin. _spawn cancels the spawn when the spent time reaches the hard
-    limit, and when an interrupt reaches it. _spawn raises KeyboardInterrupt for a spawn that
-    cancel_spawns_in_progress cancelled or refused.
+    The command reads no stdin and runs in env, which defaults to workgraph's environment.
+    _spawn cancels the spawn when the spent time reaches the hard limit, and when an interrupt
+    reaches it. _spawn raises KeyboardInterrupt for a spawn that cancel_spawns_in_progress
+    cancelled or refused.
     """
     timeout = None if hard_time_limit is None else hard_time_limit - spent_time
     try:
@@ -870,6 +902,7 @@ def _spawn(
             process = subprocess.Popen(
                 argv,
                 cwd=directory,
+                env=env,
                 stdin=subprocess.DEVNULL,
                 stdout=stdout,
                 stderr=stderr,
@@ -903,12 +936,33 @@ def _run_command(
     node_run_name: str,
     node_definition: NodeDefinition,
     directory: Path,
+    handoff: tuple[str, str] | None,
+    delivered_slots: dict[str, str],
     hard_time_limit: float | None,
     spent_time: float,
 ) -> NodeRunResult:
-    """Run the command; a command node reports no handoff and no cost."""
+    """Run the command; a command node reports no handoff and no cost.
+
+    A node that reads slots finds them in the files of WORKGRAPH_STORE, and a node with an incoming
+    handoff finds it in the file WORKGRAPH_HANDOFF names. Both variables are unset otherwise.
+    """
+    env = {
+        name: value
+        for name, value in os.environ.items()
+        if name not in ("WORKGRAPH_STORE", "WORKGRAPH_HANDOFF")
+    }
+    if "read" in node_definition:
+        store_directory = build_output_path(directory, node_run_name, "store").absolute()
+        store_directory.mkdir()
+        for slot, slot_text in delivered_slots.items():
+            (store_directory / slot).write_text(slot_text, encoding="utf-8")
+        env["WORKGRAPH_STORE"] = str(store_directory)
+    if handoff is not None:
+        handoff_file = build_output_path(directory, node_run_name, "handoff").absolute()
+        handoff_file.write_text(handoff[1], encoding="utf-8")
+        env["WORKGRAPH_HANDOFF"] = str(handoff_file)
     process = _spawn(
-        node_run_name, node_definition["command"], directory, hard_time_limit, spent_time
+        node_run_name, node_definition["command"], directory, hard_time_limit, spent_time, env
     )
     return NodeRunResult("pass" if process.returncode == 0 else "fail", None, 0.0)
 
@@ -928,7 +982,10 @@ def _run_map(
     defaults = workflow["defaults"]
 
     def run_fanned_out(
-        fanned_out_node: str, fanned_out_run_name: str, resumed_session: str | None
+        fanned_out_node: str,
+        fanned_out_run_name: str,
+        resumed_session: str | None,
+        delivered_slots: dict[str, str],
     ) -> tuple[NodeRunResult, str]:
         fanned_out_definition = nodes[fanned_out_node]
         _start_node_run(
@@ -936,6 +993,7 @@ def _run_map(
             fanned_out_run_name,
             fanned_out_definition,
             handoff,
+            delivered_slots,
             map_name=map_name,
             session=resumed_session,
         )
@@ -946,6 +1004,7 @@ def _run_map(
                     fanned_out_definition,
                     defaults,
                     state["input"],
+                    delivered_slots,
                     handoff,
                     directory,
                     state,
@@ -958,6 +1017,8 @@ def _run_map(
                     fanned_out_run_name,
                     fanned_out_definition,
                     directory,
+                    handoff,
+                    delivered_slots,
                     hard_time_limit,
                     spent_time,
                 )
@@ -990,6 +1051,10 @@ def _run_map(
         _take_session(state, directory, fanned_out_node, nodes[fanned_out_node], defaults)
         for fanned_out_node in fanned_out_nodes
     ]
+    fanned_out_delivered_slots = [
+        _collect_delivered_slots(state.get("store", {}), nodes[fanned_out_node])
+        for fanned_out_node in fanned_out_nodes
+    ]
     fanned_out_runs = [
         _name_next_node_run(state, directory, fanned_out_node)
         for fanned_out_node in fanned_out_nodes
@@ -999,7 +1064,11 @@ def _run_map(
             try:
                 fanned_out_results, handoff_blocks = zip(
                     *pool.map(
-                        run_fanned_out, fanned_out_nodes, fanned_out_runs, fanned_out_sessions
+                        run_fanned_out,
+                        fanned_out_nodes,
+                        fanned_out_runs,
+                        fanned_out_sessions,
+                        fanned_out_delivered_slots,
                     ),
                     strict=True,
                 )
@@ -1020,18 +1089,21 @@ def _run_map(
 def _build_agent_message(
     agent_node_name: str,
     run_input: str,
+    delivered_slots: dict[str, str],
     handoff: tuple[str, str] | None,
     resumed_session: str | None,
 ) -> str:
     """Build the user message of an agent node run.
 
-    A fresh session receives the run input and the handoff; a resumed session receives the
-    handoff alone, or a fixed line when there is none.
+    A fresh session receives the run input, the slot blocks, and the handoff; a resumed session
+    receives the slot blocks and the handoff, or a fixed line when there is none.
     """
-    handoff_block = None if handoff is None else f"Handoff from {handoff[0]}:\n{handoff[1]}"
-    if resumed_session is not None:
-        return handoff_block or f"The run re-entered {agent_node_name} with no handoff."
-    return run_input if handoff_block is None else f"{run_input}\n\n{handoff_block}"
+    slot_blocks = [f"Store {slot}:\n{text}" for slot, text in delivered_slots.items()]
+    handoff_blocks = [] if handoff is None else [f"Handoff from {handoff[0]}:\n{handoff[1]}"]
+    if resumed_session is None:
+        return "\n\n".join([run_input, *slot_blocks, *handoff_blocks])
+    no_handoff_line = f"The run re-entered {agent_node_name} with no handoff."
+    return "\n\n".join([*slot_blocks, *(handoff_blocks or [no_handoff_line])])
 
 
 def _read_stdout_lines(directory: Path, node_run_name: str) -> list[str]:
@@ -1066,6 +1138,7 @@ def _run_agent(
     node_definition: NodeDefinition,
     defaults: AgentSettings,
     run_input: str,
+    delivered_slots: dict[str, str],
     handoff: tuple[str, str] | None,
     directory: Path,
     state: dict[str, Any],
@@ -1089,7 +1162,9 @@ def _run_agent(
         agent_node_name=agent_node_name,
         agent_name=node_definition["agent"],
         agent_definition=agent_definition,
-        prompt=_build_agent_message(agent_node_name, run_input, handoff, resumed_session),
+        prompt=_build_agent_message(
+            agent_node_name, run_input, delivered_slots, handoff, resumed_session
+        ),
         model=settings["model"],
         effort=settings["effort"],
         outcomes=node_definition["outcomes"],
@@ -1120,7 +1195,9 @@ def _run_agent(
                 invocation,
                 session=None,
                 previous_cost=0.0,
-                prompt=_build_agent_message(agent_node_name, run_input, handoff, None),
+                prompt=_build_agent_message(
+                    agent_node_name, run_input, delivered_slots, handoff, None
+                ),
             )
             with harness.build_argv(invocation) as argv:
                 process = _spawn(

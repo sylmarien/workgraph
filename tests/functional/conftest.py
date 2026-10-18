@@ -100,6 +100,14 @@ def fake_uv(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
+def report_delivery(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Put a report-delivery command on PATH that records what a command node run received."""
+    install_fake_executable(
+        project, monkeypatch, FIXTURES_DIR / "scripts" / "report_delivery.sh", "report-delivery"
+    )
+
+
+@pytest.fixture
 def bundled_project(project: Path, fake_claude: None, fake_codex: None, fake_uv: None) -> Path:
     """Make the project a git repository with one commit, run by fake claude, codex, and uv."""
     init_repository(project)

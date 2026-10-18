@@ -192,9 +192,7 @@ def follow_node(directory: Path, node_run_identifier: str, raw: bool) -> Iterato
     start_event = record.start_events[node_run_name]
     yield from _render_header(record, node_run_name)
     yield Text()
-    yield from _render_section(
-        "input", _render_input(record.events[0]["input"], start_event["handoff"])
-    )
+    yield from _render_section("input", _render_input(record.events[0]["input"], start_event))
     yield _render_heading("stdout")
     output_readers = (
         None
@@ -257,7 +255,7 @@ def _render_node_run(record: _RunRecord, node_run_name: str, raw: bool) -> list[
         *_render_header(record, node_run_name),
         *_render_status(record, node_run_name, now),
         Text(),
-        *_render_section("input", _render_input(record.events[0]["input"], start_event["handoff"])),
+        *_render_section("input", _render_input(record.events[0]["input"], start_event)),
         *_render_section("stdout", stdout_body),
         *_render_section("stderr", stderr_body),
         *_render_footer(record, node_run_name, now),
@@ -611,9 +609,12 @@ def _render_section(title: str, body: Sequence[Line]) -> list[Line]:
     return [_render_heading(title), *(body or [Text("(none)", GREY)]), Text()]
 
 
-def _render_input(run_input: str, handoff: dict[str, str] | None) -> list[Line]:
-    """Return the run input, then the delivered handoff."""
+def _render_input(run_input: str, start_event: Event) -> list[Line]:
+    """Return the run input, then the slots and the handoff the start event records."""
     lines: list[Line] = [Text(run_input)]
+    for slot, slot_text in start_event.get("store", {}).items():
+        lines += [Text(), Text(f"Store {slot}:", "bold"), *split_lines(slot_text)]
+    handoff = start_event["handoff"]
     if handoff:
         lines += [Text(), Text(f"Handoff from {handoff['source']}:", "bold")]
         lines += split_lines(handoff["text"])

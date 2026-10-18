@@ -1,0 +1,44 @@
+start = "design"
+
+[defaults]
+harness = "claude"
+model = "opus"
+effort = "high"
+
+[nodes.design]
+agent = "designer"
+outcomes = ["done"]
+store = "brief"
+
+[nodes.design.transitions]
+done = "review"
+
+[nodes.review]
+map = ["critique", "audit", "probe"]
+resolve = "all"
+
+[nodes.review.transitions]
+pass = "summarize"
+fail = "review"
+
+[nodes.critique]
+agent = "critic"
+outcomes = ["pass", "fail"]
+store = "critique"
+
+[nodes.audit]
+agent = "auditor"
+outcomes = ["pass", "fail"]
+read = ["brief", "critique"]
+
+[nodes.probe]
+command = "true"
+read = ["brief"]
+
+[nodes.summarize]
+agent = "summarizer"
+outcomes = ["done"]
+read = ["critique"]
+
+[nodes.summarize.transitions]
+done = "END"

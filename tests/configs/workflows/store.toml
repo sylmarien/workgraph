@@ -1,0 +1,40 @@
+start = "design"
+
+[defaults]
+harness = "claude"
+model = "opus"
+effort = "high"
+
+[nodes.design]
+agent = "designer"
+outcomes = ["done", "again"]
+store = "brief"
+
+[nodes.design.transitions]
+done = "plan"
+again = "design"
+
+[nodes.plan]
+agent = "planner"
+outcomes = ["done"]
+store = "plan"
+
+[nodes.plan.transitions]
+done = "build"
+
+[nodes.build]
+agent = "builder"
+outcomes = ["done", "rework"]
+read = ["plan", "brief"]
+
+[nodes.build.transitions]
+done = "check"
+rework = "build"
+
+[nodes.check]
+command = "true"
+read = ["brief"]
+
+[nodes.check.transitions]
+pass = "END"
+fail = "END"

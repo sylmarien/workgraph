@@ -27,6 +27,10 @@ DURATION_PATTERN = re.compile(r"(\d+(?:\.\d+)?)([smh]?)")
 DURATION_UNITS = {"": 1, "s": 1, "m": 60, "h": 3600}
 DEFINITION_SOURCES: tuple[str, str, str] = ("project", "home", "bundled")
 NAME_LIST_SHAPE = "a non-empty list of distinct non-empty strings"
+SLOT_NAME_PATTERN = re.compile(r"[A-Za-z0-9_-]+")
+SLOT_CHARACTERS = "ASCII letters, digits, '_', and '-'"
+SLOT_SHAPE = f"a non-empty string of {SLOT_CHARACTERS}"
+SLOT_LIST_SHAPE = f"a non-empty list of distinct non-empty strings of {SLOT_CHARACTERS}"
 SETTING_SHAPES = {
     "harness": "a string",
     "model": "a string",
@@ -49,6 +53,8 @@ NODE_SHAPES = {
     "gate": "a non-empty question",
     "map": NAME_LIST_SHAPE,
     "outcomes": NAME_LIST_SHAPE,
+    "store": SLOT_SHAPE,
+    "read": SLOT_LIST_SHAPE,
     "transitions": "a table",
     "limits": "a table",
     "resolve": "a string",
@@ -70,6 +76,14 @@ def _is_name_list(value: object) -> bool:
     )
 
 
+def _is_slot_name(value: object) -> bool:
+    return isinstance(value, str) and SLOT_NAME_PATTERN.fullmatch(value) is not None
+
+
+def _is_slot_list(value: object) -> bool:
+    return _is_name_list(value) and all(_is_slot_name(item) for item in cast(list[str], value))
+
+
 def _is_positive_integer(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value >= 1
 
@@ -80,6 +94,8 @@ SHAPE_CHECKS: dict[str, Callable[[object], bool]] = {
     "a non-empty question": _is_non_empty_string,
     "a table": lambda value: isinstance(value, dict),
     NAME_LIST_SHAPE: _is_name_list,
+    SLOT_SHAPE: _is_slot_name,
+    SLOT_LIST_SHAPE: _is_slot_list,
     "an integer of at least 1": _is_positive_integer,
     "any value": lambda value: True,
 }
@@ -124,6 +140,8 @@ class NodeDefinition(AgentSettings, total=False):
     map: list[str]
     gate: str
     outcomes: list[str]
+    store: str
+    read: list[str]
     resolve: str
     transitions: Required[dict[str, str]]
     limits: Required[NodeLimits]
@@ -357,6 +375,28 @@ def _validate_workflow(workflow_name: str, workflow: dict[str, Any]) -> None:
     defaults = workflow.get("defaults", {})
     for node_name, node_definition in nodes.items():
         _validate_node(workflow_name, nodes, defaults, fanned_out_by, node_name, node_definition)
+    _validate_slots(workflow_name, nodes)
+
+
+def _validate_slots(workflow_name: str, nodes: dict[str, NodeDefinition]) -> None:
+    """Check that each slot has one writer and that every read slot has a writer."""
+    writers: dict[str, str] = {}
+    for node_name, node_definition in nodes.items():
+        if "store" in node_definition:
+            slot = node_definition["store"]
+            if slot in writers:
+                raise WorkflowError(
+                    f"{workflow_name}: node '{node_name}': 'store': slot '{slot}'"
+                    f" is already declared by node '{writers[slot]}'"
+                )
+            writers[slot] = node_name
+    for node_name, node_definition in nodes.items():
+        for slot in node_definition.get("read", []):
+            if slot not in writers:
+                raise WorkflowError(
+                    f"{workflow_name}: node '{node_name}': 'read': slot '{slot}'"
+                    " is declared by no node's 'store'"
+                )
 
 
 def _validate_budget(workflow_name: str, budget: dict[str, Any]) -> dict[str, float]:
@@ -421,6 +461,10 @@ def _validate_node(
         kind = next(kind for kind in NODE_KINDS if kind in node_definition)
         if "outcomes" in node_definition:
             fail(f"a {kind} node cannot declare 'outcomes'")
+        if "store" in node_definition:
+            fail(f"a {kind} node cannot declare 'store'")
+        if kind in ("map", "gate") and "read" in node_definition:
+            fail(f"a {kind} node cannot declare 'read'")
         for setting in (*AGENT_SETTINGS, *HARNESS_SETTINGS):
             if setting in node_definition:
                 fail(f"a {kind} node cannot declare '{setting}'")

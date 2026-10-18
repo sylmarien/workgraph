@@ -170,8 +170,14 @@ One value from a node's closed set of possible results.
 _Avoid_: Result, status, exit state
 
 **Handoff**:
-Optional free text an agent node reports alongside its outcome. workgraph delivers it to the node the taken transition targets, then discards it. A command node forwards it unchanged to its own successor. A map node composes its handoff from one block per fanned-out node. A gate node shows it to the human.
+Optional free text an agent node reports alongside its outcome. workgraph delivers it to the node the taken transition targets, then discards it. A command node forwards it unchanged to its own successor. A map node composes its handoff from one block per fanned-out node. A gate node shows it to the human. A node with a slot also keeps its handoff there. A command node receives the handoff in the file `WORKGRAPH_HANDOFF` names.
 _Avoid_: Payload, message, artifact
+
+**Store**:
+The named values a run keeps in its state across node runs and resumes. A node with a slot writes its handoff there. A node that reads a slot receives its value on entry: an agent node in its prompt, a command node in a file.
+
+**Slot**:
+One named value of the store, written by one node.
 
 **Transition**:
 The routing from one way a node run can end — an outcome, or the visit limit tripping — to a target node or `END`. A node's transitions are total: every outcome has one.
