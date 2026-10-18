@@ -13,6 +13,7 @@ from tests.helpers import (
     ANY_SPENT_SECONDS,
     FIXTURES_DIR,
     build_outcome_response,
+    find_event,
     find_flag_value,
     install_script,
     queue_agent_responses,
@@ -24,7 +25,7 @@ from tests.helpers import (
 )
 from workgraph import run
 from workgraph.cli import main
-from workgraph.run import is_in_progress
+from workgraph.run import RUN_DIR, is_in_progress
 
 
 def test_map_all_passes_when_every_fanned_out_node_passes(
@@ -214,6 +215,24 @@ def test_map_reports_every_fanned_out_node_outcome_and_failure(
     capsys.readouterr()
     assert main(["show-node", "checks"]) == 0
     assert capsys.readouterr().out.endswith(f"\n── handoff ──\n{expected_handoff}\n\n")
+
+
+def test_a_failed_fanned_out_command_fills_its_block_with_its_handoff(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "fan", {"nodes.typecheck.command": "false"})
+    assert main(["run", "fan", "input"]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert sorted(lines[:2]) == ["checks/lint: pass", "checks/typecheck: fail"]
+    assert lines[2:] == ["checks: fail", "END · spent 0s"]
+    assert find_event(project, "checks#1", "end")["handoff"] == (
+        "lint: pass\n\n"
+        "typecheck: fail\n"
+        "false\n"
+        "exit 1\n"
+        f"{project / RUN_DIR / 'typecheck#1.stdout'}\n"
+        f"{project / RUN_DIR / 'typecheck#1.stderr'}"
+    )
 
 
 def wait_until_process_group_ends(group_id: int) -> None:

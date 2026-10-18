@@ -9,6 +9,7 @@ import pytest
 from tests.helpers import (
     build_codex_response,
     build_outcome_response,
+    find_event,
     find_flag_value,
     queue_agent_responses,
     queue_responses,
@@ -17,6 +18,7 @@ from tests.helpers import (
     read_spawn_argv,
 )
 from workgraph.cli import main
+from workgraph.run import RUN_DIR
 
 BUNDLED_WORKFLOW_NAMES = ("wg", "wg_codex", "wg-eco")
 for_each_bundled_workflow = pytest.mark.parametrize("workflow_name", BUNDLED_WORKFLOW_NAMES)
@@ -178,8 +180,14 @@ def test_a_failed_test_reruns_implement_with_its_handoff(
         "pr#1",
     ]
     assert read_last_stop(bundled_project) == ("end", "pr")
-    # The failed command node forwards the handoff it received.
-    assert build_prompt("implement", "Implemented.") in read_prompts(bundled_project)
+    # The failed command node reports its exit code and output paths to implement.
+    handoff = find_event(bundled_project, "test#1", "end")["handoff"]
+    assert handoff.endswith(
+        "\nexit 1\n"
+        f"{bundled_project / RUN_DIR / 'test#1.stdout'}\n"
+        f"{bundled_project / RUN_DIR / 'test#1.stderr'}"
+    )
+    assert build_prompt("test", handoff) in read_prompts(bundled_project)
 
 
 @for_each_bundled_workflow

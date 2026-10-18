@@ -618,3 +618,19 @@ lint: pass
 
 """
     )
+
+
+def test_a_failed_command_node_run_prints_its_handoff(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "loop")
+    assert main(["run", "loop", "input"]) == 0
+    capsys.readouterr()
+    assert main(["show-node", "check#1"]) == 0
+    assert capsys.readouterr().out.endswith(
+        "\n── handoff ──\n"
+        "sh -c 'test -f flag || { touch flag; exit 1; }'\n"
+        "exit 1\n"
+        f"{project / RUN_DIR / 'check#1.stdout'}\n"
+        f"{project / RUN_DIR / 'check#1.stderr'}\n\n"
+    )

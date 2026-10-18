@@ -47,6 +47,7 @@ JOURNAL_FILE = RUN_DIR / "journal.jsonl"
 LOCK_FILE = Path(".workgraph") / "run.lock"
 LOCK_RETRY_TIMEOUT_SECONDS = 1.0
 LOCK_RETRY_INTERVAL_SECONDS = 0.05
+COMMAND_HANDOFF_OUTPUT_LINE_LIMIT = 100
 SPENT_AMOUNT_KEYS = ("spent_time", "spent_cost")
 
 # Secondary text style.
@@ -616,7 +617,7 @@ def _run_nodes(
         if "agent" in node_definition:
             # workgraph discards the handoff after delivering it to an agent.
             handoff = None
-        # A command node that reports no handoff forwards the one it received.
+        # A command node run that ends with pass reports no handoff and forwards the one it received.
         if target == END:
             handoff = None
         elif result.handoff is not None:
@@ -992,6 +993,28 @@ def _spawn(
     return process
 
 
+def _format_command_handoff(
+    node_run_name: str, command: str, exit_code: int, directory: Path
+) -> str:
+    """Return the handoff of a failed command node run, with the last lines of each non-empty node run output."""
+    output_paths = {
+        stream: build_output_path(directory, node_run_name, stream)
+        for stream in ("stdout", "stderr")
+    }
+    header = "\n".join(
+        [command, f"exit {exit_code}", *(str(path.absolute()) for path in output_paths.values())]
+    )
+    sections = [header]
+    for stream, path in output_paths.items():
+        output_bytes = path.read_bytes()
+        if output_bytes:
+            lines = output_bytes.decode("utf-8", errors="replace").split("\n")
+            if lines[-1] == "":
+                lines.pop()
+            sections.append("\n".join([f"{stream}:", *lines[-COMMAND_HANDOFF_OUTPUT_LINE_LIMIT:]]))
+    return "\n\n".join(sections)
+
+
 def _run_command(
     node_run_name: str,
     node_definition: NodeDefinition,
@@ -1001,7 +1024,7 @@ def _run_command(
     hard_time_limit: float | None,
     spent_time: float,
 ) -> NodeRunResult:
-    """Run the command; a command node reports no handoff and no cost.
+    """Run the command. A node run that ends with `fail` reports a handoff. A command node reports no cost.
 
     A node that reads slots finds them in the files of WORKGRAPH_STORE, and a node with an incoming
     handoff finds it in the file WORKGRAPH_HANDOFF names. Both variables are unset otherwise.
@@ -1024,7 +1047,15 @@ def _run_command(
     process = _spawn(
         node_run_name, node_definition["command"], directory, hard_time_limit, spent_time, env
     )
-    return NodeRunResult("pass" if process.returncode == 0 else "fail", None, 0.0)
+    if process.returncode == 0:
+        return NodeRunResult("pass", None, 0.0)
+    return NodeRunResult(
+        "fail",
+        _format_command_handoff(
+            node_run_name, node_definition["command"], process.returncode, directory
+        ),
+        0.0,
+    )
 
 
 def _run_map(

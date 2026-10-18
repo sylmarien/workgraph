@@ -25,6 +25,7 @@ from tests.helpers import (
     RunLockHolder,
     build_codex_response,
     build_outcome_response,
+    find_event,
     find_flag_value,
     queue_responses,
     read_project_journal,
@@ -41,6 +42,7 @@ from workgraph.cli import main
 from workgraph.run import (
     JOURNAL_FILE,
     LOCK_FILE,
+    RUN_DIR,
     STATE_FILE,
     is_in_progress,
 )
@@ -326,6 +328,126 @@ def test_handoff_forwarded_by_a_command_is_delivered_on_resume(
         "issue #9\n\nHandoff from plan:\nSplit the work in two.",
         "issue #9\n\nHandoff from plan:\nSplit the work in two.",
     ]
+
+
+def test_a_failed_command_delivers_its_handoff_to_the_agent_it_routes_to(
+    project: Path, fake_claude: None
+) -> None:
+    write_workflow(project, "sandwich", {"nodes.test.command": "sh -c 'exit 3'"})
+    write_agent(project, "planner", PLANNER_DEFINITION)
+    queue_responses(project, build_outcome_response("done"), build_outcome_response("done"))
+    assert main(["run", "sandwich", "issue #9"]) == 0
+    prompts = [find_flag_value(argv, "-p") for argv in read_spawn_argv(project)]
+    assert prompts == [
+        "issue #9",
+        "issue #9\n\nHandoff from test:\n"
+        "sh -c 'exit 3'\n"
+        "exit 3\n"
+        f"{project / RUN_DIR / 'test#1.stdout'}\n"
+        f"{project / RUN_DIR / 'test#1.stderr'}",
+    ]
+    assert "handoff" not in read_project_state()
+
+
+def test_a_failed_command_delivers_the_last_lines_of_each_node_run_output(
+    project: Path, fake_claude: None
+) -> None:
+    write_workflow(
+        project, "sandwich", {"nodes.test.command": "sh -c 'echo out; echo err >&2; exit 3'"}
+    )
+    write_agent(project, "planner", PLANNER_DEFINITION)
+    queue_responses(project, build_outcome_response("done"), build_outcome_response("done"))
+    assert main(["run", "sandwich", "issue #9"]) == 0
+    prompts = [find_flag_value(argv, "-p") for argv in read_spawn_argv(project)]
+    assert prompts == [
+        "issue #9",
+        "issue #9\n\nHandoff from test:\n"
+        "sh -c 'echo out; echo err >&2; exit 3'\n"
+        "exit 3\n"
+        f"{project / RUN_DIR / 'test#1.stdout'}\n"
+        f"{project / RUN_DIR / 'test#1.stderr'}\n"
+        "\n"
+        "stdout:\n"
+        "out\n"
+        "\n"
+        "stderr:\n"
+        "err",
+    ]
+
+
+def test_a_failed_command_reports_the_last_100_lines_and_no_section_for_an_empty_node_run_output(
+    project: Path,
+) -> None:
+    write_workflow(project, "minimal", {"nodes.check.command": "sh -c 'seq 1 150; exit 1'"})
+    assert main(["run", "minimal", "input"]) == 0
+    last_100_lines = "\n".join(str(number) for number in range(51, 151))
+    assert find_event(project, "check#1", "end")["handoff"] == (
+        "sh -c 'seq 1 150; exit 1'\n"
+        "exit 1\n"
+        f"{project / RUN_DIR / 'check#1.stdout'}\n"
+        f"{project / RUN_DIR / 'check#1.stderr'}\n"
+        "\n"
+        "stdout:\n"
+        f"{last_100_lines}"
+    )
+
+
+def test_a_failed_command_reads_bytes_that_are_not_utf8_as_the_replacement_character(
+    project: Path,
+) -> None:
+    write_workflow(
+        project, "minimal", {"nodes.check.command": "sh -c 'printf \"a\\377b\"; exit 1'"}
+    )
+    assert main(["run", "minimal", "input"]) == 0
+    assert find_event(project, "check#1", "end")["handoff"] == (
+        "sh -c 'printf \"a\\377b\"; exit 1'\n"
+        "exit 1\n"
+        f"{project / RUN_DIR / 'check#1.stdout'}\n"
+        f"{project / RUN_DIR / 'check#1.stderr'}\n"
+        "\n"
+        "stdout:\n"
+        "a\ufffdb"
+    )
+
+
+def test_a_failed_command_reports_absolute_output_paths_under_a_relative_directory(
+    project: Path,
+) -> None:
+    (project / "target").mkdir()
+    write_workflow(project, "loop")
+    assert main(["--directory", "target", "run", "loop", "input"]) == 0
+    handoff_text = (
+        "sh -c 'test -f flag || { touch flag; exit 1; }'\n"
+        "exit 1\n"
+        f"{project / 'target' / RUN_DIR / 'check#1.stdout'}\n"
+        f"{project / 'target' / RUN_DIR / 'check#1.stderr'}"
+    )
+    assert find_event(project / "target", "check#1", "end")["handoff"] == handoff_text
+    assert find_event(project / "target", "check#2", "start")["handoff"] == {
+        "source": "check",
+        "text": handoff_text,
+    }
+
+
+def test_the_handoff_of_a_failed_command_is_delivered_on_resume(
+    project: Path, fake_claude: None
+) -> None:
+    write_workflow(project, "sandwich", {"nodes.test.command": "sh -c 'exit 3'"})
+    write_agent(project, "planner", PLANNER_DEFINITION)
+    queue_responses(project, build_outcome_response("done"), "EXIT2")
+    assert main(["run", "sandwich", "issue #9"]) == 2
+    handoff_text = (
+        "sh -c 'exit 3'\n"
+        "exit 3\n"
+        f"{project / RUN_DIR / 'test#1.stdout'}\n"
+        f"{project / RUN_DIR / 'test#1.stderr'}"
+    )
+    assert read_project_state()["handoff"] == ["test", handoff_text]
+    queue_responses(project, build_outcome_response("done"))
+    assert main(["resume"]) == 0
+    handoff_prompt = f"issue #9\n\nHandoff from test:\n{handoff_text}"
+    prompts = [find_flag_value(argv, "-p") for argv in read_spawn_argv(project)]
+    assert prompts == ["issue #9", handoff_prompt, handoff_prompt]
 
 
 def test_resume_after_a_failure_completes_the_run(

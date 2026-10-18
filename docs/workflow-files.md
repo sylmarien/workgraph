@@ -204,7 +204,8 @@ handoff in files, fanned-out command nodes included:
 - `WORKGRAPH_STORE` is unset for a node without `read`, and `WORKGRAPH_HANDOFF`
   is unset when the node has no incoming handoff. In both cases workgraph
   removes a value that its own environment sets.
-- The outcome of the node run and the handoff it forwards do not change.
+- The file delivery changes neither the outcome nor the handoff the node run
+  reports or forwards.
 
 The `start` event of a node run that receives at least one slot carries
 `store`, an object from slot name to delivered text, in `read` order. A
@@ -217,7 +218,8 @@ An outcome routed to `ESCALATE` stops the run with the escalation stop. The
 
 - The handoff of the node run is the stop message. Without a handoff, the
   message is `node '<node>': outcome '<outcome>' routes to ESCALATE`. A
-  command node reports no handoff.
+  command node run that ends with `fail` reports a handoff, so that handoff is
+  the stop message. A command node run that ends with `pass` reports none.
 - `resume` enters the node as a grace entry with the handoff the node run
   received.
 
@@ -400,5 +402,34 @@ Rules, all validated at load time:
   delivers it to the next node's prompt after the run input and the slot
   blocks, then discards it. A node with `store` also keeps its handoff in its
   slot. A command node receives its incoming handoff in the file
-  `WORKGRAPH_HANDOFF` names, and forwards it unchanged, with its original
-  source, to its own successor.
+  `WORKGRAPH_HANDOFF` names.
+- A command node run that ends with `pass` forwards the incoming handoff
+  unchanged, with its original source, to its own successor.
+- A command node run that ends with `fail` reports a handoff from the command
+  node. The handoff has this layout:
+
+  ```
+  <command>
+  exit <code>
+  <run dir>/<node run>.stdout
+  <run dir>/<node run>.stderr
+
+  stdout:
+  <last 100 lines of stdout>
+
+  stderr:
+  <last 100 lines of stderr>
+  ```
+
+  `<command>` is the node's `command` string as the workflow file declares it.
+  `<code>` is the exit code of the process. Both paths are absolute. The text
+  has no trailing newline.
+- A section decodes the output file as UTF-8. An invalid byte reads as `�`.
+- A section splits the output on `\n` only, drops the empty piece after a final
+  newline, and keeps the last 100 lines. An output of 100 lines or fewer
+  appears whole.
+- An output file that holds zero bytes has no section. When both output files
+  are empty, the text ends after the stderr path line.
+- A fanned-out command node's handoff fills its block in the map node handoff.
+- A spawn failure or a hard time limit is a node failure and reports no
+  handoff.

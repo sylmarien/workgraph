@@ -15,6 +15,7 @@ from tests.helpers import (
     write_workflow,
 )
 from workgraph.cli import main
+from workgraph.run import RUN_DIR
 
 STALE_PLAN: dict[str, object] = {
     "nodes.plan.outcomes": ["done", "stale"],
@@ -65,13 +66,34 @@ def test_a_command_outcome_routed_to_escalate_stops_with_the_fallback_message(
     write_workflow(
         project,
         "minimal",
-        {"nodes.check.command": "false", "nodes.check.transitions.fail": "ESCALATE"},
+        {"nodes.check.command": "true", "nodes.check.transitions.pass": "ESCALATE"},
     )
     assert main(["run", "minimal", "issue #9"]) == 3
     captured = capsys.readouterr()
+    assert captured.out == "check: pass\nescalation at check · spent 0s\n"
+    assert captured.err == "node 'check': outcome 'pass' routes to ESCALATE\n"
+    assert read_project_state()["reason"] == "node 'check': outcome 'pass' routes to ESCALATE"
+
+
+def test_a_failed_command_routed_to_escalate_stops_with_its_handoff(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(
+        project,
+        "minimal",
+        {"nodes.check.command": "false", "nodes.check.transitions.fail": "ESCALATE"},
+    )
+    assert main(["run", "minimal", "issue #9"]) == 3
+    handoff_text = (
+        "false\n"
+        "exit 1\n"
+        f"{project / RUN_DIR / 'check#1.stdout'}\n"
+        f"{project / RUN_DIR / 'check#1.stderr'}"
+    )
+    captured = capsys.readouterr()
     assert captured.out == "check: fail\nescalation at check · spent 0s\n"
-    assert captured.err == "node 'check': outcome 'fail' routes to ESCALATE\n"
-    assert read_project_state()["reason"] == "node 'check': outcome 'fail' routes to ESCALATE"
+    assert captured.err == f"{handoff_text}\n"
+    assert read_project_state()["reason"] == handoff_text
 
 
 @pytest.mark.parametrize(
@@ -226,18 +248,48 @@ def test_a_fanned_out_command_outcome_routed_to_escalate_stops_with_the_fallback
     write_workflow(
         project,
         "escalating_fan",
-        {"nodes.lint": {"command": "false", "transitions": {"fail": "ESCALATE"}}},
+        {"nodes.lint": {"command": "true", "transitions": {"pass": "ESCALATE"}}},
     )
     queue_agent_responses(project, "reviewer", build_outcome_response("pass"))
     assert main(["run", "escalating_fan", "input"]) == 3
     captured = capsys.readouterr()
     lines = captured.out.splitlines()
-    assert sorted(lines[:2]) == ["checks/lint: fail", "checks/review: pass"]
+    assert sorted(lines[:2]) == ["checks/lint: pass", "checks/review: pass"]
     assert lines[2:] == ["checks: escalation", "escalation at lint · spent 0s"]
-    message = "node 'lint': outcome 'fail' routes to ESCALATE"
+    message = "node 'lint': outcome 'pass' routes to ESCALATE"
     assert captured.err == f"{message}\n"
     state = read_project_state()
     assert (state["node"], state["stopped"], state["reason"]) == ("checks", "escalation", message)
+    assert read_project_journal(project)[-1]["node"] == "lint"
+
+
+def test_a_failed_fanned_out_command_routed_to_escalate_stops_with_its_handoff(
+    project: Path, fake_claude: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(
+        project,
+        "escalating_fan",
+        {"nodes.lint": {"command": "false", "transitions": {"fail": "ESCALATE"}}},
+    )
+    queue_agent_responses(project, "reviewer", build_outcome_response("pass"))
+    assert main(["run", "escalating_fan", "input"]) == 3
+    handoff_text = (
+        "false\n"
+        "exit 1\n"
+        f"{project / RUN_DIR / 'lint#1.stdout'}\n"
+        f"{project / RUN_DIR / 'lint#1.stderr'}"
+    )
+    captured = capsys.readouterr()
+    lines = captured.out.splitlines()
+    assert sorted(lines[:2]) == ["checks/lint: fail", "checks/review: pass"]
+    assert lines[2:] == ["checks: escalation", "escalation at lint · spent 0s"]
+    assert captured.err == f"{handoff_text}\n"
+    state = read_project_state()
+    assert (state["node"], state["stopped"], state["reason"]) == (
+        "checks",
+        "escalation",
+        handoff_text,
+    )
     assert read_project_journal(project)[-1]["node"] == "lint"
 
 

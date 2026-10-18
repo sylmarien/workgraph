@@ -62,6 +62,12 @@ def test_run_journals_every_node_run_and_the_stop(
     write_workflow(project, "loop")
     assert main(["run", "loop", "issue #5"]) == 0
     assert capsys.readouterr().out == "check: fail\ncheck: pass\nEND · spent 0s\n"
+    handoff_text = (
+        "sh -c 'test -f flag || { touch flag; exit 1; }'\n"
+        "exit 1\n"
+        f"{project / RUN_DIR / 'check#1.stdout'}\n"
+        f"{project / RUN_DIR / 'check#1.stderr'}"
+    )
     assert read_journal_events() == [
         {"event": "run", "workflow": "loop", "input": "issue #5"},
         {"event": "start", "node": "check#1", "handoff": None},
@@ -70,9 +76,13 @@ def test_run_journals_every_node_run_and_the_stop(
             "node": "check#1",
             "outcome": "fail",
             "target": "check",
-            **COMMAND_END_FIELDS,
+            **{**COMMAND_END_FIELDS, "handoff": handoff_text},
         },
-        {"event": "start", "node": "check#2", "handoff": None},
+        {
+            "event": "start",
+            "node": "check#2",
+            "handoff": {"source": "check", "text": handoff_text},
+        },
         {
             "event": "end",
             "node": "check#2",
@@ -350,6 +360,7 @@ def test_discard_wipes_a_stopped_or_malformed_record(project: Path, record_kind:
     assert list_record_files() == [
         "check#1.stderr",
         "check#1.stdout",
+        "check#2.handoff",
         "check#2.stderr",
         "check#2.stdout",
         "journal.jsonl",
