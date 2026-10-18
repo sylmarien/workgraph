@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.3.35 (2026-10-18)
+
+### Patch
+
+- Report a handoff from a failed command node run
+  ([`39a0a03`](https://github.com/sylmarien/workgraph/commit/39a0a030835c11b5507c6ff3efa94e71f67605ee))
+
+
 ## v0.3.34 (2026-10-18)
 
 ### Patch
