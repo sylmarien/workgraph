@@ -175,10 +175,9 @@ time_hard = 2700             # hard limit: kill the node run in progress
 ```
 
 - A duration is a bare number of seconds, or a string of a number with the
-  unit `s`, `m`, or `h`: `90`, `"90s"`, `"1.5m"`, `"2h"`. It must be positive.
-  The same grammar applies to `--add-time`.
-- Either key may be absent. `time_hard` must not be below `time_soft`. The
-  only other key accepted in `[budget]` is `cost`.
+  unit `s`, `m`, or `h`: `90`, `"90s"`, `"1.5m"`, `"2h"`. It must be positive
+  and finite. The same grammar applies to `--add-time`.
+- Either key may be absent. `time_hard` must not be below `time_soft`.
 - Spent time is the sum of the wall-clock durations of the run's node runs,
   carried across resumes. A map node's run counts once, as the wall-clock of
   the fan-out. Time while the run is stopped does not count. The run state
@@ -213,8 +212,8 @@ A workflow may bound the USD a run spends in agent node runs:
 cost = 5.0                   # stop before the next node once 5 USD are spent
 ```
 
-- `cost` is a positive number of USD. It may appear with or without the time
-  keys.
+- `cost` is a positive, finite number of USD. It may appear with or without
+  the time keys.
 - Spent cost is the sum of the `total_cost_usd` values the harness reports
   for the run's agent node runs, fanned-out nodes included, carried across
   resumes. A command node adds nothing; a result without the field, or with
@@ -251,7 +250,34 @@ Rules, all validated at load time:
 
 - `description` is optional. Its value is a string. `workgraph` does not
   interpret it.
+- Every `[budget]` value is positive and finite. The loader refuses `nan`,
+  `inf`, and a number too large for a float.
+- Each table accepts a closed set of keys. The loader refuses an unknown key:
+  - top level: `description`, `start`, `defaults`, `nodes`, `budget`;
+  - `[defaults]`: `harness`, `model`, `effort`, `allowed_tools`, `sandbox`,
+    `web_search`, `tools`;
+  - a node: `agent`, `command`, `map`, `gate`, `outcomes`, `transitions`,
+    `limits`, `resolve`, and the seven keys of `[defaults]`;
+  - `limits`: `visits`, `reset`;
+  - `[budget]`: `time_soft`, `time_hard`, `cost`.
+
+  The keys of `transitions` are open. Each must be an outcome of the node or
+  `LIMIT`.
+- Each field holds a value of one shape:
+
+  | Field | Accepted value |
+  | --- | --- |
+  | `start`, `agent`, `command`, `gate` | non-empty string |
+  | `description`, `resolve`, `harness`, `model`, `effort`, `allowed_tools`, `sandbox`, `tools`, `limits.reset` | string |
+  | `nodes`, `nodes.<node>`, `defaults`, `limits`, `transitions` | table |
+  | `outcomes`, `map` | non-empty list of distinct non-empty strings |
+  | `transitions.<key>` | string |
+  | `limits.visits` | integer of at least 1, not a boolean |
+  | `web_search` | any TOML value, forwarded unchanged |
+
 - A node declares exactly one of `agent`, `command`, `map`, or `gate`.
+- The loader resolves the agent definition of every agent node, fanned-out
+  nodes included, and refuses the workflow when one is missing.
 - An agent node declares a non-empty `outcomes` list; `harness`, `model`, and
   `effort` must each resolve from the node or `[defaults]`. `harness` is
   `claude`, `codex`, or `pi`.

@@ -64,7 +64,7 @@ def test_loop_of_shell_commands_runs_to_end(
     assert not is_in_progress(project)
 
 
-@pytest.mark.parametrize("command", ["workgraph-no-such-cmd", "", "sh -c 'unterminated"])
+@pytest.mark.parametrize("command", ["workgraph-no-such-cmd", "sh -c 'unterminated"])
 def test_non_spawnable_command_stops_the_run(
     project: Path, capsys: pytest.CaptureFixture[str], command: str
 ) -> None:

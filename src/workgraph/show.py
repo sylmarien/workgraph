@@ -24,7 +24,12 @@ from workgraph.run import (
     parse_node_name,
     read_state,
 )
-from workgraph.workflow import load_workflow, resolve_agent_settings
+from workgraph.workflow import (
+    AgentSettings,
+    NodeDefinition,
+    load_workflow,
+    resolve_agent_settings,
+)
 
 # No node run name ends with '#'.
 WORKGRAPH_ORIGIN = "workgraph#"
@@ -92,9 +97,9 @@ class _RunRecord:
         if not self.events:
             raise no_run_error
         workflow = load_workflow(self.events[0]["workflow"])
-        self.nodes: dict[str, dict[str, Any]] = workflow["nodes"]
+        self.nodes: dict[str, NodeDefinition] = workflow["nodes"]
         self.start_node: str = workflow["start"]
-        self.defaults: dict[str, Any] = workflow.get("defaults", {})
+        self.defaults: AgentSettings = workflow["defaults"]
 
     def read_events(self) -> None:
         """Append the events written since the last read; sample the lock first.
@@ -143,7 +148,7 @@ class _RunRecord:
         ]
         return predecessor_names[-1] if predecessor_names else str(session)
 
-    def find_node_definition(self, node_run_name: str) -> dict[str, Any]:
+    def find_node_definition(self, node_run_name: str) -> NodeDefinition:
         return self.nodes[parse_node_name(node_run_name)]
 
     def find_transcript_harness(self, node_run_name: str, raw: bool) -> Harness | None:

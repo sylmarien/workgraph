@@ -31,7 +31,11 @@ from workgraph.harness import (
 from workgraph.workflow import (
     END,
     LIMIT,
-    list_definition_directories,
+    AgentSettings,
+    NodeDefinition,
+    WorkflowDefinition,
+    describe_missing_agent_definition,
+    find_agent_definition_file,
     load_workflow,
     resolve_agent_settings,
 )
@@ -101,7 +105,7 @@ class RecordError(Exception):
 
 def run_workflow(
     workflow_name: str,
-    workflow: dict[str, Any],
+    workflow: WorkflowDefinition,
     run_input: str,
     directory: Path,
     discard_stopped_run: bool = False,
@@ -249,19 +253,19 @@ def echo(text: Text) -> None:
     Console(highlight=False).print(text, soft_wrap=True)
 
 
-def compute_time_limits(workflow: dict[str, Any], state: dict[str, Any]) -> dict[str, float]:
+def compute_time_limits(workflow: WorkflowDefinition, state: dict[str, Any]) -> dict[str, float]:
     """Return the effective soft and hard limits: each declared limit plus the grants."""
     added_time = state.get("added_time", 0)
+    budget = workflow["budget"]
+    declared_limits = {"soft": budget.get("time_soft"), "hard": budget.get("time_hard")}
     return {
-        key.removeprefix("time_"): limit + added_time
-        for key, limit in workflow.get("budget", {}).items()
-        if key.startswith("time_")
+        kind: limit + added_time for kind, limit in declared_limits.items() if limit is not None
     }
 
 
-def compute_cost_limit(workflow: dict[str, Any], state: dict[str, Any]) -> float | None:
+def compute_cost_limit(workflow: WorkflowDefinition, state: dict[str, Any]) -> float | None:
     """Return the effective cost limit: the declared limit plus the grants; None when undeclared."""
-    limit = workflow.get("budget", {}).get("cost")
+    limit = workflow["budget"].get("cost")
     return None if limit is None else limit + state.get("added_cost", 0)
 
 
@@ -380,14 +384,14 @@ def _lock(directory: Path) -> Iterator[None]:
 
 
 def _run_nodes(
-    workflow: dict[str, Any],
+    workflow: WorkflowDefinition,
     state: dict[str, Any],
     directory: Path,
     grace_entry: bool,
     stop_node: str,
 ) -> None:
     nodes = workflow["nodes"]
-    defaults = workflow.get("defaults", {})
+    defaults = workflow["defaults"]
     time_limits = compute_time_limits(workflow, state)
     cost_limit = compute_cost_limit(workflow, state)
     run_input = state["input"]
@@ -413,7 +417,7 @@ def _run_nodes(
             )
             print(format_review_material(handoff), flush=True)
             raise Park
-        node_limits = node_definition.get("limits", {})
+        node_limits = node_definition["limits"]
         visit_limit = node_limits.get("visits")
         if (
             not grace_entry
@@ -650,8 +654,8 @@ def _take_session(
     state: dict[str, Any],
     directory: Path,
     node_name: str,
-    node_definition: dict[str, Any],
-    defaults: dict[str, Any],
+    node_definition: NodeDefinition,
+    defaults: AgentSettings,
 ) -> str | None:
     """Pop and return the stored agent session of the node, else the one a cut node run left."""
     stored_session = cast(str | None, state.get("sessions", {}).pop(node_name, None))
@@ -664,8 +668,8 @@ def _read_cut_session(
     state: dict[str, Any],
     directory: Path,
     node_name: str,
-    node_definition: dict[str, Any],
-    defaults: dict[str, Any],
+    node_definition: NodeDefinition,
+    defaults: AgentSettings,
 ) -> str | None:
     """Return the session of the node's latest node run when it has no `end` event.
 
@@ -709,8 +713,8 @@ def _store_interrupted_session(
     state: dict[str, Any],
     directory: Path,
     node_run_name: str,
-    node_definition: dict[str, Any],
-    defaults: dict[str, Any],
+    node_definition: NodeDefinition,
+    defaults: AgentSettings,
     resumed_session: str | None,
 ) -> None:
     """Store the session an interrupted agent node run's stdout names, else the one it resumed.
@@ -731,7 +735,7 @@ def _store_interrupted_session(
 def _start_node_run(
     directory: Path,
     node_run_name: str,
-    node_definition: dict[str, Any],
+    node_definition: NodeDefinition,
     handoff: tuple[str, str] | None,
     map_name: str | None = None,
     session: str | None = None,
@@ -756,7 +760,7 @@ def _start_node_run(
     )
 
 
-def _build_head_field(directory: Path, node_definition: dict[str, Any]) -> dict[str, str]:
+def _build_head_field(directory: Path, node_definition: NodeDefinition) -> dict[str, str]:
     """Return the head field of a command or agent node run's event, empty without a HEAD."""
     head = None if "map" in node_definition else read_head(directory)
     return {} if head is None else {"head": head}
@@ -765,7 +769,7 @@ def _build_head_field(directory: Path, node_definition: dict[str, Any]) -> dict[
 def _end_node_run(
     directory: Path,
     node_run_name: str,
-    node_definition: dict[str, Any],
+    node_definition: NodeDefinition,
     progress_word: str,
     end_fields: dict[str, Any],
     handoff: str | None,
@@ -897,7 +901,7 @@ def _spawn(
 
 def _run_command(
     node_run_name: str,
-    node_definition: dict[str, Any],
+    node_definition: NodeDefinition,
     directory: Path,
     hard_time_limit: float | None,
     spent_time: float,
@@ -911,9 +915,9 @@ def _run_command(
 
 def _run_map(
     node_run_name: str,
-    node_definition: dict[str, Any],
+    node_definition: NodeDefinition,
     state: dict[str, Any],
-    workflow: dict[str, Any],
+    workflow: WorkflowDefinition,
     handoff: tuple[str, str] | None,
     directory: Path,
     hard_time_limit: float | None,
@@ -921,7 +925,7 @@ def _run_map(
 ) -> NodeRunResult:
     map_name = parse_node_name(node_run_name)
     nodes = workflow["nodes"]
-    defaults = workflow.get("defaults", {})
+    defaults = workflow["defaults"]
 
     def run_fanned_out(
         fanned_out_node: str, fanned_out_run_name: str, resumed_session: str | None
@@ -1059,8 +1063,8 @@ def _read_output_cost(
 
 def _run_agent(
     node_run_name: str,
-    node_definition: dict[str, Any],
-    defaults: dict[str, Any],
+    node_definition: NodeDefinition,
+    defaults: AgentSettings,
     run_input: str,
     handoff: tuple[str, str] | None,
     directory: Path,
@@ -1166,14 +1170,10 @@ def _run_agent(
 
 
 def _load_agent_definition(agent_node_name: str, agent_name: str) -> dict[str, str]:
-    for definition_directory in list_definition_directories():
-        path = definition_directory / "agents" / f"{agent_name}.md"
-        if path.is_file():
-            return _parse_agent_definition(path.read_text())
-    raise NodeFailure(
-        f"node '{agent_node_name}': agent definition '{agent_name}' not found in .workgraph/agents"
-        " of the invocation directory or the home directory, nor among the bundled agents"
-    )
+    path = find_agent_definition_file(agent_name)
+    if path is None:
+        raise NodeFailure(describe_missing_agent_definition(agent_node_name, agent_name))
+    return _parse_agent_definition(path.read_text())
 
 
 def _parse_agent_definition(definition_text: str) -> dict[str, str]:
