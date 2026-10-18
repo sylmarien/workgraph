@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.3.31 (2026-10-18)
+
+### Patch
+
+- Take the run lock before loading state and guard a stopped run
+  ([`8d1734c`](https://github.com/sylmarien/workgraph/commit/8d1734ca1240e0006f8799cc90672c1b93185a4a))
+
+
 ## v0.3.30 (2026-10-18)
 
 ### Patch
