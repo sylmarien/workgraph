@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.3.34 (2026-10-18)
+
+### Patch
+
+- Stop the run when an outcome routes to ESCALATE
+  ([`a41aa00`](https://github.com/sylmarien/workgraph/commit/a41aa00b0f7e60a67ceb956793dcc324975ad107))
+
+
 ## v0.3.33 (2026-10-18)
 
 ### Patch
