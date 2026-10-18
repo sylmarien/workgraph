@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.3.30 (2026-10-18)
+
+### Patch
+
+- Own spawned process groups and record interrupts with their active time
+  ([`7791533`](https://github.com/sylmarien/workgraph/commit/7791533c2df99d372dc7ecbcf4409123e50be3d7))
+
+
 ## v0.3.29 (2026-10-17)
 
 ### Patch
