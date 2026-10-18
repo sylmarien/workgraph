@@ -8,6 +8,8 @@ import signal
 import subprocess
 import sys
 import time
+from collections.abc import Iterator
+from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -28,6 +30,7 @@ from tests.helpers import (
     read_project_journal,
     read_project_output,
     read_project_state,
+    read_record_bytes,
     read_spawn_argv,
     write_agent,
     write_record,
@@ -75,22 +78,90 @@ def test_non_spawnable_command_stops_the_run(
     assert not is_in_progress(project)
 
 
-@pytest.mark.parametrize("argv", [["run", "broken", "input"], ["resume"]])
+@pytest.mark.parametrize(
+    "argv", [["run", "broken", "input"], ["run", "--discard", "broken", "input"], ["resume"]]
+)
+@pytest.mark.parametrize(
+    ("record_workflow", "record_exit_code"), [("broken", 2), ("gated", 4)], ids=["failed", "parked"]
+)
 def test_a_second_run_in_the_same_directory_is_rejected(
     project: Path,
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
     hold_run_lock: RunLockHolder,
     argv: list[str],
+    record_workflow: str,
+    record_exit_code: int,
 ) -> None:
-    write_workflow(project, "broken")
-    assert main(["run", "broken", "input"]) == 2
+    for workflow_name in {"broken", record_workflow}:
+        write_workflow(project, workflow_name)
+    assert main(["run", record_workflow, "input"]) == record_exit_code
     capsys.readouterr()
+    record_bytes = read_record_bytes()
     hold_run_lock(project)
     monkeypatch.setattr(run, "LOCK_RETRY_TIMEOUT_SECONDS", 0)
     assert main(argv) == 1
     assert capsys.readouterr() == ("", "a run is already in progress in .\n")
     assert is_in_progress(project)
+    assert read_record_bytes() == record_bytes
+
+
+@pytest.fixture
+def first_resume(project: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Future[int]]:
+    """Resume a run parked at the first gate on a worker thread, once its node holds the lock."""
+    # main installs signal handlers, and Python allows that on the main thread only.
+    monkeypatch.setattr(signal, "signal", lambda _signal_number, _handler: None)
+    write_workflow(project, "two_gates")
+    assert main(["run", "two_gates", "input"]) == 4
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        resume_future = executor.submit(main, ["resume", "--decision", "accept"])
+        try:
+            while not (project / "marker").exists():
+                time.sleep(0.01)
+            yield resume_future
+        finally:
+            (project / "release").touch()
+
+
+def test_a_resume_while_another_resume_runs_is_rejected(
+    project: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    first_resume: Future[int],
+) -> None:
+    capsys.readouterr()
+    monkeypatch.setattr(run, "LOCK_RETRY_TIMEOUT_SECONDS", 0)
+    assert main(["resume", "--decision", "accept"]) == 1
+    assert capsys.readouterr().err == "a run is already in progress in .\n"
+    (project / "release").touch()
+    assert first_resume.result() == 4
+    assert (project / "marker").read_text().count("\n") == 1
+    assert [event["event"] for event in read_project_journal()].count("resume") == 1
+
+
+def test_a_resume_that_waits_for_the_lock_acts_on_the_state_the_other_resume_left(
+    project: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    first_resume: Future[int],
+) -> None:
+    capsys.readouterr()
+    monkeypatch.setattr(run, "LOCK_RETRY_TIMEOUT_SECONDS", 10)
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        second_resume = executor.submit(main, ["resume", "--decision", "accept"])
+        (project / "release").touch()
+        assert first_resume.result() == 4
+        assert second_resume.result() == 0
+    assert "second: accept\n" in capsys.readouterr().out
+    assert (project / "marker").read_text().count("\n") == 1
+    stops = [
+        (event["reason"], event["node"])
+        for event in read_project_journal()
+        if event["event"] == "stop"
+    ]
+    assert stops == [("gate", "first"), ("gate", "second"), ("end", "second")]
+    assert [event["event"] for event in read_project_journal()].count("resume") == 2
+    assert read_project_state()["node"] == "END"
 
 
 def test_a_run_is_in_progress_while_a_lock_is_held(
@@ -815,7 +886,7 @@ def test_the_lock_is_released_when_the_run_process_dies_while_its_node_process_r
         run_process.wait()
         os.killpg(node_pid, 0)
         assert not is_in_progress(project)
-        assert main(["run", "minimal", "input"]) == 0
+        assert main(["run", "--discard", "minimal", "input"]) == 0
     finally:
         run_process.kill()
         run_process.wait()

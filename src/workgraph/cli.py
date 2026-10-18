@@ -24,6 +24,7 @@ from workgraph.run import (
     Park,
     RecordError,
     RunInProgress,
+    StoppedRunExists,
     compute_cost_limit,
     compute_time_limits,
     echo,
@@ -31,7 +32,6 @@ from workgraph.run import (
     format_running_line,
     format_stop_line,
     is_in_progress,
-    load_state,
     read_journal,
     read_state,
     resume_run,
@@ -133,6 +133,11 @@ def _add_run_parser(subparsers: "argparse._SubParsersAction[argparse.ArgumentPar
     run_parser = subparsers.add_parser("run", help="Run a workflow.")
     run_parser.add_argument("workflow", help="Workflow name.")
     run_parser.add_argument("input", help="Run input, typically an issue ref.")
+    run_parser.add_argument(
+        "--discard",
+        action="store_true",
+        help="Wipe the record of a stopped run and start a new run.",
+    )
 
 
 def _add_show_node_parser(
@@ -240,23 +245,20 @@ def _parse_cost_argument(argument: str) -> float:
 
 def _run(args: argparse.Namespace) -> int:
     def command_action() -> None:
-        run_workflow(args.workflow, load_workflow(args.workflow), args.input, args.directory)
+        run_workflow(
+            args.workflow,
+            load_workflow(args.workflow),
+            args.input,
+            args.directory,
+            discard_stopped_run=args.discard,
+        )
 
     return _report_exit_code(command_action)
 
 
 def _resume(args: argparse.Namespace) -> int:
     def command_action() -> None:
-        state = load_state(args.directory)
-        resume_run(
-            load_workflow(state["workflow"]),
-            state,
-            args.directory,
-            args.decision,
-            args.feedback,
-            args.add_time,
-            args.add_cost,
-        )
+        resume_run(args.directory, args.decision, args.feedback, args.add_time, args.add_cost)
 
     return _report_exit_code(command_action)
 
@@ -348,7 +350,14 @@ def _print_lines(lines: Iterable[Line]) -> None:
 def _report_exit_code(command_action: Callable[[], None]) -> int:
     try:
         command_action()
-    except (WorkflowError, RunInProgress, NothingToResume, DecisionError, RecordError) as error:
+    except (
+        WorkflowError,
+        RunInProgress,
+        StoppedRunExists,
+        NothingToResume,
+        DecisionError,
+        RecordError,
+    ) as error:
         print(error, file=sys.stderr)
         return 1
     except NodeFailure as error:

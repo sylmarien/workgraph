@@ -28,7 +28,13 @@ from workgraph.harness import (
     find_harness,
     read_last_value,
 )
-from workgraph.workflow import END, LIMIT, list_definition_directories, resolve_agent_settings
+from workgraph.workflow import (
+    END,
+    LIMIT,
+    list_definition_directories,
+    load_workflow,
+    resolve_agent_settings,
+)
 
 RUN_DIR = Path(".workgraph") / "run"
 STATE_FILE = RUN_DIR / "state.json"
@@ -65,6 +71,10 @@ class RunInProgress(Exception):
     """Another run holds the target directory; only one run may."""
 
 
+class StoppedRunExists(Exception):
+    """A stopped run is in the directory; run refuses to wipe its record."""
+
+
 class NothingToResume(Exception):
     """There is no stopped run to resume."""
 
@@ -90,17 +100,24 @@ class RecordError(Exception):
 
 
 def run_workflow(
-    workflow_name: str, workflow: dict[str, Any], run_input: str, directory: Path
+    workflow_name: str,
+    workflow: dict[str, Any],
+    run_input: str,
+    directory: Path,
+    discard_stopped_run: bool = False,
 ) -> None:
     """Run the workflow from its start node until END or a stop.
 
-    Runs the nodes in directory. Writes the run record under RUN_DIR:
+    Takes the lock on LOCK_FILE in directory first and holds it for the whole run;
+    one run per directory. Inside the lock, a run wipes the previous run record when
+    that run reached END or has no state file, or when discard_stopped_run is true.
+    Otherwise run_workflow raises StoppedRunExists and keeps the record; a malformed
+    state file raises RecordError and the record stays.
+    Writes the run record under RUN_DIR:
     - STATE_FILE before and after each node run
     - JOURNAL_FILE as events happen
     - one output file per stream per node run
-    A run wipes the previous run record. Prints one progress line per node run
-    and ends on the stop line. Holds the lock on LOCK_FILE in directory for the
-    whole run; one run per directory.
+    Prints one progress line per node run and ends on the stop line.
     """
     state: dict[str, Any] = {
         "workflow": workflow_name,
@@ -109,6 +126,12 @@ def run_workflow(
         "visits": {},
     }
     with _lock(directory):
+        previous_state = None if discard_stopped_run else read_state(directory)
+        if previous_state is not None and previous_state["node"] != END:
+            raise StoppedRunExists(
+                f"a run is stopped at {previous_state['node']};"
+                " resume it, or pass --discard to start a new run"
+            )
         shutil.rmtree(directory / RUN_DIR, ignore_errors=True)
         (directory / RUN_DIR).mkdir()
         _append_journal_event(directory, "run", workflow=workflow_name, input=run_input)
@@ -243,8 +266,6 @@ def compute_cost_limit(workflow: dict[str, Any], state: dict[str, Any]) -> float
 
 
 def resume_run(
-    workflow: dict[str, Any],
-    state: dict[str, Any],
     directory: Path,
     decision: str | None = None,
     feedback: str | None = None,
@@ -253,8 +274,10 @@ def resume_run(
 ) -> None:
     """Resume the stopped run from its saved state.
 
-    After a failure, an escalation, a budget stop, or an interrupt, the run enters
-    the stopped node with the undelivered handoff. After a park, the run follows the gate's
+    The resume takes the lock on LOCK_FILE before it reads the state, so it acts on
+    the state the last run or resume left. After a failure, an escalation, a budget
+    stop, or an interrupt, the run enters the stopped node with the undelivered
+    handoff. After a park, the run follows the gate's
     transition for the decision instead: accept forwards the pending handoff,
     reject delivers the feedback as JSON. Every resume causes a grace entry: the
     entry does not count toward the visit limit.
@@ -264,44 +287,47 @@ def resume_run(
     at or past an effective limit after the grants. The resume appends to the
     run record.
     """
-    current_node = state["node"]
-    stop_reason = state.get("stopped")
-    _check_decision(current_node, stop_reason == "gate", decision, feedback)
-    resume_event: dict[str, Any] = {}
-    if add_time is not None:
-        if not compute_time_limits(workflow, state):
-            raise DecisionError("the workflow declares no time limit; drop --add-time")
-        state["added_time"] = state.get("added_time", 0) + add_time
-        resume_event["add_time"] = add_time
-    for limit_kind, limit in compute_time_limits(workflow, state).items():
-        if state.get("spent_time", 0) >= limit:
-            raise DecisionError(
-                f"the run is at or past its {limit_kind} time limit of {limit:g} s;"
-                " pass --add-time to resume"
-            )
-    if add_cost is not None:
-        if compute_cost_limit(workflow, state) is None:
-            raise DecisionError("the workflow declares no cost limit; drop --add-cost")
-        state["added_cost"] = state.get("added_cost", 0) + add_cost
-        resume_event["add_cost"] = add_cost
-    cost_limit = compute_cost_limit(workflow, state)
-    if cost_limit is not None and state.get("spent_cost", 0) >= cost_limit:
-        raise DecisionError(
-            f"the run is at or past its cost limit of {cost_limit:g} USD; pass --add-cost to resume"
-        )
-    if decision is not None:
-        resume_event.update(decision=decision, feedback=feedback)
-        if decision == "reject":
-            saved_handoff = state.get("handoff")
-            received_text = saved_handoff[1] if saved_handoff else None
-            state["handoff"] = [
-                current_node,
-                json.dumps({"received": received_text, "feedback": feedback}),
-            ]
-        state["node"] = workflow["nodes"][current_node]["transitions"][decision]
-    # The resume drops the stop it resumes from.
-    state.update(stopped=None, reason=None)
     with _lock(directory):
+        state = load_state(directory)
+        workflow = load_workflow(state["workflow"])
+        current_node = state["node"]
+        stop_reason = state.get("stopped")
+        _check_decision(current_node, stop_reason == "gate", decision, feedback)
+        resume_event: dict[str, Any] = {}
+        if add_time is not None:
+            if not compute_time_limits(workflow, state):
+                raise DecisionError("the workflow declares no time limit; drop --add-time")
+            state["added_time"] = state.get("added_time", 0) + add_time
+            resume_event["add_time"] = add_time
+        for limit_kind, limit in compute_time_limits(workflow, state).items():
+            if state.get("spent_time", 0) >= limit:
+                raise DecisionError(
+                    f"the run is at or past its {limit_kind} time limit of {limit:g} s;"
+                    " pass --add-time to resume"
+                )
+        if add_cost is not None:
+            if compute_cost_limit(workflow, state) is None:
+                raise DecisionError("the workflow declares no cost limit; drop --add-cost")
+            state["added_cost"] = state.get("added_cost", 0) + add_cost
+            resume_event["add_cost"] = add_cost
+        cost_limit = compute_cost_limit(workflow, state)
+        if cost_limit is not None and state.get("spent_cost", 0) >= cost_limit:
+            raise DecisionError(
+                f"the run is at or past its cost limit of {cost_limit:g} USD;"
+                " pass --add-cost to resume"
+            )
+        if decision is not None:
+            resume_event.update(decision=decision, feedback=feedback)
+            if decision == "reject":
+                saved_handoff = state.get("handoff")
+                received_text = saved_handoff[1] if saved_handoff else None
+                state["handoff"] = [
+                    current_node,
+                    json.dumps({"received": received_text, "feedback": feedback}),
+                ]
+            state["node"] = workflow["nodes"][current_node]["transitions"][decision]
+        # The resume drops the stop it resumes from.
+        state.update(stopped=None, reason=None)
         _record_event(directory, current_node, decision, "resume", **resume_event)
         _run_nodes(workflow, state, directory, grace_entry=True, stop_node=current_node)
 

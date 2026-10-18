@@ -1,0 +1,22 @@
+start = "first"
+
+[nodes.first]
+gate = "Start?"
+
+[nodes.first.transitions]
+accept = "hold"
+reject = "END"
+
+[nodes.hold]
+command = "sh -c 'echo entered >> marker; while [ ! -e release ]; do sleep 0.01; done'"
+
+[nodes.hold.transitions]
+pass = "second"
+fail = "END"
+
+[nodes.second]
+gate = "Finish?"
+
+[nodes.second.transitions]
+accept = "END"
+reject = "END"

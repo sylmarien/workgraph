@@ -40,6 +40,10 @@ directory without one. Use its absolute path.
    `The viewer pane did not open: <error line of orca>` and continue
    without a viewer pane.
 
+A `workgraph run --discard` is a new run. It repeats steps 2 to 6: a new
+launch time, the journal wait, and one pane. A `resume` chosen after the
+stopped-run refusal opens no pane, as for every resume.
+
 Run `orca terminal split` at most once per run. Do not retry it, do not
 open a second pane, and do not read or close the pane. A resume opens no
 pane, because the pane of the run follows through the resume.

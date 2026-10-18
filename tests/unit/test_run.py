@@ -249,6 +249,6 @@ def test_the_refusal_of_spawns_ends_with_the_fan_out(tmp_path: Path) -> None:
     with pytest.raises(KeyboardInterrupt):
         run_workflow("fan", FAN_OUT_WORKFLOW, "input", tmp_path)
 
-    run_workflow("fan", FAN_OUT_WORKFLOW, "input", tmp_path)
+    run_workflow("fan", FAN_OUT_WORKFLOW, "input", tmp_path, discard_stopped_run=True)
 
     assert (tmp_path / "ran").exists()
