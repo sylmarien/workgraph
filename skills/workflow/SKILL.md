@@ -78,6 +78,14 @@ passed verbatim as one argument.
      --add-time to resume`, including the automatic resume after a
      background time limit. Report the error line and offer to run
      `workgraph resume --add-time <duration>` with the same `--directory`.
+     When the error line is `a run is stopped at <node>; resume it, or pass
+     --discard to start a new run`, relay it. Offer
+     `workgraph run --discard <workflow> "<input>"` or `workgraph resume`,
+     both with the same `--directory`. Run the chosen command as step 1 or
+     step 4 states. When `workgraph run` prints a `malformed run state at
+     <path>: <reason>` error line, relay it and offer
+     `workgraph run --discard <workflow> "<input>"`, with the same
+     `--directory`. Run it as step 1 states.
      Every other error line means nothing is resumable.
 4. Run every resume like the run: launch it in the background, poll the
    shell session in Codex, relay no progress lines, and report its stop by

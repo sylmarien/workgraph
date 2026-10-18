@@ -35,6 +35,10 @@ directory without one. Use its absolute path when checking run files.
    quote the whole viewer command as one argument to `tmux`. Keep
    `"$SHELL"` literal until the viewer's shell expands it.
 
+A `workgraph run --discard` is a new run. It repeats steps 2 to 4: a new
+launch time, the journal wait, and one pane. A `resume` chosen after the
+stopped-run refusal opens no pane, as for every resume.
+
 The split keeps focus on the agent's pane. The viewer follows through
 parks and resumes until END. Its shell keeps the pane and final frame
 visible after the follow ends.

@@ -3,6 +3,11 @@
 - `workgraph --version` — print the installed workgraph version.
 - `workgraph run <workflow> "<input>"` — run a workflow in the current
   directory. The input is free text, typically an issue ref like `#12`.
+  `run` refuses a directory that holds a stopped run: it prints
+  `a run is stopped at <node>; resume it, or pass --discard to start a new run`
+  on stderr, exits 1, and keeps the record. A malformed state file makes `run`
+  refuse the same way, with the `malformed run state at <path>: <reason>` line.
+  `--discard` wipes that record and starts a new run.
 - `workgraph resume` — resume the stopped run in the current directory at the
   node where it stopped. `--decision accept|reject` delivers a decision to a
   parked run. `reject` requires `--feedback "<text>"`; `accept` does not
@@ -176,7 +181,8 @@ resolution from execution:
     of a resumed spawn, present only after a fallback (see
     [Agent sessions](workflow-files.md#agent-sessions)).
 
-  `run` wipes `.workgraph/run/`; `resume` appends to it.
+  `run` wipes `.workgraph/run/` when its previous run reached `END`, and the
+  record of a stopped run only with `--discard`; `resume` appends to it.
   The run holds a lock on `.workgraph/run.lock` while it is in progress. The
   file stays on disk after the run.
 - `resume` reads the state from `<dir>` and re-resolves the workflow from the
@@ -200,8 +206,8 @@ The output ends on the stop line:
 The line is colored on a terminal and plain when piped. Exit codes:
 
 - `0` — the run reached `END`.
-- `1` — usage error, invalid workflow, a run already in progress, nothing
-  to resume, or a malformed run state.
+- `1` — usage error, invalid workflow, a run already in progress, a stopped
+  run in the directory, nothing to resume, or a malformed run state.
 - `2` — failure: a node run ended without an outcome. The error names the
   node and the failure kind.
 - `3` — escalation: a node hit its visit limit and has no `LIMIT` transition.

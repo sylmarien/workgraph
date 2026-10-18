@@ -8,6 +8,7 @@ import pytest
 
 from tests.helpers import (
     ANY_SPENT_SECONDS,
+    EMPTY_STATE_ERROR,
     FALLBACK_RESPONSES,
     FIXTURES_DIR,
     PLANNER_DEFINITION,
@@ -19,6 +20,7 @@ from tests.helpers import (
     read_project_journal,
     read_project_output,
     read_project_state,
+    read_record_bytes,
     read_repository_head,
     read_spawn_argv,
     set_up_cost_run,
@@ -29,6 +31,8 @@ from tests.helpers import (
 from workgraph.cli import main
 from workgraph.run import RUN_DIR
 
+INTERRUPTING_COMMAND = "sh -c 'kill -INT $PPID; sleep 10'"
+STOPPED_RUN_ERROR = "a run is stopped at {node}; resume it, or pass --discard to start a new run\n"
 TIME_PATTERN = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+00:00")
 COMMAND_END_FIELDS = {
     "handoff": None,
@@ -297,11 +301,51 @@ def test_failure_journals_the_end_and_resume_appends(project: Path) -> None:
     assert {"check#1.stdout", "check#2.stdout"} <= set(list_record_files())
 
 
-def test_a_second_run_wipes_the_run_directory(project: Path) -> None:
-    write_workflow(project, "broken")
+def write_previous_record(project: Path, record_kind: str) -> None:
+    """Leave the run record of one kind: parked, failed, interrupted, or malformed."""
+    match record_kind:
+        case "parked":
+            write_workflow(project, "gated")
+            assert main(["run", "gated", "input"]) == 4
+        case "failed":
+            write_workflow(project, "broken")
+            assert main(["run", "broken", "input"]) == 2
+        case "interrupted":
+            write_workflow(project, "minimal", {"nodes.check.command": INTERRUPTING_COMMAND})
+            assert main(["run", "minimal", "input"]) == 130
+        case "malformed":
+            RUN_DIR.mkdir(parents=True)
+            (RUN_DIR / "state.json").write_text("")
+        case _:
+            raise ValueError(record_kind)
+
+
+@pytest.mark.parametrize(
+    ("record_kind", "expected_error"),
+    [
+        ("parked", STOPPED_RUN_ERROR.format(node="approve")),
+        ("failed", STOPPED_RUN_ERROR.format(node="check")),
+        ("interrupted", STOPPED_RUN_ERROR.format(node="check")),
+        ("malformed", EMPTY_STATE_ERROR),
+    ],
+)
+def test_run_refuses_to_wipe_a_stopped_or_malformed_record(
+    project: Path, capsys: pytest.CaptureFixture[str], record_kind: str, expected_error: str
+) -> None:
+    write_previous_record(project, record_kind)
     write_workflow(project, "loop")
-    assert main(["run", "broken", "input"]) == 2
-    assert main(["run", "loop", "input"]) == 0
+    capsys.readouterr()
+    record_bytes = read_record_bytes()
+    assert main(["run", "loop", "input"]) == 1
+    assert capsys.readouterr() == ("", expected_error)
+    assert read_record_bytes() == record_bytes
+
+
+@pytest.mark.parametrize("record_kind", ["failed", "parked", "malformed"])
+def test_discard_wipes_a_stopped_or_malformed_record(project: Path, record_kind: str) -> None:
+    write_previous_record(project, record_kind)
+    write_workflow(project, "loop")
+    assert main(["run", "--discard", "loop", "input"]) == 0
     assert read_journal_events()[0] == {"event": "run", "workflow": "loop", "input": "input"}
     assert list_record_files() == [
         "check#1.stderr",
@@ -311,6 +355,14 @@ def test_a_second_run_wipes_the_run_directory(project: Path) -> None:
         "journal.jsonl",
         "state.json",
     ]
+
+
+def test_a_run_wipes_the_record_of_a_run_that_reached_end(project: Path) -> None:
+    write_workflow(project, "minimal")
+    write_workflow(project, "loop")
+    assert main(["run", "minimal", "input"]) == 0
+    assert main(["run", "loop", "input"]) == 0
+    assert read_journal_events()[0] == {"event": "run", "workflow": "loop", "input": "input"}
 
 
 def test_show_node_reads_the_stopped_node_of_a_failed_run(

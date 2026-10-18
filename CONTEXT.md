@@ -107,7 +107,7 @@ The `FALLBACK → fresh spawn` text a view draws where a node run fell back. It 
 _Avoid_: Fallback line, fallback row
 
 **Run record**:
-The files a run leaves under `.workgraph/run/`: the state, the journal, and every node run output. `run` wipes the previous run record; `resume` appends to it.
+The files a run leaves under `.workgraph/run/`: the state, the journal, and every node run output. `run` wipes the previous run record when that run reached `END`, and the record of a stopped run only with `--discard`; `resume` appends to it.
 _Avoid_: Logs, artifacts, history
 
 **Node run output**:
