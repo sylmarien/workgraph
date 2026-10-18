@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.3.33 (2026-10-18)
+
+### Patch
+
+- Add store slots that deliver agent handoffs to later nodes
+  ([`25b659c`](https://github.com/sylmarien/workgraph/commit/25b659c2ea3c1fb02e508e6a8b04e329fe08118d))
+
+
 ## v0.3.32 (2026-10-18)
 
 ### Patch
