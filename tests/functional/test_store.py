@@ -1,16 +1,14 @@
 """Tests of the run store: the slots agent nodes write and the slots nodes read."""
 
 from pathlib import Path
-from typing import Any
 
 import pytest
 
 from tests.helpers import (
     build_outcome_response,
-    find_event_index,
+    find_event,
     find_flag_value,
     queue_agent_responses,
-    read_project_journal,
     read_project_state,
     read_spawn_argv,
     write_workflow,
@@ -278,12 +276,6 @@ def test_a_fanned_out_command_node_finds_the_same_files_and_variables(
     assert (delivered / "handoff").read_text() == "Brief."
 
 
-def find_start_event(project: Path, node_run_name: str) -> dict[str, Any]:
-    """Return the start event of the node run."""
-    journal = read_project_journal(project)
-    return journal[find_event_index(journal, node_run_name, "start")]
-
-
 def test_the_start_event_carries_the_delivered_slots_in_read_order(
     project: Path, fake_claude: None
 ) -> None:
@@ -291,12 +283,12 @@ def test_the_start_event_carries_the_delivered_slots_in_read_order(
     queue_design_and_plan(project)
     queue_agent_responses(project, "builder", build_outcome_response("done"))
     assert main(["run", "store", "issue #9"]) == 0
-    assert "store" not in find_start_event(project, "design#1")
-    assert "store" not in find_start_event(project, "plan#1")
-    build_store = find_start_event(project, "build#1")["store"]
+    assert "store" not in find_event(project, "design#1", "start")
+    assert "store" not in find_event(project, "plan#1", "start")
+    build_store = find_event(project, "build#1", "start")["store"]
     assert build_store == {"plan": "Plan.", "brief": "Brief."}
     assert list(build_store) == ["plan", "brief"]
-    assert find_start_event(project, "check#1")["store"] == {"brief": "Brief."}
+    assert find_event(project, "check#1", "start")["store"] == {"brief": "Brief."}
 
 
 def test_the_start_event_carries_no_store_without_a_delivered_slot(
@@ -306,7 +298,7 @@ def test_the_start_event_carries_no_store_without_a_delivered_slot(
     queue_design_and_plan(project, brief=None, plan=None)
     queue_agent_responses(project, "builder", build_outcome_response("done"))
     assert main(["run", "store", "issue #9"]) == 0
-    assert "store" not in find_start_event(project, "build#1")
+    assert "store" not in find_event(project, "build#1", "start")
 
 
 def test_the_start_events_of_fanned_out_nodes_carry_the_store_from_before_the_fan_out(
@@ -318,6 +310,6 @@ def test_the_start_events_of_fanned_out_nodes_carry_the_store_from_before_the_fa
     queue_agent_responses(project, "auditor", build_outcome_response("pass"))
     queue_agent_responses(project, "summarizer", build_outcome_response("done"))
     assert main(["run", "store_fan", "issue #9"]) == 0
-    assert find_start_event(project, "audit#1")["store"] == {"brief": "Brief."}
-    assert find_start_event(project, "probe#1")["store"] == {"brief": "Brief."}
-    assert "store" not in find_start_event(project, "review#1")
+    assert find_event(project, "audit#1", "start")["store"] == {"brief": "Brief."}
+    assert find_event(project, "probe#1", "start")["store"] == {"brief": "Brief."}
+    assert "store" not in find_event(project, "review#1", "start")

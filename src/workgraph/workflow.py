@@ -12,7 +12,8 @@ from workgraph.harness import HARNESS_NAMES
 
 END = "END"
 LIMIT = "LIMIT"
-RESERVED_NAMES = frozenset({END, LIMIT})
+ESCALATE = "ESCALATE"
+RESERVED_NAMES = frozenset({END, LIMIT, ESCALATE})
 AGENT_SETTINGS = ("harness", "model", "effort")
 HARNESS_SETTINGS = {
     "allowed_tools": "claude",
@@ -492,11 +493,17 @@ def _validate_node(
             if setting in node_definition and harness != owner:
                 fail(f"'{setting}' belongs to harness '{owner}', but the node uses '{harness}'")
     if node_name in fanned_out_by:
-        for field in ("transitions", "limits"):
-            if field in node_definition:
-                fail(f"a fanned-out node cannot declare '{field}'")
+        if "limits" in node_definition:
+            fail("a fanned-out node cannot declare 'limits'")
         if "pass" not in outcomes:
             fail("a fanned-out node must have 'pass' in its outcomes")
+        for outcome, target in node_definition.get("transitions", {}).items():
+            if outcome not in outcomes:
+                fail(f"transition key '{outcome}' is not an outcome of the node")
+            if target != ESCALATE:
+                fail(
+                    f"'transitions.{outcome}': a fanned-out node can transition only to '{ESCALATE}'"
+                )
         return
     limits = node_definition.get("limits", {})
     if "reset" in limits:
@@ -511,7 +518,17 @@ def _validate_node(
     for transition_key, target in transitions.items():
         if transition_key != LIMIT and transition_key not in outcomes:
             fail(f"transition key '{transition_key}' is not an outcome of the node")
-        if target != END and target not in nodes:
+        if target == ESCALATE:
+            if transition_key == LIMIT:
+                fail(
+                    f"'transitions.LIMIT': a LIMIT transition cannot target '{ESCALATE}';"
+                    " omit it to escalate at the visit limit"
+                )
+            if "gate" in node_definition:
+                fail(
+                    f"'transitions.{transition_key}': a gate node cannot transition to '{ESCALATE}'"
+                )
+        elif target != END and target not in nodes:
             fail(f"transition target '{target}' does not exist")
         if target in fanned_out_by:
             fail(

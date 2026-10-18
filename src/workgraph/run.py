@@ -16,7 +16,7 @@ from contextlib import contextmanager, suppress
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, NamedTuple, cast
 
 from rich.console import Console
 from rich.text import Text
@@ -30,6 +30,7 @@ from workgraph.harness import (
 )
 from workgraph.workflow import (
     END,
+    ESCALATE,
     LIMIT,
     AgentSettings,
     NodeDefinition,
@@ -58,17 +59,27 @@ _SPAWNS_IN_PROGRESS_LOCK = threading.Lock()
 _SPAWNS_REFUSED = threading.Event()
 
 
+class EscalationStop(NamedTuple):
+    """The node an escalation names and its stop message."""
+
+    node_name: str
+    message: str
+
+
 @dataclass(frozen=True)
 class NodeRunResult:
     """What a node run produced: its outcome, its handoff, its USD cost, and its agent session.
 
-    Only an agent node run has a session.
+    Only an agent node run has a session. A fanned-out node run whose outcome routes to ESCALATE
+    carries an escalation. A map node run carries the escalation of the first such fanned-out
+    node run in map order.
     """
 
     outcome: str
     handoff: str | None
     cost: float
     session: str | None = None
+    escalation: EscalationStop | None = None
 
 
 class RunInProgress(Exception):
@@ -84,7 +95,7 @@ class NothingToResume(Exception):
 
 
 class Escalation(Exception):
-    """A node hit its visit limit and has no LIMIT transition; the run stops."""
+    """The run stops: a node hit its visit limit with no LIMIT transition, or an outcome routes to ESCALATE."""
 
 
 class Park(Exception):
@@ -204,12 +215,18 @@ def _format_spent_text(state: dict[str, Any]) -> str:
     return text + (f" · ${cost:.2f}" if cost else "")
 
 
-def format_stop_line(state: dict[str, Any], stop_reason: str, question: str | None = None) -> Text:
+def format_stop_line(
+    state: dict[str, Any],
+    stop_reason: str,
+    question: str | None = None,
+    stop_line_node: str | None = None,
+) -> Text:
     """Format the stop as one line: END, or `<reason> at <node>`, then the spent amounts.
 
-    question is the question of the gate node a parked run stopped at.
+    question is the question of the gate node a parked run stopped at. The line names
+    stop_line_node when given, else the state's node.
     """
-    node_name = state["node"]
+    node_name = stop_line_node or state["node"]
     match stop_reason:
         case "end":
             head, style = END, "green"
@@ -550,24 +567,55 @@ def _run_nodes(
             raise error from None
         state["spent_time"] += time.monotonic() - started_monotonic
         state["spent_cost"] += result.cost
+        escalation = result.escalation
+        if escalation is None:
+            if result.outcome == node_limits.get("reset"):
+                visits.pop(current_node, None)
+            target = node_definition["transitions"][result.outcome]
+            _end_node_run(
+                directory,
+                node_run_name,
+                node_definition,
+                result.outcome,
+                {"outcome": result.outcome},
+                result.handoff,
+                result.cost,
+                result.session,
+                state,
+                target,
+            )
+            if target == ESCALATE:
+                escalation = EscalationStop(
+                    current_node,
+                    _compose_stop_message(current_node, result.outcome, result.handoff),
+                )
+        else:
+            _end_node_run(
+                directory,
+                node_run_name,
+                node_definition,
+                "escalation",
+                {"escalation": escalation.node_name},
+                result.handoff,
+                result.cost,
+                result.session,
+                state,
+            )
+        if escalation is not None:
+            escalation_error = Escalation(escalation.message)
+            _stop_run(
+                state,
+                directory,
+                current_node,
+                handoff,
+                "escalation",
+                escalation_error,
+                stop_line_node=escalation.node_name,
+            )
+            raise escalation_error
         if "agent" in node_definition:
             # workgraph discards the handoff after delivering it to an agent.
             handoff = None
-        if result.outcome == node_limits.get("reset"):
-            visits.pop(current_node, None)
-        target = node_definition["transitions"][result.outcome]
-        _end_node_run(
-            directory,
-            node_run_name,
-            node_definition,
-            result.outcome,
-            {"outcome": result.outcome},
-            result.handoff,
-            result.cost,
-            result.session,
-            state,
-            target,
-        )
         # A command node that reports no handoff forwards the one it received.
         if target == END:
             handoff = None
@@ -580,6 +628,13 @@ def _run_nodes(
     _stop_run(state, directory, stop_node, None, "end")
 
 
+def _compose_stop_message(node_name: str, outcome: str, handoff: str | None) -> str:
+    """Return the handoff of an escalating node run, else a message naming the node and outcome."""
+    if handoff is not None:
+        return handoff
+    return f"node '{node_name}': outcome '{outcome}' routes to {ESCALATE}"
+
+
 def _stop_run(
     state: dict[str, Any],
     directory: Path,
@@ -589,10 +644,13 @@ def _stop_run(
     error: Exception | None = None,
     question: str | None = None,
     progress_word: str | None = None,
+    stop_line_node: str | None = None,
 ) -> None:
     """Write the state, record the stop with its progress line, then print the stop line.
 
     node_name is the node the run stops at; a run that reaches END names the last node run's node.
+    The stop event and the stop line name stop_line_node, which defaults to node_name: an
+    escalating fanned-out node differs from the map node the state holds.
     The stop event of an interrupt carries the spent amounts, because the cut node run has no end event.
     """
     if stop_reason == "end":
@@ -607,6 +665,7 @@ def _stop_run(
             stop_reason=stop_reason,
             error_message=error_message,
         )
+    reported_node = stop_line_node or node_name
     spent_amounts = (
         {key: state[key] for key in SPENT_AMOUNT_KEYS} if stop_reason == "interrupted" else {}
     )
@@ -616,10 +675,10 @@ def _stop_run(
         progress_word,
         "stop",
         reason=stop_reason,
-        node=node_name,
+        node=reported_node,
         **spent_amounts,
     )
-    echo(format_stop_line(state, stop_reason, question))
+    echo(format_stop_line(state, stop_reason, question, reported_node))
 
 
 def _record_event(
@@ -806,13 +865,14 @@ def _end_node_run(
 ) -> None:
     """Store the session and the slot handoff of the node run, then record its end with its progress line.
 
-    A node with a store slot keeps its handoff there; a node run without a handoff leaves the slot.
-    end_fields holds the one key the event ends with: outcome or failure. A fanned-out end
+    A node with a store slot keeps its handoff there; a node run without a handoff, or whose
+    outcome routes to ESCALATE, leaves the slot.
+    end_fields holds the one key the event ends with: outcome, failure, or escalation. A fanned-out end
     carries no spent amounts. The event carries session only when the node run has one, and
     head, the SHA of HEAD, unless the node is a map node or the directory has no HEAD.
     """
     node_name = parse_node_name(node_run_name)
-    writes_slot = "store" in node_definition and handoff is not None
+    writes_slot = "store" in node_definition and handoff is not None and target != ESCALATE
     if session is not None or writes_slot:
         # A fan-out ends its node runs from several threads.
         with _STATE_LOCK:
@@ -1023,12 +1083,14 @@ def _run_map(
                     spent_time,
                 )
             end_fields: dict[str, Any] = {"outcome": result.outcome}
+            target = fanned_out_definition["transitions"].get(result.outcome)
             block_header = f"{fanned_out_node}: {result.outcome}"
             block_body = result.handoff
         except NodeFailure as error:
-            # A fanned-out node's failure counts as not passing; the run continues.
+            # A fanned-out node's failure counts as not passing and never escalates; the run continues.
             result = NodeRunResult("fail", None, error.cost, error.session)
             end_fields = {"failure": str(error)}
+            target = None
             block_header = f"{fanned_out_node}: failure"
             block_body = str(error)
         _end_node_run(
@@ -1041,9 +1103,13 @@ def _run_map(
             result.cost,
             result.session,
             state,
+            target,
             map_name=map_name,
         )
         handoff_block = block_header if block_body is None else f"{block_header}\n{block_body}"
+        if target == ESCALATE:
+            stop_message = _compose_stop_message(fanned_out_node, result.outcome, result.handoff)
+            result = replace(result, escalation=EscalationStop(fanned_out_node, stop_message))
         return result, handoff_block
 
     fanned_out_nodes = node_definition["map"]
@@ -1083,6 +1149,9 @@ def _run_map(
         "pass" if resolve(result.outcome == "pass" for result in fanned_out_results) else "fail",
         "\n\n".join(handoff_blocks),
         sum(result.cost for result in fanned_out_results),
+        escalation=next(
+            (result.escalation for result in fanned_out_results if result.escalation), None
+        ),
     )
 
 

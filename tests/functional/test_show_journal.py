@@ -13,6 +13,7 @@ from tests.helpers import (
     FAILED_EVENTS,
     FALLBACK_EVENTS,
     FALLBACK_WITH_NODES_LINES,
+    FAN_ESCALATION_EVENTS,
     IN_PROGRESS_EVENTS,
     INTERRUPTED_EVENTS,
     JOURNAL_ENDED_OUTPUT,
@@ -457,3 +458,49 @@ def test_the_head_range_is_grey_on_a_terminal(
     write_record(project, COMMITTING_CHECK_EVENTS, set())
     assert main(["show-journal"]) == 0
     assert "\x1b[38;5;248m  aaaaaaa..bbbbbbb\x1b[0m" in capsys.readouterr().out
+
+
+def test_a_fan_out_escalation_renders_the_map_end_and_the_stop(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "escalating_fan")
+    write_record(project, FAN_ESCALATION_EVENTS, {"checks"})
+    assert main(["show-journal"]) == 0
+    assert (
+        capsys.readouterr().out
+        == """\
+2026-08-31T12:00:00+02:00  run: escalating_fan "issue #9"
+2026-08-31T12:00:01+02:00  checks#1: started
+2026-08-31T12:00:01+02:00  checks/review#1: started
+2026-08-31T12:00:01+02:00  checks/lint#1: started
+2026-08-31T12:00:03+02:00  checks/lint#1: pass  2s
+2026-08-31T12:00:31+02:00  checks/review#1: stale → ESCALATE  30s  $0.42
+2026-08-31T12:00:31+02:00  checks#1: escalation at review  30s
+2026-08-31T12:00:31+02:00  escalation at review · spent 30s · $0.42
+"""
+    )
+
+
+def test_a_fan_out_escalation_is_bold_yellow_on_a_terminal(
+    project: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FORCE_COLOR", "1")
+    write_workflow(project, "escalating_fan")
+    write_record(project, FAN_ESCALATION_EVENTS, {"checks"})
+    assert main(["show-journal"]) == 0
+    assert capsys.readouterr().out == (
+        '\x1b[38;5;248m2026-08-31T12:00:00+02:00  \x1b[0mrun: escalating_fan "issue #9"\n'
+        "\x1b[38;5;248m2026-08-31T12:00:01+02:00  \x1b[0m\x1b[38;5;248mchecks#1: started\x1b[0m\n"
+        "\x1b[38;5;248m2026-08-31T12:00:01+02:00  \x1b[0m"
+        "\x1b[38;5;248mchecks/review#1: started\x1b[0m\n"
+        "\x1b[38;5;248m2026-08-31T12:00:01+02:00  \x1b[0m"
+        "\x1b[38;5;248mchecks/lint#1: started\x1b[0m\n"
+        "\x1b[38;5;248m2026-08-31T12:00:03+02:00  \x1b[0m"
+        "checks/lint#1: \x1b[32mpass\x1b[0m\x1b[38;5;248m  2s\x1b[0m\n"
+        "\x1b[38;5;248m2026-08-31T12:00:31+02:00  \x1b[0m"
+        "checks/review#1: stale → ESCALATE\x1b[38;5;248m  30s\x1b[0m\x1b[38;5;248m  $0.42\x1b[0m\n"
+        "\x1b[38;5;248m2026-08-31T12:00:31+02:00  \x1b[0m"
+        "checks#1: \x1b[1;33mescalation at review\x1b[0m\x1b[38;5;248m  30s\x1b[0m\n"
+        "\x1b[38;5;248m2026-08-31T12:00:31+02:00  \x1b[0m"
+        "\x1b[1;33mescalation at review\x1b[0m\x1b[1;38;5;248m · spent 30s · $0.42\x1b[0m\n"
+    )

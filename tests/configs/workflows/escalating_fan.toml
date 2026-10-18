@@ -1,0 +1,24 @@
+start = "checks"
+
+[defaults]
+harness = "claude"
+model = "opus"
+effort = "high"
+
+[nodes.checks]
+map = ["review", "lint"]
+resolve = "all"
+
+[nodes.checks.transitions]
+pass = "END"
+fail = "END"
+
+[nodes.review]
+agent = "reviewer"
+outcomes = ["pass", "fail", "stale"]
+
+[nodes.review.transitions]
+stale = "ESCALATE"
+
+[nodes.lint]
+command = "true"

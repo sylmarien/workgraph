@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from tests.helpers import (
+    FAN_ESCALATION_EVENTS,
     PLAN_HANDOFF,
     PLAN_STDOUT,
     PLAN_TRANSCRIPT,
@@ -579,3 +580,41 @@ def test_a_missing_resumed_output_file_is_an_error(
     (recorded_project / RUN_DIR / "plan#2.resume.stdout").unlink()
     assert main(["show-node", "plan#2"]) == 1
     assert capsys.readouterr().err == "no output file .workgraph/run/plan#2.resume.stdout\n"
+
+
+def test_an_escalated_map_node_run_shows_the_escalation_under_outcome(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "escalating_fan")
+    write_record(project, FAN_ESCALATION_EVENTS, {"checks"})
+    assert main(["show-node", "checks#1"]) == 0
+    assert (
+        capsys.readouterr().out
+        == """\
+checks#1
+started  2026-08-31T12:00:01+02:00
+ended    2026-08-31T12:00:31+02:00  30s
+cost     $0.42  spent $0.42
+
+── input ──
+issue #9
+
+── stdout ──
+(none: map node)
+
+── stderr ──
+(none: map node)
+
+── outcome ──
+escalation at review
+  checks/review#1  stale → ESCALATE  30s
+  checks/lint#1  pass  2s
+
+── handoff ──
+review: stale
+Spec changed.
+
+lint: pass
+
+"""
+    )

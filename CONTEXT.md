@@ -83,7 +83,7 @@ One execution of a workflow, from its start node until `END`, a failure, an esca
 _Avoid_: Execution, instance, job
 
 **Node run**:
-One entry of a node by a run, from its start to its outcome or failure. Named `<node>#<n>`, where `n` counts the node's node runs in the run, starting at 1 and never reset.
+One entry of a node by a run, from its start to its outcome or failure. A map node run can instead end with the escalation of a fanned-out node. Named `<node>#<n>`, where `n` counts the node's node runs in the run, starting at 1 and never reset.
 _Avoid_: Visit, execution, attempt
 
 **Agent session**:
@@ -174,24 +174,24 @@ Optional free text an agent node reports alongside its outcome. workgraph delive
 _Avoid_: Payload, message, artifact
 
 **Store**:
-The named values a run keeps in its state across node runs and resumes. A node with a slot writes its handoff there. A node that reads a slot receives its value on entry: an agent node in its prompt, a command node in a file.
+The named values a run keeps in its state across node runs and resumes. A node with a slot writes its handoff there, unless the outcome routes to `ESCALATE`. A node that reads a slot receives its value on entry: an agent node in its prompt, a command node in a file.
 
 **Slot**:
 One named value of the store, written by one node.
 
 **Transition**:
-The routing from one way a node run can end — an outcome, or the visit limit tripping — to a target node or `END`. A node's transitions are total: every outcome has one.
+The routing from one way a node run can end — an outcome, or the visit limit tripping — to a target node, `END`, or `ESCALATE`. A node's transitions are total: every outcome has one. A fanned-out node's transitions hold only outcomes routed to `ESCALATE`.
 _Avoid_: Edge (in prose; fine in graph rendering), route
 
 **Reserved name**:
-`END` and `LIMIT`. A reserved name cannot name a node or an outcome. A transition target of `END` marks workflow completion. A transition key of `LIMIT` routes the node when its visit limit is reached.
+`END`, `LIMIT`, and `ESCALATE`. A reserved name cannot name a node or an outcome. A transition target of `END` marks workflow completion. A transition target of `ESCALATE` stops the run with an escalation and is valid only for an outcome. A transition key of `LIMIT` routes the node when its visit limit is reached.
 
 **Visit limit**:
 The maximum number of times a run may enter a node. Reaching it takes the `LIMIT` transition if one exists; otherwise the run escalates. The diversion happens on entry, before the node runs, and the target receives the handoff the node was about to receive. A node may declare a reset outcome. A node run ending with it returns the count to zero, so the limit bounds entries since the last reset.
 _Avoid_: Max visits, iteration cap
 
 **Escalate**:
-Stopping a run because a node hit its visit limit and has no `LIMIT` transition.
+Stopping a run because a node hit its visit limit and has no `LIMIT` transition, or because a node run's outcome routes to `ESCALATE`.
 _Avoid_: Abort, crash
 
 **Time budget**:

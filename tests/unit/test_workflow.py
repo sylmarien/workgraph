@@ -655,8 +655,51 @@ INVALID_WORKFLOWS = [
     pytest.param(
         "transitions_on_fanned_out_node",
         None,
-        "node 'lint': a fanned-out node cannot declare 'transitions'",
+        "node 'lint': 'transitions.pass': a fanned-out node can transition only to 'ESCALATE'",
         id="transitions-on-fanned-out-node",
+    ),
+    pytest.param(
+        "escalate_as_node_name",
+        'start = "ESCALATE"\n\n[nodes.ESCALATE]\ncommand = "true"\n',
+        "node 'ESCALATE': 'ESCALATE' is reserved and cannot name a node",
+        id="escalate-as-node-name",
+    ),
+    pytest.param(
+        "agents",
+        {"nodes.plan.outcomes": ["ESCALATE"]},
+        "node 'plan': 'ESCALATE' is reserved and cannot name an outcome",
+        id="escalate-as-outcome-name",
+    ),
+    pytest.param(
+        "minimal",
+        {"nodes.check.transitions": {"pass": "END", "fail": "END", "ESCALATE": "END"}},
+        "node 'check': transition key 'ESCALATE' is not an outcome of the node",
+        id="escalate-as-transition-key",
+    ),
+    pytest.param(
+        "spin",
+        {"nodes.spin.transitions.LIMIT": "ESCALATE"},
+        "node 'spin': 'transitions.LIMIT': a LIMIT transition cannot target 'ESCALATE';"
+        " omit it to escalate at the visit limit",
+        id="limit-to-escalate",
+    ),
+    pytest.param(
+        "gated",
+        {"nodes.approve.transitions.reject": "ESCALATE"},
+        "node 'approve': 'transitions.reject': a gate node cannot transition to 'ESCALATE'",
+        id="gate-to-escalate",
+    ),
+    pytest.param(
+        "fan",
+        {"nodes.lint": {"command": "true", "transitions": {"fail": "checks"}}},
+        "node 'lint': 'transitions.fail': a fanned-out node can transition only to 'ESCALATE'",
+        id="fanned-out-transition-to-a-node",
+    ),
+    pytest.param(
+        "fan",
+        {"nodes.lint": {"command": "true", "transitions": {"stale": "ESCALATE"}}},
+        "node 'lint': transition key 'stale' is not an outcome of the node",
+        id="fanned-out-transition-key-not-an-outcome",
     ),
     pytest.param(
         "limits_on_fanned_out_node",
@@ -918,6 +961,35 @@ INVALID_WORKFLOWS = [
         id="read-of-undeclared-slot",
     ),
 ]
+
+
+@pytest.mark.parametrize(
+    ("name", "node_name", "overrides"),
+    [
+        (
+            "agents",
+            "plan",
+            {
+                "nodes.plan.outcomes": ["done", "stale"],
+                "nodes.plan.transitions": {"done": "END", "stale": "ESCALATE"},
+            },
+        ),
+        ("minimal", "check", {"nodes.check.transitions.fail": "ESCALATE"}),
+        ("fan", "checks", {"nodes.checks.transitions.fail": "ESCALATE"}),
+    ],
+)
+def test_an_outcome_may_route_to_escalate(
+    project: Path, name: str, node_name: str, overrides: dict[str, object]
+) -> None:
+    write_workflow(project, name, overrides)
+    assert "ESCALATE" in load_workflow(name)["nodes"][node_name]["transitions"].values()
+
+
+def test_a_fanned_out_node_with_escalate_transitions_loads(project: Path) -> None:
+    write_workflow(project, "escalating_fan")
+    nodes = load_workflow("escalating_fan")["nodes"]
+    assert nodes["review"]["transitions"] == {"stale": "ESCALATE"}
+    assert nodes["lint"]["transitions"] == {}
 
 
 @pytest.mark.parametrize(("name", "overrides", "message"), INVALID_WORKFLOWS)

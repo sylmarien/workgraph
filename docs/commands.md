@@ -134,12 +134,13 @@
   outcome on an edge row `│ <outcome>`, and fan-outs to the right, one child
   per row. Glyphs: `◇` ended agent node run, `✓` coded pass, `✗` coded fail
   or failure, `◆` current, `↻` resumed agent node run, in progress or ended,
-  `⬡` gate, `┆ <node> → LIMIT` diversion, `⚠` escalation or budget. After a
-  fallback the row draws `◆`, then `◇` at the node run's end. The row of a
-  resumed node run carries `resumed <predecessor>`, and a row that fell back
-  carries `fallback` after it. Both follow the duration and the cost, and
-  precede the outcome of a fanned-out row. The chain ends on `END`,
-  `✗ failure: <message>`, or `⚠ <reason> at <node>`.
+  `⬡` gate, `┆ <node> → LIMIT` diversion, `⚠` escalation or budget. `⚠` also
+  marks the map node run of an escalated fan-out, which has no outcome edge
+  row. After a fallback the row draws `◆`, then `◇` at the node run's end.
+  The row of a resumed node run carries `resumed <predecessor>`, and a row
+  that fell back carries `fallback` after it. Both follow the duration and
+  the cost, and precede the outcome of a fanned-out row. The chain ends on
+  `END`, `✗ failure: <message>`, or `⚠ <reason> at <node>`.
   `--graph --follow` needs a terminal and redraws the chain in place every
   0.1 s, the current glyph fading on a 2 s sine period, until the run stops;
   the last frame shows the final state.
@@ -194,7 +195,9 @@ resolution from execution:
 Without the flag, both directories are the current directory. `workgraph`
 can therefore run one directory's workflows in another directory.
 
-A run prints one line per node run: `<node>: <outcome>`, or `<node>: failure`.
+A run prints one line per node run: `<node>: <outcome>`, `<node>: failure`, or
+`<map>: escalation` for a map node run that ends with the escalation of a
+fanned-out node.
 A fanned-out node prints as `<map>/<node>: <outcome>`, in completion order.
 The output ends on the stop line:
 
@@ -210,7 +213,9 @@ The line is colored on a terminal and plain when piped. Exit codes:
   run in the directory, nothing to resume, or a malformed run state.
 - `2` — failure: a node run ended without an outcome. The error names the
   node and the failure kind.
-- `3` — escalation: a node hit its visit limit and has no `LIMIT` transition.
+- `3` — escalation: a node hit its visit limit and has no `LIMIT` transition,
+  or the outcome of a node run routes to `ESCALATE`. The stop message is the
+  error.
 - `4` — park: a gate node waits for a decision. The output is the progress
   line `<gate>: parked`, the stop line with the gate question, then the
   review material.
@@ -227,7 +232,8 @@ The line is colored on a terminal and plain when piped. Exit codes:
 be resumed. What the resume does depends on the stop:
 
 - After a failure, an escalation, a budget stop, or an interrupt, the run
-  enters the stopped node.
+  enters the stopped node. After the escalation of a fanned-out node, the
+  stopped node is the map node, and the run fans out again.
 - After a park, `--decision accept|reject` prints `<gate>: <decision>` and
   follows the matching transition without re-running the gate.
 

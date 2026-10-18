@@ -378,6 +378,12 @@ def find_event_index(events: list[dict[str, Any]], node_run_name: str, event_nam
     )
 
 
+def find_event(project: Path, node_run_name: str, event_name: str) -> dict[str, Any]:
+    """Return the node run's event of that name in the project's journal."""
+    journal = read_project_journal(project)
+    return journal[find_event_index(journal, node_run_name, event_name)]
+
+
 def write_record(
     base_directory: Path,
     events: list[dict[str, Any]],
@@ -499,6 +505,35 @@ INTERRUPTED_PR_RESUMED_EVENTS = [
         "pr#2", 4030, outcome="done", target="END", cost=0.2, spent_time=3739, spent_cost=2.4713
     ),
     build_event("stop", 4030, reason="end", node="pr"),
+]
+
+
+# checks#1 fans out to review and lint; review reports stale, which routes to ESCALATE.
+FAN_ESCALATION_EVENTS = [
+    build_event("run", 0, workflow="escalating_fan", input="issue #9"),
+    build_start_event("checks#1", 1),
+    build_start_event("review#1", 1, map="checks"),
+    build_start_event("lint#1", 1, map="checks"),
+    build_end_event("lint#1", 3, outcome="pass", map="checks", cost=0.0),
+    build_end_event(
+        "review#1",
+        31,
+        outcome="stale",
+        handoff="Spec changed.",
+        target="ESCALATE",
+        map="checks",
+        cost=0.42,
+    ),
+    build_end_event(
+        "checks#1",
+        31,
+        escalation="review",
+        handoff="review: stale\nSpec changed.\n\nlint: pass",
+        cost=0.42,
+        spent_time=30.0,
+        spent_cost=0.42,
+    ),
+    build_event("stop", 31, reason="escalation", node="review"),
 ]
 
 
