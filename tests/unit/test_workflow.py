@@ -140,6 +140,27 @@ def test_non_agent_node_rejects_agent_keys(
     assert str(error.value) == f"{name}: node '{node_name}': a {kind} node cannot declare '{key}'"
 
 
+@pytest.mark.parametrize(
+    ("name", "node_name", "store", "read"),
+    [
+        ("store", "design", "brief", None),
+        ("store", "plan", "plan", None),
+        ("store", "build", None, ["plan", "brief"]),
+        ("store", "check", None, ["brief"]),
+        ("store_fan", "critique", "critique", None),
+        ("store_fan", "audit", None, ["brief", "critique"]),
+        ("store_fan", "probe", None, ["brief"]),
+    ],
+)
+def test_store_and_read_load_on_agent_and_command_nodes(
+    project: Path, name: str, node_name: str, store: str | None, read: list[str] | None
+) -> None:
+    write_workflow(project, name)
+    node_definition = load_workflow(name)["nodes"][node_name]
+    assert node_definition.get("store") == store
+    assert node_definition.get("read") == read
+
+
 def test_start_node_is_marked_even_when_declared_second(
     project: Path,
 ) -> None:
@@ -361,6 +382,11 @@ def test_parse_cost_rejects_non_finite_input(value: object) -> None:
     with pytest.raises(ValueError, match="must be finite"):
         parse_cost(value)
 
+
+SLOT_SHAPE = "a non-empty string of ASCII letters, digits, '_', and '-'"
+SLOT_LIST_SHAPE = (
+    "a non-empty list of distinct non-empty strings of ASCII letters, digits, '_', and '-'"
+)
 
 INVALID_WORKFLOWS = [
     pytest.param(
@@ -830,6 +856,66 @@ INVALID_WORKFLOWS = [
         {"nodes.spin.limits.reset": 1},
         "node 'spin': 'limits.reset' must be a string",
         id="non-string-reset",
+    ),
+    *(
+        pytest.param(
+            "store",
+            {"nodes.design.store": store},
+            f"node 'design': 'store' must be {SLOT_SHAPE}",
+            id=f"store-{store!r}",
+        )
+        for store in (True, "", "a/b", "brïef")
+    ),
+    *(
+        pytest.param(
+            "store",
+            {"nodes.build.read": read},
+            f"node 'build': 'read' must be {SLOT_LIST_SHAPE}",
+            id=f"read-{read!r}",
+        )
+        for read in ("brief", [], ["brief", "brief"], ["a/b"], [""], [1])
+    ),
+    pytest.param(
+        "store",
+        {"nodes.check": {"command": "true", "store": "probe"}},
+        "node 'check': a command node cannot declare 'store'",
+        id="store-on-command-node",
+    ),
+    pytest.param(
+        "store_fan",
+        {"nodes.probe": {"command": "true", "store": "probe"}},
+        "node 'probe': a command node cannot declare 'store'",
+        id="store-on-fanned-out-command-node",
+    ),
+    *(
+        pytest.param(
+            "store_fan",
+            {"nodes.review": {"map": ["critique", "audit", "probe"], "resolve": "all", key: value}},
+            f"node 'review': a map node cannot declare '{key}'",
+            id=f"{key}-on-map-node",
+        )
+        for key, value in (("store", "review"), ("read", ["brief"]))
+    ),
+    *(
+        pytest.param(
+            "gated",
+            {"nodes.approve": {"gate": "Ship it?", key: value}},
+            f"node 'approve': a gate node cannot declare '{key}'",
+            id=f"{key}-on-gate-node",
+        )
+        for key, value in (("store", "approval"), ("read", ["approval"]))
+    ),
+    pytest.param(
+        "store",
+        {"nodes.plan.store": "brief"},
+        "node 'plan': 'store': slot 'brief' is already declared by node 'design'",
+        id="slot-declared-twice",
+    ),
+    pytest.param(
+        "store",
+        {"nodes.build.read": ["plan", "notes"]},
+        "node 'build': 'read': slot 'notes' is declared by no node's 'store'",
+        id="read-of-undeclared-slot",
     ),
 ]
 

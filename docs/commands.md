@@ -46,7 +46,7 @@
   - `session <id>` for an agent node run that ended with a session.
 
   The sections follow:
-  - `input`: the run input and the delivered handoff.
+  - `input`: the run input, the delivered slots, and the delivered handoff.
   - `stdout` and `stderr`: the node run output. Agent stdout renders as a
     transcript; `--raw` prints the harness's JSONL lines instead. After a
     fallback each section holds the resumed spawn's output, the marker

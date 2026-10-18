@@ -28,6 +28,7 @@ effort = "medium"
 [nodes.implement]
 agent = "implement"          # agent definition name (see agent-definitions.md)
 outcomes = ["done"]          # closed set; the agent must report one of these
+store = "summary"            # the slot keeps the node's last handoff
 
 [nodes.implement.limits]
 visits = 3                   # max times a run may enter this node
@@ -38,6 +39,7 @@ LIMIT = "END"                # taken when the visit limit is reached
 
 [nodes.test]
 command = "uv run pytest"    # exit 0 -> pass, anything else -> fail
+read = ["summary"]           # slots delivered on entry, in this order
 
 [nodes.test.transitions]
 pass = "END"
@@ -106,9 +108,11 @@ latest node run in the run: a transition, a `LIMIT` diversion, a gate
 decision, a fan-out, and the grace entry of a `workgraph resume`. A failed
 node run's session is resumed too.
 
-- A resumed spawn receives the handoff alone, in the same
-  `Handoff from <source>:` form, without the run input. Without a handoff, it
-  receives the line `The run re-entered <node> with no handoff.`
+- A fresh spawn receives the run input, the slot blocks, then the handoff
+  block, each part separated by one blank line.
+- A resumed spawn receives the slot blocks, then the handoff block in the
+  `Handoff from <source>:` form, without the run input. Without a handoff, the
+  last part is the line `The run re-entered <node> with no handoff.`
 - Every setting of a fresh spawn applies: the model, the effort, the outcome
   schema, and the harness settings. Claude resumes with `--resume <session>`
   and passes the agent definition again. Codex runs
@@ -150,8 +154,8 @@ node run's session is resumed too.
   `end` events of a map node run carry no `head`.
 
 When a resumed spawn exits non-zero, the same node run spawns once more as a
-fresh agent with the full prompt of a fresh spawn: the run input, then the
-handoff.
+fresh agent with the full prompt of a fresh spawn: the run input, the slot
+blocks, then the handoff.
 
 - The entry, the resumed spawn, and the fallback are one node run and one
   visit. The resumed spawn's cost and time count toward the run.
@@ -163,6 +167,48 @@ handoff.
 - Only a non-zero exit of a resumed spawn causes a fallback. A first entry
   that exits non-zero, a spawn failure, a hard time limit, and a fresh spawn
   that fails after a fallback are node failures.
+
+## Store
+
+An agent node declares `store = "<slot>"` to name the slot it writes. An agent
+or command node declares `read = ["<slot>", ...]` to name the slots it
+receives, in delivery order. A slot name is a non-empty string of ASCII
+letters, digits, `_`, and `-`.
+
+- The run state keeps the store under `store`, an object from slot name to
+  text.
+- An agent node run that ends with a handoff writes the handoff text to the
+  node's slot and replaces the previous value. A node run that ends with no
+  handoff, or with a failure, leaves the slot unchanged. A fanned-out agent
+  node run writes its slot the same way.
+- A new run starts with an empty store. `resume` keeps the store.
+- The delivered slots of a node run are the `read` slots that hold a value, in
+  `read` order. workgraph reads them when the node run starts. A slot that no
+  node run has written is omitted.
+- A fanned-out node run receives the store as it stood when its map node run
+  started. It never receives a write from a node of the same fan-out.
+- A slot block is the line `Store <slot>:` followed by the slot text on the
+  next lines.
+
+A command node receives no run input. It receives the store and its incoming
+handoff in files, fanned-out command nodes included:
+
+- A command node with `read` finds one file per delivered slot, named after
+  the slot, in the directory `<run dir>/<node run>.store/`. The environment
+  variable `WORKGRAPH_STORE` holds the directory path. The directory exists
+  even when it holds no file.
+- A command node with an incoming handoff finds the handoff text in the file
+  `<run dir>/<node run>.handoff`. The environment variable `WORKGRAPH_HANDOFF`
+  holds the file path. This applies with or without `read`.
+- Both paths are absolute. The files hold UTF-8 text.
+- `WORKGRAPH_STORE` is unset for a node without `read`, and `WORKGRAPH_HANDOFF`
+  is unset when the node has no incoming handoff. In both cases workgraph
+  removes a value that its own environment sets.
+- The outcome of the node run and the handoff it forwards do not change.
+
+The `start` event of a node run that receives at least one slot carries
+`store`, an object from slot name to delivered text, in `read` order. A
+`start` event with no delivered slot carries no `store`.
 
 ## Time budget
 
@@ -256,8 +302,8 @@ Rules, all validated at load time:
   - top level: `description`, `start`, `defaults`, `nodes`, `budget`;
   - `[defaults]`: `harness`, `model`, `effort`, `allowed_tools`, `sandbox`,
     `web_search`, `tools`;
-  - a node: `agent`, `command`, `map`, `gate`, `outcomes`, `transitions`,
-    `limits`, `resolve`, and the seven keys of `[defaults]`;
+  - a node: `agent`, `command`, `map`, `gate`, `outcomes`, `store`, `read`,
+    `transitions`, `limits`, `resolve`, and the seven keys of `[defaults]`;
   - `limits`: `visits`, `reset`;
   - `[budget]`: `time_soft`, `time_hard`, `cost`.
 
@@ -271,6 +317,8 @@ Rules, all validated at load time:
   | `description`, `resolve`, `harness`, `model`, `effort`, `allowed_tools`, `sandbox`, `tools`, `limits.reset` | string |
   | `nodes`, `nodes.<node>`, `defaults`, `limits`, `transitions` | table |
   | `outcomes`, `map` | non-empty list of distinct non-empty strings |
+  | `store` | non-empty string of ASCII letters, digits, `_`, and `-` |
+  | `read` | non-empty list of distinct non-empty strings of ASCII letters, digits, `_`, and `-` |
   | `transitions.<key>` | string |
   | `limits.visits` | integer of at least 1, not a boolean |
   | `web_search` | any TOML value, forwarded unchanged |
@@ -282,10 +330,11 @@ Rules, all validated at load time:
   `effort` must each resolve from the node or `[defaults]`. `harness` is
   `claude`, `codex`, or `pi`.
 - A command node has the fixed outcomes `pass` and `fail`. It declares no
-  `outcomes` and no agent settings.
+  `outcomes`, no `store`, and no agent settings.
 - A map node also has the fixed outcomes `pass` and `fail`, resolved with
-  `resolve` over the fanned-out nodes' outcomes. It declares no `outcomes`
-  and no agent settings. One fan-out counts as one visit to the map node.
+  `resolve` over the fanned-out nodes' outcomes. It declares no `outcomes`,
+  no `store`, no `read`, and no agent settings. One fan-out counts as one
+  visit to the map node.
 - A fanned-out node must have `pass` among its outcomes and declares no
   `transitions` and no `limits`. It cannot be the start node, a transition
   target, a map node, or fanned out twice. Its failure counts as not
@@ -299,13 +348,17 @@ Rules, all validated at load time:
   it received. A handoff delivered to the map node is forwarded to every
   fanned-out node.
 - A gate node has the fixed outcomes `accept` and `reject`. `gate` is a
-  non-empty question. It declares no `outcomes`, `limits`, or agent settings,
-  and cannot be fanned out. It may be a `LIMIT` transition target.
+  non-empty question. It declares no `outcomes`, `store`, `read`, `limits`, or
+  agent settings, and cannot be fanned out. It may be a `LIMIT` transition
+  target.
 - Reaching a gate parks the run (exit 4) with the pending handoff as the
   review material. `accept` forwards that handoff to the target unchanged.
   `reject` delivers a handoff from the gate whose text is JSON:
   `{"received": <pending handoff text or null>, "feedback": "<text>"}`.
   The entry either decision causes is a grace entry.
+- Only an agent node declares `store`. An agent or command node declares
+  `read`, fanned-out nodes included. Two nodes cannot declare one slot, and
+  every `read` entry names a slot that some node declares.
 - Transitions are total: every outcome maps to a node name or `END`.
 - `END` and `LIMIT` are reserved. `END` as a transition target completes the
   run. A `LIMIT` transition key routes the node when its visit limit is
@@ -316,6 +369,8 @@ Rules, all validated at load time:
   node's visit count to zero, so `visits` bounds entries since the last
   reset. `reset` requires `visits` and must be one of the node's outcomes.
 - An agent node may report a free-text handoff with its outcome. workgraph
-  appends it to the run input as the next node's prompt, then discards it.
-  A command node forwards it unchanged, with its original source, to its own
-  successor.
+  delivers it to the next node's prompt after the run input and the slot
+  blocks, then discards it. A node with `store` also keeps its handoff in its
+  slot. A command node receives its incoming handoff in the file
+  `WORKGRAPH_HANDOFF` names, and forwards it unchanged, with its original
+  source, to its own successor.
