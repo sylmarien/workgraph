@@ -179,8 +179,8 @@ letters, digits, `_`, and `-`.
   text.
 - An agent node run that ends with a handoff writes the handoff text to the
   node's slot and replaces the previous value. A node run that ends with no
-  handoff, or with a failure, leaves the slot unchanged. A fanned-out agent
-  node run writes its slot the same way.
+  handoff, with a failure, or with an outcome routed to `ESCALATE` leaves the
+  slot unchanged. A fanned-out agent node run writes its slot the same way.
 - A new run starts with an empty store. `resume` keeps the store.
 - The delivered slots of a node run are the `read` slots that hold a value, in
   `read` order. workgraph reads them when the node run starts. A slot that no
@@ -209,6 +209,30 @@ handoff in files, fanned-out command nodes included:
 The `start` event of a node run that receives at least one slot carries
 `store`, an object from slot name to delivered text, in `read` order. A
 `start` event with no delivered slot carries no `store`.
+
+## Escalation
+
+An outcome routed to `ESCALATE` stops the run with the escalation stop. The
+`end` event of the node run carries `target = "ESCALATE"`.
+
+- The handoff of the node run is the stop message. Without a handoff, the
+  message is `node '<node>': outcome '<outcome>' routes to ESCALATE`. A
+  command node reports no handoff.
+- `resume` enters the node as a grace entry with the handoff the node run
+  received.
+
+An outcome of a fanned-out node routes to `ESCALATE` through the `transitions`
+of that node:
+
+- Every fanned-out node run finishes and records its outcome and handoff.
+- After the fan-out, the first fanned-out node in `map` order whose outcome
+  routes to `ESCALATE` escalates. Its handoff is the stop message. The stop
+  event and the stop line name that fanned-out node.
+- A fanned-out failure never escalates, even when `fail` routes to
+  `ESCALATE`.
+- The map node run reports no outcome. Its `end` event carries
+  `escalation = "<fanned-out node>"` in place of `outcome`.
+- `resume` enters the map node and runs the whole fan-out again.
 
 ## Time budget
 
@@ -308,7 +332,7 @@ Rules, all validated at load time:
   - `[budget]`: `time_soft`, `time_hard`, `cost`.
 
   The keys of `transitions` are open. Each must be an outcome of the node or
-  `LIMIT`.
+  `LIMIT`. On a fanned-out node, each must be an outcome of the node.
 - Each field holds a value of one shape:
 
   | Field | Accepted value |
@@ -336,9 +360,10 @@ Rules, all validated at load time:
   no `store`, no `read`, and no agent settings. One fan-out counts as one
   visit to the map node.
 - A fanned-out node must have `pass` among its outcomes and declares no
-  `transitions` and no `limits`. It cannot be the start node, a transition
-  target, a map node, or fanned out twice. Its failure counts as not
-  passing and never stops the run.
+  `limits`. It may declare `transitions` whose every target is `ESCALATE`.
+  The table need not cover every outcome. It cannot be the start node, a
+  transition target, a map node, or fanned out twice. Its failure counts as
+  not passing and never stops the run.
 - A map node's handoff holds one block per fanned-out node, in `map`
   order, separated by one blank line. A block opens with
   `<node>: <outcome>`. The node's handoff text follows on the next lines
@@ -359,12 +384,15 @@ Rules, all validated at load time:
 - Only an agent node declares `store`. An agent or command node declares
   `read`, fanned-out nodes included. Two nodes cannot declare one slot, and
   every `read` entry names a slot that some node declares.
-- Transitions are total: every outcome maps to a node name or `END`.
-- `END` and `LIMIT` are reserved. `END` as a transition target completes the
-  run. A `LIMIT` transition key routes the node when its visit limit is
-  reached; without one, reaching the limit stops the run (escalation).
-  The diversion happens on entry, before the node runs, and the target
-  receives the handoff the node was about to receive.
+- Transitions are total: every outcome maps to a node name, `END`, or
+  `ESCALATE`, except on a fanned-out node.
+- `END`, `LIMIT`, and `ESCALATE` are reserved. `END` as a transition target
+  completes the run. `ESCALATE` is valid only as a transition target. Neither
+  a `LIMIT` transition nor a gate decision may target it. A `LIMIT`
+  transition key routes the node when its visit limit is reached; without
+  one, reaching the limit stops the run (escalation). The diversion happens
+  on entry, before the node runs, and the target receives the handoff the
+  node was about to receive.
 - `limits.reset` names an outcome; a node run ending with it returns the
   node's visit count to zero, so `visits` bounds entries since the last
   reset. `reset` requires `visits` and must be one of the node's outcomes.

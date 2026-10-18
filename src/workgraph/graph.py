@@ -39,6 +39,7 @@ class _NodeRun:
     start_time: datetime
     end_time: datetime | None = None
     outcome: str | None = None
+    escalated: bool = False
     cost: float = 0.0
     resumed_session: bool = False
     fell_back: bool = False
@@ -120,7 +121,8 @@ def _build_chain(events: list[Event]) -> list[ChainEntry]:
             case "end":
                 node_run = runs_by_name[event["node"]]
                 node_run.end_time = datetime.fromisoformat(event["time"])
-                node_run.outcome = "failure" if "failure" in event else event["outcome"]
+                node_run.escalated = "escalation" in event
+                node_run.outcome = "failure" if "failure" in event else event.get("outcome")
                 node_run.cost = event["cost"]
             case "fallback":
                 runs_by_name[event["node"]].fell_back = True
@@ -212,7 +214,7 @@ def _render_node_run(
 ) -> list[_Row]:
     """Render a node run: its row and outcome edge on the left, its fan-out on the right."""
     left = [_render_node_row(record, node_run, now, pulse, name_width)]
-    if node_run.end_time and node_run.outcome != "failure":
+    if node_run.end_time and node_run.outcome != "failure" and not node_run.escalated:
         left.append(_render_edge(node_run.outcome or "", _pick_outcome_style(record, node_run)))
     right = _render_fan_out(record, node_run, now, pulse)
     while len(left) < len(right):
@@ -265,7 +267,9 @@ def _render_node_row(
         )
         return _append_resumed_suffix(record, row, node_run)
     style = _pick_outcome_style(record, node_run)
-    glyph = {"green": GLYPH_PASS, "red": GLYPH_FAIL}.get(style, resumed_glyph or GLYPH_PAST)
+    glyph = {"green": GLYPH_PASS, "red": GLYPH_FAIL, "bold yellow": GLYPH_WARN}.get(
+        style, resumed_glyph or GLYPH_PAST
+    )
     row.append(f"{glyph} {node_run.node_run_name.ljust(name_width)}", style)
     row.append("  " + _format_node_run_duration(node_run, now), GREY)
     if "agent" in record.nodes[node_run.node_name]:
@@ -282,7 +286,9 @@ def _append_resumed_suffix(record: _RunRecord, row: Text, node_run: _NodeRun) ->
 
 
 def _pick_outcome_style(record: _RunRecord, node_run: _NodeRun) -> str:
-    """Color only coded outcomes: command and map pass and fail, and a failure."""
+    """Color only coded outcomes: command and map pass and fail, a failure, and an escalation."""
+    if node_run.escalated:
+        return "bold yellow"
     if node_run.outcome == "failure":
         return "red"
     if "agent" in record.nodes[node_run.node_name]:

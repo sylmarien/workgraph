@@ -17,6 +17,7 @@ from tests.helpers import (
     ENDED_EVENTS,
     FAILED_EVENTS,
     FALLBACK_EVENTS,
+    FAN_ESCALATION_EVENTS,
     IN_PROGRESS_EVENTS,
     INTERRUPTED_EVENTS,
     INTERRUPTED_PR_RESUMED_EVENTS,
@@ -33,6 +34,7 @@ from tests.helpers import (
     find_event_index,
     write_record,
     write_state,
+    write_workflow,
 )
 from workgraph import graph, show
 from workgraph.cli import main
@@ -521,3 +523,18 @@ def test_graph_follow_pulses_the_resumed_glyph_until_the_fallback(
     assert "fallback" in frames[2]
     assert main(["show-journal", "--graph"]) == 0
     assert frames[-1] == capsys.readouterr().out
+
+
+def test_a_fan_out_escalation_draws_the_map_node_run_with_the_warn_glyph(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "escalating_fan")
+    write_record(project, FAN_ESCALATION_EVENTS, {"checks"})
+    assert main(["show-journal", "--graph"]) == 0
+    assert capsys.readouterr().out == (
+        'run: escalating_fan "issue #9" · spent 30s · $0.42 · escalation at review\n'
+        "\n"
+        "⚠ checks#1  30s ┬ ◇ review#1  30s  $0.42  stale\n"
+        "│               └ ✓ lint#1  2s  pass\n"
+        "⚠ escalation at review\n"
+    )

@@ -277,9 +277,12 @@ def _print_status(args: argparse.Namespace) -> int:
             return
         workflow = load_workflow(state["workflow"])
         last_event = journal[-1] if journal else {}
-        stop_reason = last_event["reason"] if last_event.get("event") == "stop" else "interrupted"
+        stopped = last_event.get("event") == "stop"
+        stop_reason = last_event["reason"] if stopped else "interrupted"
+        # The stop event of a fan-out escalation names the fanned-out node, not the map node.
+        stop_line_node = last_event["node"] if stopped else state["node"]
         question = workflow["nodes"][state["node"]].get("gate")
-        echo(format_stop_line(state, stop_reason, question))
+        echo(format_stop_line(state, stop_reason, question, stop_line_node))
         if "reason" in state:
             print(state["reason"])
         if stop_reason == "gate":

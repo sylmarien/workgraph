@@ -682,6 +682,8 @@ def _render_end_text(record: _RunRecord, node_run_name: str) -> Text:
     end_event = record.end_events[node_run_name]
     if "failure" in end_event:
         return Text(f"failure: {end_event['failure']}", "red")
+    if "escalation" in end_event:
+        return Text(f"escalation at {end_event['escalation']}", "bold yellow")
     outcome = str(end_event["outcome"])
     text = f"{outcome} → {end_event['target']}" if end_event["target"] else outcome
     if "agent" in record.find_node_definition(node_run_name):
