@@ -224,6 +224,16 @@ def test_non_positive_cost_grant_is_a_usage_error(
     assert f"invalid cost '{cost_grant}': expected a positive USD number" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("cost_grant", ["inf", "1e400"])
+def test_non_finite_cost_grant_is_a_usage_error(
+    project: Path, capsys: pytest.CaptureFixture[str], cost_grant: str
+) -> None:
+    with pytest.raises(SystemExit) as excinfo:
+        main(["resume", "--add-cost", cost_grant])
+    assert excinfo.value.code == 2
+    assert f"invalid cost '{cost_grant}': must be finite" in capsys.readouterr().err
+
+
 def test_status_reports_a_cost_stop_with_the_limits(
     project: Path, fake_claude: None, capsys: pytest.CaptureFixture[str]
 ) -> None:

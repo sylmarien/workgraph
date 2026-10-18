@@ -3,9 +3,10 @@
 import math
 import re
 import tomllib
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, NoReturn
+from typing import Any, NoReturn, NotRequired, Required, TypedDict, cast
 
 from workgraph.harness import HARNESS_NAMES
 
@@ -25,24 +26,136 @@ BUDGET_KEYS = (*TIME_KEYS, "cost")
 DURATION_PATTERN = re.compile(r"(\d+(?:\.\d+)?)([smh]?)")
 DURATION_UNITS = {"": 1, "s": 1, "m": 60, "h": 3600}
 DEFINITION_SOURCES: tuple[str, str, str] = ("project", "home", "bundled")
+NAME_LIST_SHAPE = "a non-empty list of distinct non-empty strings"
+SETTING_SHAPES = {
+    "harness": "a string",
+    "model": "a string",
+    "effort": "a string",
+    "allowed_tools": "a string",
+    "sandbox": "a string",
+    "tools": "a string",
+    "web_search": "any value",
+}
+TOP_LEVEL_SHAPES = {
+    "description": "a string",
+    "start": "a non-empty string",
+    "defaults": "a table",
+    "nodes": "a table",
+    "budget": "any value",  # _validate_budget checks it
+}
+NODE_SHAPES = {
+    "agent": "a non-empty string",
+    "command": "a non-empty string",
+    "gate": "a non-empty question",
+    "map": NAME_LIST_SHAPE,
+    "outcomes": NAME_LIST_SHAPE,
+    "transitions": "a table",
+    "limits": "a table",
+    "resolve": "a string",
+    **SETTING_SHAPES,
+}
+LIMITS_SHAPES = {"visits": "an integer of at least 1", "reset": "a string"}
+
+
+def _is_non_empty_string(value: object) -> bool:
+    return isinstance(value, str) and value != ""
+
+
+def _is_name_list(value: object) -> bool:
+    return (
+        isinstance(value, list)
+        and len(value) > 0
+        and all(_is_non_empty_string(item) for item in value)
+        and len(set(value)) == len(value)
+    )
+
+
+def _is_positive_integer(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 1
+
+
+SHAPE_CHECKS: dict[str, Callable[[object], bool]] = {
+    "a string": lambda value: isinstance(value, str),
+    "a non-empty string": _is_non_empty_string,
+    "a non-empty question": _is_non_empty_string,
+    "a table": lambda value: isinstance(value, dict),
+    NAME_LIST_SHAPE: _is_name_list,
+    "an integer of at least 1": _is_positive_integer,
+    "any value": lambda value: True,
+}
 
 
 class WorkflowError(Exception):
     """A workflow failed to load or validate."""
 
 
-def load_workflow(workflow_name: str) -> dict[str, Any]:
-    """Find the workflow by name, parse it, and validate every load-time rule."""
+class AgentSettings(TypedDict, total=False):
+    """The agent and harness settings of [defaults] or of a node."""
+
+    harness: str
+    model: str
+    effort: str
+    allowed_tools: str
+    sandbox: str
+    tools: str
+    web_search: object
+
+
+class NodeLimits(TypedDict, total=False):
+    """The limits table of a node."""
+
+    visits: int
+    reset: str
+
+
+class Budget(TypedDict, total=False):
+    """The time limits in seconds and the cost limit in USD."""
+
+    time_soft: float
+    time_hard: float
+    cost: float
+
+
+class NodeDefinition(AgentSettings, total=False):
+    """A node as load_workflow returns it: every node holds transitions and limits."""
+
+    agent: str
+    command: str
+    map: list[str]
+    gate: str
+    outcomes: list[str]
+    resolve: str
+    transitions: Required[dict[str, str]]
+    limits: Required[NodeLimits]
+
+
+class WorkflowDefinition(TypedDict):
+    """A validated workflow as load_workflow returns it."""
+
+    description: NotRequired[str]
+    start: str
+    defaults: AgentSettings
+    nodes: dict[str, NodeDefinition]
+    budget: Budget
+
+
+def load_workflow(workflow_name: str) -> WorkflowDefinition:
+    """Find the workflow by name, parse it, validate every load-time rule, and normalize it."""
     path = _find_workflow_file(workflow_name)
     with path.open("rb") as file:
         try:
             workflow = tomllib.load(file)
         except tomllib.TOMLDecodeError as error:
             raise WorkflowError(f"{workflow_name}: invalid TOML: {error}") from error
+    _validate_shapes(workflow_name, workflow)
     _validate_workflow(workflow_name, workflow)
-    if "budget" in workflow:
-        workflow["budget"] = _validate_budget(workflow_name, workflow["budget"])
-    return workflow
+    _validate_agent_definitions(workflow_name, workflow["nodes"])
+    workflow.setdefault("defaults", {})
+    workflow.setdefault("budget", {})
+    for node_definition in workflow["nodes"].values():
+        node_definition.setdefault("limits", {})
+        node_definition.setdefault("transitions", {})
+    return cast(WorkflowDefinition, workflow)
 
 
 def parse_duration(duration: object) -> float:
@@ -51,7 +164,7 @@ def parse_duration(duration: object) -> float:
     parse_duration raises ValueError for any other input.
     """
     if isinstance(duration, int | float) and not isinstance(duration, bool):
-        seconds = float(duration)
+        seconds = _convert_to_float_or_infinity(duration)
     elif isinstance(duration, str) and (match := DURATION_PATTERN.fullmatch(duration)):
         seconds = float(match[1]) * DURATION_UNITS[match[2]]
     else:
@@ -60,6 +173,8 @@ def parse_duration(duration: object) -> float:
         )
     if seconds <= 0:
         raise ValueError(f"invalid duration {duration!r}: must be positive")
+    if not math.isfinite(seconds):
+        raise ValueError(f"invalid duration {duration!r}: must be finite")
     return seconds
 
 
@@ -72,16 +187,26 @@ def parse_cost(cost: object) -> float:
     if isinstance(cost, bool) or not isinstance(cost, int | float | str):
         raise ValueError(message)
     try:
-        usd = float(cost)
+        usd = float(cost) if isinstance(cost, str) else _convert_to_float_or_infinity(cost)
     except ValueError:
         raise ValueError(message) from None
     if not usd > 0:
         raise ValueError(message)
+    if not math.isfinite(usd):
+        raise ValueError(f"invalid cost {cost!r}: must be finite")
     return usd
 
 
+def _convert_to_float_or_infinity(number: float) -> float:
+    """Return float(number); an integer too large for a float gives the infinity of its sign."""
+    try:
+        return float(number)
+    except OverflowError:
+        return math.inf if number > 0 else -math.inf
+
+
 def resolve_agent_settings(
-    node_definition: dict[str, Any], defaults: dict[str, Any]
+    node_definition: NodeDefinition, defaults: AgentSettings
 ) -> dict[str, Any]:
     """Return the agent settings of a node: its own value, else the default."""
     settings = {key: node_definition.get(key, defaults.get(key)) for key in AGENT_SETTINGS}
@@ -93,7 +218,7 @@ def resolve_agent_settings(
     return settings
 
 
-def render_mermaid(workflow: dict[str, Any]) -> str:
+def render_mermaid(workflow: WorkflowDefinition) -> str:
     """Render a validated workflow as a bare mermaid flowchart.
 
     The start node is drawn as a stadium and a gate node as a hexagon so
@@ -106,7 +231,7 @@ def render_mermaid(workflow: dict[str, Any]) -> str:
             lines.append(f"    {node_name}{{{{{node_name}}}}}")
         for fanned_out_node in node_definition.get("map", []):
             lines.append(f"    {node_name} --> {fanned_out_node}")
-        for outcome, target in node_definition.get("transitions", {}).items():
+        for outcome, target in node_definition["transitions"].items():
             lines.append(f"    {node_name} -->|{outcome}| {target}")
     return "\n".join(lines)
 
@@ -117,6 +242,23 @@ def list_definition_directories() -> tuple[Path, Path, Path]:
         Path.cwd() / ".workgraph",
         Path.home() / ".workgraph",
         Path(__file__).parent / "definitions",
+    )
+
+
+def find_agent_definition_file(agent_name: str) -> Path | None:
+    """Return the first agents/<agent_name>.md file across the definition directories, or None."""
+    for definition_directory in list_definition_directories():
+        path = definition_directory / "agents" / f"{agent_name}.md"
+        if path.is_file():
+            return path
+    return None
+
+
+def describe_missing_agent_definition(node_name: str, agent_name: str) -> str:
+    """Return the message for an agent node whose definition no directory holds."""
+    return (
+        f"node '{node_name}': agent definition '{agent_name}' not found in .workgraph/agents"
+        " of the invocation directory or the home directory, nor among the bundled agents"
     )
 
 
@@ -162,9 +304,45 @@ def _find_workflow_file(workflow_name: str) -> Path:
     )
 
 
+def _validate_table(
+    message_prefix: str, table: dict[str, Any], field_shapes: dict[str, str], path_prefix: str = ""
+) -> None:
+    """Check that the table holds only the fields of field_shapes, each of its shape."""
+    for key, value in table.items():
+        if key not in field_shapes:
+            raise WorkflowError(f"{message_prefix}unknown key '{path_prefix}{key}'")
+        if not SHAPE_CHECKS[field_shapes[key]](value):
+            raise WorkflowError(f"{message_prefix}'{path_prefix}{key}' must be {field_shapes[key]}")
+
+
+def _validate_shapes(workflow_name: str, workflow: dict[str, Any]) -> None:
+    """Check the key set and the shapes of every table, and replace the budget with its limits."""
+    prefix = f"{workflow_name}: "
+    _validate_table(prefix, workflow, TOP_LEVEL_SHAPES)
+    nodes = workflow.get("nodes", {})
+    _validate_table(prefix, nodes, dict.fromkeys(nodes, "a table"), "nodes.")
+    _validate_table(f"{prefix}[defaults]: ", workflow.get("defaults", {}), SETTING_SHAPES)
+    if "budget" in workflow:
+        workflow["budget"] = _validate_budget(workflow_name, workflow["budget"])
+    for node_name, node_definition in nodes.items():
+        node_prefix = f"{prefix}node '{node_name}': "
+        _validate_table(node_prefix, node_definition, NODE_SHAPES)
+        _validate_table(node_prefix, node_definition.get("limits", {}), LIMITS_SHAPES, "limits.")
+        transitions = node_definition.get("transitions", {})
+        _validate_table(
+            node_prefix, transitions, dict.fromkeys(transitions, "a string"), "transitions."
+        )
+
+
+def _validate_agent_definitions(workflow_name: str, nodes: dict[str, Any]) -> None:
+    for node_name, node_definition in nodes.items():
+        agent_name = node_definition.get("agent")
+        if agent_name is not None and find_agent_definition_file(agent_name) is None:
+            message = describe_missing_agent_definition(node_name, agent_name)
+            raise WorkflowError(f"{workflow_name}: {message}")
+
+
 def _validate_workflow(workflow_name: str, workflow: dict[str, Any]) -> None:
-    if not isinstance(workflow.get("description", ""), str):
-        raise WorkflowError(f"{workflow_name}: 'description' must be a string")
     nodes = workflow.get("nodes", {})
     start_node = workflow.get("start")
     if start_node is None:
@@ -198,7 +376,7 @@ def _validate_budget(workflow_name: str, budget: dict[str, Any]) -> dict[str, fl
     return limits
 
 
-def _collect_fanned_out(workflow_name: str, nodes: dict[str, Any]) -> dict[str, str]:
+def _collect_fanned_out(workflow_name: str, nodes: dict[str, NodeDefinition]) -> dict[str, str]:
     """Map each fanned-out node to its map node, checking the fan-out lists."""
     fanned_out_by: dict[str, str] = {}
     for node_name, node_definition in nodes.items():
@@ -224,11 +402,11 @@ def _collect_fanned_out(workflow_name: str, nodes: dict[str, Any]) -> dict[str, 
 
 def _validate_node(
     workflow_name: str,
-    nodes: dict[str, Any],
-    defaults: dict[str, Any],
+    nodes: dict[str, NodeDefinition],
+    defaults: AgentSettings,
     fanned_out_by: dict[str, str],
     node_name: str,
-    node_definition: dict[str, Any],
+    node_definition: NodeDefinition,
 ) -> None:
     def fail(rule: str) -> NoReturn:
         raise WorkflowError(f"{workflow_name}: node '{node_name}': {rule}")
@@ -246,16 +424,10 @@ def _validate_node(
         for setting in (*AGENT_SETTINGS, *HARNESS_SETTINGS):
             if setting in node_definition:
                 fail(f"a {kind} node cannot declare '{setting}'")
-        if kind == "map":
-            if not node_definition["map"]:
-                fail("'map' must list at least one node")
-            if node_definition.get("resolve") not in ("any", "all"):
-                fail("'resolve' must be 'any' or 'all'")
-        if kind == "gate":
-            if not isinstance(node_definition["gate"], str) or not node_definition["gate"]:
-                fail("'gate' must be a non-empty question")
-            if "limits" in node_definition:
-                fail("a gate node cannot declare 'limits'")
+        if kind == "map" and node_definition.get("resolve") not in ("any", "all"):
+            fail("'resolve' must be 'any' or 'all'")
+        if kind == "gate" and "limits" in node_definition:
+            fail("a gate node cannot declare 'limits'")
         outcomes = ["accept", "reject"] if kind == "gate" else ["pass", "fail"]
     else:
         outcomes = node_definition.get("outcomes", [])

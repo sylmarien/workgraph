@@ -24,16 +24,25 @@ from workgraph.run import (
     run_workflow,
     save_state,
 )
-from workgraph.workflow import END
+from workgraph.workflow import END, Budget, WorkflowDefinition
+
+
+def build_budgeted_workflow(budget: Budget) -> WorkflowDefinition:
+    """Build a workflow that holds a start node name, no nodes, and the budget."""
+    return {"start": "check", "defaults": {}, "nodes": {}, "budget": budget}
 
 
 @pytest.mark.parametrize(
     ("workflow", "state", "time_limits"),
     [
-        ({}, {}, {}),
-        ({"budget": {"time_soft": 10, "time_hard": 60}}, {}, {"soft": 10, "hard": 60}),
+        (build_budgeted_workflow({}), {}, {}),
         (
-            {"budget": {"time_soft": 10, "time_hard": 60}},
+            build_budgeted_workflow({"time_soft": 10, "time_hard": 60}),
+            {},
+            {"soft": 10, "hard": 60},
+        ),
+        (
+            build_budgeted_workflow({"time_soft": 10, "time_hard": 60}),
             {"added_time": 5},
             {"soft": 15, "hard": 65},
         ),
@@ -41,7 +50,7 @@ from workgraph.workflow import END
     ids=["undeclared", "declared", "granted"],
 )
 def test_time_limits_add_the_granted_time_to_each_declared_limit(
-    workflow: dict[str, Any], state: dict[str, Any], time_limits: dict[str, float]
+    workflow: WorkflowDefinition, state: dict[str, Any], time_limits: dict[str, float]
 ) -> None:
     assert compute_time_limits(workflow, state) == time_limits
 
@@ -49,14 +58,14 @@ def test_time_limits_add_the_granted_time_to_each_declared_limit(
 @pytest.mark.parametrize(
     ("workflow", "state", "cost_limit"),
     [
-        ({}, {}, None),
-        ({"budget": {"cost": 2}}, {}, 2),
-        ({"budget": {"cost": 2}}, {"added_cost": 0.5}, 2.5),
+        (build_budgeted_workflow({}), {}, None),
+        (build_budgeted_workflow({"cost": 2}), {}, 2),
+        (build_budgeted_workflow({"cost": 2}), {"added_cost": 0.5}, 2.5),
     ],
     ids=["undeclared", "declared", "granted"],
 )
 def test_the_cost_limit_adds_the_granted_cost_to_the_declared_limit(
-    workflow: dict[str, Any], state: dict[str, Any], cost_limit: float | None
+    workflow: WorkflowDefinition, state: dict[str, Any], cost_limit: float | None
 ) -> None:
     assert compute_cost_limit(workflow, state) == cost_limit
 
@@ -219,15 +228,18 @@ def test_cancel_spawn_accepts_a_spawn_whose_group_is_gone() -> None:
     assert process.returncode == 0
 
 
-FAN_OUT_WORKFLOW = {
+FAN_OUT_WORKFLOW: WorkflowDefinition = {
     "start": "checks",
+    "defaults": {},
+    "budget": {},
     "nodes": {
         "checks": {
             "map": ["touch_ran"],
             "resolve": "all",
+            "limits": {},
             "transitions": {"pass": END, "fail": END},
         },
-        "touch_ran": {"command": "touch ran"},
+        "touch_ran": {"command": "touch ran", "limits": {}, "transitions": {}},
     },
 }
 

@@ -1,16 +1,25 @@
 """Tests for workflow discovery, loading, and validation."""
 
+import math
 from pathlib import Path
 
 import pytest
+import tomlkit
 
-from tests.helpers import WORKFLOW_CONFIGS_DIR, write_workflow, write_workflow_text
+from tests.helpers import (
+    WORKFLOW_CONFIGS_DIR,
+    build_missing_agent_definition_message,
+    remove_agent,
+    write_workflow,
+    write_workflow_text,
+)
 from workgraph.harness import HARNESS_NAMES
 from workgraph.workflow import (
     ListedWorkflow,
     WorkflowError,
     list_workflows,
     load_workflow,
+    parse_cost,
     parse_duration,
     render_mermaid,
 )
@@ -269,6 +278,14 @@ def test_list_workflows_ignores_directories_other_extensions_and_a_bare_extensio
     assert list(list_sources_by_name()) == ["wg", "wg-eco", "wg_codex"]
 
 
+def test_loaded_workflow_holds_empty_optional_tables(project: Path) -> None:
+    write_workflow(project, "fan")
+    workflow = load_workflow("fan")
+    assert workflow["defaults"] == {}
+    assert workflow["budget"] == {}
+    assert workflow["nodes"]["lint"] == {"command": "true", "limits": {}, "transitions": {}}
+
+
 def test_budget_limits_load_as_seconds(project: Path) -> None:
     write_workflow(project, "budgeted", {"budget.cost": None})
     assert load_workflow("budgeted")["budget"] == {"time_soft": 1800.0, "time_hard": 2700.0}
@@ -320,11 +337,29 @@ def test_parse_duration_accepts_seconds_and_units(value: object, seconds: float)
         (0, "must be positive"),
         ("0s", "must be positive"),
         (-1, "must be positive"),
+        (float("nan"), "must be finite"),
+        (math.inf, "must be finite"),
+        pytest.param("9" * 400, "must be finite", id="digit-string-overflow"),
+        pytest.param(10**400, "must be finite", id="integer-overflow"),
+        pytest.param(-(10**400), "must be positive", id="negative-integer-overflow"),
+        ("inf", "expected seconds"),
     ],
 )
 def test_parse_duration_rejects_other_input(value: object, message: str) -> None:
     with pytest.raises(ValueError, match=message):
         parse_duration(value)
+
+
+@pytest.mark.parametrize("value", [float("nan"), -(10**400)], ids=["nan", "negative-overflow"])
+def test_parse_cost_rejects_a_number_that_is_not_positive(value: object) -> None:
+    with pytest.raises(ValueError, match="expected a positive USD number"):
+        parse_cost(value)
+
+
+@pytest.mark.parametrize("value", [math.inf, "inf", "1e400", 10**400])
+def test_parse_cost_rejects_non_finite_input(value: object) -> None:
+    with pytest.raises(ValueError, match="must be finite"):
+        parse_cost(value)
 
 
 INVALID_WORKFLOWS = [
@@ -380,6 +415,78 @@ INVALID_WORKFLOWS = [
         id="cost-bool",
     ),
     pytest.param("budgeted", {"budget": 5}, "[budget] must be a table", id="budget-not-a-table"),
+    pytest.param(
+        "budgeted",
+        {"budget.time_soft": tomlkit.value("nan")},
+        "[budget]: time_soft: invalid duration nan: must be finite",
+        id="time-soft-nan",
+    ),
+    pytest.param(
+        "budgeted",
+        {"budget.time_soft": tomlkit.value("inf")},
+        "[budget]: time_soft: invalid duration inf: must be finite",
+        id="time-soft-inf",
+    ),
+    pytest.param(
+        "budgeted",
+        {"budget.time_soft": tomlkit.value('"inf"')},
+        "[budget]: time_soft: invalid duration 'inf': expected seconds",
+        id="time-soft-inf-string",
+    ),
+    pytest.param(
+        "budgeted",
+        {"budget.time_soft": tomlkit.value("1e400")},
+        "[budget]: time_soft: invalid duration inf: must be finite",
+        id="time-soft-overflow",
+    ),
+    pytest.param(
+        "budgeted",
+        {"budget.time_hard": tomlkit.value("nan")},
+        "[budget]: time_hard: invalid duration nan: must be finite",
+        id="time-hard-nan",
+    ),
+    pytest.param(
+        "budgeted",
+        {"budget.time_hard": tomlkit.value("inf")},
+        "[budget]: time_hard: invalid duration inf: must be finite",
+        id="time-hard-inf",
+    ),
+    pytest.param(
+        "budgeted",
+        {"budget.time_hard": tomlkit.value('"inf"')},
+        "[budget]: time_hard: invalid duration 'inf': expected seconds",
+        id="time-hard-inf-string",
+    ),
+    pytest.param(
+        "budgeted",
+        {"budget.time_hard": tomlkit.value("1e400")},
+        "[budget]: time_hard: invalid duration inf: must be finite",
+        id="time-hard-overflow",
+    ),
+    pytest.param(
+        "budgeted",
+        {"budget.cost": tomlkit.value("nan")},
+        "[budget]: cost: invalid cost nan: expected a positive USD number",
+        id="cost-nan",
+    ),
+    pytest.param(
+        "budgeted",
+        {"budget.cost": tomlkit.value("inf")},
+        "[budget]: cost: invalid cost inf: must be finite",
+        id="cost-inf",
+    ),
+    pytest.param(
+        "budgeted",
+        {"budget.cost": tomlkit.value('"inf"')},
+        "[budget]: cost: invalid cost 'inf': must be finite",
+        id="cost-inf-string",
+    ),
+    pytest.param(
+        "budgeted",
+        {"budget.cost": tomlkit.value("1e400")},
+        "[budget]: cost: invalid cost inf: must be finite",
+        id="cost-overflow",
+    ),
     pytest.param("minimal", {"start": None}, "missing top-level 'start'", id="missing-start"),
     pytest.param(
         "minimal",
@@ -486,7 +593,7 @@ INVALID_WORKFLOWS = [
     pytest.param(
         "fan",
         {"nodes.checks.map": []},
-        "node 'checks': 'map' must list at least one node",
+        "node 'checks': 'map' must be a non-empty list of distinct non-empty strings",
         id="empty-map",
     ),
     pytest.param(
@@ -597,14 +704,144 @@ INVALID_WORKFLOWS = [
         "node 'checks': fanned-out node 'typecheck' is a gate node",
         id="gate-fanned-out",
     ),
+    pytest.param(
+        "scalar_nodes",
+        'start = "check"\nnodes = 1\n',
+        "'nodes' must be a table",
+        id="scalar-nodes",
+    ),
+    pytest.param(
+        "scalar_node",
+        'start = "check"\nnodes.check = 1\n',
+        "'nodes.check' must be a table",
+        id="scalar-node",
+    ),
+    pytest.param(
+        "unknown_top_level_key",
+        'retries = 2\nstart = "check"\n',
+        "unknown key 'retries'",
+        id="unknown-top-level-key",
+    ),
+    *(
+        pytest.param(
+            "minimal",
+            {"start": start},
+            "'start' must be a non-empty string",
+            id=f"start-{start!r}",
+        )
+        for start in (1, "")
+    ),
+    pytest.param("agents", {"defaults": 5}, "'defaults' must be a table", id="scalar-defaults"),
+    pytest.param(
+        "agents",
+        {"defaults": {"timeout": 5}},
+        "[defaults]: unknown key 'timeout'",
+        id="unknown-defaults-key",
+    ),
+    pytest.param(
+        "agents",
+        {"defaults.model": 1},
+        "[defaults]: 'model' must be a string",
+        id="non-string-default-model",
+    ),
+    pytest.param(
+        "agents",
+        {"nodes.plan.agent": ""},
+        "node 'plan': 'agent' must be a non-empty string",
+        id="empty-agent",
+    ),
+    *(
+        pytest.param(
+            "agents",
+            {"nodes.plan.outcomes": outcomes},
+            "node 'plan': 'outcomes' must be a non-empty list of distinct non-empty strings",
+            id=f"outcomes-{outcomes!r}",
+        )
+        for outcomes in ("done", ["done", 1], ["done", ""], ["done", "done"], [["done"]])
+    ),
+    pytest.param(
+        "claude_settings",
+        {"nodes.plan.model": 1},
+        "node 'plan': 'model' must be a string",
+        id="non-string-node-model",
+    ),
+    *(
+        pytest.param(
+            "fan",
+            {"nodes.checks.map": fanned_out},
+            "node 'checks': 'map' must be a non-empty list of distinct non-empty strings",
+            id=f"map-{fanned_out!r}",
+        )
+        for fanned_out in ("lint", ["lint", 1], ["lint", ""], ["lint", "lint"])
+    ),
+    pytest.param(
+        "fan",
+        {"nodes.checks.resolve": 1},
+        "node 'checks': 'resolve' must be a string",
+        id="non-string-resolve",
+    ),
+    pytest.param(
+        "minimal",
+        {"nodes.check": {"command": "true", "retries": 2}},
+        "node 'check': unknown key 'retries'",
+        id="unknown-node-key",
+    ),
+    pytest.param(
+        "minimal",
+        {"nodes.check.command": ""},
+        "node 'check': 'command' must be a non-empty string",
+        id="empty-command",
+    ),
+    pytest.param(
+        "minimal",
+        {"nodes.check.transitions": "END"},
+        "node 'check': 'transitions' must be a table",
+        id="scalar-transitions",
+    ),
+    pytest.param(
+        "minimal",
+        {"nodes.check.transitions.fail": 1},
+        "node 'check': 'transitions.fail' must be a string",
+        id="non-string-transition-target",
+    ),
+    pytest.param(
+        "spin",
+        {"nodes.spin.limits": 5},
+        "node 'spin': 'limits' must be a table",
+        id="scalar-limits",
+    ),
+    pytest.param(
+        "spin",
+        {"nodes.spin.limits": {"visit": 3}},
+        "node 'spin': unknown key 'limits.visit'",
+        id="unknown-limits-key",
+    ),
+    *(
+        pytest.param(
+            "spin",
+            {"nodes.spin.limits.visits": visits},
+            "node 'spin': 'limits.visits' must be an integer of at least 1",
+            id=f"visits-{visits!r}",
+        )
+        for visits in ("3", True, 0, 2.5)
+    ),
+    pytest.param(
+        "spin_with_reset",
+        {"nodes.spin.limits.reset": 1},
+        "node 'spin': 'limits.reset' must be a string",
+        id="non-string-reset",
+    ),
 ]
 
 
 @pytest.mark.parametrize(("name", "overrides", "message"), INVALID_WORKFLOWS)
 def test_invalid_workflow_names_node_and_rule(
-    project: Path, name: str, overrides: dict[str, object] | None, message: str
+    project: Path, name: str, overrides: dict[str, object] | str | None, message: str
 ) -> None:
-    write_workflow(project, name, overrides)
+    if isinstance(overrides, str):
+        write_workflow_text(project, name, overrides)
+    else:
+        write_workflow(project, name, overrides)
     with pytest.raises(WorkflowError) as excinfo:
         load_workflow(name)
     assert message in str(excinfo.value)
@@ -616,3 +853,19 @@ def test_invalid_toml_names_the_file_and_the_rule(project: Path) -> None:
     with pytest.raises(WorkflowError) as excinfo:
         load_workflow("bad")
     assert str(excinfo.value).startswith("bad: invalid TOML")
+
+
+@pytest.mark.parametrize(
+    ("name", "node_name", "agent_name"),
+    [("agents", "plan", "planner"), ("handoff_into_fan", "lint", "linter")],
+)
+def test_missing_agent_definition_is_a_load_error(
+    project: Path, name: str, node_name: str, agent_name: str
+) -> None:
+    write_workflow(project, name)
+    remove_agent(project, agent_name)
+    with pytest.raises(WorkflowError) as excinfo:
+        load_workflow(name)
+    assert str(excinfo.value) == (
+        f"{name}: {build_missing_agent_definition_message(node_name, agent_name)}"
+    )

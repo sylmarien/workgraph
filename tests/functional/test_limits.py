@@ -19,6 +19,7 @@ from tests.helpers import (
 )
 from workgraph.cli import main
 from workgraph.run import (
+    RUN_DIR,
     STATE_FILE,
     is_in_progress,
 )
@@ -43,6 +44,17 @@ def test_visit_limit_without_limit_transition_escalates(
     assert "node 'spin' reached its visit limit of 2" in captured.err
     assert "has no LIMIT transition" in captured.err
     assert read_project_state()["stopped"] == "escalation"
+
+
+def test_a_malformed_visit_limit_refuses_the_run(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "spin", {"nodes.spin.limits.visits": "3"})
+    assert main(["run", "spin", "input"]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == "spin: node 'spin': 'limits.visits' must be an integer of at least 1\n"
+    assert not RUN_DIR.exists()
 
 
 def test_reset_outcome_clears_the_visit_count(
@@ -439,6 +451,20 @@ def test_unparsable_grant_is_a_usage_error(
     assert excinfo.value.code == 2
     assert "invalid duration '5x'" in capsys.readouterr().err
     assert read_project_state()["visits"] == {"wait": 1}
+
+
+@pytest.mark.parametrize(
+    ("time_grant", "message"),
+    [("inf", "expected seconds"), ("nan", "expected seconds"), ("9" * 400, "must be finite")],
+    ids=["inf", "nan", "digit-string-overflow"],
+)
+def test_non_finite_time_grant_is_a_usage_error(
+    project: Path, capsys: pytest.CaptureFixture[str], time_grant: str, message: str
+) -> None:
+    with pytest.raises(SystemExit) as excinfo:
+        main(["resume", "--add-time", time_grant])
+    assert excinfo.value.code == 2
+    assert message in capsys.readouterr().err
 
 
 def test_status_reports_a_budget_stop_with_the_limits(

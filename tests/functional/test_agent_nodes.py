@@ -10,6 +10,7 @@ from tests.helpers import (
     PLANNER_DEFINITION,
     build_codex_event,
     build_codex_response,
+    build_missing_agent_definition_message,
     build_outcome_response,
     build_pi_message_end,
     build_pi_response,
@@ -26,7 +27,7 @@ from tests.helpers import (
     write_workflow,
 )
 from workgraph.cli import main
-from workgraph.run import is_in_progress
+from workgraph.run import RUN_DIR, is_in_progress
 
 
 def test_spawn_flags_follow_the_decisions(
@@ -165,16 +166,68 @@ def test_user_scope_agent_definition_shadows_bundled(
     assert "home planner" in find_flag_value(argv, "--agents")
 
 
-def test_missing_agent_definition_stops_the_run(
+MISSING_PLANNER_MESSAGE = f"agents: {build_missing_agent_definition_message('plan', 'planner')}"
+
+
+def test_missing_agent_definition_refuses_the_run(
     project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     write_workflow(project, "agents")
     remove_agent(project, "planner")
-    assert main(["run", "agents", "input"]) == 2
+    assert main(["run", "agents", "input"]) == 1
     captured = capsys.readouterr()
-    assert captured.out == "plan: failure\nfailure at plan · spent 0s\n"
-    assert "agent definition 'planner' not found" in captured.err
-    assert read_project_state()["visits"] == {"plan": 1}
+    assert captured.out == ""
+    assert captured.err == f"{MISSING_PLANNER_MESSAGE}\n"
+    assert not RUN_DIR.exists()
+
+
+def test_an_agent_definition_removed_after_the_load_fails_the_agent_node(
+    project: Path, fake_claude: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "sandwich", {"nodes.test.command": "rm .workgraph/agents/builder.md"})
+    queue_responses(project, build_outcome_response("done"))
+    assert main(["run", "sandwich", "input"]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == "plan: done\ntest: pass\nbuild: failure\nfailure at build · spent 0s\n"
+    assert captured.err == f"{build_missing_agent_definition_message('build', 'builder')}\n"
+    state = read_project_state()
+    assert state["stopped"] == "failure"
+    assert state["visits"] == {"plan": 1, "test": 1, "build": 1}
+
+
+def test_a_missing_agent_definition_refuses_viz(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "agents")
+    remove_agent(project, "planner")
+    assert main(["viz", "agents"]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == f"{MISSING_PLANNER_MESSAGE}\n"
+
+
+def test_a_missing_agent_definition_is_the_load_error_of_list_workflows(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "agents")
+    remove_agent(project, "planner")
+    assert main(["list-workflows"]) == 0
+    assert f"agents  project\n    error: {MISSING_PLANNER_MESSAGE}\n" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("command", ["status", "show-journal"])
+def test_a_missing_agent_definition_refuses_a_command_on_a_stopped_run(
+    project: Path, fake_claude: None, capsys: pytest.CaptureFixture[str], command: str
+) -> None:
+    write_workflow(project, "agents")
+    queue_responses(project, "EXIT2")
+    assert main(["run", "agents", "input"]) == 2
+    remove_agent(project, "planner")
+    capsys.readouterr()
+    assert main([command]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == f"{MISSING_PLANNER_MESSAGE}\n"
 
 
 @pytest.mark.parametrize(

@@ -87,6 +87,14 @@ def remove_agent(base_directory: Path, agent_name: str) -> None:
     (base_directory / ".workgraph" / "agents" / f"{agent_name}.md").unlink()
 
 
+def build_missing_agent_definition_message(node_name: str, agent_name: str) -> str:
+    """Build the message for an agent node whose definition no directory holds."""
+    return (
+        f"node '{node_name}': agent definition '{agent_name}' not found in .workgraph/agents "
+        "of the invocation directory or the home directory, nor among the bundled agents"
+    )
+
+
 def write_workflow(
     base_directory: Path,
     name: str,
