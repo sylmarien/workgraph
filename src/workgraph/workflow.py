@@ -441,6 +441,11 @@ def _collect_fanned_out(workflow_name: str, nodes: dict[str, NodeDefinition]) ->
     return fanned_out_by
 
 
+def find_node_kind(node_definition: NodeDefinition) -> str:
+    """Return the first entry of NODE_KINDS that the node definition declares."""
+    return next(kind for kind in NODE_KINDS if kind in node_definition)
+
+
 def _validate_node(
     workflow_name: str,
     nodes: dict[str, NodeDefinition],
@@ -459,7 +464,7 @@ def _validate_node(
     if sum(kind in node_definition for kind in NODE_KINDS) != 1:
         fail("declare exactly one of 'agent', 'command', 'map', or 'gate'")
     if "agent" not in node_definition:
-        kind = next(kind for kind in NODE_KINDS if kind in node_definition)
+        kind = find_node_kind(node_definition)
         if "outcomes" in node_definition:
             fail(f"a {kind} node cannot declare 'outcomes'")
         if "store" in node_definition:

@@ -32,16 +32,18 @@
   - the spent cost and the effective cost limit when the workflow declares
     one.
 - `workgraph show-node <node>#<n>` — review one node run of the run in the
-  current directory; `<node>` alone names the node's last node run. Times are
-  local ISO 8601. Every header label pads to the width of `started  `, so
-  `fallback` is followed by one space and `session` by two. The header lists,
-  in order:
+  current directory; `<node>` alone names the node's last node run. The
+  command reads only the run record and needs no workflow file, with and
+  without `--follow`. Times are local ISO 8601. Every header label pads to
+  the width of `started  `, so `fallback` is followed by one space and
+  `session` by two. The header lists, in order:
   - the start time, then `resumed <predecessor>` when the node run resumed an
     agent session;
   - `fallback <time>  <error>` when the node run fell back to a fresh spawn;
-  - the end time and duration, or the running time of a node run in progress,
-    or `interrupted` for a node run without an end in a run that holds no
-    lock;
+  - the end time and duration, or the running time of a node run in progress;
+    `interrupted  <duration>`, the duration running up to the stop that cut the
+    node run, or `interrupted` alone when a resume cut it or the node run has
+    no end in a run that holds no lock;
   - the cost and the spent cost;
   - `session <id>` for an agent node run that ended with a session.
 
@@ -60,6 +62,8 @@
   - `no node run of '<node>'`
   - `no node run '<node>#<n>'`
   - `no output file <path>`
+  - `the run record in <dir> predates the current format`, when the `run`
+    event has no `start`
 
   `--follow` keeps the view current while the run writes. `show-node
   --follow` prints, in order:
@@ -69,12 +73,17 @@
   - the `fallback`, end time, duration, cost, and `session` lines, then the
     `outcome` and `handoff` sections, at the node run's end.
 
+  For an ended node run, a cut node run, or a run that has stopped, `show-node
+  --follow` prints the output of `show-node` and ends.
+
   At a fallback the marker `FALLBACK → fresh spawn  <error>` prints on stdout
   and `FALLBACK → fresh spawn` on stderr, and the fresh spawn's output
   follows. A follow attached after the fallback prints the resumed spawn's
   output and the markers first.
 - `workgraph show-journal` — list the events of the run in the current
-  directory, one line per event, each starting with the local ISO 8601 time:
+  directory, one line per event, each starting with the local ISO 8601 time.
+  The command reads only the run record and needs no workflow file, with
+  `--graph` and with `--follow`. The lines are:
   - `run: <workflow> "<input>"`
   - `<node run>: started`, then `resumed <predecessor>` when the node run
     resumed an agent session. The predecessor is the node run whose end
@@ -110,6 +119,8 @@
   - `no run in <dir>`
   - `no output file <path>`, under `--with-nodes` when a node run output file
     is gone
+  - `the run record in <dir> predates the current format`, when the `run`
+    event has no `start`
   - `malformed run state at <path>: <reason>`, when the run has no stop event
     and its run state is not a JSON object with string `workflow` and `node`
 
@@ -140,7 +151,14 @@
   The row of a resumed node run carries `resumed <predecessor>`, and a row
   that fell back carries `fallback` after it. Both follow the duration and
   the cost, and precede the outcome of a fanned-out row. The chain ends on
-  `END`, `✗ failure: <message>`, or `⚠ <reason> at <node>`.
+  `END`, `✗ failure: <message>`, or `⚠ <reason> at <node>`. A cut node run
+  draws `◇`, or `↻` when it resumed a session and did not fall back, with its
+  duration up to the stop that cut it, no cost, and no edge row; a resume that
+  cut it leaves no duration. The header lists under `running` only node runs
+  that are neither ended nor cut. The header's
+  spent time and cost are those of the last event that records them. While a
+  process holds the lock, the spent time adds the elapsed time of the node
+  run in progress. A record with no such event shows `spent 0s`.
   `--graph --follow` needs a terminal and redraws the chain in place every
   0.1 s, the current glyph fading on a 2 s sine period, until the run stops;
   the last frame shows the final state.

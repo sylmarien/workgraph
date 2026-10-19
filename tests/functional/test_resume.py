@@ -822,7 +822,17 @@ def test_a_cut_node_run_is_resumed_from_the_session_of_a_start_event_after_its_f
     assert main(["run", "rework", "issue #9"]) == 130
     drop_stored_session("plan")
     with JOURNAL_FILE.open("a") as journal_file:
-        journal_file.write(json.dumps({"event": "start", "node": "plan#2", "session": "plan-9"}))
+        journal_file.write(
+            json.dumps(
+                {
+                    "event": "start",
+                    "node": "plan#2",
+                    "kind": "agent",
+                    "harness": "claude",
+                    "session": "plan-9",
+                }
+            )
+        )
         journal_file.write("\n")
     resumed_argv = resume_into_the_next_plan_spawn(project, spawn_index=3)
     assert find_flag_value(resumed_argv, "--resume") == "plan-9"

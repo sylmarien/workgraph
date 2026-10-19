@@ -1,4 +1,4 @@
-{"event": "run", "time": "2026-08-31T10:00:00+00:00", "workflow": "observed", "input": "issue #5"}
-{"event": "start", "time": "2026-08-31T10:00:01+00:00", "node": "plan#1", "handoff": null}
+{"event": "run", "time": "2026-08-31T10:00:00+00:00", "workflow": "observed", "input": "issue #5", "start": "plan"}
+{"event": "start", "time": "2026-08-31T10:00:01+00:00", "node": "plan#1", "kind": "agent", "harness": "claude", "handoff": null}
 {"event": "end", "time": "2026-08-31T10:00:31+00:00", "node": "plan#1", "handoff": null, "target": null, "map": null, "failure": "node 'plan': agent exited with code 1", "cost": 0.4213, "spent_time": 30, "spent_cost": 0.4213}
-{"event": "stop", "time": "2026-08-31T10:00:31+00:00", "reason": "failure", "node": "plan"}
+{"event": "stop", "time": "2026-08-31T10:00:31+00:00", "reason": "failure", "node": "plan", "spent_time": 30, "spent_cost": 0.4213, "message": "node 'plan': agent exited with code 1"}

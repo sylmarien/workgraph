@@ -14,7 +14,6 @@ from workgraph.harness import Harness, find_harness, split_lines
 from workgraph.run import (
     GREY,
     JOURNAL_FILE,
-    SPENT_AMOUNT_KEYS,
     RecordError,
     build_output_path,
     format_duration,
@@ -23,12 +22,6 @@ from workgraph.run import (
     is_in_progress,
     parse_node_name,
     read_state,
-)
-from workgraph.workflow import (
-    AgentSettings,
-    NodeDefinition,
-    load_workflow,
-    resolve_agent_settings,
 )
 
 # No node run name ends with '#'.
@@ -77,8 +70,9 @@ class _LineReader:
 
 
 class _RunRecord:
-    """The workflow nodes and start node, and the journal events read so far, indexed by node run.
+    """The journal events read so far, indexed by node run.
 
+    The record refuses a journal whose run event has no start: a record of an older format.
     read_events() appends the events the run wrote since; a follow calls it on every poll.
     """
 
@@ -92,14 +86,14 @@ class _RunRecord:
         self.events: list[Event] = []
         self.start_events: dict[str, Event] = {}
         self.end_events: dict[str, Event] = {}
+        # The stop or resume event that cut each node run: it follows the start without an end.
+        self.cutting_events: dict[str, Event] = {}
         self.fallback_events: dict[str, Event] = {}
         self.read_events()
         if not self.events:
             raise no_run_error
-        workflow = load_workflow(self.events[0]["workflow"])
-        self.nodes: dict[str, NodeDefinition] = workflow["nodes"]
-        self.start_node: str = workflow["start"]
-        self.defaults: AgentSettings = workflow["defaults"]
+        if "start" not in self.events[0]:
+            raise RecordError(f"the run record in {directory} predates the current format")
 
     def read_events(self) -> None:
         """Append the events written since the last read; sample the lock first.
@@ -117,6 +111,13 @@ class _RunRecord:
                     self.end_events[event["node"]] = event
                 elif event["event"] == "fallback":
                     self.fallback_events[event["node"]] = event
+                elif event["event"] in ("stop", "resume"):
+                    self.cutting_events.update(
+                        (node_run_name, event)
+                        for node_run_name in self.start_events
+                        if node_run_name not in self.end_events
+                        and node_run_name not in self.cutting_events
+                    )
             self.events += new_events
             if self.in_progress or not new_events:
                 return
@@ -148,15 +149,16 @@ class _RunRecord:
         ]
         return predecessor_names[-1] if predecessor_names else str(session)
 
-    def find_node_definition(self, node_run_name: str) -> NodeDefinition:
-        return self.nodes[parse_node_name(node_run_name)]
-
     def find_transcript_harness(self, node_run_name: str, raw: bool) -> Harness | None:
         """Return the harness that renders a node run's stdout; None when it renders unchanged."""
-        node_definition = self.find_node_definition(node_run_name)
-        if raw or "agent" not in node_definition:
+        start_event = self.start_events[node_run_name]
+        if raw or start_event["kind"] != "agent":
             return None
-        return find_harness(resolve_agent_settings(node_definition, self.defaults)["harness"])
+        return find_harness(start_event["harness"])
+
+    def read_run_state(self) -> dict[str, Any]:
+        """Read the run state; a run interrupted before it wrote its state is at the start node."""
+        return read_state(self.directory) or {"node": self.events[0]["start"]}
 
     @property
     def stop_event(self) -> Event | None:
@@ -182,11 +184,15 @@ def follow_node(directory: Path, node_run_identifier: str, raw: bool) -> Iterato
     """Yield the name, start, and input, the output as it arrives, then the end and the outcome.
 
     The node run's stdout renders as show_node renders it; its stderr lines yield as StderrLine.
-    For an ended node run, yield show_node's lines.
+    For an ended or cut node run, yield show_node's lines.
     """
     record = _RunRecord(directory)
     node_run_name = _resolve_node_run(node_run_identifier, record.start_events)
-    if node_run_name in record.end_events or record.stop_event is not None:
+    if (
+        node_run_name in record.end_events
+        or node_run_name in record.cutting_events
+        or record.stop_event is not None
+    ):
         yield from _render_node_run(record, node_run_name, raw)
         return
     start_event = record.start_events[node_run_name]
@@ -196,7 +202,7 @@ def follow_node(directory: Path, node_run_identifier: str, raw: bool) -> Iterato
     yield _render_heading("stdout")
     output_readers = (
         None
-        if "map" in record.find_node_definition(node_run_name)
+        if start_event["kind"] == "map"
         else _open_outputs(
             record, node_run_name, resumed_spawn=node_run_name in record.fallback_events
         )
@@ -244,7 +250,7 @@ def _render_node_run(record: _RunRecord, node_run_name: str, raw: bool) -> list[
     start_event, now = record.start_events[node_run_name], record.now
     stdout_body: Sequence[Line]
     stderr_body: Sequence[Line]
-    if "map" in record.find_node_definition(node_run_name):
+    if start_event["kind"] == "map":
         stdout_body = stderr_body = [Text("(none: map node)", GREY)]
     else:
         stdout_body = _render_stream_body(
@@ -281,7 +287,7 @@ def format_resumed_suffix(record: _RunRecord, node_run_name: str) -> str:
 def _render_status(record: _RunRecord, node_run_name: str, now: datetime | None) -> list[Text]:
     """Render the fallback, the end time, duration, cost, and session.
 
-    Without an end: `running…`, or `interrupted` in a run that holds no lock.
+    Without an end: `running…`, or `interrupted` for a cut node run and in a run that holds no lock.
     """
     start_event, end_event = (
         record.start_events[node_run_name],
@@ -294,7 +300,9 @@ def _render_status(record: _RunRecord, node_run_name: str, now: datetime | None)
         status_lines.append(Text(f"fallback {fallback_time}  {fallback_event['error']}", GREY))
     if end_event is None:
         status_text = (
-            "interrupted" if now is None else f"running  {_format_elapsed(start_event, now)}…"
+            _format_interrupted_text(record, node_run_name)
+            if now is None or node_run_name in record.cutting_events
+            else f"running  {_format_elapsed(start_event, now)}…"
         )
         return [*status_lines, Text(status_text, GREY)]
     cost_line = f"cost     ${end_event['cost']:.2f}"
@@ -386,7 +394,6 @@ class _JournalRenderer:
         self.with_nodes = with_nodes
         self.raw = raw
         self.rendered_event_count = 0
-        self.spent_amounts: dict[str, Any] = {}
         self.stopped_at_node = ""
         # The output readers of the node runs in progress, in start order.
         self.output_readers: dict[str, tuple[_LineReader, _LineReader]] = {}
@@ -420,9 +427,7 @@ class _JournalRenderer:
                     )
                     del self.output_readers[node_run_name]
             yield _render_origin(WORKGRAPH_ORIGIN).append_text(self._render_row(event))
-            if event["event"] == "start" and "map" not in self.record.find_node_definition(
-                event["node"]
-            ):
+            if event["event"] == "start" and event["kind"] != "map":
                 self.output_readers[event["node"]] = _open_outputs(
                     self.record,
                     event["node"],
@@ -465,10 +470,6 @@ class _JournalRenderer:
     def _render_row(self, event: Event) -> Text:
         """Render one event as `<local time>  <event text>`."""
         record = self.record
-        # A fanned-out end and a stop other than an interrupt carry no spent amounts.
-        self.spent_amounts = {
-            key: event[key] for key in SPENT_AMOUNT_KEYS if key in event
-        } or self.spent_amounts
         match event["event"]:
             case "run":
                 event_text = Text(f'run: {event["workflow"]} "{event["input"]}"')
@@ -482,7 +483,7 @@ class _JournalRenderer:
                 event_text.append(
                     f"  {_format_event_duration(record.start_events[event['node']], event)}", GREY
                 )
-                if "agent" in record.find_node_definition(event["node"]) and "failure" not in event:
+                if record.start_events[event["node"]]["kind"] == "agent" and "failure" not in event:
                     event_text.append(f"  ${event['cost']:.2f}", GREY)
                 start_head = record.start_events[event["node"]].get("head")
                 end_head = event.get("head")
@@ -507,10 +508,8 @@ class _JournalRenderer:
                 if "add_cost" in event:
                     event_text.append(f"  +${event['add_cost']:.2f}", GREY)
             case "stop":
-                run_state = {"node": event["node"], **self.spent_amounts}
-                question = record.nodes[event["node"]].get("gate")
                 self.stopped_at_node = event["node"]
-                event_text = format_stop_line(run_state, event["reason"], question)
+                event_text = format_stop_line(event, event["reason"], event.get("question"))
             case _:
                 raise RecordError(f"unknown event kind: {event['event']}")
         return Text().append(_format_time_column(event["time"]), GREY).append_text(event_text)
@@ -545,11 +544,8 @@ def _format_time_column(journal_time: str) -> str:
 
 
 def _render_last_line(record: _RunRecord) -> Text:
-    """Render the untimestamped last line of a run without a stop: running, or interrupted.
-
-    A run interrupted before it wrote its state is at the workflow's start node.
-    """
-    run_state = read_state(record.directory) or {"node": record.start_node}
+    """Render the untimestamped last line of a run without a stop: running, or interrupted."""
+    run_state = record.read_run_state()
     last_line = (
         format_running_line(run_state, record.events)
         if record.in_progress
@@ -633,14 +629,15 @@ def _render_output_lines(
 def _render_outcome(record: _RunRecord, node_run_name: str, now: datetime | None) -> list[Line]:
     """Render the end text; a map node run lists its fanned-out node runs."""
     outcome_lines: list[Line] = [_render_outcome_text(record, node_run_name, now)]
-    if "map" in record.find_node_definition(node_run_name):
+    if record.start_events[node_run_name]["kind"] == "map":
         # The fanned-out node runs are the ones started between the map node run's start and end.
         first_index = record.events.index(record.start_events[node_run_name]) + 1
-        last_index = (
-            record.events.index(record.end_events[node_run_name])
-            if node_run_name in record.end_events
-            else len(record.events)
-        )
+        # A cut node run ends at its cutting event: the first one after its start.
+        last_index = len(record.events)
+        if node_run_name in record.end_events:
+            last_index = record.events.index(record.end_events[node_run_name])
+        elif node_run_name in record.cutting_events:
+            last_index = record.events.index(record.cutting_events[node_run_name], first_index)
         fanned_out_starts = (
             event for event in record.events[first_index:last_index] if event["event"] == "start"
         )
@@ -658,15 +655,27 @@ def _render_outcome(record: _RunRecord, node_run_name: str, now: datetime | None
 
 
 def _render_outcome_text(record: _RunRecord, node_run_name: str, now: datetime | None) -> Text:
-    """Render the end text. Without an end: `running <running time>…`, or `interrupted` without a lock."""
+    """Render the end text.
+
+    Without an end: `running <running time>…`, or `interrupted` for a cut node run and without a lock.
+    """
     if node_run_name in record.end_events:
         return _render_end_text(record, node_run_name)
     return Text(
-        "interrupted"
-        if now is None
+        _format_interrupted_text(record, node_run_name)
+        if now is None or node_run_name in record.cutting_events
         else f"running {_format_elapsed(record.start_events[node_run_name], now)}…",
         "bold",
     )
+
+
+def _format_interrupted_text(record: _RunRecord, node_run_name: str) -> str:
+    """Return `interrupted  <duration>` for a node run a stop cut, else `interrupted`."""
+    cutting_event = record.cutting_events.get(node_run_name)
+    if cutting_event is None or cutting_event["event"] != "stop":
+        return "interrupted"
+    duration = _format_event_duration(record.start_events[node_run_name], cutting_event)
+    return f"interrupted  {duration}"
 
 
 def _render_fallback_text(fallback_event: Event, with_error: bool, prefix: str = "") -> Text:
@@ -686,6 +695,6 @@ def _render_end_text(record: _RunRecord, node_run_name: str) -> Text:
         return Text(f"escalation at {end_event['escalation']}", "bold yellow")
     outcome = str(end_event["outcome"])
     text = f"{outcome} → {end_event['target']}" if end_event["target"] else outcome
-    if "agent" in record.find_node_definition(node_run_name):
+    if record.start_events[node_run_name]["kind"] == "agent":
         return Text(text)
     return Text(text, "green" if outcome == "pass" else "red")

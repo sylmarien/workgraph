@@ -588,17 +588,17 @@ def test_status_without_a_run_exits_with_an_error(
     [
         pytest.param(
             [
-                {"event": "start", "ago": 60, "node": "verify#1"},
-                {"event": "start", "ago": 7, "node": "lint#1", "map": "verify"},
+                {"event": "start", "ago": 60, "node": "verify#1", "kind": "map"},
+                {"event": "start", "ago": 7, "node": "lint#1", "kind": "command", "map": "verify"},
             ],
             "running verify/lint#1 7s… · spent 1m05s\n",
             id="ends-on-start",
         ),
         pytest.param(
             [
-                {"event": "start", "ago": 60, "node": "verify#1"},
-                {"event": "start", "ago": 60, "node": "lint#1", "map": "verify"},
-                {"event": "start", "ago": 50, "node": "test#1", "map": "verify"},
+                {"event": "start", "ago": 60, "node": "verify#1", "kind": "map"},
+                {"event": "start", "ago": 60, "node": "lint#1", "kind": "command", "map": "verify"},
+                {"event": "start", "ago": 50, "node": "test#1", "kind": "command", "map": "verify"},
                 {"event": "end", "ago": 2, "node": "lint#1", "map": "verify"},
             ],
             "running verify/test#1 50s… · spent 1m05s\n",
@@ -606,7 +606,7 @@ def test_status_without_a_run_exits_with_an_error(
         ),
         pytest.param(
             [
-                {"event": "start", "ago": 20, "node": "verify#1"},
+                {"event": "start", "ago": 20, "node": "verify#1", "kind": "map"},
                 {"event": "end", "ago": 10, "node": "verify#1"},
                 {"event": "limit", "ago": 10, "node": "verify", "target": "END"},
             ],
@@ -615,9 +615,17 @@ def test_status_without_a_run_exits_with_an_error(
         ),
         pytest.param(
             [
-                {"event": "start", "ago": 20, "node": "verify#1"},
+                {"event": "start", "ago": 20, "node": "verify#1", "kind": "map"},
                 {"event": "end", "ago": 10, "node": "verify#1"},
-                {"event": "stop", "ago": 10, "reason": "failure", "node": "verify"},
+                {
+                    "event": "stop",
+                    "ago": 10,
+                    "reason": "failure",
+                    "node": "verify",
+                    "spent_time": 65,
+                    "spent_cost": 0,
+                    "message": "verify failed",
+                },
                 {"event": "resume", "ago": 3},
             ],
             "running verify 3s… · spent 1m05s\n",
@@ -634,7 +642,8 @@ def test_status_reports_the_run_in_progress_from_the_last_start(
     hold_run_lock: RunLockHolder,
 ) -> None:
     # Each event's `ago` is its age in seconds, resolved against the frozen clock.
-    events = [{"event": "run", "ago": 60, "workflow": "fan", "input": "i"}, *events]
+    run_event = {"event": "run", "ago": 60, "workflow": "fan", "input": "i", "start": "verify"}
+    events = [run_event, *events]
     for event in events:
         event["time"] = (FROZEN_NOW - timedelta(seconds=event.pop("ago"))).isoformat(
             timespec="seconds"
@@ -729,7 +738,9 @@ def test_status_reports_an_interrupted_run(
             }
         )
     )
-    JOURNAL_FILE.write_text('{"event": "run", "time": "2026-08-30T10:00:00+00:00"}\n')
+    JOURNAL_FILE.write_text(
+        '{"event": "run", "time": "2026-08-30T10:00:00+00:00", "start": "check"}\n'
+    )
     assert main(["status"]) == 0
     assert capsys.readouterr().out == (
         "interrupted at check · spent 1h02m · $0.50\nspent time: 3725 s\n"
@@ -791,6 +802,7 @@ def test_a_handled_interrupt_records_a_stop_that_adds_the_cut_node_run_to_the_sp
         "stopped": "interrupted",
     }
     stop_event = read_project_journal()[-1]
+    assert stop_event["spent_time"] == read_project_state()["spent_time"]
     del stop_event["time"]
     assert stop_event == {
         "event": "stop",
@@ -798,8 +810,21 @@ def test_a_handled_interrupt_records_a_stop_that_adds_the_cut_node_run_to_the_sp
         "node": "check",
         "spent_time": AtLeastSeconds(1),
         "spent_cost": 0,
+        "message": "node 'check': interrupted",
     }
     assert not is_in_progress(project)
+
+
+def test_show_journal_ends_on_the_stop_line_the_run_printed_for_an_interrupt(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run_until_the_node_run_interrupts_itself_after_a_second(project)
+    [printed_stop_line] = capsys.readouterr().out.splitlines()
+    assert main(["show-journal"]) == 0
+    last_line = capsys.readouterr().out.splitlines()[-1]
+    time_column, _, stop_line = last_line.partition("  ")
+    assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d", time_column)
+    assert stop_line == printed_stop_line
 
 
 def test_status_reports_a_handled_interrupt_with_the_spent_time(
@@ -844,7 +869,7 @@ def test_status_reports_a_run_in_progress_before_its_first_node_run(
     STATE_FILE.parent.mkdir(parents=True)
     STATE_FILE.write_text(json.dumps({"workflow": "loop", "input": "i", "node": "check"}))
     started = (datetime.now(UTC) - timedelta(seconds=3)).isoformat(timespec="seconds")
-    JOURNAL_FILE.write_text(json.dumps({"event": "run", "time": started}) + "\n")
+    JOURNAL_FILE.write_text(json.dumps({"event": "run", "time": started, "start": "check"}) + "\n")
     hold_run_lock(project)
     assert main(["status"]) == 0
     assert capsys.readouterr().out == "running check 3s… · spent 0s\n"
@@ -866,7 +891,9 @@ def test_status_reads_the_stop_from_the_journal(
     STATE_FILE.parent.mkdir()
     state = {"workflow": "loop", "input": "i", "node": "check", "stopped": "failure"}
     STATE_FILE.write_text(json.dumps(state))
-    JOURNAL_FILE.write_text('{"event": "run", "time": "2026-08-30T10:00:00+00:00"}\n')
+    JOURNAL_FILE.write_text(
+        '{"event": "run", "time": "2026-08-30T10:00:00+00:00", "start": "check"}\n'
+    )
     assert main(["status"]) == 0
     assert capsys.readouterr().out == "interrupted at check · spent 0s\nspent time: 0 s\n"
 

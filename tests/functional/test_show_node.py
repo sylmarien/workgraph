@@ -6,6 +6,8 @@ from pathlib import Path
 import pytest
 
 from tests.helpers import (
+    CHECKS_2_CUT_BY_RESUME_EVENTS,
+    CHECKS_2_CUT_EVENTS,
     FAN_ESCALATION_EVENTS,
     PLAN_HANDOFF,
     PLAN_STDOUT,
@@ -69,6 +71,8 @@ def test_the_input_section_renders_the_delivered_slots_between_the_run_input_and
         "plan#2",
         91,
         CHECKS_DELIVERED_HANDOFF,
+        kind="agent",
+        harness="claude",
         store={"brief": "Brief.\nTwo lines.", "plan": "Plan."},
     )
     write_record(recorded_project, events, {"checks"})
@@ -87,6 +91,7 @@ def test_a_command_node_run_renders_its_delivered_slots(
         "lint#1",
         31,
         {"source": "plan", "text": PLAN_HANDOFF},
+        kind="command",
         map="checks",
         store={"brief": "Brief."},
     )
@@ -312,6 +317,38 @@ def test_an_interrupted_map_node_run_lists_its_fanned_out_node_runs(
     )
 
 
+def test_a_node_run_cut_by_a_stop_shows_interrupted_up_to_the_stop(
+    recorded_project: Path, capsys: pytest.CaptureFixture[str], hold_run_lock: RunLockHolder
+) -> None:
+    write_record(recorded_project, CHECKS_2_CUT_EVENTS, {"checks"})
+    hold_run_lock(recorded_project)
+    assert main(["show-node", "checks#2"]) == 0
+    output = capsys.readouterr().out
+    assert output.startswith("checks#2\nstarted  2026-08-31T12:01:40+02:00\ninterrupted  5s\n\n")
+    assert output.endswith(
+        "\n── outcome ──\ninterrupted  5s\n  checks/lint#2  pass  1s\n"
+        "  checks/test#2  interrupted  5s\n\n── handoff ──\n(none)\n\n"
+    )
+    assert main(["show-node", "test#2"]) == 0
+    assert capsys.readouterr().out.startswith(
+        "checks/test#2\nstarted  2026-08-31T12:01:40+02:00\ninterrupted  5s\n\n"
+    )
+
+
+def test_a_node_run_cut_by_a_resume_shows_interrupted_without_a_duration(
+    recorded_project: Path, capsys: pytest.CaptureFixture[str], hold_run_lock: RunLockHolder
+) -> None:
+    write_record(recorded_project, CHECKS_2_CUT_BY_RESUME_EVENTS, {"checks"})
+    hold_run_lock(recorded_project)
+    assert main(["show-node", "checks#2"]) == 0
+    output = capsys.readouterr().out
+    assert output.startswith("checks#2\nstarted  2026-08-31T12:01:40+02:00\ninterrupted\n\n")
+    assert output.endswith(
+        "\n── outcome ──\ninterrupted\n  checks/lint#2  pass  1s\n"
+        "  checks/test#2  interrupted\n\n── handoff ──\n(none)\n\n"
+    )
+
+
 def test_a_trailing_partial_journal_line_is_dropped(
     recorded_project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -377,11 +414,21 @@ Two steps.
 """
 
 
+def write_record_with_plan_harness(project: Path, harness: str, plan_stdout: str) -> None:
+    """Write a run record whose plan#1 start event names the harness, and its stdout."""
+    events = [
+        {**event, "harness": harness}
+        if event["event"] == "start" and event["node"] == "plan#1"
+        else event
+        for event in TEST_2_ENDED_EVENTS
+    ]
+    write_record(project, events, {"checks"}, {"plan#1.stdout": plan_stdout})
+
+
 @pytest.fixture
 def codex_project(project: Path) -> Path:
-    """Write the observed workflow with a Codex plan node and a run record holding Codex stdout."""
-    write_workflow(project, "observed", {"nodes.plan.harness": "codex"})
-    write_record(project, TEST_2_ENDED_EVENTS, {"checks"}, {"plan#1.stdout": CODEX_STDOUT})
+    """Write a run record whose plan#1 start event names Codex, with Codex stdout."""
+    write_record_with_plan_harness(project, "codex", CODEX_STDOUT)
     return project
 
 
@@ -412,9 +459,8 @@ Two steps.
 
 @pytest.fixture
 def pi_project(project: Path) -> Path:
-    """Write the observed workflow with a Pi plan node and a run record holding Pi stdout."""
-    write_workflow(project, "observed", {"nodes.plan.harness": "pi"})
-    write_record(project, TEST_2_ENDED_EVENTS, {"checks"}, {"plan#1.stdout": PI_STDOUT})
+    """Write a run record whose plan#1 start event names Pi, with Pi stdout."""
+    write_record_with_plan_harness(project, "pi", PI_STDOUT)
     return project
 
 
@@ -430,6 +476,22 @@ def test_pi_raw_prints_the_file_unchanged(
 ) -> None:
     assert main(["show-node", "--raw", "plan#1"]) == 0
     assert read_stdout_section(capsys.readouterr().out) == PI_STDOUT
+
+
+def test_the_recorded_harness_renders_the_transcript_whatever_the_workflow_file_sets(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "observed", {"nodes.plan.harness": "codex"})
+    write_record_with_plan_harness(project, "claude", PLAN_STDOUT)
+    assert main(["show-node", "plan#1"]) == 0
+    assert read_stdout_section(capsys.readouterr().out) == PLAN_TRANSCRIPT
+    assert main(["show-journal", "--with-nodes"]) == 0
+    prefixed_lines = [
+        line.partition("[plan#1] ")[2]
+        for line in capsys.readouterr().out.splitlines()
+        if "[plan#1] " in line
+    ]
+    assert prefixed_lines == PLAN_TRANSCRIPT.splitlines()
 
 
 def test_an_ended_node_run_without_a_session_prints_no_session_line(
@@ -552,7 +614,7 @@ def test_a_session_that_matches_no_end_prints_the_identifier(
 ) -> None:
     events = list(PLAN_2_FELL_BACK_EVENTS)
     events[find_event_index(events, "plan#2", "start")] = build_start_event(
-        "plan#2", 91, CHECKS_DELIVERED_HANDOFF, session="lost-1"
+        "plan#2", 91, CHECKS_DELIVERED_HANDOFF, kind="agent", harness="claude", session="lost-1"
     )
     write_record(recorded_project, events, {"checks"}, RESUMED_SPAWN_OUTPUT)
     assert main(["show-node", "plan#2"]) == 0

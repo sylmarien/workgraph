@@ -37,6 +37,7 @@ from workgraph.workflow import (
     WorkflowDefinition,
     describe_missing_agent_definition,
     find_agent_definition_file,
+    find_node_kind,
     load_workflow,
     resolve_agent_settings,
 )
@@ -150,7 +151,9 @@ def run_workflow(
             )
         shutil.rmtree(directory / RUN_DIR, ignore_errors=True)
         (directory / RUN_DIR).mkdir()
-        _append_journal_event(directory, "run", workflow=workflow_name, input=run_input)
+        _append_journal_event(
+            directory, "run", workflow=workflow_name, input=run_input, start=workflow["start"]
+        )
         _run_nodes(workflow, state, directory, grace_entry=False, stop_node=state["node"])
 
 
@@ -500,6 +503,7 @@ def _run_nodes(
             directory,
             node_run_name,
             node_definition,
+            defaults,
             handoff,
             delivered_slots,
             session=resumed_session,
@@ -652,12 +656,13 @@ def _stop_run(
     node_name is the node the run stops at; a run that reaches END names the last node run's node.
     The stop event and the stop line name stop_line_node, which defaults to node_name: an
     escalating fanned-out node differs from the map node the state holds.
-    The stop event of an interrupt carries the spent amounts, because the cut node run has no end event.
+    The stop event carries the spent amounts, message, and question. The message is the error text,
+    or the fixed text of an interrupt, which the run state does not store. The question is the gate's.
     """
+    error_message = None if error is None else str(error)
     if stop_reason == "end":
         _write_state(state, directory, END, None)
     else:
-        error_message = None if error is None else str(error)
         _write_state(
             state,
             directory,
@@ -667,9 +672,7 @@ def _stop_run(
             error_message=error_message,
         )
     reported_node = stop_line_node or node_name
-    spent_amounts = (
-        {key: state[key] for key in SPENT_AMOUNT_KEYS} if stop_reason == "interrupted" else {}
-    )
+    message = f"node '{node_name}': interrupted" if stop_reason == "interrupted" else error_message
     _record_event(
         directory,
         node_name,
@@ -677,7 +680,9 @@ def _stop_run(
         "stop",
         reason=stop_reason,
         node=reported_node,
-        **spent_amounts,
+        **{key: state[key] for key in SPENT_AMOUNT_KEYS},
+        **({} if message is None else {"message": message}),
+        **({} if question is None else {"question": question}),
     )
     echo(format_stop_line(state, stop_reason, question, reported_node))
 
@@ -818,6 +823,7 @@ def _start_node_run(
     directory: Path,
     node_run_name: str,
     node_definition: NodeDefinition,
+    defaults: AgentSettings,
     handoff: tuple[str, str] | None,
     delivered_slots: dict[str, str],
     map_name: str | None = None,
@@ -825,6 +831,8 @@ def _start_node_run(
 ) -> None:
     """Create the output files of a command or agent node run, then journal its start.
 
+    The start event carries kind, the node's kind, and harness, the harness the node run
+    resolves, only for an agent node run.
     A fanned-out node run names its map node; the start event carries map only then.
     It carries store, the delivered slots, only when there are any, session only when the node
     run resumes one, and head, the SHA of HEAD, only for a command or agent node run in a work
@@ -837,6 +845,12 @@ def _start_node_run(
         directory,
         "start",
         node=node_run_name,
+        kind=find_node_kind(node_definition),
+        **(
+            {"harness": resolve_agent_settings(node_definition, defaults)["harness"]}
+            if "agent" in node_definition
+            else {}
+        ),
         handoff={"source": handoff[0], "text": handoff[1]} if handoff else None,
         **({"store": delivered_slots} if delivered_slots else {}),
         **({} if map_name is None else {"map": map_name}),
@@ -1083,6 +1097,7 @@ def _run_map(
             directory,
             fanned_out_run_name,
             fanned_out_definition,
+            defaults,
             handoff,
             delivered_slots,
             map_name=map_name,
