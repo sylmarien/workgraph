@@ -7,6 +7,7 @@ import shlex
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -832,7 +833,8 @@ def _start_node_run(
     """Create the output files of a command or agent node run, then journal its start.
 
     The start event carries kind, the node's kind, and harness, the harness the node run
-    resolves, only for an agent node run.
+    resolves, only for an agent node run. It carries script, the absolute path of the resolved
+    script, only for a script node run.
     A fanned-out node run names its map node; the start event carries map only then.
     It carries store, the delivered slots, only when there are any, session only when the node
     run resumes one, and head, the SHA of HEAD, only for a command or agent node run in a work
@@ -852,6 +854,7 @@ def _start_node_run(
             else {}
         ),
         handoff={"source": handoff[0], "text": handoff[1]} if handoff else None,
+        **({"script": node_definition["script_path"]} if "script_path" in node_definition else {}),
         **({"store": delivered_slots} if delivered_slots else {}),
         **({} if map_name is None else {"map": map_name}),
         **({} if session is None else {"session": session}),
@@ -1040,6 +1043,8 @@ def _run_command(
 ) -> NodeRunResult:
     """Run the command. A node run that ends with `fail` reports a handoff. A command node reports no cost.
 
+    A script node runs its script with the interpreter that runs workgraph.
+
     A node that reads slots finds them in the files of WORKGRAPH_STORE, and a node with an incoming
     handoff finds it in the file WORKGRAPH_HANDOFF names. Both variables are unset otherwise.
     """
@@ -1058,16 +1063,18 @@ def _run_command(
         handoff_file = build_output_path(directory, node_run_name, "handoff").absolute()
         handoff_file.write_text(handoff[1], encoding="utf-8")
         env["WORKGRAPH_HANDOFF"] = str(handoff_file)
-    process = _spawn(
-        node_run_name, node_definition["command"], directory, hard_time_limit, spent_time, env
+    # _spawn splits the text with shlex.split, which inverts shlex.join.
+    command = (
+        shlex.join([sys.executable, node_definition["script_path"]])
+        if "script_path" in node_definition
+        else node_definition["command"]
     )
+    process = _spawn(node_run_name, command, directory, hard_time_limit, spent_time, env)
     if process.returncode == 0:
         return NodeRunResult("pass", None, 0.0)
     return NodeRunResult(
         "fail",
-        _format_command_handoff(
-            node_run_name, node_definition["command"], process.returncode, directory
-        ),
+        _format_command_handoff(node_run_name, command, process.returncode, directory),
         0.0,
     )
 

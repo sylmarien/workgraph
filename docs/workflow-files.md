@@ -65,6 +65,8 @@ accept = "build"             # both decisions need a transition
 reject = "implement"
 ```
 
+A command node may declare `script = "<name>"` in place of `command`.
+
 ## Harness settings
 
 An agent node can declare these settings or inherit them from `[defaults]`:
@@ -168,6 +170,24 @@ blocks, then the handoff.
   that exits non-zero, a spawn failure, a hard time limit, and a fresh spawn
   that fails after a fallback are node failures.
 
+## Scripts
+
+A command node declares `script = "<name>"` in place of `command`. The key
+names a Python file. workgraph looks for `scripts/<name>.py` in `.workgraph`
+of the invocation directory, then in `~/.workgraph`, then among the bundled
+scripts, and takes the first match. The package bundles no script.
+
+The loader resolves the script of every script node, fanned-out nodes
+included. `run` and `resume` resolve it again each time they load the
+workflow.
+
+workgraph runs the interpreter that runs workgraph, with the resolved path as
+its only argument and no stdin, in the target directory. Exit 0 is `pass` and
+any other exit is `fail`. `WORKGRAPH_STORE`, `WORKGRAPH_HANDOFF`, the output
+files, the hard time limit, and interrupts follow the command node rules. A
+script deleted after the load makes the interpreter exit non-zero, so the node
+run ends with `fail`.
+
 ## Store
 
 An agent node declares `store = "<slot>"` to name the slot it writes. An agent
@@ -245,6 +265,8 @@ The journal at `.workgraph/run/journal.jsonl` holds the facts that `show-node`,
 - `start` carries `kind`, the node kind: `agent`, `command`, or `map`. On a
   node run of an agent node, it also carries `harness`, the harness that node
   run resolves. A fanned-out node run carries both as any other node run does.
+  On a node run of a script node, `kind` is `command` and `start` also carries
+  `script`, the absolute path of the resolved script.
 - `stop` carries `spent_time` and `spent_cost`, the spent amounts of the run
   at the stop, on every stop.
 - `stop` carries `message` for the reasons `failure`, `escalation`, `budget`,
@@ -345,7 +367,7 @@ Rules, all validated at load time:
   - top level: `description`, `start`, `defaults`, `nodes`, `budget`;
   - `[defaults]`: `harness`, `model`, `effort`, `allowed_tools`, `sandbox`,
     `web_search`, `tools`;
-  - a node: `agent`, `command`, `map`, `gate`, `outcomes`, `store`, `read`,
+  - a node: `agent`, `command`, `script`, `map`, `gate`, `outcomes`, `store`, `read`,
     `transitions`, `limits`, `resolve`, and the seven keys of `[defaults]`;
   - `limits`: `visits`, `reset`;
   - `[budget]`: `time_soft`, `time_hard`, `cost`.
@@ -356,7 +378,7 @@ Rules, all validated at load time:
 
   | Field | Accepted value |
   | --- | --- |
-  | `start`, `agent`, `command`, `gate` | non-empty string |
+  | `start`, `agent`, `command`, `script`, `gate` | non-empty string |
   | `description`, `resolve`, `harness`, `model`, `effort`, `allowed_tools`, `sandbox`, `tools`, `limits.reset` | string |
   | `nodes`, `nodes.<node>`, `defaults`, `limits`, `transitions` | table |
   | `outcomes`, `map` | non-empty list of distinct non-empty strings |
@@ -366,9 +388,12 @@ Rules, all validated at load time:
   | `limits.visits` | integer of at least 1, not a boolean |
   | `web_search` | any TOML value, forwarded unchanged |
 
-- A node declares exactly one of `agent`, `command`, `map`, or `gate`.
+- A node declares exactly one of `agent`, `command`, `script`, `map`, or
+  `gate`. A node with `script` is a command node.
 - The loader resolves the agent definition of every agent node, fanned-out
   nodes included, and refuses the workflow when one is missing.
+- The loader refuses the workflow when the script of a script node is
+  missing.
 - An agent node declares a non-empty `outcomes` list; `harness`, `model`, and
   `effort` must each resolve from the node or `[defaults]`. `harness` is
   `claude`, `codex`, or `pi`.
@@ -439,6 +464,8 @@ Rules, all validated at load time:
   ```
 
   `<command>` is the node's `command` string as the workflow file declares it.
+  For a script node, it is the interpreter path and the script path joined
+  into one shell-quoted line.
   `<code>` is the exit code of the process. Both paths are absolute. The text
   has no trailing newline.
 - A section decodes the output file as UTF-8. An invalid byte reads as `�`.

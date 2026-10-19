@@ -19,6 +19,13 @@ A node that runs an agent. It references an agent definition by name and declare
 A node that runs a command. The node reports `pass` when the command exits with code 0 and `fail` otherwise.
 _Avoid_: Check node, deterministic check
 
+**Script**:
+A Python file a command node runs in place of a command, resolved by name from the definition directories like an agent definition.
+_Avoid_: Hook, checker
+
+**Script node**:
+A command node that declares a script in place of a command.
+
 **Map node**:
 A node that fans out to a fixed set of nodes, runs them in parallel, and resolves its own `pass`/`fail` outcome from theirs: `all` requires every fanned-out node to report `pass`, `any` requires at least one. A fanned-out node's failure counts as not passing; it never stops the run.
 _Avoid_: MapReduce node, parallel node

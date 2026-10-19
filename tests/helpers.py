@@ -82,6 +82,13 @@ def write_agent(base_directory: Path, agent_name: str, definition_text: str) -> 
     (directory / f"{agent_name}.md").write_text(definition_text)
 
 
+def write_script(base_directory: Path, script_name: str, script_text: str) -> None:
+    """Write a script into .workgraph/scripts under the base directory."""
+    directory = base_directory / ".workgraph" / "scripts"
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / f"{script_name}.py").write_text(script_text)
+
+
 def remove_agent(base_directory: Path, agent_name: str) -> None:
     """Delete an agent definition from .workgraph/agents under the base directory."""
     (base_directory / ".workgraph" / "agents" / f"{agent_name}.md").unlink()
