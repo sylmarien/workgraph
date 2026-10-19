@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.3.38 (2026-10-19)
+
+### Patch
+
+- Chain the plan to a numbered specification and validate it before implement
+  ([`75aa3a5`](https://github.com/sylmarien/workgraph/commit/75aa3a5c5dd3920387cb63ce24fe8279bff3ef53))
+
+
 ## v0.3.37 (2026-10-19)
 
 ### Patch
