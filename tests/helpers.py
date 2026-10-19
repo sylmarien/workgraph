@@ -309,16 +309,24 @@ def set_up_cost_run(project: Path, *costs: float | None) -> None:
 PLAN_HANDOFF = "Plan.\nTwo steps."
 
 
-def build_event(kind: str, offset_seconds: int, **fields: Any) -> dict[str, Any]:
+def build_event(event_name: str, offset_seconds: int, **fields: Any) -> dict[str, Any]:
     """Build one journal event <offset_seconds> seconds after 10:00:00 UTC."""
     event_time = datetime(2026, 8, 31, 10, tzinfo=UTC) + timedelta(seconds=offset_seconds)
-    return {"event": kind, "time": event_time.isoformat(timespec="seconds"), **fields}
+    return {"event": event_name, "time": event_time.isoformat(timespec="seconds"), **fields}
 
 
 def build_start_event(
-    node_run_name: str, offset_seconds: int, handoff: dict[str, str] | None = None, **fields: Any
+    node_run_name: str,
+    offset_seconds: int,
+    handoff: dict[str, str] | None = None,
+    *,
+    kind: str,
+    **fields: Any,
 ) -> dict[str, Any]:
-    return build_event("start", offset_seconds, node=node_run_name, handoff=handoff, **fields)
+    """Build a start event; an agent node run passes `harness` in fields."""
+    return build_event(
+        "start", offset_seconds, node=node_run_name, kind=kind, handoff=handoff, **fields
+    )
 
 
 def build_end_event(node_run_name: str, offset_seconds: int, **fields: Any) -> dict[str, Any]:
@@ -457,7 +465,13 @@ FAILED_EVENTS = read_journal_fixture("observed_failed")
 IN_PROGRESS_EVENTS = read_journal_fixture("observed_in_progress")
 # The run stopped as interrupted at checks, with the spent amounts of its stop event.
 INTERRUPTED_STOP_EVENT = build_event(
-    "stop", 160, reason="interrupted", node="checks", spent_time=159, spent_cost=1.5
+    "stop",
+    160,
+    reason="interrupted",
+    node="checks",
+    spent_time=159,
+    spent_cost=1.5,
+    message="node 'checks': interrupted",
 )
 INTERRUPTED_EVENTS = [*IN_PROGRESS_EVENTS, INTERRUPTED_STOP_EVENT]
 # The plan#2 node run resumed the session of plan#1 and ended with it.
@@ -493,27 +507,52 @@ CHECKS_2_ENDED_EVENTS = [
     build_end_event(
         "checks#2", 102, outcome="pass", target="END", cost=0.75, spent_time=101, spent_cost=1.7713
     ),
-    build_event("stop", 102, reason="end", node="checks"),
+    build_event("stop", 102, reason="end", node="checks", spent_time=101, spent_cost=1.7713),
 ]
+
+
+# checks#2 starts at 100 s and an interrupt cuts it at 105 s; a resume starts checks#3 at 110 s.
+CHECKS_2_CUT_EVENTS = [
+    *PLAN_2_ENDED_EVENTS,
+    build_start_event("checks#2", 100, kind="map"),
+    build_start_event("lint#2", 100, kind="command", map="checks"),
+    build_start_event("test#2", 100, kind="agent", harness="claude", map="checks"),
+    build_end_event("lint#2", 101, outcome="pass", map="checks", cost=0),
+    build_event(
+        "stop",
+        105,
+        reason="interrupted",
+        node="checks",
+        spent_time=104,
+        spent_cost=1.0213,
+        message="node 'checks': interrupted",
+    ),
+    build_event("resume", 110),
+    build_start_event("checks#3", 110, kind="map"),
+    build_start_event("lint#3", 110, kind="command", map="checks"),
+    build_start_event("test#3", 110, kind="agent", harness="claude", map="checks"),
+]
+# The same record without the stop: the resume cuts checks#2.
+CHECKS_2_CUT_BY_RESUME_EVENTS = [event for event in CHECKS_2_CUT_EVENTS if event["event"] != "stop"]
 
 
 # Follows ENDED_EVENTS[:-2]: the run was interrupted during pr#1, then resumed.
 INTERRUPTED_PR_RESUMED_EVENTS = [
     build_event("resume", 4020),
-    build_start_event("pr#2", 4020),
+    build_start_event("pr#2", 4020, kind="agent", harness="claude"),
     build_end_event(
         "pr#2", 4030, outcome="done", target="END", cost=0.2, spent_time=3739, spent_cost=2.4713
     ),
-    build_event("stop", 4030, reason="end", node="pr"),
+    build_event("stop", 4030, reason="end", node="pr", spent_time=3739, spent_cost=2.4713),
 ]
 
 
 # checks#1 fans out to review and lint; review reports stale, which routes to ESCALATE.
 FAN_ESCALATION_EVENTS = [
-    build_event("run", 0, workflow="escalating_fan", input="issue #9"),
-    build_start_event("checks#1", 1),
-    build_start_event("review#1", 1, map="checks"),
-    build_start_event("lint#1", 1, map="checks"),
+    build_event("run", 0, workflow="escalating_fan", input="issue #9", start="checks"),
+    build_start_event("checks#1", 1, kind="map"),
+    build_start_event("review#1", 1, kind="agent", harness="claude", map="checks"),
+    build_start_event("lint#1", 1, kind="command", map="checks"),
     build_end_event("lint#1", 3, outcome="pass", map="checks", cost=0.0),
     build_end_event(
         "review#1",
@@ -533,7 +572,49 @@ FAN_ESCALATION_EVENTS = [
         spent_time=30.0,
         spent_cost=0.42,
     ),
-    build_event("stop", 31, reason="escalation", node="review"),
+    build_event(
+        "stop",
+        31,
+        reason="escalation",
+        node="review",
+        spent_time=30.0,
+        spent_cost=0.42,
+        message="Spec changed.",
+    ),
+]
+
+
+# plan#1 ends with an agent outcome named failure, which routes back to plan; plan#2 fails.
+FAILURE_OUTCOME_EVENTS = [
+    build_event("run", 0, workflow="observed", input="issue #5", start="plan"),
+    build_start_event("plan#1", 1, kind="agent", harness="claude"),
+    build_end_event(
+        "plan#1",
+        31,
+        outcome="failure",
+        target="plan",
+        cost=0.42,
+        spent_time=30,
+        spent_cost=0.42,
+    ),
+    build_start_event("plan#2", 31, kind="agent", harness="claude"),
+    build_end_event(
+        "plan#2",
+        61,
+        failure="node 'plan': agent exited with code 1",
+        cost=0.1,
+        spent_time=60,
+        spent_cost=0.52,
+    ),
+    build_event(
+        "stop",
+        61,
+        reason="failure",
+        node="plan",
+        spent_time=60,
+        spent_cost=0.52,
+        message="node 'plan': agent exited with code 1",
+    ),
 ]
 
 

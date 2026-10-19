@@ -13,6 +13,7 @@ import pytest
 from tests.helpers import (
     AT_CHECKS_2_EVENTS,
     AT_PLAN_2_EVENTS,
+    CHECKS_2_CUT_EVENTS,
     CHECKS_2_ENDED_EVENTS,
     ENDED_EVENTS,
     FALLBACK_WITH_NODES_LINES,
@@ -373,7 +374,7 @@ def test_show_node_follow_renders_the_delivered_slots_in_the_input_section(
 ) -> None:
     events = list(AT_CHECKS_2_EVENTS)
     events[find_event_index(events, "lint#2", "start")] = build_start_event(
-        "lint#2", 100, map="checks", store={"brief": "Brief."}
+        "lint#2", 100, kind="command", map="checks", store={"brief": "Brief."}
     )
     write_record(dev_project, events, {"checks"})
     hold_run_lock(dev_project)
@@ -393,6 +394,21 @@ def test_show_node_follow_on_an_ended_node_run_prints_the_same_output_as_without
     followed_output = capsys.readouterr().out
     assert main(["show-node", "plan#1"]) == 0
     assert followed_output == capsys.readouterr().out
+
+
+def test_show_node_follow_on_a_cut_node_run_prints_the_same_output_as_without_follow(
+    dev_project: Path,
+    capsys: pytest.CaptureFixture[str],
+    queue_actions: Callable[..., None],
+    hold_run_lock: RunLockHolder,
+) -> None:
+    write_record(dev_project, CHECKS_2_CUT_EVENTS, {"checks"})
+    hold_run_lock(dev_project)
+    assert main(["show-node", "checks#2", "--follow"]) == 0
+    followed_output = capsys.readouterr().out
+    assert main(["show-node", "checks#2"]) == 0
+    assert followed_output == capsys.readouterr().out
+    assert "\ninterrupted  5s\n" in followed_output
 
 
 def test_show_node_follow_on_a_map_node_run_waits_for_its_end(
@@ -440,7 +456,10 @@ def test_show_node_follow_on_a_run_that_exits_without_a_stop_is_an_error(
 
 
 # plan#2 in progress, resuming the session of plan#1.
-RESUMED_PLAN_2_EVENTS = [*AT_PLAN_2_EVENTS[:-1], build_start_event("plan#2", 91, session="plan-1")]
+RESUMED_PLAN_2_EVENTS = [
+    *AT_PLAN_2_EVENTS[:-1],
+    build_start_event("plan#2", 91, kind="agent", harness="claude", session="plan-1"),
+]
 PLAN_2_ENDED_AFTER_FALLBACK_EVENTS = [
     build_end_event(
         "plan#2",
@@ -452,7 +471,15 @@ PLAN_2_ENDED_AFTER_FALLBACK_EVENTS = [
         spent_time=99,
         spent_cost=1.0213,
     ),
-    build_event("stop", 100, reason="gate", node="ship"),
+    build_event(
+        "stop",
+        100,
+        reason="gate",
+        node="ship",
+        spent_time=99,
+        spent_cost=1.0213,
+        question="Ship it?",
+    ),
 ]
 
 

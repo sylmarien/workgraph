@@ -12,10 +12,13 @@ import pytest
 
 from tests.helpers import (
     AT_CHECKS_2_EVENTS,
+    CHECKS_2_CUT_BY_RESUME_EVENTS,
+    CHECKS_2_CUT_EVENTS,
     CHECKS_2_ENDED_EVENTS,
     EMPTY_STATE_ERROR,
     ENDED_EVENTS,
     FAILED_EVENTS,
+    FAILURE_OUTCOME_EVENTS,
     FALLBACK_EVENTS,
     FAN_ESCALATION_EVENTS,
     IN_PROGRESS_EVENTS,
@@ -137,12 +140,63 @@ def test_a_failed_run_ends_on_the_failure_row(
     )
 
 
+def test_an_outcome_named_failure_draws_an_edge_row_and_an_execution_failure_ends_the_chain(
+    dev_project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_record(dev_project, FAILURE_OUTCOME_EVENTS, set())
+    assert main(["show-journal", "--graph"]) == 0
+    assert capsys.readouterr().out == (
+        'run: observed "issue #5" · spent 1m00s · $0.52 · failure at plan\n'
+        "\n"
+        "◇ plan#1  30s  $0.42\n"
+        "│ failure\n"
+        "✗ plan#2  30s  $0.10\n"
+        "✗ failure: node 'plan': agent exited with code 1\n"
+    )
+
+
+def test_each_failure_row_reads_the_message_of_its_own_stop(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "broken", {"nodes.check.command": "./fixit"})
+    assert main(["run", "broken", "input"]) == 2
+    write_workflow(project, "broken", {"nodes.check.command": "./fixup"})
+    assert main(["resume"]) == 2
+    capsys.readouterr()
+    assert main(["show-journal"]) == 0
+    journal_output = capsys.readouterr().out
+    messages = [
+        f"node 'check': spawn failure: [Errno 2] No such file or directory: '{command}'"
+        for command in ("./fixit", "./fixup")
+    ]
+    for index, message in enumerate(messages, start=1):
+        assert f"  check#{index}: failure: {message}  " in journal_output
+    assert main(["show-journal", "--graph"]) == 0
+    failure_rows = [
+        line
+        for line in capsys.readouterr().out.splitlines()
+        if line.startswith(f"{graph.GLYPH_FAIL} failure: ")
+    ]
+    assert failure_rows == [f"{graph.GLYPH_FAIL} failure: {message}" for message in messages]
+
+
 def test_an_escalation_ends_on_the_warn_row(
     dev_project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     write_record(
         dev_project,
-        [*PLAN_2_ENDED_EVENTS, build_event("stop", 100, reason="escalation", node="checks")],
+        [
+            *PLAN_2_ENDED_EVENTS,
+            build_event(
+                "stop",
+                100,
+                reason="escalation",
+                node="checks",
+                spent_time=99,
+                spent_cost=1.0213,
+                message="node 'checks' reached its visit limit of 2 and has no LIMIT transition",
+            ),
+        ],
         {"checks"},
     )
     assert main(["show-journal", "--graph"]) == 0
@@ -159,7 +213,9 @@ def test_a_recorded_interrupt_ends_on_the_warn_row(
     write_record(dev_project, INTERRUPTED_EVENTS, {"checks"})
     assert main(["show-journal", "--graph"]) == 0
     output = capsys.readouterr().out
-    assert output.splitlines()[0].endswith("· interrupted at checks")
+    assert output.splitlines()[0] == (
+        'run: observed "issue #5" · spent 2m39s · $1.50 · interrupted at checks'
+    )
     assert output.endswith("\n⚠ interrupted at checks\n")
 
 
@@ -170,8 +226,8 @@ def test_an_interrupted_run_names_its_node_and_drops_the_running_durations(
         dev_project,
         [
             *PLAN_2_ENDED_EVENTS,
-            build_start_event("checks#2", 100),
-            build_start_event("lint#2", 100, map="checks"),
+            build_start_event("checks#2", 100, kind="map"),
+            build_start_event("lint#2", 100, kind="command", map="checks"),
         ],
         {"checks"},
     )
@@ -207,7 +263,15 @@ def test_a_malformed_run_state_is_an_error(
 def test_a_grant_only_resume_draws_a_resumed_edge(
     dev_project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    budget_stop = build_event("stop", 100, reason="budget", node="ship")
+    budget_stop = build_event(
+        "stop",
+        100,
+        reason="budget",
+        node="ship",
+        spent_time=99,
+        spent_cost=1.0213,
+        message="node 'ship': cost limit of 1 USD reached",
+    )
     write_record(
         dev_project,
         [*LIMITED_EVENTS, budget_stop, build_event("resume", 400, add_cost=1.0)],
@@ -444,6 +508,39 @@ def test_a_resumed_node_run_in_progress_draws_its_glyph_and_its_suffix(
     assert output.endswith(f"\n{plan_2_row}\n")
 
 
+@pytest.mark.parametrize(
+    ("fallback_events", "plan_2_row"),
+    [
+        ([], "↻ plan#2    9s  resumed plan#1"),
+        (
+            [build_event("fallback", 95, node="plan#2", error="boom")],
+            "◇ plan#2    9s  resumed plan#1  fallback",
+        ),
+    ],
+    ids=["resumed", "fell back"],
+)
+def test_a_cut_node_run_that_resumed_a_session_draws_the_resumed_glyph_unless_it_fell_back(
+    dev_project: Path,
+    capsys: pytest.CaptureFixture[str],
+    fallback_events: list[dict[str, Any]],
+    plan_2_row: str,
+) -> None:
+    interrupted_stop = build_event(
+        "stop",
+        100,
+        reason="interrupted",
+        node="plan",
+        spent_time=99,
+        spent_cost=0.9213,
+        message="node 'plan': interrupted",
+    )
+    write_record(
+        dev_project, [*RESUMED_EVENTS_AT_PLAN_2, *fallback_events, interrupted_stop], {"checks"}
+    )
+    assert main(["show-journal", "--graph"]) == 0
+    assert capsys.readouterr().out.endswith(f"\n{plan_2_row}\n⚠ interrupted at plan\n")
+
+
 def test_a_resumed_node_run_that_failed_draws_the_failure_glyph(
     dev_project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -454,7 +551,15 @@ def test_a_resumed_node_run_that_failed_draws_the_failure_glyph(
             build_end_event(
                 "plan#2", 100, failure="node 'plan': agent exited with code 1", cost=0.1
             ),
-            build_event("stop", 100, reason="failure", node="plan"),
+            build_event(
+                "stop",
+                100,
+                reason="failure",
+                node="plan",
+                spent_time=90,
+                spent_cost=0.9213,
+                message="node 'plan': agent exited with code 1",
+            ),
         ],
         {"checks"},
     )
@@ -478,7 +583,7 @@ def test_a_fanned_out_node_run_carries_its_suffix_before_its_outcome(
         session="test-1",
     )
     events[find_event_index(events, "test#2", "start")] = build_start_event(
-        "test#2", 230, map="checks", session="test-1"
+        "test#2", 230, kind="agent", harness="claude", map="checks", session="test-1"
     )
     write_record(dev_project, events, {"checks"})
     assert main(["show-journal", "--graph"]) == 0
@@ -538,3 +643,47 @@ def test_a_fan_out_escalation_draws_the_map_node_run_with_the_warn_glyph(
         "│               └ ✓ lint#1  2s  pass\n"
         "⚠ escalation at review\n"
     )
+
+
+def test_a_node_run_cut_by_a_stop_draws_interrupted_rows_and_the_header_counts_its_active_time(
+    dev_project: Path,
+    frozen_clock: None,
+    capsys: pytest.CaptureFixture[str],
+    hold_run_lock: RunLockHolder,
+) -> None:
+    write_record(dev_project, CHECKS_2_CUT_EVENTS, {"checks"})
+    hold_run_lock(dev_project)
+    assert main(["show-journal", "--graph"]) == 0
+    assert capsys.readouterr().out == (
+        'run: observed "issue #5" · spent 1m54s · $1.02 · running checks#3 10s…\n'
+        "\n"
+        "◇ plan#1    30s  $0.42\n"
+        "│ done\n"
+        "✗ checks#1  1m00s ─────┬ ✓ lint#1  2s  pass\n"
+        "│ fail                 └ ✗ test#1  1m00s  $0.50  failure\n"
+        "◇ plan#2    9s  $0.10\n"
+        "│ done\n"
+        "◇ checks#2  5s ────────┬ ✓ lint#2  1s  pass\n"
+        "                       └ ◇ test#2  5s\n"
+        "⚠ interrupted at checks\n"
+        "│ resumed\n"
+        "◆ checks#3  10s… ──────┬ ◆ lint#3  10s…\n"
+        "                       └ ◆ test#3  10s…\n"
+    )
+
+
+def test_a_node_run_cut_by_a_resume_draws_no_duration_and_is_not_listed_as_running(
+    dev_project: Path,
+    frozen_clock: None,
+    capsys: pytest.CaptureFixture[str],
+    hold_run_lock: RunLockHolder,
+) -> None:
+    write_record(dev_project, CHECKS_2_CUT_BY_RESUME_EVENTS, {"checks"})
+    hold_run_lock(dev_project)
+    assert main(["show-journal", "--graph"]) == 0
+    output = capsys.readouterr().out
+    assert output.splitlines()[0] == (
+        'run: observed "issue #5" · spent 1m49s · $1.02 · running checks#3 10s…'
+    )
+    assert "\n◇ checks#2 ─" in output
+    assert "\n                       └ ◇ test#2\n│ resumed\n" in output

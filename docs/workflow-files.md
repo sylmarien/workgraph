@@ -236,6 +236,23 @@ of that node:
   `escalation = "<fanned-out node>"` in place of `outcome`.
 - `resume` enters the map node and runs the whole fan-out again.
 
+## Journal events
+
+The journal at `.workgraph/run/journal.jsonl` holds the facts that `show-node`,
+`show-journal`, and `show-journal --graph` render. These events carry them:
+
+- `run` carries `start`, the start node of the workflow.
+- `start` carries `kind`, the node kind: `agent`, `command`, or `map`. On a
+  node run of an agent node, it also carries `harness`, the harness that node
+  run resolves. A fanned-out node run carries both as any other node run does.
+- `stop` carries `spent_time` and `spent_cost`, the spent amounts of the run
+  at the stop, on every stop.
+- `stop` carries `message` for the reasons `failure`, `escalation`, `budget`,
+  and `interrupted`. The message is the text the run state stores as `reason`.
+  An interrupt stores no `reason`, so its message is
+  `node '<node>': interrupted`.
+- `stop` carries `question`, the question of the gate, for the reason `gate`.
+
 ## Time budget
 
 A workflow may bound the wall-clock time a run spends in node runs:

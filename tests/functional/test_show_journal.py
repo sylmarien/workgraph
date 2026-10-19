@@ -11,6 +11,7 @@ from tests.helpers import (
     EMPTY_STATE_ERROR,
     ENDED_EVENTS,
     FAILED_EVENTS,
+    FAILURE_OUTCOME_EVENTS,
     FALLBACK_EVENTS,
     FALLBACK_WITH_NODES_LINES,
     FAN_ESCALATION_EVENTS,
@@ -47,16 +48,53 @@ def test_lists_every_event_with_its_local_time(
     assert capsys.readouterr().out == JOURNAL_ENDED_OUTPUT
 
 
+def test_an_outcome_named_failure_renders_as_an_outcome_and_an_execution_failure_as_a_failure(
+    dev_project: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_record(dev_project, FAILURE_OUTCOME_EVENTS, set())
+    assert main(["show-journal"]) == 0
+    output = capsys.readouterr().out
+    assert "  plan#1: failure → plan  30s  $0.42\n" in output
+    assert "  plan#2: failure: node 'plan': agent exited with code 1  30s\n" in output
+    monkeypatch.setenv("FORCE_COLOR", "1")
+    assert main(["show-journal"]) == 0
+    colored_output = capsys.readouterr().out
+    assert "\x1b[0mplan#1: failure → plan\x1b[38;5;248m" in colored_output
+    assert "\x1b[31mfailure: node 'plan': agent exited with code 1\x1b[0m" in colored_output
+
+
 @pytest.mark.parametrize(
     ("events", "last_line"),
     [
         (FAILED_EVENTS, "2026-08-31T12:00:31+02:00  failure at plan · spent 30s · $0.42"),
         (
-            [*PLAN_2_ENDED_EVENTS, build_event("stop", 100, reason="escalation", node="checks")],
+            [
+                *PLAN_2_ENDED_EVENTS,
+                build_event(
+                    "stop",
+                    100,
+                    reason="escalation",
+                    node="checks",
+                    spent_time=99,
+                    spent_cost=1.0213,
+                    message="node 'checks' reached its visit limit of 2 and has no LIMIT transition",
+                ),
+            ],
             "2026-08-31T12:01:40+02:00  escalation at checks · spent 1m39s · $1.02",
         ),
         (
-            [*LIMITED_EVENTS, build_event("stop", 100, reason="budget", node="ship")],
+            [
+                *LIMITED_EVENTS,
+                build_event(
+                    "stop",
+                    100,
+                    reason="budget",
+                    node="ship",
+                    spent_time=99,
+                    spent_cost=1.0213,
+                    message="node 'ship': cost limit of 1 USD reached",
+                ),
+            ],
             "2026-08-31T12:01:40+02:00  budget at ship · spent 1m39s · $1.02",
         ),
     ],
@@ -234,7 +272,7 @@ def test_with_nodes_prints_an_interrupted_node_run_output_before_the_resume_line
         [
             *PLAN_1_STARTED_EVENTS,
             build_event("resume", 40, add_time=300.0),
-            build_start_event("plan#2", 40),
+            build_start_event("plan#2", 40, kind="agent", harness="claude"),
         ],
         {"checks"},
         {"plan#1.stdout": 'Working.\n{"type": "assis'},
@@ -356,8 +394,8 @@ def test_with_nodes_prints_both_spawns_output_around_the_fallback_marker(
 START_HEAD = "a" * 40
 END_HEAD = "b" * 40
 COMMITTING_CHECK_EVENTS = [
-    build_event("run", 0, workflow="loop", input="issue #5"),
-    build_start_event("check#1", 1, head=START_HEAD),
+    build_event("run", 0, workflow="loop", input="issue #5", start="check"),
+    build_start_event("check#1", 1, kind="command", head=START_HEAD),
     build_end_event(
         "check#1",
         3,
@@ -368,7 +406,7 @@ COMMITTING_CHECK_EVENTS = [
         spent_cost=0,
         head=END_HEAD,
     ),
-    build_event("stop", 3, reason="end", node="check"),
+    build_event("stop", 3, reason="end", node="check", spent_time=2, spent_cost=0),
 ]
 
 
@@ -414,9 +452,17 @@ def test_an_end_row_shows_the_head_range_when_the_heads_differ(
         dev_project,
         [
             ENDED_EVENTS[0],
-            build_start_event("plan#1", 1, **start_fields),
+            build_start_event("plan#1", 1, kind="agent", harness="claude", **start_fields),
             build_end_event("plan#1", 31, cost=0.42, spent_time=30, spent_cost=0.42, **end_fields),
-            build_event("stop", 31, reason="failure", node="plan"),
+            build_event(
+                "stop",
+                31,
+                reason="failure",
+                node="plan",
+                spent_time=30,
+                spent_cost=0.42,
+                message="node 'plan': agent reported an error",
+            ),
         ],
         {"checks"},
     )
@@ -427,7 +473,6 @@ def test_an_end_row_shows_the_head_range_when_the_heads_differ(
 def test_a_command_node_run_that_commits_shows_its_head_range(
     project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    write_workflow(project, "loop")
     write_record(project, COMMITTING_CHECK_EVENTS, set())
     assert main(["show-journal"]) == 0
     assert capsys.readouterr().out == (
@@ -441,7 +486,6 @@ def test_a_command_node_run_that_commits_shows_its_head_range(
 def test_with_nodes_shows_the_head_range_on_the_end_row(
     project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    write_workflow(project, "loop")
     write_record(project, COMMITTING_CHECK_EVENTS, set())
     assert main(["show-journal", "--with-nodes"]) == 0
     assert (
@@ -454,7 +498,6 @@ def test_the_head_range_is_grey_on_a_terminal(
     project: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("FORCE_COLOR", "1")
-    write_workflow(project, "loop")
     write_record(project, COMMITTING_CHECK_EVENTS, set())
     assert main(["show-journal"]) == 0
     assert "\x1b[38;5;248m  aaaaaaa..bbbbbbb\x1b[0m" in capsys.readouterr().out

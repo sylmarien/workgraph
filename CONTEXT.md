@@ -143,7 +143,7 @@ A run stopped by a signal workgraph handled, or whose process exited between eve
 _Avoid_: Crashed, killed, aborted
 
 **Cut node run**:
-A node run that has no `end` event in the journal once the run's process has exited. An interrupted run leaves one for each node run that was in progress.
+A node run that has no `end` event in the journal once the run's process has exited. A node run that a `stop` or `resume` event follows without its `end` event is also cut. An interrupted run leaves one for each node run that was in progress.
 _Avoid_: Aborted node run, unfinished node run
 
 **Cancellation**:

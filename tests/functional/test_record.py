@@ -12,6 +12,7 @@ from tests.helpers import (
     FALLBACK_RESPONSES,
     FIXTURES_DIR,
     PLANNER_DEFINITION,
+    build_codex_response,
     build_outcome_response,
     find_flag_value,
     install_script,
@@ -29,9 +30,10 @@ from tests.helpers import (
     write_workflow,
 )
 from workgraph.cli import main
-from workgraph.run import RUN_DIR
+from workgraph.run import JOURNAL_FILE, RUN_DIR
 
 INTERRUPTING_COMMAND = "sh -c 'kill -INT $PPID; sleep 10'"
+AGENT_START_FIELDS = {"kind": "agent", "harness": "claude"}
 STOPPED_RUN_ERROR = "a run is stopped at {node}; resume it, or pass --discard to start a new run\n"
 TIME_PATTERN = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+00:00")
 COMMAND_END_FIELDS = {
@@ -41,6 +43,20 @@ COMMAND_END_FIELDS = {
     "spent_time": ANY_SPENT_SECONDS,
     "spent_cost": 0,
 }
+
+
+def build_stop_event(
+    reason: str, node: str, spent_cost: float = 0, **fields: object
+) -> dict[str, object]:
+    """Build the stop event a run writes: the spent time is any number of seconds."""
+    return {
+        "event": "stop",
+        "reason": reason,
+        "node": node,
+        "spent_time": ANY_SPENT_SECONDS,
+        "spent_cost": spent_cost,
+        **fields,
+    }
 
 
 def read_journal_events() -> list[dict[str, object]]:
@@ -69,8 +85,8 @@ def test_run_journals_every_node_run_and_the_stop(
         f"{project / RUN_DIR / 'check#1.stderr'}"
     )
     assert read_journal_events() == [
-        {"event": "run", "workflow": "loop", "input": "issue #5"},
-        {"event": "start", "node": "check#1", "handoff": None},
+        {"event": "run", "workflow": "loop", "input": "issue #5", "start": "check"},
+        {"event": "start", "node": "check#1", "kind": "command", "handoff": None},
         {
             "event": "end",
             "node": "check#1",
@@ -81,6 +97,7 @@ def test_run_journals_every_node_run_and_the_stop(
         {
             "event": "start",
             "node": "check#2",
+            "kind": "command",
             "handoff": {"source": "check", "text": handoff_text},
         },
         {
@@ -90,9 +107,43 @@ def test_run_journals_every_node_run_and_the_stop(
             "target": "END",
             **COMMAND_END_FIELDS,
         },
-        {"event": "stop", "reason": "end", "node": "check"},
+        build_stop_event("end", "check"),
     ]
     assert read_project_state()["node_runs"] == {"check": 2}
+
+
+@pytest.mark.parametrize(
+    ("workflow", "overrides", "exit_code", "reason", "spent_cost"),
+    [
+        ("loop", None, 0, "end", 0),
+        ("gated", None, 4, "gate", 0),
+        ("broken", None, 2, "failure", 0),
+        ("spin", {"nodes.spin.transitions.LIMIT": None}, 3, "escalation", 0),
+        ("soft", None, 5, "budget", 0),
+        ("cost", None, 5, "budget", 1.5),
+    ],
+)
+def test_a_stop_event_carries_the_spent_amounts_and_the_message_the_run_state_holds(
+    project: Path,
+    fake_claude: None,
+    workflow: str,
+    overrides: dict[str, object] | None,
+    exit_code: int,
+    reason: str,
+    spent_cost: float,
+) -> None:
+    write_workflow(project, workflow, overrides)
+    if workflow == "cost":
+        queue_responses(
+            project, build_outcome_response("done", None, 1.5), build_outcome_response("done")
+        )
+    assert main(["run", workflow, "input"]) == exit_code
+    stop_event = read_project_journal()[-1]
+    state = read_project_state()
+    assert stop_event["reason"] == reason
+    assert stop_event["spent_cost"] == state["spent_cost"] == spent_cost
+    assert stop_event["spent_time"] == state["spent_time"]
+    assert stop_event.get("message") == state.get("reason")
 
 
 def test_command_node_runs_leave_both_output_files(
@@ -141,6 +192,20 @@ def test_agent_node_runs_keep_the_raw_stream_json(
     }
 
 
+def test_start_events_record_the_harness_the_node_run_resolves(
+    project: Path, fake_claude: None, fake_codex: None
+) -> None:
+    write_workflow(project, "mixed_harnesses")
+    queue_responses(project, build_outcome_response("done"), build_codex_response("done"))
+    assert main(["run", "mixed_harnesses", "input"]) == 0
+    harnesses = {
+        event["node"]: event["harness"]
+        for event in read_journal_events()
+        if event["event"] == "start"
+    }
+    assert harnesses == {"plan#1": "claude", "build#1": "codex"}
+
+
 def test_node_runs_read_no_stdin(project: Path) -> None:
     # ponytail: /proc is Linux-only; the test suite already assumes a POSIX sh.
     write_workflow(project, "minimal", {"nodes.check.command": "sh -c 'readlink /proc/$$/fd/0'"})
@@ -159,16 +224,22 @@ def test_fanned_out_ends_carry_map_and_no_spent_amounts_and_a_gate_parks(
     assert main(["run", "gated_fan", "issue #9"]) == 4
     events = read_journal_events()
     assert events[:2] == [
-        {"event": "run", "workflow": "gated_fan", "input": "issue #9"},
-        {"event": "start", "node": "checks#1", "handoff": None},
+        {"event": "run", "workflow": "gated_fan", "input": "issue #9", "start": "checks"},
+        {"event": "start", "node": "checks#1", "kind": "map", "handoff": None},
     ]
     fanned_out_fields = {"handoff": None, "target": None, "map": "checks"}
     assert sorted(
         events[2:8], key=lambda event: (str(event["node"]), event["event"] != "start")
     ) == [
-        {"event": "start", "node": "lint#1", "handoff": None, "map": "checks"},
+        {"event": "start", "node": "lint#1", "kind": "command", "handoff": None, "map": "checks"},
         {"event": "end", "node": "lint#1", "outcome": "pass", "cost": 0, **fanned_out_fields},
-        {"event": "start", "node": "review#1", "handoff": None, "map": "checks"},
+        {
+            "event": "start",
+            "node": "review#1",
+            "handoff": None,
+            "map": "checks",
+            **AGENT_START_FIELDS,
+        },
         {
             "event": "end",
             "node": "review#1",
@@ -176,7 +247,13 @@ def test_fanned_out_ends_carry_map_and_no_spent_amounts_and_a_gate_parks(
             "cost": 0.5,
             **fanned_out_fields,
         },
-        {"event": "start", "node": "test#1", "handoff": None, "map": "checks"},
+        {
+            "event": "start",
+            "node": "test#1",
+            "handoff": None,
+            "map": "checks",
+            **AGENT_START_FIELDS,
+        },
         {
             "event": "end",
             "node": "test#1",
@@ -200,7 +277,7 @@ def test_fanned_out_ends_carry_map_and_no_spent_amounts_and_a_gate_parks(
             "spent_time": ANY_SPENT_SECONDS,
             "spent_cost": 1.25,
         },
-        {"event": "stop", "reason": "gate", "node": "approve"},
+        build_stop_event("gate", "approve", 1.25, question="Ship it?"),
     ]
     assert list_record_files() == [
         "journal.jsonl",
@@ -230,6 +307,7 @@ def test_decisions_and_grants_are_fields_of_the_resume_event(
         {
             "event": "start",
             "node": "checks#2",
+            "kind": "map",
             "handoff": {
                 "source": "approve",
                 "text": json.dumps(
@@ -238,16 +316,18 @@ def test_decisions_and_grants_are_fields_of_the_resume_event(
             },
         },
     ]
-    assert events[-1] == {"event": "stop", "reason": "gate", "node": "approve"}
+    assert events[-1] == build_stop_event("gate", "approve", question="Ship it?")
     assert {"lint#1.stdout", "lint#2.stdout"} <= set(list_record_files())
     assert main(["resume", "--decision", "accept"]) == 0
     assert read_journal_events()[-2:] == [
         {"event": "resume", "decision": "accept", "feedback": None},
-        {"event": "stop", "reason": "end", "node": "approve"},
+        build_stop_event("end", "approve"),
     ]
     set_up_cost_run(project, 1.5, 0.5)
     assert main(["run", "cost", "input"]) == 5
-    assert read_journal_events()[-1] == {"event": "stop", "reason": "budget", "node": "build"}
+    assert read_journal_events()[-1] == build_stop_event(
+        "budget", "build", 1.5, message="node 'build': cost limit of 1 USD reached"
+    )
     assert main(["resume", "--add-cost", "1"]) == 0
     assert read_journal_events()[-4] == {"event": "resume", "add_cost": 1.0}
 
@@ -255,7 +335,9 @@ def test_decisions_and_grants_are_fields_of_the_resume_event(
 def test_time_grants_are_fields_of_the_resume_event(project: Path) -> None:
     write_workflow(project, "soft")
     assert main(["run", "soft", "input"]) == 5
-    assert read_journal_events()[-1] == {"event": "stop", "reason": "budget", "node": "wait"}
+    assert read_journal_events()[-1] == build_stop_event(
+        "budget", "wait", message="node 'wait': soft time limit of 0.1 s reached"
+    )
     assert main(["resume", "--add-time", "1s"]) == 0
     assert read_journal_events()[4] == {"event": "resume", "add_time": 1.0}
 
@@ -265,7 +347,7 @@ def test_limit_diversion_journals_a_limit_event(project: Path) -> None:
     assert main(["run", "spin", "input"]) == 0
     assert read_journal_events()[5:] == [
         {"event": "limit", "node": "spin", "target": "END"},
-        {"event": "stop", "reason": "end", "node": "spin"},
+        build_stop_event("end", "spin"),
     ]
 
 
@@ -274,7 +356,11 @@ def test_escalation_is_named_in_the_journal_and_the_state(
 ) -> None:
     write_workflow(project, "spin", {"nodes.spin.transitions.LIMIT": None})
     assert main(["run", "spin", "input"]) == 3
-    assert read_journal_events()[-1] == {"event": "stop", "reason": "escalation", "node": "spin"}
+    assert read_journal_events()[-1] == build_stop_event(
+        "escalation",
+        "spin",
+        message="node 'spin' reached its visit limit of 2 and has no LIMIT transition",
+    )
     assert read_project_state()["stopped"] == "escalation"
 
 
@@ -290,7 +376,7 @@ def test_failure_journals_the_end_and_resume_appends(project: Path) -> None:
             "target": None,
             **COMMAND_END_FIELDS,
         },
-        {"event": "stop", "reason": "failure", "node": "check"},
+        build_stop_event("failure", "check", message=message),
     ]
     fixit = project / "fixit"
     fixit.write_text("#!/bin/sh\nexit 0\n")
@@ -298,7 +384,7 @@ def test_failure_journals_the_end_and_resume_appends(project: Path) -> None:
     assert main(["resume"]) == 0
     assert read_journal_events()[4:] == [
         {"event": "resume"},
-        {"event": "start", "node": "check#2", "handoff": None},
+        {"event": "start", "node": "check#2", "kind": "command", "handoff": None},
         {
             "event": "end",
             "node": "check#2",
@@ -306,7 +392,7 @@ def test_failure_journals_the_end_and_resume_appends(project: Path) -> None:
             "target": "END",
             **COMMAND_END_FIELDS,
         },
-        {"event": "stop", "reason": "end", "node": "check"},
+        build_stop_event("end", "check"),
     ]
     assert {"check#1.stdout", "check#2.stdout"} <= set(list_record_files())
 
@@ -356,7 +442,12 @@ def test_discard_wipes_a_stopped_or_malformed_record(project: Path, record_kind:
     write_previous_record(project, record_kind)
     write_workflow(project, "loop")
     assert main(["run", "--discard", "loop", "input"]) == 0
-    assert read_journal_events()[0] == {"event": "run", "workflow": "loop", "input": "input"}
+    assert read_journal_events()[0] == {
+        "event": "run",
+        "workflow": "loop",
+        "input": "input",
+        "start": "check",
+    }
     assert list_record_files() == [
         "check#1.stderr",
         "check#1.stdout",
@@ -373,7 +464,12 @@ def test_a_run_wipes_the_record_of_a_run_that_reached_end(project: Path) -> None
     write_workflow(project, "loop")
     assert main(["run", "minimal", "input"]) == 0
     assert main(["run", "loop", "input"]) == 0
-    assert read_journal_events()[0] == {"event": "run", "workflow": "loop", "input": "input"}
+    assert read_journal_events()[0] == {
+        "event": "run",
+        "workflow": "loop",
+        "input": "input",
+        "start": "check",
+    }
 
 
 def test_show_node_reads_the_stopped_node_of_a_failed_run(
@@ -388,6 +484,47 @@ def test_show_node_reads_the_stopped_node_of_a_failed_run(
     output = capsys.readouterr().out
     assert "\n── stderr ──\nboom\n" in output
     assert "\n── outcome ──\nfailure: node 'plan': " in output
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        ["show-node", "check"],
+        ["show-node", "--follow", "check"],
+        ["show-journal"],
+        ["show-journal", "--follow"],
+        ["show-journal", "--graph"],
+    ],
+)
+def test_a_record_without_the_start_node_is_refused_by_the_show_commands_but_resumes(
+    project: Path, capsys: pytest.CaptureFixture[str], command: list[str]
+) -> None:
+    write_workflow(project, "gated")
+    assert main(["run", "gated", "input"]) == 4
+    journal_events = read_project_journal()
+    del journal_events[0]["start"]
+    JOURNAL_FILE.write_text("".join(json.dumps(event) + "\n" for event in journal_events))
+    capsys.readouterr()
+    assert main(command) == 1
+    assert capsys.readouterr() == ("", "the run record in . predates the current format\n")
+    assert main(["resume", "--decision", "accept"]) == 0
+
+
+def test_the_show_commands_need_no_workflow_file(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "loop")
+    assert main(["run", "loop", "input"]) == 0
+    commands = [["show-node", "check#1"], ["show-journal"], ["show-journal", "--graph"]]
+    outputs = []
+    for command in commands:
+        capsys.readouterr()
+        assert main(command) == 0
+        outputs.append(capsys.readouterr().out)
+    (project / ".workgraph" / "workflows" / "loop.toml").unlink()
+    for command, output in zip(commands, outputs, strict=True):
+        assert main(command) == 0
+        assert capsys.readouterr().out == output
 
 
 def test_resume_after_an_interruption_starts_the_next_node_run(project: Path) -> None:
@@ -424,12 +561,13 @@ def test_a_fallback_journals_its_event_and_moves_the_resume_output_aside(
     queue_responses(project, *FALLBACK_RESPONSES)
     assert main(["run", "rework", "issue #9"]) == 0
     events = read_journal_events()
-    assert events[1] == {"event": "start", "node": "plan#1", "handoff": None}
+    assert events[1] == {"event": "start", "node": "plan#1", "handoff": None, **AGENT_START_FIELDS}
     assert events[2]["session"] == "plan-1"
     assert events[3:] == [
         {
             "event": "start",
             "node": "plan#2",
+            **AGENT_START_FIELDS,
             "handoff": {"source": "plan", "text": "Again."},
             "session": "plan-1",
         },
@@ -446,7 +584,7 @@ def test_a_fallback_journals_its_event_and_moves_the_resume_output_aside(
             "spent_time": ANY_SPENT_SECONDS,
             "spent_cost": 0.95,
         },
-        {"event": "stop", "reason": "end", "node": "plan"},
+        build_stop_event("end", "plan", 0.95),
     ]
     resume_stdout = read_project_output("plan#2", "resume.stdout")
     assert json.loads(resume_stdout)["session_id"] == "plan-1"
@@ -473,7 +611,13 @@ def test_command_node_runs_record_the_head_at_start_and_end(bundled_project: Pat
     assert HEAD_PATTERN.fullmatch(start_head)
     assert HEAD_PATTERN.fullmatch(end_head)
     assert read_journal_events()[1:3] == [
-        {"event": "start", "node": "check#1", "handoff": None, "head": start_head},
+        {
+            "event": "start",
+            "node": "check#1",
+            "kind": "command",
+            "handoff": None,
+            "head": start_head,
+        },
         {
             "event": "end",
             "node": "check#1",
