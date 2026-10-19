@@ -14,6 +14,7 @@ effort = "high"
 [nodes.design]
 agent = "wg_design"
 effort = "xhigh"
+store = "design"
 outcomes = ["done"]
 
 [nodes.design.transitions]
@@ -29,10 +30,25 @@ reject = "design"
 [nodes.plan]
 agent = "wg_plan"
 effort = "xhigh"
-outcomes = ["done"]
+store = "plan"
+read = ["design"]
+outcomes = ["done", "stale"]
 
 [nodes.plan.transitions]
-done = "implement"
+done = "validate-plan"
+stale = "ESCALATE"
+
+[nodes.validate-plan]
+script = "wg_validate-plan"
+read = ["design", "plan"]
+
+[nodes.validate-plan.limits]
+visits = 3
+reset = "pass"
+
+[nodes.validate-plan.transitions]
+pass = "implement"
+fail = "plan"
 
 [nodes.implement]
 agent = "wg_implement"

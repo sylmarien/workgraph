@@ -34,27 +34,33 @@ passed verbatim as one argument.
      `handoff` sections of the node of the last progress line; offer to run
      `workgraph resume` with the same `--directory`.
    - 4 (park): the gate question and the review material, then ask the
-     user for a decision. When the review material is one line holding a
+     user for a decision. When the first line of the review material is a
      GitHub issue link (`https://github.com/<owner>/<repo>/issues/<number>`)
-     or issue comment link (the same with `#issuecomment-<id>`), it points at
-     an agent brief or an implementation plan. The heading of the linked
-     text identifies which one it is: `## Agent Brief` or
-     `## Implementation Plan`. Read the linked text with
-     `gh api repos/<owner>/<repo>/issues/<number> --jq .body` for an issue
-     link, and `gh api repos/<owner>/<repo>/issues/comments/<id> --jq .body`
-     for a comment link. For a brief, print the link, then a summary of the
-     brief:
+     or issue comment link (the same with `#issuecomment-<id>`), and its
+     optional second line is `sha256 <hex>`, it points at a specification or
+     an implementation plan. The heading of the linked text identifies which
+     one it is: `## Specification` or `## Implementation Plan`. Read the
+     linked text with `gh api repos/<owner>/<repo>/issues/<number> --jq .body`
+     for an issue link, and
+     `gh api repos/<owner>/<repo>/issues/comments/<id> --jq .body` for a
+     comment link. For a specification, print the link, then:
 
      - its `Summary` line;
-     - its `Desired behavior` in two or three sentences;
-     - the number of `Acceptance criteria` items;
+     - its `Desired behavior` in full;
+     - every `Acceptance criteria` line;
+     - its `Open choices`;
      - every `Out of scope` item.
 
-     For a plan, print the link, then a summary of the plan:
+     For a plan, print the link, then:
 
      - its `Goal` line;
      - its `Approach` sentences;
-     - one line per task, holding the task's commit summary.
+     - its `Specification:` line;
+     - per task, the commit summary from the `### Task <n>:` heading, the
+       `criteria:` line, and the `tests:` line.
+
+     After a reject, print the same fields of the revision again in full, not
+     a diff.
 
      The user may discuss the review material over several turns; never
      decide in their place. On accept, run

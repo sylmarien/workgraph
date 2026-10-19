@@ -16,7 +16,10 @@ flowchart TD
     design -->|done| approve-design
     approve-design -->|accept| plan
     approve-design -->|reject| design
-    plan -->|done| implement
+    plan -->|done| validate-plan
+    plan -->|stale| ESCALATE
+    validate-plan -->|pass| implement
+    validate-plan -->|fail| plan
     implement -->|done| test
     test -->|pass| review
     test -->|fail| implement
@@ -103,6 +106,7 @@ approve-design: parked
 parked at approve-design: Plan from this design? · spent 1m20s · $0.15
 Review material from design:
 https://github.com/sylmarien/workgraph/issues/12#issuecomment-5550441682
+sha256 3f9a1c7e5b20
 ```
 
 ```sh
@@ -112,6 +116,7 @@ workgraph resume --decision accept
 ```
 approve-design: accept
 plan: done
+validate-plan: pass
 implement: done
 test: pass
 review/code-review: pass

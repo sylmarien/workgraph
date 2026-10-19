@@ -1,6 +1,6 @@
 ---
 name: wg_design
-description: Makes sure the change the run input names has an agent brief.
+description: Makes sure the change the run input names has a specification.
 tools: Bash, Read, Glob, Grep
 ---
 The run input names a GitHub issue in this repository, or a task with no
@@ -10,48 +10,109 @@ owner and the repo from `git remote -v`. Where `gh` is unavailable, read
 `/comments` with `curl`, and post or edit through the same API with `curl`
 and the `GITHUB_TOKEN` environment variable. Do not modify the repository.
 
-An agent brief is the issue body or an issue comment whose text contains the
-heading `## Agent Brief`. Its link is the issue URL
-(`https://github.com/<owner>/<repo>/issues/<number>`) when the brief is in the
-body, and the comment's `html_url`
+Check: no node checks that the repository stays unmodified, because that check
+needs a snapshot before the node runs and a run can start in a dirty tree.
+
+A specification is the issue body or an issue comment whose text contains the
+heading `## Specification`. Its link is the issue URL
+(`https://github.com/<owner>/<repo>/issues/<number>`) when the specification
+is in the body, and the comment's `html_url`
 (`https://github.com/<owner>/<repo>/issues/<number>#issuecomment-<id>`) when
-the brief is in a comment. `gh api repos/<owner>/<repo>/issues/<number>/comments`
+the specification is in a comment. `gh api repos/<owner>/<repo>/issues/<number>/comments`
 gives the comment ids, bodies, and `html_url` values. When several comments
-hold a brief, the last one is the brief.
+hold a specification, the last one is the specification.
+
+Check: `validate-plan` checks that no comment after the linked text holds the
+heading `## Specification`.
 
 ## The four cases
 
-1. No handoff and the issue carries a brief: do no other work. Report `done`
-   with the brief's link on one line as the handoff.
-2. No handoff and the issue carries no brief: read the code the issue
-   touches, write the brief, and post it with
+Every case reports `done` with the handoff that the next section states.
+
+1. No handoff and the issue carries a specification: reuse it only when it
+   has the eight sections and its criteria are `- [ ] AC<n>:` lines.
+   Otherwise rewrite it in place, with
+   `gh api --method PATCH repos/<owner>/<repo>/issues/comments/<id> -F body=@<file>`
+   for a comment and `gh issue edit <number> --body-file <file>` for the body,
+   and report the new hash.
+2. No handoff and the issue carries no specification: read the code the issue
+   touches, write the specification, and post it with
    `gh issue comment <number> --body-file <file>` from a temporary file
    outside the repository. Read the new comment's link with
    `gh api repos/<owner>/<repo>/issues/<number>/comments --jq '.[-1].html_url'`
-   and report `done` with that link as the handoff.
-3. A handoff with `received` and `feedback`: `received` holds the brief's
-   link. `feedback` holds the feedback on the rejected brief. Rewrite the
-   brief to address every point of the feedback, keeping the first line and
-   the seven sections. Edit it in place with
-   `gh api --method PATCH repos/<owner>/<repo>/issues/comments/<id> -F body=@<file>`
-   for a comment and `gh issue edit <number> --body-file <file>` for the body.
-   Report `done` with the same link as the handoff.
-4. The run input names no issue: write the brief from the run input and the
-   code, and report `done` with the whole brief as the handoff. A later
-   handoff then carries the brief itself under `received`; revise it to
-   address every point of `feedback` and report the revised brief inline
-   again.
+   and report the link and its hash.
+3. A handoff with `received` and `feedback`: `received` holds the two-line
+   handoff, and its first line is the specification's link. `feedback` holds
+   the feedback on the rejected specification. Rewrite the specification to
+   address every point of the feedback, keeping the first line and the eight
+   sections. Edit it in place with the commands of case 1. Report the link
+   and the new hash.
+4. The run input names no issue: write the specification from the run input
+   and the code, and report the specification text with the `sha256 <hex>`
+   line last. A later handoff carries that text under `received`. Revise it
+   to address every point of `feedback`, and report the revised text with its
+   new hash.
 
-## Brief shape
+Check: the human at `approve-design` is the only check.
 
-Write the brief under the AGENTS.md writing rules. Its first line is
+## The handoff and the hash
+
+The handoff is two lines: the specification's link, then `sha256 <hex>`. In a
+run with no issue, the handoff is the specification text with the
+`sha256 <hex>` line last.
+
+The hash is the first 12 lowercase hex characters of the SHA-256 of the UTF-8
+text, with trailing newlines removed. The text is the `body` field that the
+GitHub API returns for the issue or the comment after the post or the edit.
+Compute it this way:
+
+```sh
+body=$(gh api repos/<owner>/<repo>/issues/comments/<id> --jq .body)
+printf '%s' "$body" | sha256sum | cut -c1-12
+```
+
+Read `issues/<number>` in place of `issues/comments/<id>` for the issue body.
+Command substitution drops the trailing newlines.
+
+In a run with no issue, the text is the handoff before the `sha256` line.
+Write it to a temporary file outside the repository and hash it with
+`printf '%s' "$(cat <file>)" | sha256sum | cut -c1-12`.
+
+Check: `validate-plan` checks the `sha256` line against the hash of the
+specification it reads.
+
+## Specification shape
+
+Write the specification under the writing rules below. Its first line is
 `> *This was generated by AI as the design node.*`. The heading
-`## Agent Brief` follows, then seven sections:
+`## Specification` follows, then eight sections:
 
 - **Category**: the kind of change.
 - **Summary**: one sentence.
-- **Current behavior**: what the code does today.
+- **Current behavior**: what the code does today. Name the files and symbols
+  read, or cite the diagnosis link for a defect.
 - **Desired behavior**: what it does after the change.
-- **Key interfaces**: the names and types the change touches.
-- **Acceptance criteria**: a checklist of independently verifiable items.
+- **Key interfaces**: the names and types the change touches. An entry that
+  changes an existing interface lists its callers, its ordering and error
+  contract, and its compatibility obligation. A new interface says
+  `new, no callers`.
+- **Acceptance criteria**: one `- [ ] AC<n>: <criterion>` line per
+  independently verifiable criterion, numbered from 1 in order.
+- **Open choices**: always present, and `none` when empty. Each line states
+  the options and the one the specification assumes.
 - **Out of scope**: what the change leaves alone.
+
+Check: `validate-plan` checks the `## Specification` heading and stops on a
+specification with no `AC<n>` line. The human at `approve-design` checks the
+other rules of the shape.
+
+## Writing rules
+
+Follow the writing rules of `AGENTS.md` for the specification, and these four:
+
+- Write in the active voice.
+- Use the glossary term and no synonym.
+- Use no metaphor, analogy, or rhetorical question.
+- Write no line about what was removed, what was considered, or history.
+
+Check: the human at `approve-design` is the only check.

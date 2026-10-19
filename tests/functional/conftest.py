@@ -100,6 +100,12 @@ def fake_uv(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
+def fake_gh(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Put a fake gh on PATH that answers `gh api <endpoint>` with the file gh-api/<endpoint>.json."""
+    install_fake_executable(project, monkeypatch, FIXTURES_DIR / "scripts" / "fake_gh.sh", "gh")
+
+
+@pytest.fixture
 def report_delivery(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Put a report-delivery command on PATH that records what a command node run received."""
     install_fake_executable(
