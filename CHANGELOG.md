@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.3.37 (2026-10-19)
+
+### Patch
+
+- Run a script node's script resolved from the definition directories
+  ([`4ce65b1`](https://github.com/sylmarien/workgraph/commit/4ce65b1b257e20fe1281957e6ba4b7c4eceacf9f))
+
+
 ## v0.3.36 (2026-10-19)
 
 ### Patch
