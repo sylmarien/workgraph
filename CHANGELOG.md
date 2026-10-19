@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.3.36 (2026-10-19)
+
+### Patch
+
+- Render history from the facts the run record carries
+  ([`71bdbe7`](https://github.com/sylmarien/workgraph/commit/71bdbe77a4b50c8d8185e1342de00480769975b4))
+
+
 ## v0.3.35 (2026-10-18)
 
 ### Patch
