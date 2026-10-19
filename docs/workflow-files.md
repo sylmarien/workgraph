@@ -175,7 +175,9 @@ blocks, then the handoff.
 A command node declares `script = "<name>"` in place of `command`. The key
 names a Python file. workgraph looks for `scripts/<name>.py` in `.workgraph`
 of the invocation directory, then in `~/.workgraph`, then among the bundled
-scripts, and takes the first match. The package bundles no script.
+scripts, and takes the first match. The package bundles the script
+`wg_validate-plan`. The bundled workflows run it at their `validate-plan` node to check
+the plan against the specification.
 
 The loader resolves the script of every script node, fanned-out nodes
 included. `run` and `resume` resolve it again each time they load the
