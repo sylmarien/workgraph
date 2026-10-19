@@ -102,6 +102,27 @@ def test_a_command_node_run_renders_its_delivered_slots(
     )
 
 
+def test_a_script_node_run_renders_its_script_before_the_slots_and_the_handoff(
+    recorded_project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    events = list(TEST_2_ENDED_EVENTS)
+    events[find_event_index(events, "lint#1", "start")] = build_start_event(
+        "lint#1",
+        31,
+        {"source": "plan", "text": PLAN_HANDOFF},
+        kind="command",
+        map="checks",
+        script="/home/user/.workgraph/scripts/lint.py",
+        store={"brief": "Brief."},
+    )
+    write_record(recorded_project, events, {"checks"})
+    assert main(["show-node", "lint#1"]) == 0
+    assert read_input_section(capsys.readouterr().out) == (
+        "issue #5\n\nScript:\n/home/user/.workgraph/scripts/lint.py\n\n"
+        f"Store brief:\nBrief.\n\nHandoff from plan:\n{PLAN_HANDOFF}\n\n"
+    )
+
+
 def test_ended_agent_node_run(recorded_project: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert main(["show-node", "plan#1"]) == 0
     assert (

@@ -21,7 +21,7 @@ HARNESS_SETTINGS = {
     "web_search": "codex",
     "tools": "pi",
 }
-NODE_KINDS = ("agent", "command", "map", "gate")
+NODE_KINDS = ("agent", "command", "script", "map", "gate")
 TIME_KEYS = ("time_soft", "time_hard")
 BUDGET_KEYS = (*TIME_KEYS, "cost")
 DURATION_PATTERN = re.compile(r"(\d+(?:\.\d+)?)([smh]?)")
@@ -51,6 +51,7 @@ TOP_LEVEL_SHAPES = {
 NODE_SHAPES = {
     "agent": "a non-empty string",
     "command": "a non-empty string",
+    "script": "a non-empty string",
     "gate": "a non-empty question",
     "map": NAME_LIST_SHAPE,
     "outcomes": NAME_LIST_SHAPE,
@@ -138,6 +139,8 @@ class NodeDefinition(AgentSettings, total=False):
 
     agent: str
     command: str
+    script: str
+    script_path: str
     map: list[str]
     gate: str
     outcomes: list[str]
@@ -169,6 +172,7 @@ def load_workflow(workflow_name: str) -> WorkflowDefinition:
     _validate_shapes(workflow_name, workflow)
     _validate_workflow(workflow_name, workflow)
     _validate_agent_definitions(workflow_name, workflow["nodes"])
+    _resolve_script_paths(workflow_name, workflow["nodes"])
     workflow.setdefault("defaults", {})
     workflow.setdefault("budget", {})
     for node_definition in workflow["nodes"].values():
@@ -264,13 +268,22 @@ def list_definition_directories() -> tuple[Path, Path, Path]:
     )
 
 
-def find_agent_definition_file(agent_name: str) -> Path | None:
-    """Return the first agents/<agent_name>.md file across the definition directories, or None."""
+def _find_definition_file(relative_path: str) -> Path | None:
     for definition_directory in list_definition_directories():
-        path = definition_directory / "agents" / f"{agent_name}.md"
+        path = definition_directory / relative_path
         if path.is_file():
             return path
     return None
+
+
+def find_agent_definition_file(agent_name: str) -> Path | None:
+    """Return the first agents/<agent_name>.md file across the definition directories, or None."""
+    return _find_definition_file(f"agents/{agent_name}.md")
+
+
+def find_script_file(script_name: str) -> Path | None:
+    """Return the first scripts/<script_name>.py file across the definition directories, or None."""
+    return _find_definition_file(f"scripts/{script_name}.py")
 
 
 def describe_missing_agent_definition(node_name: str, agent_name: str) -> str:
@@ -361,6 +374,22 @@ def _validate_agent_definitions(workflow_name: str, nodes: dict[str, Any]) -> No
             raise WorkflowError(f"{workflow_name}: {message}")
 
 
+def _resolve_script_paths(workflow_name: str, nodes: dict[str, Any]) -> None:
+    """Set script_path, the absolute path of the script, on every node with a script."""
+    for node_name, node_definition in nodes.items():
+        script_name = node_definition.get("script")
+        if script_name is None:
+            continue
+        script_file = find_script_file(script_name)
+        if script_file is None:
+            raise WorkflowError(
+                f"{workflow_name}: node '{node_name}': 'script': script '{script_name}' not found"
+                " in .workgraph/scripts of the invocation directory or the home directory,"
+                " nor among the bundled scripts"
+            )
+        node_definition["script_path"] = str(script_file.absolute())
+
+
 def _validate_workflow(workflow_name: str, workflow: dict[str, Any]) -> None:
     nodes = workflow.get("nodes", {})
     start_node = workflow.get("start")
@@ -442,7 +471,9 @@ def _collect_fanned_out(workflow_name: str, nodes: dict[str, NodeDefinition]) ->
 
 
 def find_node_kind(node_definition: NodeDefinition) -> str:
-    """Return the first entry of NODE_KINDS that the node definition declares."""
+    """Return the first entry of NODE_KINDS that the node definition declares; a script node is a command node."""
+    if "script" in node_definition:
+        return "command"
     return next(kind for kind in NODE_KINDS if kind in node_definition)
 
 
@@ -461,8 +492,10 @@ def _validate_node(
         fail(f"'{node_name}' is reserved and cannot name a node")
     if node_name.endswith("#"):
         fail("a node name cannot end with '#'")
+    if "command" in node_definition and "script" in node_definition:
+        fail("'script': a node cannot declare both 'command' and 'script'")
     if sum(kind in node_definition for kind in NODE_KINDS) != 1:
-        fail("declare exactly one of 'agent', 'command', 'map', or 'gate'")
+        fail("declare exactly one of 'agent', 'command', 'script', 'map', or 'gate'")
     if "agent" not in node_definition:
         kind = find_node_kind(node_definition)
         if "outcomes" in node_definition:

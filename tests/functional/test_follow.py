@@ -385,6 +385,26 @@ def test_show_node_follow_renders_the_delivered_slots_in_the_input_section(
     )
 
 
+def test_show_node_follow_renders_the_script_in_the_input_section(
+    dev_project: Path,
+    capsys: pytest.CaptureFixture[str],
+    queue_actions: Callable[..., None],
+    hold_run_lock: RunLockHolder,
+) -> None:
+    events = list(AT_CHECKS_2_EVENTS)
+    events[find_event_index(events, "lint#2", "start")] = build_start_event(
+        "lint#2", 100, kind="command", map="checks", script="/home/user/.workgraph/scripts/lint.py"
+    )
+    write_record(dev_project, events, {"checks"})
+    hold_run_lock(dev_project)
+    queue_actions(lambda: append_events(dev_project, CHECKS_2_ENDED_EVENTS[0]))
+    assert main(["show-node", "lint#2", "--follow"]) == 0
+    assert (
+        "\n── input ──\nissue #5\n\nScript:\n/home/user/.workgraph/scripts/lint.py\n\n── stdout ──\n"
+        in capsys.readouterr().out
+    )
+
+
 def test_show_node_follow_on_an_ended_node_run_prints_the_same_output_as_without_follow(
     dev_project: Path, capsys: pytest.CaptureFixture[str], hold_run_lock: RunLockHolder
 ) -> None:

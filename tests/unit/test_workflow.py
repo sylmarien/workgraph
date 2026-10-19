@@ -10,6 +10,7 @@ from tests.helpers import (
     WORKFLOW_CONFIGS_DIR,
     build_missing_agent_definition_message,
     remove_agent,
+    write_script,
     write_workflow,
     write_workflow_text,
 )
@@ -17,6 +18,8 @@ from workgraph.harness import HARNESS_NAMES
 from workgraph.workflow import (
     ListedWorkflow,
     WorkflowError,
+    find_node_kind,
+    find_script_file,
     list_workflows,
     load_workflow,
     parse_cost,
@@ -183,6 +186,79 @@ def test_global_workflow_loads_without_project_one(project: Path, home: Path) ->
 def test_global_workflow_shadows_bundled(project: Path, home: Path) -> None:
     write_workflow(home, "minimal", workflow_name="wg")
     assert load_workflow("wg")["start"] == "check"
+
+
+def test_a_script_node_loads_with_the_path_of_its_script(project: Path) -> None:
+    write_script(project, "probe", "")
+    write_workflow(
+        project,
+        "minimal",
+        {"nodes.check": {"script": "probe", "transitions": {"pass": "END", "fail": "check"}}},
+    )
+    node_definition = load_workflow("minimal")["nodes"]["check"]
+    assert node_definition == {
+        "script": "probe",
+        "script_path": str(project / ".workgraph" / "scripts" / "probe.py"),
+        "limits": {},
+        "transitions": {"pass": "END", "fail": "check"},
+    }
+    assert find_node_kind(node_definition) == "command"
+
+
+def test_a_fanned_out_script_node_loads_with_the_path_of_its_script(project: Path) -> None:
+    write_script(project, "probe", "")
+    write_workflow(project, "fan", {"nodes.lint": {"script": "probe"}})
+    node_definition = load_workflow("fan")["nodes"]["lint"]
+    assert node_definition["script_path"] == str(project / ".workgraph" / "scripts" / "probe.py")
+
+
+@pytest.fixture
+def bundled_definitions(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Point the bundled definitions at a directory of the test."""
+    monkeypatch.setattr("workgraph.workflow.__file__", str(tmp_path / "package" / "workflow.py"))
+    return tmp_path / "package" / "definitions"
+
+
+def write_bundled_script(bundled_definitions: Path, script_name: str) -> Path:
+    """Write an empty script into the bundled definitions and return its path."""
+    (bundled_definitions / "scripts").mkdir(parents=True)
+    path = bundled_definitions / "scripts" / f"{script_name}.py"
+    path.write_text("")
+    return path
+
+
+@pytest.mark.parametrize(
+    ("directories_with_script", "directory_of_found_script"),
+    [
+        (("project", "home"), "project"),
+        (("home", "bundled"), "home"),
+        (("bundled",), "bundled"),
+    ],
+)
+def test_script_lookup_takes_the_first_directory_that_holds_it(
+    project: Path,
+    home: Path,
+    bundled_definitions: Path,
+    directories_with_script: tuple[str, ...],
+    directory_of_found_script: str,
+) -> None:
+    for directory in directories_with_script:
+        if directory == "bundled":
+            write_bundled_script(bundled_definitions, "probe")
+        else:
+            write_script(project if directory == "project" else home, "probe", "")
+    expected = {
+        "project": project / ".workgraph" / "scripts" / "probe.py",
+        "home": home / ".workgraph" / "scripts" / "probe.py",
+        "bundled": bundled_definitions / "scripts" / "probe.py",
+    }[directory_of_found_script]
+    assert find_script_file("probe") == expected
+
+
+def test_script_lookup_finds_nothing_when_no_directory_holds_it(
+    project: Path, bundled_definitions: Path
+) -> None:
+    assert find_script_file("probe") is None
 
 
 @pytest.mark.parametrize(
@@ -388,6 +464,13 @@ SLOT_LIST_SHAPE = (
     "a non-empty list of distinct non-empty strings of ASCII letters, digits, '_', and '-'"
 )
 
+EXACTLY_ONE_KIND_MESSAGE = "declare exactly one of 'agent', 'command', 'script', 'map', or 'gate'"
+PASS_AND_FAIL_TO_END = {"pass": "END", "fail": "END"}
+MISSING_SCRIPT_MESSAGE = (
+    "'script': script 'ghost' not found in .workgraph/scripts of the invocation directory"
+    " or the home directory, nor among the bundled scripts"
+)
+
 INVALID_WORKFLOWS = [
     pytest.param(
         "budgeted",
@@ -541,13 +624,13 @@ INVALID_WORKFLOWS = [
     pytest.param(
         "agent_and_command",
         None,
-        "node 'check': declare exactly one of 'agent', 'command', 'map', or 'gate'",
+        f"node 'check': {EXACTLY_ONE_KIND_MESSAGE}",
         id="agent-and-command",
     ),
     pytest.param(
         "minimal",
         {"nodes.check.command": None},
-        "node 'check': declare exactly one of 'agent', 'command', 'map', or 'gate'",
+        f"node 'check': {EXACTLY_ONE_KIND_MESSAGE}",
         id="neither-agent-nor-command",
     ),
     pytest.param(
@@ -613,7 +696,7 @@ INVALID_WORKFLOWS = [
     pytest.param(
         "map_and_command",
         None,
-        "node 'checks': declare exactly one of 'agent', 'command', 'map', or 'gate'",
+        f"node 'checks': {EXACTLY_ONE_KIND_MESSAGE}",
         id="map-and-command",
     ),
     pytest.param(
@@ -740,7 +823,7 @@ INVALID_WORKFLOWS = [
     pytest.param(
         "gate_and_command",
         None,
-        "node 'approve': declare exactly one of 'agent', 'command', 'map', or 'gate'",
+        f"node 'approve': {EXACTLY_ONE_KIND_MESSAGE}",
         id="gate-and-command",
     ),
     pytest.param(
@@ -848,6 +931,95 @@ INVALID_WORKFLOWS = [
         {"nodes.checks.resolve": 1},
         "node 'checks': 'resolve' must be a string",
         id="non-string-resolve",
+    ),
+    pytest.param(
+        "minimal",
+        {
+            "nodes.check": {
+                "command": "true",
+                "script": "probe",
+                "transitions": PASS_AND_FAIL_TO_END,
+            }
+        },
+        "node 'check': 'script': a node cannot declare both 'command' and 'script'",
+        id="script-and-command",
+    ),
+    pytest.param(
+        "agents",
+        {
+            "nodes.plan": {
+                "agent": "planner",
+                "script": "probe",
+                "outcomes": ["done"],
+                "transitions": {"done": "END"},
+            }
+        },
+        f"node 'plan': {EXACTLY_ONE_KIND_MESSAGE}",
+        id="agent-and-script",
+    ),
+    pytest.param(
+        "fan",
+        {
+            "nodes.checks": {
+                "map": ["lint", "typecheck"],
+                "script": "probe",
+                "resolve": "all",
+                "transitions": PASS_AND_FAIL_TO_END,
+            }
+        },
+        f"node 'checks': {EXACTLY_ONE_KIND_MESSAGE}",
+        id="map-and-script",
+    ),
+    pytest.param(
+        "gated",
+        {
+            "nodes.approve": {
+                "gate": "Ship it?",
+                "script": "probe",
+                "transitions": {"accept": "END", "reject": "check"},
+            }
+        },
+        f"node 'approve': {EXACTLY_ONE_KIND_MESSAGE}",
+        id="gate-and-script",
+    ),
+    *(
+        pytest.param(
+            "minimal",
+            {"nodes.check": {"script": script, "transitions": PASS_AND_FAIL_TO_END}},
+            "node 'check': 'script' must be a non-empty string",
+            id=f"script-{script!r}",
+        )
+        for script in ("", 1)
+    ),
+    pytest.param(
+        "minimal",
+        {"nodes.check": {"script": "ghost", "transitions": PASS_AND_FAIL_TO_END}},
+        f"node 'check': {MISSING_SCRIPT_MESSAGE}",
+        id="missing-script",
+    ),
+    pytest.param(
+        "fan",
+        {"nodes.lint": {"script": "ghost"}},
+        f"node 'lint': {MISSING_SCRIPT_MESSAGE}",
+        id="missing-fanned-out-script",
+    ),
+    pytest.param(
+        "minimal",
+        {
+            "nodes.check": {
+                "script": "probe",
+                "outcomes": ["pass", "fail"],
+                "transitions": PASS_AND_FAIL_TO_END,
+            }
+        },
+        "node 'check': a command node cannot declare 'outcomes'",
+        id="outcomes-on-script-node",
+    ),
+    pytest.param(
+        "minimal",
+        {"nodes.check": {"command": "true", "script_path": "/probe.py"}},
+        "node 'check': unknown key 'script_path'",
+        id="script-path-in-file",
     ),
     pytest.param(
         "minimal",

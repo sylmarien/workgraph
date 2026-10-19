@@ -606,8 +606,10 @@ def _render_section(title: str, body: Sequence[Line]) -> list[Line]:
 
 
 def _render_input(run_input: str, start_event: Event) -> list[Line]:
-    """Return the run input, then the slots and the handoff the start event records."""
+    """Return the run input, then the script path, the slots, and the handoff the start event records."""
     lines: list[Line] = [Text(run_input)]
+    if "script" in start_event:
+        lines += [Text(), Text("Script:", "bold"), Text(start_event["script"])]
     for slot, slot_text in start_event.get("store", {}).items():
         lines += [Text(), Text(f"Store {slot}:", "bold"), *split_lines(slot_text)]
     handoff = start_event["handoff"]
