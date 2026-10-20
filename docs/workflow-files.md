@@ -10,8 +10,17 @@ declare the same graph:
 - `wg` runs every agent node on Claude Code and requires `claude` on `PATH`.
 - `wg_codex` runs `implement`, `summary`, and `pr` on Codex and requires
   `codex` on `PATH` as well.
-- `wg-eco` runs every agent node on Claude Code. It runs `implement`,
-  `summary`, and `pr` on Sonnet and the other agent nodes on Opus.
+- `wg-eco` runs every agent node on Claude Code. It runs `dispatch`,
+  `implement`, `summary`, and `pr` on Sonnet and the other agent nodes on
+  Opus.
+
+A defect without a diagnosis passes through `diagnose` before `design`. The
+`reset-tree` node runs `git reset --hard && git clean -fd -e .workgraph/`
+after `diagnose`. It discards every uncommitted change and untracked file,
+including those present before the run started. It keeps ignored files,
+untracked nested repositories, every commit, and every untracked file under
+`.workgraph/`, the run record included. It restores a tracked file under
+`.workgraph/` to its committed content.
 
 The bundled `wg` workflow is a full example with the four node kinds; the
 reference below uses two nodes.

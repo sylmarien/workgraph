@@ -1,14 +1,49 @@
 description = """
 Implements the change the run input names: design, plan, implementation, tests, review, and pull request.
 A gate node parks the run after the design.
+A defect without a diagnosis passes through diagnose before design.
 Every agent node runs on Claude Code.
 """
-start = "design"
+start = "dispatch"
 
 [defaults]
 harness = "claude"
 model = "claude-fable-5-1"
 effort = "high"
+
+[nodes.dispatch]
+agent = "wg_dispatch"
+model = "claude-sonnet-5-5"
+effort = "medium"
+outcomes = ["defect", "change"]
+
+[nodes.dispatch.transitions]
+defect = "diagnose"
+change = "design"
+
+[nodes.diagnose]
+agent = "wg_diagnose"
+effort = "xhigh"
+outcomes = ["done", "blocked"]
+
+[nodes.diagnose.transitions]
+done = "reset-tree"
+blocked = "resolve-diagnosis"
+
+[nodes.resolve-diagnosis]
+gate = "Design without a supported cause?"
+
+[nodes.resolve-diagnosis.transitions]
+accept = "reset-tree"
+reject = "diagnose"
+
+# Discards every uncommitted change and untracked file, even from before the run, but keeps ignored files and untracked files under .workgraph/.
+[nodes.reset-tree]
+command = "sh -c 'git reset --hard && git clean -fd -e .workgraph/'"
+
+[nodes.reset-tree.transitions]
+pass = "design"
+fail = "design"
 
 [nodes.design]
 agent = "wg_design"

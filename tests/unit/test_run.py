@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from tests.helpers import commit_empty, init_repository, read_repository_head
+from tests.helpers import commit_index, init_repository, read_repository_head
 from workgraph.run import (
     RUN_DIR,
     STATE_FILE,
@@ -72,7 +72,7 @@ def test_the_cost_limit_adds_the_granted_cost_to_the_declared_limit(
 
 def test_read_head_returns_the_commit_of_the_work_tree(tmp_path: Path) -> None:
     init_repository(tmp_path)
-    commit_empty(tmp_path, "init")
+    commit_index(tmp_path, "init")
 
     head = read_head(tmp_path)
 
@@ -91,7 +91,7 @@ def set_up_no_commit(directory: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
 def set_up_no_git(directory: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     init_repository(directory)
-    commit_empty(directory, "init")
+    commit_index(directory, "init")
     empty_directory = directory / "empty"
     empty_directory.mkdir()
     monkeypatch.setenv("PATH", str(empty_directory))

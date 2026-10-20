@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 
 from tests.helpers import (
+    BUNDLED_PROJECT_GITIGNORE,
     build_codex_response,
     build_outcome_response,
     find_event,
@@ -19,6 +20,7 @@ from tests.helpers import (
     read_project_journal,
     read_project_output,
     read_spawn_argv,
+    stage_paths,
 )
 from workgraph.cli import main
 from workgraph.run import RUN_DIR
@@ -95,6 +97,21 @@ LINKED_PLAN_TEXT = build_plan_text(
     TASK_CITING_AC1,
     TASK_CITING_AC2,
 )
+DIAGNOSIS_LINK = f"{SPECIFICATION_ISSUE_LINK}#issuecomment-41"
+DEFECT_PATH_MERMAID_LINES = (
+    "flowchart TD",
+    "    dispatch([dispatch])",
+    "    dispatch -->|defect| diagnose",
+    "    dispatch -->|change| design",
+    "    diagnose -->|done| reset-tree",
+    "    diagnose -->|blocked| resolve-diagnosis",
+    "    resolve-diagnosis{{resolve-diagnosis}}",
+    "    resolve-diagnosis -->|accept| reset-tree",
+    "    resolve-diagnosis -->|reject| diagnose",
+    "    reset-tree -->|pass| design",
+    "    reset-tree -->|fail| design",
+    "    design -->|done| approve-design",
+)
 
 
 def write_gh_api_body(project: Path, endpoint: str, body: str) -> None:
@@ -125,9 +142,13 @@ def build_node_response(
     return build_outcome_response(outcome, handoff)
 
 
-def build_design_and_plan_responses(workflow_name: str) -> list[str]:
-    """Build the design response that reports the specification and the plan response that passes."""
+def build_change_design_and_plan_responses(workflow_name: str) -> list[str]:
+    """Build the dispatch response that reports a change, then the design and plan responses.
+
+    The design response reports the specification and the plan response passes.
+    """
     return [
+        build_node_response(workflow_name, "dispatch", "change"),
         build_node_response(workflow_name, "design", "done", DESIGN_HANDOFF),
         build_node_response(workflow_name, "plan", "done", VALID_PLAN_TEXT),
     ]
@@ -189,6 +210,7 @@ def run_until_a_failed_validation_reruns_plan(
     """
     queue_responses(
         project,
+        build_node_response(workflow_name, "dispatch", "change"),
         build_node_response(workflow_name, "design", "done", design_handoff),
         build_node_response(workflow_name, "plan", "done", plan_text),
         build_node_response(workflow_name, "plan", "stale", STALE_HANDOFF),
@@ -203,7 +225,13 @@ def run_until_a_failed_validation_reruns_plan(
         "plan: stale",
         "escalation at plan · spent 0s",
     ]
-    assert read_node_run_names(project) == ["design#1", "plan#1", "validate-plan#1", "plan#2"]
+    assert read_node_run_names(project) == [
+        "dispatch#1",
+        "design#1",
+        "plan#1",
+        "validate-plan#1",
+        "plan#2",
+    ]
     assert read_last_stop(project) == ("escalation", "plan")
     validation_end = find_event(project, "validate-plan#1", "end")
     assert (validation_end["outcome"], validation_end["target"]) == ("fail", "plan")
@@ -216,7 +244,7 @@ def test_the_accepted_path_reaches_end(
 ) -> None:
     queue_responses(
         bundled_project,
-        *build_design_and_plan_responses(workflow_name),
+        *build_change_design_and_plan_responses(workflow_name),
         build_node_response(workflow_name, "implement", "done"),
         build_node_response(workflow_name, "pr", "done"),
     )
@@ -225,6 +253,7 @@ def test_the_accepted_path_reaches_end(
     captured = capsys.readouterr()
     assert captured.err == ""
     assert captured.out.splitlines() == [
+        "dispatch: change",
         "design: done",
         "approve-design: parked",
         "parked at approve-design: Plan from this design? · spent 0s",
@@ -246,6 +275,7 @@ def test_the_accepted_path_reaches_end(
     ]
     assert lines[7:] == ["review: pass", "pr: done", "END · spent 0s"]
     assert read_node_run_names(bundled_project) == [
+        "dispatch#1",
         "design#1",
         "plan#1",
         "validate-plan#1",
@@ -265,12 +295,13 @@ def test_a_rejected_design_reruns_design_with_the_feedback(
 ) -> None:
     queue_responses(
         bundled_project,
+        build_node_response(workflow_name, "dispatch", "change"),
         build_node_response(workflow_name, "design", "done", "Brief."),
         build_node_response(workflow_name, "design", "done", "Brief 2."),
     )
     assert main(["run", workflow_name, RUN_INPUT]) == 4
     assert main(REJECT_ARGV) == 4
-    assert read_node_run_names(bundled_project) == ["design#1", "design#2"]
+    assert read_node_run_names(bundled_project) == ["dispatch#1", "design#1", "design#2"]
     assert read_last_stop(bundled_project) == ("gate", "approve-design")
     assert build_prompt(
         "approve-design", json.dumps({"received": "Brief.", "feedback": "Rework."})
@@ -284,7 +315,7 @@ def test_a_failed_test_reruns_implement_with_its_handoff(
     queue_uv_exits(bundled_project, 1)
     queue_responses(
         bundled_project,
-        *build_design_and_plan_responses(workflow_name),
+        *build_change_design_and_plan_responses(workflow_name),
         build_node_response(workflow_name, "implement", "done", "Implemented."),
         build_node_response(workflow_name, "implement", "done"),
         build_node_response(workflow_name, "pr", "done"),
@@ -293,6 +324,7 @@ def test_a_failed_test_reruns_implement_with_its_handoff(
     assert main(["run", workflow_name, RUN_INPUT]) == 4
     assert main(ACCEPT_ARGV) == 0
     assert read_node_run_names(bundled_project) == [
+        "dispatch#1",
         "design#1",
         "plan#1",
         "validate-plan#1",
@@ -323,12 +355,13 @@ def test_a_test_failing_on_every_entry_escalates_on_the_sixth(
     queue_uv_exits(bundled_project, 1, 1, 1, 1, 1)
     queue_responses(
         bundled_project,
-        *build_design_and_plan_responses(workflow_name),
+        *build_change_design_and_plan_responses(workflow_name),
         *[build_node_response(workflow_name, "implement", "done")] * 6,
     )
     assert main(["run", workflow_name, RUN_INPUT]) == 4
     assert main(ACCEPT_ARGV) == 3
     assert read_node_run_names(bundled_project) == [
+        "dispatch#1",
         "design#1",
         "plan#1",
         "validate-plan#1",
@@ -353,7 +386,7 @@ def test_a_failed_review_reruns_implement_with_the_findings(
 ) -> None:
     queue_responses(
         bundled_project,
-        *build_design_and_plan_responses(workflow_name),
+        *build_change_design_and_plan_responses(workflow_name),
         *[build_node_response(workflow_name, "implement", "done")] * 2,
         build_node_response(workflow_name, "pr", "done"),
     )
@@ -365,6 +398,7 @@ def test_a_failed_review_reruns_implement_with_the_findings(
     assert main(["run", workflow_name, RUN_INPUT]) == 4
     assert main(ACCEPT_ARGV) == 0
     assert read_node_run_names(bundled_project) == [
+        "dispatch#1",
         "design#1",
         "plan#1",
         "validate-plan#1",
@@ -394,7 +428,7 @@ def test_exhausted_review_attempts_divert_to_summary(
 ) -> None:
     queue_responses(
         bundled_project,
-        *build_design_and_plan_responses(workflow_name),
+        *build_change_design_and_plan_responses(workflow_name),
         *[build_node_response(workflow_name, "implement", "done")] * 3,
         build_node_response(workflow_name, "summary", "done", "Summary."),
         build_node_response(workflow_name, "pr", "done"),
@@ -406,6 +440,7 @@ def test_exhausted_review_attempts_divert_to_summary(
     assert main(["run", workflow_name, RUN_INPUT]) == 4
     assert main(ACCEPT_ARGV) == 0
     assert read_node_run_names(bundled_project) == [
+        "dispatch#1",
         "design#1",
         "plan#1",
         "validate-plan#1",
@@ -450,6 +485,7 @@ def test_a_stale_plan_escalates_at_plan(
 ) -> None:
     queue_responses(
         bundled_project,
+        build_node_response(workflow_name, "dispatch", "change"),
         build_node_response(workflow_name, "design", "done", DESIGN_HANDOFF),
         build_node_response(workflow_name, "plan", "stale", STALE_HANDOFF),
     )
@@ -463,7 +499,7 @@ def test_a_stale_plan_escalates_at_plan(
         "escalation at plan · spent 0s",
     ]
     assert captured.err == f"{STALE_HANDOFF}\n"
-    assert read_node_run_names(bundled_project) == ["design#1", "plan#1"]
+    assert read_node_run_names(bundled_project) == ["dispatch#1", "design#1", "plan#1"]
     assert read_last_stop(bundled_project) == ("escalation", "plan")
 
 
@@ -626,6 +662,7 @@ def test_a_linked_specification_and_plan_pass_to_implement(
     write_gh_api_comments(bundled_project, (PLAN_COMMENT_LINK, LINKED_PLAN_TEXT))
     queue_responses(
         bundled_project,
+        build_node_response(workflow_name, "dispatch", "change"),
         build_node_response(workflow_name, "design", "done", LINKED_DESIGN_HANDOFF),
         build_node_response(workflow_name, "plan", "done", PLAN_COMMENT_LINK),
         build_node_response(workflow_name, "implement", "done"),
@@ -681,3 +718,108 @@ def test_a_later_specification_comment_reruns_plan_with_its_link(
         f"{SPECIFICATION_ISSUE_LINK} is not the last text under ## Specification; "
         f"{later_specification_link} is\n"
     )
+
+
+@for_each_bundled_workflow
+def test_a_defect_without_a_diagnosis_runs_diagnose_and_reset_tree_before_design(
+    bundled_project: Path, workflow_name: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (bundled_project / "untracked.txt").write_text("untracked\n")
+    (bundled_project / "staged.txt").write_text("staged\n")
+    stage_paths(bundled_project, "staged.txt")
+    with (bundled_project / ".gitignore").open("a") as gitignore_file:
+        gitignore_file.write("# modified before the run\n")
+    queue_responses(
+        bundled_project,
+        build_node_response(workflow_name, "dispatch", "defect"),
+        build_node_response(workflow_name, "diagnose", "done", DIAGNOSIS_LINK),
+        build_node_response(workflow_name, "design", "done", DESIGN_HANDOFF),
+    )
+    assert main(["run", workflow_name, RUN_INPUT]) == 4
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    assert captured.out.splitlines() == [
+        "dispatch: defect",
+        "diagnose: done",
+        "reset-tree: pass",
+        "design: done",
+        "approve-design: parked",
+        "parked at approve-design: Plan from this design? · spent 0s",
+        "Review material from design:",
+        *DESIGN_HANDOFF.splitlines(),
+    ]
+    assert read_node_run_names(bundled_project) == [
+        "dispatch#1",
+        "diagnose#1",
+        "reset-tree#1",
+        "design#1",
+    ]
+    assert read_last_stop(bundled_project) == ("gate", "approve-design")
+    assert not (bundled_project / "untracked.txt").exists()
+    assert not (bundled_project / "staged.txt").exists()
+    assert (bundled_project / "bin" / "claude").exists()
+    assert (bundled_project / ".gitignore").read_text() == BUNDLED_PROJECT_GITIGNORE
+    # The run record survives reset-tree, because its git clean excludes .workgraph/.
+    assert read_project_journal(bundled_project)[0]["event"] == "run"
+    spawn_argvs = {
+        find_flag_value(argv, "--agent"): argv for argv in read_spawn_argv(bundled_project)
+    }
+    dispatch_argv = spawn_argvs["wg_dispatch"]
+    assert find_flag_value(dispatch_argv, "--model") == "claude-sonnet-5-5"
+    assert find_flag_value(dispatch_argv, "--effort") == "medium"
+    assert find_flag_value(dispatch_argv, "--allowedTools") == "Bash, Read, Glob, Grep"
+    design_argv = spawn_argvs["wg_design"]
+    assert find_flag_value(design_argv, "-p") == build_prompt("diagnose", DIAGNOSIS_LINK)
+    diagnose_argv = spawn_argvs["wg_diagnose"]
+    assert find_flag_value(diagnose_argv, "--model") == find_flag_value(design_argv, "--model")
+    assert find_flag_value(diagnose_argv, "--effort") == find_flag_value(design_argv, "--effort")
+    assert find_flag_value(diagnose_argv, "--allowedTools") == (
+        "Bash, Read, Edit, Write, Glob, Grep"
+    )
+
+
+@for_each_bundled_workflow
+def test_a_blocked_diagnosis_accepted_at_its_gate_reaches_design_after_a_failed_reset(
+    bundled_project: Path, workflow_name: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # An existing index lock makes git reset fail, so reset-tree reports fail.
+    (bundled_project / ".git" / "index.lock").touch()
+    queue_responses(
+        bundled_project,
+        build_node_response(workflow_name, "dispatch", "defect"),
+        build_node_response(workflow_name, "diagnose", "blocked", "No cause."),
+        build_node_response(workflow_name, "design", "done", DESIGN_HANDOFF),
+    )
+    assert main(["run", workflow_name, RUN_INPUT]) == 4
+    assert read_last_stop(bundled_project) == ("gate", "resolve-diagnosis")
+    capsys.readouterr()
+    assert main(ACCEPT_ARGV) == 4
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    assert captured.out.splitlines() == [
+        "resolve-diagnosis: accept",
+        "reset-tree: fail",
+        "design: done",
+        "approve-design: parked",
+        "parked at approve-design: Plan from this design? · spent 0s",
+        "Review material from design:",
+        *DESIGN_HANDOFF.splitlines(),
+    ]
+    assert read_node_run_names(bundled_project) == [
+        "dispatch#1",
+        "diagnose#1",
+        "reset-tree#1",
+        "design#1",
+    ]
+    assert read_last_stop(bundled_project) == ("gate", "approve-design")
+    reset_handoff = find_event(bundled_project, "reset-tree#1", "end")["handoff"]
+    assert build_prompt("reset-tree", reset_handoff) in read_prompts(bundled_project)
+
+
+@for_each_bundled_workflow
+def test_viz_draws_dispatch_as_the_start_node_and_the_defect_path(
+    project: Path, workflow_name: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["viz", "--mermaid", workflow_name]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[: len(DEFECT_PATH_MERMAID_LINES)] == list(DEFECT_PATH_MERMAID_LINES)
