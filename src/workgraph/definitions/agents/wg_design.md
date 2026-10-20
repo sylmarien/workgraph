@@ -25,18 +25,31 @@ hold a specification, the last one is the specification.
 Check: `validate-plan` checks that no comment after the linked text holds the
 heading `## Specification`.
 
+## The diagnosis
+
+A handoff holding a diagnosis is the link to a diagnosis comment, the whole
+diagnosis in a run with no issue, or the blocked report that
+`resolve-diagnosis` forwards after `accept`. The failure report of
+`reset-tree` counts as no handoff. Without a diagnosis in the handoff, read
+the issue's last comment that holds the heading `## Diagnosis`. The diagnosis
+in the handoff takes precedence over that comment.
+
+Check: the human at `approve-design` is the only check.
+
 ## The four cases
 
 Every case reports `done` with the handoff that the next section states.
 
-1. No handoff and the issue carries a specification: reuse it only when it
-   has the eight sections and its criteria are `- [ ] AC<n>:` lines.
-   Otherwise rewrite it in place, with
+1. No handoff, or a handoff holding a diagnosis, and the issue carries a
+   specification: reuse it only when it has the eight sections, its criteria
+   are `- [ ] AC<n>:` lines, and, for a defect, its Current behavior also
+   cites the diagnosis link. Otherwise rewrite it in place, with
    `gh api --method PATCH repos/<owner>/<repo>/issues/comments/<id> -F body=@<file>`
    for a comment and `gh issue edit <number> --body-file <file>` for the body,
    and report the new hash.
-2. No handoff and the issue carries no specification: read the code the issue
-   touches, write the specification, and post it with
+2. No handoff, or a handoff holding a diagnosis, and the issue carries no
+   specification: read the diagnosis and the code the issue touches, write the
+   specification, and post it with
    `gh issue comment <number> --body-file <file>` from a temporary file
    outside the repository. Read the new comment's link with
    `gh api repos/<owner>/<repo>/issues/<number>/comments --jq '.[-1].html_url'`
@@ -47,11 +60,11 @@ Every case reports `done` with the handoff that the next section states.
    address every point of the feedback, keeping the first line and the eight
    sections. Edit it in place with the commands of case 1. Report the link
    and the new hash.
-4. The run input names no issue: write the specification from the run input
-   and the code, and report the specification text with the `sha256 <hex>`
-   line last. A later handoff carries that text under `received`. Revise it
-   to address every point of `feedback`, and report the revised text with its
-   new hash.
+4. The run input names no issue: write the specification from the run input,
+   the code, and the diagnosis the handoff holds, and report the
+   specification text with the `sha256 <hex>` line last. A later handoff
+   carries that text under `received`. Revise it to address every point of
+   `feedback`, and report the revised text with its new hash.
 
 Check: the human at `approve-design` is the only check.
 
@@ -90,14 +103,18 @@ Write the specification under the writing rules below. Its first line is
 - **Category**: the kind of change.
 - **Summary**: one sentence.
 - **Current behavior**: what the code does today. Name the files and symbols
-  read, or cite the diagnosis link for a defect.
+  read. A defect's Current behavior cites the diagnosis link. After a blocked
+  report, it states that no experiment supports a cause and what the report
+  observed.
 - **Desired behavior**: what it does after the change.
 - **Key interfaces**: the names and types the change touches. An entry that
   changes an existing interface lists its callers, its ordering and error
   contract, and its compatibility obligation. A new interface says
   `new, no callers`.
 - **Acceptance criteria**: one `- [ ] AC<n>: <criterion>` line per
-  independently verifiable criterion, numbered from 1 in order.
+  independently verifiable criterion, numbered from 1 in order. One criterion
+  of a defect names the reproduction command and the result the command shows
+  after the change.
 - **Open choices**: always present, and `none` when empty. Each line states
   the options and the one the specification assumes.
 - **Out of scope**: what the change leaves alone.

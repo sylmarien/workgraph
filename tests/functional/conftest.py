@@ -12,11 +12,13 @@ from pathlib import Path
 import pytest
 
 from tests.helpers import (
+    BUNDLED_PROJECT_GITIGNORE,
     FIXTURES_DIR,
     RunLockHolder,
-    commit_empty,
+    commit_index,
     init_repository,
     install_script,
+    stage_paths,
     write_workflow,
 )
 from workgraph.run import LOCK_FILE
@@ -115,9 +117,14 @@ def report_delivery(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture
 def bundled_project(project: Path, fake_claude: None, fake_codex: None, fake_uv: None) -> Path:
-    """Make the project a git repository with one commit, run by fake claude, codex, and uv."""
+    """Make the project a git repository, run by fake claude, codex, and uv.
+
+    The one commit holds the `.gitignore` that keeps the fake executables and their records.
+    """
     init_repository(project)
-    commit_empty(project, "init")
+    (project / ".gitignore").write_text(BUNDLED_PROJECT_GITIGNORE)
+    stage_paths(project, ".gitignore")
+    commit_index(project, "init")
     return project
 
 

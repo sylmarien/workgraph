@@ -12,7 +12,15 @@ files](docs/workflow-files.md) lists them. This repository runs the bundled
 
 ```mermaid
 flowchart TD
-    design([design])
+    dispatch([dispatch])
+    dispatch -->|defect| diagnose
+    dispatch -->|change| design
+    diagnose -->|done| reset-tree
+    diagnose -->|blocked| resolve-diagnosis
+    resolve-diagnosis -->|accept| reset-tree
+    resolve-diagnosis -->|reject| diagnose
+    reset-tree -->|pass| design
+    reset-tree -->|fail| design
     design -->|done| approve-design
     approve-design -->|accept| plan
     approve-design -->|reject| design
@@ -101,6 +109,7 @@ workgraph run wg "#12"
 ```
 
 ```
+dispatch: change
 design: done
 approve-design: parked
 parked at approve-design: Plan from this design? · spent 1m20s · $0.15

@@ -50,6 +50,13 @@ _Avoid_: Artifact, payload
 Free text a human attaches to a `reject`. The gate node delivers it as its handoff.
 _Avoid_: Comment, note
 
+**Defect**:
+A change whose issue reports behavior that differs from the intended behavior.
+_Avoid_: Bug, fix
+
+**Diagnosis**:
+The issue comment under the heading `## Diagnosis` that states a defect's reproduction with command and output, the minimized scenario, the hypotheses considered, the supported cause, and the experiment that distinguished it. The `diagnose` node writes it and the `design` node reads it.
+
 **Specification**:
 The design of a change: the issue body or issue comment under the heading `## Specification` that states the change's category, summary, current behavior, desired behavior, key interfaces, acceptance criteria, open choices, and out-of-scope items. The `design` node finds, writes, or revises it; the `plan` node plans from it.
 _Avoid_: Agent brief, design doc, spec, PRD

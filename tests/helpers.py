@@ -15,6 +15,8 @@ RunLockHolder = Callable[[Path], Callable[[], None]]
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
 WORKFLOW_CONFIGS_DIR = Path(__file__).parent / "configs" / "workflows"
+# The paths of the fake executables and their records, which `reset-tree` must keep.
+BUNDLED_PROJECT_GITIGNORE = "/bin/\n/responses*\n/uv-exits\n/*-calls.txt\n"
 # What a command prints on stderr for an empty state file in the working directory.
 EMPTY_STATE_ERROR = (
     "malformed run state at .workgraph/run/state.json: Expecting value: line 1 column 1 (char 0)\n"
@@ -33,8 +35,13 @@ def init_repository(directory: Path) -> None:
     subprocess.run(["git", "init", "-q", "-b", "main"], check=True, cwd=directory)
 
 
-def commit_empty(directory: Path, message: str) -> None:
-    """Commit nothing in the directory's repository."""
+def stage_paths(directory: Path, *paths: str) -> None:
+    """Stage the paths in the directory's repository."""
+    subprocess.run(["git", "add", "--", *paths], check=True, cwd=directory)
+
+
+def commit_index(directory: Path, message: str) -> None:
+    """Commit the index of the directory's repository, which may be empty."""
     # The fake home has no git config, so the commit names its author.
     subprocess.run(
         [
