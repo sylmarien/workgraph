@@ -22,6 +22,14 @@ untracked nested repositories, every commit, and every untracked file under
 `.workgraph/`, the run record included. It restores a tracked file under
 `.workgraph/` to its committed content.
 
+The `test` node fails on an uncommitted change or an untracked file outside
+`.workgraph/`. It prints its `git status --porcelain` lines before any `uv`
+command, and its failure handoff carries those lines in the stdout tail.
+
+The bundled `implement` node discards every uncommitted change and untracked
+file outside `.workgraph/` on every entry, with the command of `reset-tree`. It
+discards those present before the run started too.
+
 The bundled `wg` workflow is a full example with the four node kinds; the
 reference below uses two nodes.
 

@@ -65,6 +65,7 @@ TASK_CITING_AC2 = """### Task 2: Document the flag
 TASK_3_WITHOUT_CRITERIA = """### Task 3: Reword the help
 
 - tests: none: wording only"""
+BLOCKED_HANDOFF = "Task 1 is blocked.\nThe test asserts a value that the specification contradicts."
 INLINE_SPECIFICATION_LINE = f"Specification: inline, sha256 {SPECIFICATION_HASH}"
 
 
@@ -85,6 +86,7 @@ def build_plan_text(specification_line: str, *task_blocks: str) -> str:
 
 VALID_PLAN_TEXT = build_plan_text(INLINE_SPECIFICATION_LINE, TASK_CITING_AC1, TASK_CITING_AC2)
 VALID_PLAN_LINE_COUNT = len(VALID_PLAN_TEXT.splitlines())
+ACCEPTED_PATH_STORE = {"design": DESIGN_HANDOFF, "plan": VALID_PLAN_TEXT}
 UNTITLED_SPECIFICATION_TEXT = SPECIFICATION_TEXT.replace("## Specification\n\n", "")
 UNTITLED_SPECIFICATION_HASH = hashlib.sha256(UNTITLED_SPECIFICATION_TEXT.encode()).hexdigest()[:12]
 
@@ -192,9 +194,10 @@ def read_prompts(project: Path) -> list[str]:
     return prompts
 
 
-def build_prompt(source: str, handoff_text: str) -> str:
-    """Build the prompt of a fresh spawn that receives the handoff from the source node."""
-    return f"{RUN_INPUT}\n\nHandoff from {source}:\n{handoff_text}"
+def build_prompt(source: str, handoff_text: str, store: dict[str, str] | None = None) -> str:
+    """Build the prompt of a fresh spawn that receives the slots and the handoff from the source node."""
+    slot_blocks = "".join(f"Store {slot}:\n{text}\n\n" for slot, text in (store or {}).items())
+    return f"{RUN_INPUT}\n\n{slot_blocks}Handoff from {source}:\n{handoff_text}"
 
 
 def run_until_a_failed_validation_reruns_plan(
@@ -287,6 +290,15 @@ def test_the_accepted_path_reaches_end(
         "pr#1",
     ]
     assert read_last_stop(bundled_project) == ("end", "pr")
+    if "implement" not in CODEX_NODES[workflow_name]:
+        implement_argv = next(
+            argv
+            for argv in read_spawn_argv(bundled_project)
+            if find_flag_value(argv, "--agent") == "wg_implement"
+        )
+        assert find_flag_value(implement_argv, "--allowedTools") == (
+            "Bash, Read, Edit, Write, Glob, Grep, Agent"
+        )
 
 
 @for_each_bundled_workflow
@@ -312,12 +324,12 @@ def test_a_rejected_design_reruns_design_with_the_feedback(
 def test_a_failed_test_reruns_implement_with_its_handoff(
     bundled_project: Path, workflow_name: str
 ) -> None:
-    queue_uv_exits(bundled_project, 1)
+    (bundled_project / "untracked.txt").write_text("untracked\n")
     queue_responses(
         bundled_project,
         *build_change_design_and_plan_responses(workflow_name),
         build_node_response(workflow_name, "implement", "done", "Implemented."),
-        build_node_response(workflow_name, "implement", "done"),
+        "\t".join([build_node_response(workflow_name, "implement", "done"), "DELETEuntracked.txt"]),
         build_node_response(workflow_name, "pr", "done"),
     )
     queue_review_responses(bundled_project, build_outcome_response("pass"))
@@ -338,14 +350,91 @@ def test_a_failed_test_reruns_implement_with_its_handoff(
         "pr#1",
     ]
     assert read_last_stop(bundled_project) == ("end", "pr")
-    # The failed command node reports its exit code and output paths to implement.
+    assert find_event(bundled_project, "test#1", "end")["outcome"] == "fail"
+    assert find_event(bundled_project, "test#2", "end")["outcome"] == "pass"
+    assert read_project_output("test#1", "stdout", bundled_project) == "?? untracked.txt\n"
+    # The failed command node reports its exit code, output paths, and the uncommitted paths.
     handoff = find_event(bundled_project, "test#1", "end")["handoff"]
     assert handoff.endswith(
         "\nexit 1\n"
         f"{bundled_project / RUN_DIR / 'test#1.stdout'}\n"
-        f"{bundled_project / RUN_DIR / 'test#1.stderr'}"
+        f"{bundled_project / RUN_DIR / 'test#1.stderr'}\n\n"
+        "stdout:\n?? untracked.txt"
     )
-    assert build_prompt("test", handoff) in read_prompts(bundled_project)
+    assert build_prompt("test", handoff, ACCEPTED_PATH_STORE) in read_prompts(bundled_project)
+
+
+@for_each_bundled_workflow
+def test_a_blocked_implement_rejected_at_resolve_dispute_reruns_implement_with_the_feedback(
+    bundled_project: Path, workflow_name: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    queue_responses(
+        bundled_project,
+        *build_change_design_and_plan_responses(workflow_name),
+        build_node_response(workflow_name, "implement", "blocked", BLOCKED_HANDOFF),
+        build_node_response(workflow_name, "implement", "done"),
+        build_node_response(workflow_name, "pr", "done"),
+    )
+    queue_review_responses(bundled_project, build_outcome_response("pass"))
+    assert main(["run", workflow_name, RUN_INPUT]) == 4
+    capsys.readouterr()
+    assert main(ACCEPT_ARGV) == 4
+    assert capsys.readouterr().out.splitlines() == [
+        "approve-design: accept",
+        "plan: done",
+        "validate-plan: pass",
+        "implement: blocked",
+        "resolve-dispute: parked",
+        "parked at resolve-dispute: Let implement rule on this dispute? · spent 0s",
+        "Review material from implement:",
+        *BLOCKED_HANDOFF.splitlines(),
+    ]
+    assert read_last_stop(bundled_project) == ("gate", "resolve-dispute")
+    assert main(REJECT_ARGV) == 0
+    assert read_node_run_names(bundled_project) == [
+        "dispatch#1",
+        "design#1",
+        "plan#1",
+        "validate-plan#1",
+        "implement#1",
+        "implement#2",
+        "test#1",
+        "review#1",
+        "code-review#1",
+        "overengineering-review#1",
+        "pr#1",
+    ]
+    assert read_last_stop(bundled_project) == ("end", "pr")
+    assert build_prompt(
+        "resolve-dispute",
+        json.dumps({"received": BLOCKED_HANDOFF, "feedback": "Rework."}),
+        ACCEPTED_PATH_STORE,
+    ) in read_prompts(bundled_project)
+
+
+@for_each_bundled_workflow
+def test_a_stale_implement_escalates_at_implement(
+    bundled_project: Path, workflow_name: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    queue_responses(
+        bundled_project,
+        *build_change_design_and_plan_responses(workflow_name),
+        build_node_response(workflow_name, "implement", "stale", STALE_HANDOFF),
+    )
+    assert main(["run", workflow_name, RUN_INPUT]) == 4
+    capsys.readouterr()
+    assert main(ACCEPT_ARGV) == 3
+    captured = capsys.readouterr()
+    assert captured.out.splitlines() == [
+        "approve-design: accept",
+        "plan: done",
+        "validate-plan: pass",
+        "implement: stale",
+        "escalation at implement · spent 0s",
+    ]
+    assert captured.err == f"{STALE_HANDOFF}\n"
+    assert read_node_run_names(bundled_project)[-1] == "implement#1"
+    assert read_last_stop(bundled_project) == ("escalation", "implement")
 
 
 @for_each_bundled_workflow
@@ -418,7 +507,9 @@ def test_a_failed_review_reruns_implement_with_the_findings(
     assert read_last_stop(bundled_project) == ("end", "pr")
     # The map node joins the handoffs of its fanned-out nodes, and review-loop forwards them.
     assert build_prompt(
-        "review", "code-review: fail\nFindings.\n\noverengineering-review: pass"
+        "review",
+        "code-review: fail\nFindings.\n\noverengineering-review: pass",
+        ACCEPTED_PATH_STORE,
     ) in read_prompts(bundled_project)
 
 
@@ -682,7 +773,9 @@ def test_a_linked_specification_and_plan_pass_to_implement(
     assert node_run_names[node_run_names.index("validate-plan#1") + 1] == "implement#1"
     assert find_event(bundled_project, "validate-plan#1", "end")["outcome"] == "pass"
     assert read_project_output("validate-plan#1", "stdout", bundled_project) == ""
-    assert build_prompt("plan", PLAN_COMMENT_LINK) in read_prompts(bundled_project)
+    assert build_prompt(
+        "plan", PLAN_COMMENT_LINK, {"design": LINKED_DESIGN_HANDOFF, "plan": PLAN_COMMENT_LINK}
+    ) in read_prompts(bundled_project)
 
 
 @for_each_bundled_workflow

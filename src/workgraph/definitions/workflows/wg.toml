@@ -87,13 +87,23 @@ fail = "plan"
 [nodes.implement]
 agent = "wg_implement"
 model = "claude-opus-5-5"
-outcomes = ["done"]
+read = ["design", "plan"]
+outcomes = ["done", "blocked", "stale"]
 
 [nodes.implement.transitions]
 done = "test"
+blocked = "resolve-dispute"
+stale = "ESCALATE"
+
+[nodes.resolve-dispute]
+gate = "Let implement rule on this dispute?"
+
+[nodes.resolve-dispute.transitions]
+accept = "implement"
+reject = "implement"
 
 [nodes.test]
-command = "sh -c 'uv run ruff check && uv run ruff format --check && uv run mypy && uv run pytest --cov'"
+command = "sh -c '! git status --porcelain -- \":!.workgraph\" | grep . && uv run ruff check && uv run ruff format --check && uv run mypy && uv run pytest --cov'"
 
 [nodes.test.limits]
 visits = 5

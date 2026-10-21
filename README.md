@@ -29,6 +29,10 @@ flowchart TD
     validate-plan -->|pass| implement
     validate-plan -->|fail| plan
     implement -->|done| test
+    implement -->|blocked| resolve-dispute
+    implement -->|stale| ESCALATE
+    resolve-dispute -->|accept| implement
+    resolve-dispute -->|reject| implement
     test -->|pass| review
     test -->|fail| implement
     review --> code-review

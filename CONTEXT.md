@@ -65,6 +65,9 @@ _Avoid_: Agent brief, design doc, spec, PRD
 The ordered tasks that implement a specification: the issue comment under the heading `## Implementation Plan` that states the goal, the approach, the files, and the tasks, each with its files, interfaces, tests, and commit summary. The `plan` node finds, writes, or revises it; the `implement` node follows it task by task.
 _Avoid_: Task list, roadmap, work breakdown
 
+**Task cycle**:
+The sequence the `implement` node runs for one test that a plan task lists. A fresh agent that never sees the implementation writes the test from the task's behavior, the targeted test command fails, another fresh agent implements and refactors, and the command passes. The last task cycle of a plan task ends with one commit.
+
 **Evidence validation**:
 A command node run that checks an agent node's report against the specification for presence, shape, and matching ids and hashes, never for the truth of the reported results.
 _Avoid_: Evidence check, verification
