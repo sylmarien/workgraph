@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.3.39 (2026-10-21)
+
+### Patch
+
+- Route a defect through diagnose before design
+  ([`29acf2c`](https://github.com/sylmarien/workgraph/commit/29acf2c04575922dd6d27187728b063a1f087882))
+
+
 ## v0.3.38 (2026-10-19)
 
 ### Patch
