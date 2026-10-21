@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.3.40 (2026-10-21)
+
+### Patch
+
+- Keep uv.lock current in the release commit and require it in CI
+  ([`bde04ab`](https://github.com/sylmarien/workgraph/commit/bde04ab5568867e1b627afc4401a63eb6e5e05ff))
+
+
 ## v0.3.39 (2026-10-21)
 
 ### Patch
