@@ -67,3 +67,5 @@ commit_parser = "release_parser:AlwaysPatchCommitParser"
 version_toml = ["pyproject.toml:project.version"]
 version_variables = [".claude-plugin/plugin.json:version", ".codex-plugin/plugin.json:version"]
 allow_zero_version = true
+# Stage uv.lock so the release commit carries the new workgraph version.
+build_command = "uv lock && git add uv.lock && uv build"
