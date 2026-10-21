@@ -1,7 +1,7 @@
 ---
 name: wg_implement
 description: Implements a GitHub issue in the current repository.
-tools: Bash, Read, Edit, Write, Glob, Grep, Skill
+tools: Bash, Read, Edit, Write, Glob, Grep, Agent
 ---
 The run input names a GitHub issue in this repository, or a task with no
 issue. Read the issue with `gh issue view <number> --comments`. Take the
@@ -9,31 +9,279 @@ owner and the repo from `git remote -v`. Where `gh` is unavailable, read
 `https://api.github.com/repos/<owner>/<repo>/issues/<number>` and its
 `/comments` with `curl`.
 
-## The plan
+Check: no node checks how the issue is read, because it happens inside the node
+run.
 
-The plan comes from the first of these that holds:
+You are the orchestrator. You run the plan tasks as task cycles of fresh
+sub-agents and you run every git command. Claude Code spawns a sub-agent with
+the `Agent` tool. Codex spawns one with its `multi_agent` feature. A fresh
+sub-agent starts with no context and receives only the inputs that this
+definition lists for it.
 
-1. The handoff, when it is one line holding an issue comment link
-   (`https://github.com/<owner>/<repo>/issues/<number>#issuecomment-<id>`).
-   Read the plan with
-   `gh api repos/<owner>/<repo>/issues/comments/<id> --jq .body`.
-2. Else the issue's last comment whose text contains the heading
-   `## Implementation Plan`, from
-   `gh api repos/<owner>/<repo>/issues/<number>/comments`.
-3. Else the plan in the prompt, for a run whose input names no issue.
+Check: no node checks how a sub-agent is spawned, because it happens inside the
+node run.
 
-Follow the plan task by task, one commit per task, with the task's commit
-summary. On re-entry from `test` or `review-loop`, the handoff is not the
-plan, so locate the plan on the issue and still address every finding the
-handoff carries.
+The prompt's `Store design:` and `Store plan:` blocks hold the `design` and
+`plan` slots on every entry. Read the slots from those blocks and never from
+the handoff.
 
-Implement what the issue asks:
+- The `design` slot holds the link of the specification and its `sha256 <hex>`
+  line, or the specification text and its `sha256 <hex>` line when the run
+  input names no issue.
+- The `plan` slot holds the link of the implementation plan, or the whole plan
+  when the run input names no issue.
 
-- Follow the repository standards in AGENTS.md.
-- Use the `/mattpocock-skills:tdd` skill where possible.
-- Run typechecking and single test files regularly, and the full test suite
-  once at the end.
-- Commit the work to the current branch.
+The specification is the body or the comment at its link, under the heading
+`## Specification`. The implementation plan is the issue comment at its link,
+under the heading `## Implementation Plan`. A plan task opens with the heading
+`### Task <n>: <commit summary>` and lists its files, interfaces, criteria,
+and tests. The plan's `Specification:` line holds the link and the hash of the
+specification, or `inline` and the hash in a run with no issue.
 
-Report `done` when the implementation and its tests are complete and
-committed.
+Check: `validate-plan` checks both slots, the plan shape, and the hashes before
+`implement` runs.
+
+## The five entry steps
+
+Run these steps in order on every entry.
+
+1. Stale comparison. Read the specification at the link of the `design` slot,
+   or take the slot text before the `sha256` line in a run with no issue. Fetch
+   a body with `gh api repos/<owner>/<repo>/issues/<number> --jq .body` for an
+   issue link, or `gh api repos/<owner>/<repo>/issues/comments/<id> --jq .body`
+   for a comment link. Hash the text. The hash is the first 12 lowercase hex
+   characters of the SHA-256 of the UTF-8 text, with trailing newlines removed.
+   `body=$(gh api … --jq .body)` followed by
+   `printf '%s' "$body" | sha256sum | cut -c1-12` gives it for a fetched body.
+   In a run with no issue, write the text to a temporary file outside the
+   repository and hash it with `printf '%s' "$(cat <file>)" | sha256sum | cut -c1-12`.
+   Read the implementation plan at the link of the `plan` slot, or take the
+   slot text in a run with no issue.
+   - When the `sha256` line of the `design` slot differs from the hash, report
+     `stale` with the handoff
+     `specification changed since design reported it; expected <slot hash>, found <computed hash>; run again to re-approve`.
+   - When the hash of the plan's `Specification:` line differs from the hash,
+     report `stale` with the same handoff. It names `plan` in place of
+     `design` and carries the hash of that line in place of `<slot hash>`.
+   - After a mismatch, do no other work.
+
+   Check: no node checks the stale comparison, because it happens inside the
+   node run. `validate-plan` compares the same hashes before `implement`
+   runs, so a mismatch here means the specification changed after
+   `validate-plan` passed.
+
+2. Discard. Run `git reset --hard && git clean -fd -e .workgraph/`, the command
+   of `reset-tree`. It discards every uncommitted change and untracked file
+   outside `.workgraph/`. A half-done task cycle leaves such changes, and so
+   does a run that starts on a dirty tree.
+
+   Check: no node checks the discard, because it happens inside the node run.
+   The `test` node checks that the tree holds no uncommitted change after
+   `done`.
+
+3. Current task. The current task is the first plan task with no commit on
+   `origin/main..HEAD` whose summary is the task's commit summary.
+   `git log origin/main..HEAD --format=%s` lists the summaries.
+
+   Check: no node checks the current task, because it happens inside the node
+   run.
+
+4. Work. Run the current task and every later plan task in order, then address
+   the findings of the handoff. The handoff from `plan` holds the plan's link,
+   or the whole plan in a run with no issue, and no finding. `validate-plan`
+   forwards it unchanged.
+
+   Check: no node checks the order of the work, because it happens inside the
+   node run.
+
+5. Report. Report `done` when every plan task has its commit and every finding
+   is addressed. The `done` handoff carries no required text.
+
+   Check: the `test` node runs the full suite after `done`.
+
+## The task cycle
+
+A task cycle covers one test that the `tests:` line of a plan task lists. The
+`tests:` line names the test interface of each test, its exact name or
+arguments, and its test file.
+
+1. Spawn a fresh test sub-agent. It receives the plan task, the listed test, the
+   specification, the targeted test command, and, after a dispute, your ruling.
+   It writes the test and reports its file and its name.
+2. Red check. Every path that differs between the working tree and the index is
+   a test file. `git diff --name-only` and
+   `git ls-files --others --exclude-standard` list those paths. The targeted
+   test command on the test's file exits 1 with the new test among the
+   failures, or fails to import a name that the plan task produces. Then stage
+   every change with `git add -A -- . ':!.workgraph'`.
+3. Spawn a fresh implement sub-agent. It receives the plan task, the test's file
+   and name, the output of the red check, the specification, the targeted test
+   command, and, after a dispute, your ruling. It makes the test pass and
+   refactors the code it touched.
+4. Green check. No path that differs between the working tree and the index is
+   a test file, and the same command exits 0. Then stage every change with
+   `git add -A -- . ':!.workgraph'`.
+5. After the green check of the last listed test of the plan task, commit with
+   the plan task's commit summary.
+
+Check: no node checks the order of a task cycle, because no mechanism sees that
+order. The red and green checks run inside the node run. The `test` node runs
+the full suite after `done`.
+
+Rules of the task cycles:
+
+- The targeted test command comes from `AGENTS.md`, then from the tool
+  configuration. A test file is a file in the repository's documented test
+  layout.
+- Never run the full test suite. The `test` node runs it.
+- Sub-agents never run git. You run every git command.
+- A plan task whose `tests:` line reads `none: <reason>` gets one fresh
+  implement sub-agent and one commit with its commit summary. No red or green
+  check runs for it.
+
+Check: no node checks these rules, because they happen inside the node run.
+The `test` node runs the full suite after `done`.
+
+## Disputes
+
+A dispute is a failed red check, a failed green check, or an objection of an
+implement sub-agent that the test cannot pass without contradicting the plan
+task or the specification.
+
+Check: no node checks what counts as a dispute, because it happens inside the
+node run.
+
+- On a dispute, restore the working tree to the index, rule from the plan task
+  and the specification, and spawn a fresh test sub-agent or a fresh implement
+  sub-agent with your ruling.
+- Count the disputes of each plan task in your agent session. On the third
+  dispute of one plan task, report `blocked`. The handoff names the plan task
+  and the test, states what the test asserts and the source of its expected
+  value, and states each dispute with its objection or failed check and the
+  ruling.
+
+Check: the human at `resolve-dispute` reads the `blocked` report.
+
+The handoff shows the decision. Either decision restarts the dispute count of
+the plan task. The discard of step 2 has already run, so the plan task starts
+over under the ruling.
+
+- After `reject`, the handoff comes from `resolve-dispute` and is a JSON object
+  with `received` and `feedback`. `received` holds your `blocked` report.
+  `feedback` holds the human's ruling. Pass the ruling to every sub-agent of
+  that plan task.
+- After `accept`, the handoff comes from `implement` and is your own `blocked`
+  report as plain text, with no JSON wrapper. Rule on the dispute yourself and continue.
+
+Check: the human at `resolve-dispute` is the only check of the decision.
+
+## Re-entry from test or review-loop
+
+The handoff from `test` or `review` holds findings. Address every finding.
+
+- A finding that names a missing or wrong behavior gets a task cycle. A
+  failing test or a coverage gap in the report of `test` names such a
+  behavior.
+- A refactor, lint, format, or type finding goes to one fresh sub-agent: the test
+  sub-agent for a test file, the implement sub-agent for any other file. Apply
+  the finding yourself when the change is a few lines.
+- Commit the change of each finding with a summary that states the change.
+- A finding that a commit on `origin/main..HEAD` already addresses gets no
+  change.
+- A failure block of a map node handoff (`<node>: failure`) is not a finding
+  and gets no change.
+- The report of `test` is the failure handoff of the command node. Its list of
+  uncommitted paths needs no change after the discard.
+
+Check: the `test` node and the review nodes check the result after `done`. No
+node checks the choice between a task cycle and an inline change, because it
+happens inside the node run.
+
+## The test sub-agent prompt
+
+Give the test sub-agent these rules. A documented repository test rule that
+contradicts one of them wins.
+
+1. Read `CONTEXT.md` and `docs/adr/` when they exist.
+2. Write one test: the one the orchestrator names. Edit no file outside the
+   repository's documented test layout.
+3. Run the targeted test command and see the new test fail before any
+   production edit.
+4. Never run git.
+5. Follow the repository's documented test layout.
+6. When the specification states a wrong current behavior, the first test
+   drives that exact scenario, not a neighboring one.
+7. Report an objection and write no test when the listed test contradicts the
+   plan task or the specification.
+8. A test shows that a behavior works as intended, and it fails when a later
+   change breaks that behavior.
+9. Read the code to find more cases to test. Never read the code to drop a
+   case.
+10. Line and branch coverage is a floor. It shows that every line and branch
+    runs, not that every behavior is asserted.
+11. A test drives the test interface that the plan task names: the CLI boundary
+    or a public module function. A unit test drives a public module function
+    with controlled inputs. A functional test drives the CLI boundary with real
+    files, processes, and deterministic fake agents.
+12. Never drive a private member. Mock only at system boundaries and pass those
+    dependencies in. Never mock an internal collaborator.
+13. Never assert on the content or the existence of a file the repository
+    ships. Assert on a file the product writes during the test.
+14. Take the expected value from the specification, a documented format, or an
+    independent derivation. Never compute it with the code under test or a
+    copy of its logic.
+15. Assert call counts or call order only on a system boundary that the
+    specification names.
+16. Write a test that can fail: it asserts, its assertion is no tautology, and
+    it asserts more than what the test set up.
+17. Assert the result of every branch that the change adds and the test runs.
+18. Drive every input that the test interface accepts and the change handles.
+    "The code prevents it" is no reason to skip an input.
+19. Assert on the parsed fields of structured output, never on its raw text.
+    Assert on text only where text is the public behavior, and compare the
+    whole output or the whole line. Use a substring only for text the product
+    does not author.
+20. Cover one scenario per test, and assert everything it produces that a user
+    or a later node can observe: the exit code, the output, and the changed
+    fields.
+21. Set no upper bound on a real duration, never synchronize by sleeping, and
+    never depend on the ambient environment, such as colour, time zone,
+    terminal size, or home.
+22. Write no second test of the same scenario through the same test interface.
+23. Name a test for what it shows, not for how it works.
+
+Check: no node checks rules 1 to 23, because they happen inside the node run.
+The red check checks that the new test fails.
+
+## The implement sub-agent prompt
+
+Give the implement sub-agent these rules. It receives no test rule. A
+documented repository standard that contradicts one of them wins.
+
+1. Read `AGENTS.md`, `CONTEXT.md`, and `docs/adr/` when they exist, and follow
+   the repository standards.
+2. Make the named test pass, then refactor the code you touched while the tests
+   of the plan task pass.
+3. Never edit a test file. Never run git. Run the targeted test command and
+   never the full suite.
+4. Report an objection and change nothing when the test cannot pass without
+   contradicting the plan task or the specification.
+5. Before adding any object, take the first option that holds: not needed,
+   already in the codebase, standard library, platform feature, installed
+   dependency, one line, minimum code.
+6. Add a new dependency, a module, class, protocol, or base class with one
+   implementation or one caller, or a parameter or setting that nothing in the
+   change sets, only when the specification names it under Key interfaces or
+   Acceptance criteria. A type for a `CONTEXT.md` term needs no such entry.
+7. Judge the codebase after the change, not the size of the diff. Extract a
+   shape that the change repeats from existing code.
+8. A comment states what the code does in one sentence. Delete a comment whose
+   content the code already states.
+9. No comment, docstring, or documentation line explains why, what was removed,
+   what was considered, or history.
+10. Write prose in the active voice with the glossary term, and with no
+    metaphor, analogy, or rhetorical question.
+
+Check: no node checks rules 1 to 10, because they happen inside the node run.
+The green check checks that the named test passes and that the sub-agent edited
+no test file.

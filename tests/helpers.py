@@ -16,7 +16,9 @@ RunLockHolder = Callable[[Path], Callable[[], None]]
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
 WORKFLOW_CONFIGS_DIR = Path(__file__).parent / "configs" / "workflows"
 # The paths of the fake executables and their records, which `reset-tree` must keep.
-BUNDLED_PROJECT_GITIGNORE = "/bin/\n/responses*\n/uv-exits\n/*-calls.txt\n"
+BUNDLED_PROJECT_GITIGNORE = (
+    "/bin/\n/responses*\n/uv-exits\n/*-calls.txt\n/output-schema.json\n/gh-api/\n"
+)
 # What a command prints on stderr for an empty state file in the working directory.
 EMPTY_STATE_ERROR = (
     "malformed run state at .workgraph/run/state.json: Expecting value: line 1 column 1 (char 0)\n"
