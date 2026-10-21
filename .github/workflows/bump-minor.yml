@@ -19,9 +19,8 @@ jobs:
           fetch-depth: 0
       - uses: astral-sh/setup-uv@v6
       - run: uv sync
-      - run: uv run semantic-release version --minor --skip-build
+      - run: uv run semantic-release version --minor
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PYTHONPATH: .
-      - run: uv build
       - run: uv publish
