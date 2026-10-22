@@ -1,5 +1,5 @@
 description = """
-Implements the change the run input names: design, plan, implementation, tests, review, and pull request.
+Implements the change the run input names: design, plan, implementation, tests, acceptance check, review, and pull request.
 A gate node parks the run after the design.
 A defect without a diagnosis passes through diagnose before design.
 The implement, summary, and pr nodes run on Codex. The other agent nodes run on Claude Code.
@@ -113,8 +113,35 @@ visits = 5
 reset = "pass"
 
 [nodes.test.transitions]
-pass = "review"
+pass = "acceptance"
 fail = "implement"
+
+[nodes.acceptance]
+agent = "wg_acceptance"
+read = ["design"]
+store = "acceptance"
+outcomes = ["pass", "fail", "stale"]
+
+[nodes.acceptance.limits]
+visits = 5
+reset = "pass"
+
+[nodes.acceptance.transitions]
+pass = "validate-acceptance"
+fail = "implement"
+stale = "ESCALATE"
+
+[nodes.validate-acceptance]
+script = "wg_validate-acceptance"
+read = ["design"]
+
+[nodes.validate-acceptance.limits]
+visits = 3
+reset = "pass"
+
+[nodes.validate-acceptance.transitions]
+pass = "review"
+fail = "acceptance"
 
 [nodes.review]
 map = ["code-review", "overengineering-review"]
@@ -159,6 +186,7 @@ harness = "codex"
 model = "gpt-6-luna"
 effort = "max"
 sandbox = "danger-full-access"
+read = ["acceptance"]
 outcomes = ["done"]
 
 [nodes.pr.transitions]

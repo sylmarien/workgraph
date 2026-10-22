@@ -175,13 +175,17 @@ over under the ruling.
 
 Check: the human at `resolve-dispute` is the only check of the decision.
 
-## Re-entry from test or review-loop
+## Re-entry from test, acceptance, or review-loop
 
-The handoff from `test` or `review` holds findings. Address every finding.
+The handoff from `test`, `acceptance`, or `review` holds findings. Address every
+finding.
 
 - A finding that names a missing or wrong behavior gets a task cycle. A
   failing test or a coverage gap in the report of `test` names such a
   behavior.
+- The handoff from `acceptance` holds the acceptance evidence. A finding of
+  `acceptance` with the status `new` or `outstanding` names a wrong behavior
+  and gets a task cycle. A finding with the status `resolved` gets no change.
 - A refactor, lint, format, or type finding goes to one fresh sub-agent: the test
   sub-agent for a test file, the implement sub-agent for any other file. Apply
   the finding yourself when the change is a few lines.
@@ -193,9 +197,9 @@ The handoff from `test` or `review` holds findings. Address every finding.
 - The report of `test` is the failure handoff of the command node. Its list of
   uncommitted paths needs no change after the discard.
 
-Check: the `test` node and the review nodes check the result after `done`. No
-node checks the choice between a task cycle and an inline change, because it
-happens inside the node run.
+Check: the `test` node, the `acceptance` node, and the review nodes check the
+result after `done`. No node checks the choice between a task cycle and an
+inline change, because it happens inside the node run.
 
 ## The test sub-agent prompt
 

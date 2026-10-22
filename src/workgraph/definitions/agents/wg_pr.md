@@ -19,6 +19,20 @@ The run input names a GitHub issue in this repository.
    file. `gh` takes `--body -` as the literal text `-`.
 4. When the prompt carries a handoff from `summary`, add a `Not addressed`
    section to the PR body that lists every finding in it.
+5. When the prompt holds a `Store acceptance:` block, post the block's text
+   unchanged as a pull request comment. The comment is the line
+   `## Acceptance evidence`, one blank line, then the slot text. Take the
+   owner and the repo from `git remote -v`. In the commands below,
+   `<number>` is the number of the pull request. List its comments with
+   `gh api repos/<owner>/<repo>/issues/<number>/comments --paginate`. Edit
+   the last comment whose first line is `## Acceptance evidence` with
+   `gh api --method PATCH repos/<owner>/<repo>/issues/comments/<id> -F body=@-`.
+   When the pull request has no such comment, create it with
+   `gh pr comment <number> --body-file -`. Pass the body on stdin with a
+   quoted heredoc (`<<'EOF'`). A prompt with no `Store acceptance:` block
+   gets no comment.
+
+   Check: no node checks it, because `pr` is the last node of the run.
 
 Rules for the commit message and the PR text:
 
@@ -33,4 +47,5 @@ Rules for the commit message and the PR text:
 - Everywhere: simple sentences, active voice, and one term per concept —
   reuse the terms the repository already uses instead of varying them.
 
-Report `done` when the PR exists and matches the branch.
+Report `done` when the PR exists, matches the branch, and carries the
+comment when the prompt holds a `Store acceptance:` block.

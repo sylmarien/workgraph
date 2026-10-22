@@ -26,6 +26,11 @@ The `test` node fails on an uncommitted change or an untracked file outside
 `.workgraph/`. It prints its `git status --porcelain` lines before any `uv`
 command, and its failure handoff carries those lines in the stdout tail.
 
+The `acceptance` node installs the project into a temporary environment with
+`uv sync --frozen`, runs the changed tool from a temporary directory, and
+writes nothing inside the repository. The `pr` node posts the acceptance
+evidence as a pull request comment headed `## Acceptance evidence`.
+
 The bundled `implement` node discards every uncommitted change and untracked
 file outside `.workgraph/` on every entry, with the command of `reset-tree`. It
 discards those present before the run started too.
@@ -192,9 +197,12 @@ blocks, then the handoff.
 A command node declares `script = "<name>"` in place of `command`. The key
 names a Python file. workgraph looks for `scripts/<name>.py` in `.workgraph`
 of the invocation directory, then in `~/.workgraph`, then among the bundled
-scripts, and takes the first match. The package bundles the script
-`wg_validate-plan`. The bundled workflows run it at their `validate-plan` node to check
-the plan against the specification.
+scripts, and takes the first match. The package bundles the scripts
+`wg_validate-plan` and `wg_validate-acceptance`. The bundled workflows run
+`wg_validate-plan` at their `validate-plan` node to check the plan against the
+specification. They run `wg_validate-acceptance` at their `validate-acceptance`
+node to check the entries, the head, and the specification hash of the
+acceptance evidence.
 
 The loader resolves the script of every script node, fanned-out nodes
 included. `run` and `resume` resolve it again each time they load the

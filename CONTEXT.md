@@ -72,6 +72,14 @@ The sequence the `implement` node runs for one test that a plan task lists. A fr
 A command node run that checks an agent node's report against the specification for presence, shape, and matching ids and hashes, never for the truth of the reported results.
 _Avoid_: Evidence check, verification
 
+**Acceptance check**:
+The node run that runs the changed tool against every acceptance criterion of the specification and reports what the tool printed.
+_Avoid_: Verification, smoke test, QA
+
+**Acceptance evidence**:
+The report of an acceptance check: one entry per criterion, holding the command, the exit code, and the output, or the reason the criterion is not observable. An entry is never called an observation, which is a reviewer's term.
+_Avoid_: Observation, proof, test report
+
 **Agent definition**:
 The specification of the agent an agent node runs, written in the harness's native format and shared across workflows.
 _Avoid_: Agent spec, agent config

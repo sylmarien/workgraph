@@ -33,8 +33,13 @@ flowchart TD
     implement -->|stale| ESCALATE
     resolve-dispute -->|accept| implement
     resolve-dispute -->|reject| implement
-    test -->|pass| review
+    test -->|pass| acceptance
     test -->|fail| implement
+    acceptance -->|pass| validate-acceptance
+    acceptance -->|fail| implement
+    acceptance -->|stale| ESCALATE
+    validate-acceptance -->|pass| review
+    validate-acceptance -->|fail| acceptance
     review --> code-review
     review --> overengineering-review
     review -->|pass| pr
@@ -132,6 +137,8 @@ plan: done
 validate-plan: pass
 implement: done
 test: pass
+acceptance: pass
+validate-acceptance: pass
 review/code-review: pass
 review/overengineering-review: pass
 review: pass
