@@ -36,6 +36,12 @@ The `review` node fans out to `spec-review`, `standards-review`,
 slot and reports findings, suggestions, and observations. The `pr` node lists
 the suggestions not taken and the observations in the pull request body.
 
+The `pr` node squashes the branch onto `git merge-base origin/main HEAD` and
+pushes it once with `--force-with-lease`. It never rebases, so the pushed tree
+equals the tree that `test`, `acceptance`, and the reviewers checked. No node
+watches CI. The human updates the branch when GitHub reports a conflict with
+`main`.
+
 The bundled `implement` node discards every uncommitted change and untracked
 file outside `.workgraph/` on every entry, with the command of `reset-tree`. It
 discards those present before the run started too.
