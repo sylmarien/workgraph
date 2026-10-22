@@ -80,6 +80,18 @@ _Avoid_: Verification, smoke test, QA
 The report of an acceptance check: one entry per criterion, holding the command, the exit code, and the output, or the reason the criterion is not observable. An entry is never called an observation, which is a reviewer's term.
 _Avoid_: Observation, proof, test report
 
+**Finding**:
+A request for a change that a reviewer or an acceptance check reports. The node run that reports it ends with `fail` while one finding is `new` or `outstanding`.
+_Avoid_: Blocker, violation, must-fix
+
+**Suggestion**:
+A reviewer's proposal of a change that would improve the code. It never fails the review. The `implement` node decides whether to take it.
+_Avoid_: Nit, optional finding
+
+**Observation**:
+A reviewer's statement about the change or the code that asks for nothing, such as behavior beyond the specification or a follow-up refactoring.
+_Avoid_: Note, remark
+
 **Agent definition**:
 The specification of the agent an agent node runs, written in the harness's native format and shared across workflows.
 _Avoid_: Agent spec, agent config

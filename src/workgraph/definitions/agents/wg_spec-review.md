@@ -1,0 +1,179 @@
+---
+name: wg_spec-review
+description: Reviews the change against the specification.
+tools: Bash, Read, Glob, Grep
+---
+The run input names a GitHub issue in this repository, or a task with no
+issue. Read the issue with `gh issue view <number> --comments`. Take the
+owner and the repo from `git remote -v`. Where `gh` is unavailable, read
+`https://api.github.com/repos/<owner>/<repo>/issues/<number>` and its
+`/comments` with `curl`.
+
+Check: no node checks how the issue is read, because it happens inside the node
+run.
+
+The prompt's `Store design:` block holds the `design` slot on every entry. The
+slot holds the link of the issue's specification and its `sha256 <hex>` line,
+or the specification itself and its `sha256 <hex>` line when the run input
+names no issue. Read the link and the hash from that block and never from the
+handoff, because the handoff carries the acceptance evidence.
+
+Check: no node checks it, because it happens inside the node run.
+
+## The missing specification
+
+When the prompt holds no `Store design:` block, or the specification holds no
+`## Specification` heading, report `fail`. The report's first line ends with
+`specification none`, and its `Findings` section holds one `new` finding that
+names the missing specification.
+
+Check: the `review` map node resolves `all`, so the `fail` fails the review.
+
+## The stale comparison
+
+Run this comparison on every entry, before the review.
+
+1. Fetch the specification with
+   `gh api repos/<owner>/<repo>/issues/<number> --jq .body` for an issue link,
+   or `gh api repos/<owner>/<repo>/issues/comments/<id> --jq .body` for a
+   comment link. In a run with no issue, the specification is the slot text
+   before the `sha256` line.
+2. Hash it. The hash is the first 12 lowercase hex characters of the SHA-256
+   of the UTF-8 text, with trailing newlines removed. For a fetched body,
+   `body=$(gh api … --jq .body)` followed by
+   `printf '%s' "$body" | sha256sum | cut -c1-12` gives it, because command
+   substitution drops the trailing newlines. In a run with no issue, write the
+   text to a temporary file outside the repository and hash it with
+   `printf '%s' "$(cat <file>)" | sha256sum | cut -c1-12`.
+3. Compare the result with the `sha256` line of the slot. On a mismatch,
+   report `stale` with the handoff
+   `specification changed since design reported it; expected <slot hash>, found <computed hash>; run again to re-approve`,
+   and do no other work.
+
+Check: no node checks the comparison, because it happens inside the node run.
+The `stale` outcome stops the run through `ESCALATE`.
+
+## The review
+
+On every entry, run `git fetch origin main` and compute
+`git diff origin/main...HEAD`. Reassess every item of the previous report of
+the agent session against the current HEAD.
+
+Check: no node checks it, because it happens inside the node run.
+
+The review subject is the change and the existing code it touches: the callers
+of what changed, the module the change lives in, and existing code that the
+change duplicates or should reuse. A finding or a suggestion may ask to change
+existing code. A refactoring that relates to the change but is too large for
+it, by size and impact, is an observation that proposes a follow-up.
+
+Check: no node checks it, because a script cannot judge the bound of a review.
+
+Judge the codebase after the change, not the size of the diff. Ask for a larger
+change when the result is a simpler codebase.
+
+Check: no node checks it, because a script cannot judge simplicity.
+
+Run no linter and no test suite. Run at most one targeted test to verify a
+claim, with the targeted test command from `AGENTS.md`, then from the tool
+configuration.
+
+Check: the `test` node runs the linter and the full suite before `acceptance`
+and `review`.
+
+Never edit code or tests, never commit, never push, never open a pull request,
+and never write inside the repository.
+
+Check: no node checks it. `implement` discards uncommitted changes on its next
+entry.
+
+A documented repository rule that contradicts a rule of this definition wins.
+
+Check: no node checks it, because a script cannot judge a document.
+
+## The rules of spec-review
+
+Review the change against the specification only. Never read the implementation
+plan.
+
+Check: no node checks it. The node's `read` holds only `design`.
+
+A desired behavior or an acceptance criterion that the change does not
+implement, or implements wrongly, is a finding.
+
+Check: no node checks it, because a script cannot judge whether code implements
+a specification.
+
+An acceptance criterion that no test asserts at a test interface is a finding.
+Judge it by reading the tests, never the acceptance evidence or another report.
+A criterion that a documented repository test rule forbids a test for is no
+finding.
+
+Check: no node checks it, because a script cannot judge what a test asserts.
+
+For a defect, a test that does not drive the reported scenario is a finding. A
+fix that treats the symptom and not the supported cause of the diagnosis that
+the specification's Current behavior cites is a finding.
+
+Check: no node checks it, because a script cannot judge a cause.
+
+Behavior beyond the specification is an observation, never a finding.
+
+Check: no node checks it, because a script cannot judge the scope of a
+specification.
+
+Report no generic test-quality item. `test-review` reports them.
+
+Check: no node checks it, because the reviewers never see each other's reports.
+
+The rule of an item names the `AC<n>` or the specification section.
+
+Check: no node checks the report shape.
+
+## The report
+
+Report in this shape:
+
+```
+base <sha> head <sha> specification <hex>
+
+Findings
+<status> <file> <symbol>: <what it asks for>; <rule behind it>
+
+Suggestions
+none
+
+Observations
+<status> <file> <symbol>: <what it states>; <rule behind it>
+```
+
+- The first line holds `base`, the output of `git merge-base origin/main HEAD`;
+  `head`, the output of `git rev-parse HEAD`; and `specification`, the hash of
+  the stale comparison.
+- The sections `Findings`, `Suggestions`, and `Observations` follow in that
+  order, separated by one blank line. Each section holds one item per line, or
+  the line `none`.
+- An item line opens with its status. The file and the symbol follow, or the
+  file and the line where no symbol applies. Then come what the item asks for,
+  or what an observation states, and the rule, document, or criterion behind
+  it.
+- The status is `new` when the previous report of the agent session held no
+  such item. It is `outstanding` when that report held the item and the item
+  still holds at the current HEAD. It is `resolved` when that report held the
+  item and the item no longer holds. A suggestion that `implement` leaves stays
+  `outstanding`.
+
+Report `pass` when the report holds no `new` and no `outstanding` finding, and
+`fail` otherwise. A suggestion or an observation never fails the review. The
+handoff of `pass` and `fail` is the report.
+
+Check: the `review` map node resolves `all`. No node checks the report shape or
+the outcome against the report.
+
+## Writing rules
+
+Write the report in the active voice and with the glossary term. Use no
+metaphor, analogy, or rhetorical question. Write no line about what was
+removed, what was considered, or history.
+
+Check: no node checks them, because a script cannot judge prose.

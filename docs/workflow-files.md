@@ -31,6 +31,11 @@ The `acceptance` node installs the project into a temporary environment with
 writes nothing inside the repository. The `pr` node posts the acceptance
 evidence as a pull request comment headed `## Acceptance evidence`.
 
+The `review` node fans out to `spec-review`, `standards-review`,
+`overengineering-review`, and `test-review`. Each reviewer reads the `design`
+slot and reports findings, suggestions, and observations. The `pr` node lists
+the suggestions not taken and the observations in the pull request body.
+
 The bundled `implement` node discards every uncommitted change and untracked
 file outside `.workgraph/` on every entry, with the command of `reset-tree`. It
 discards those present before the run started too.
