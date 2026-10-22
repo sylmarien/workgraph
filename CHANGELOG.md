@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.3.42 (2026-10-22)
+
+### Patch
+
+- Add the acceptance check and validate its evidence
+  ([`31bf914`](https://github.com/sylmarien/workgraph/commit/31bf9147554a1fc7c2988b5342b9175135287b6f))
+
+
 ## v0.3.41 (2026-10-22)
 
 ### Patch
