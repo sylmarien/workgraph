@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.3.43 (2026-10-22)
+
+### Patch
+
+- Replace code-review with four reviewers: spec, standards, overengineering, test
+  ([`5dc6b75`](https://github.com/sylmarien/workgraph/commit/5dc6b753b1fda78bbefc3a3d6fe6b0dee1da1726))
+
+
 ## v0.3.42 (2026-10-22)
 
 ### Patch
