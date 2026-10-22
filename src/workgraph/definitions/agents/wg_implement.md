@@ -94,8 +94,9 @@ Run these steps in order on every entry.
    Check: no node checks the order of the work, because it happens inside the
    node run.
 
-5. Report. Report `done` when every plan task has its commit and every finding
-   is addressed. The `done` handoff carries no required text.
+5. Report. Report `done` when every plan task has its commit and every `new`
+   and `outstanding` finding is addressed. The `done` handoff carries no
+   required text.
 
    Check: the `test` node runs the full suite after `done`.
 
@@ -186,6 +187,14 @@ finding.
 - The handoff from `acceptance` holds the acceptance evidence. A finding of
   `acceptance` with the status `new` or `outstanding` names a wrong behavior
   and gets a task cycle. A finding with the status `resolved` gets no change.
+- The handoff from `review` holds one block per reviewer. A reviewer finding
+  with the status `new` or `outstanding` gets a change, as this section states
+  for a finding. A `resolved` finding gets no change.
+- `implement` decides each suggestion and each observation with the status
+  `new` or `outstanding`. It takes the item as it takes a finding, or it leaves
+  the item with no change. A suggestion that `implement` leaves needs no
+  explanation. The reviewer reports it as `outstanding`, and it never fails the
+  review.
 - A refactor, lint, format, or type finding goes to one fresh sub-agent: the test
   sub-agent for a test file, the implement sub-agent for any other file. Apply
   the finding yourself when the change is a few lines.
@@ -198,8 +207,10 @@ finding.
   uncommitted paths needs no change after the discard.
 
 Check: the `test` node, the `acceptance` node, and the review nodes check the
-result after `done`. No node checks the choice between a task cycle and an
-inline change, because it happens inside the node run.
+result after `done`. The review nodes reassess every item on the next review.
+No node checks the choice between a task cycle and an inline change, because it
+happens inside the node run. No node checks the decision on a suggestion or an
+observation.
 
 ## The test sub-agent prompt
 

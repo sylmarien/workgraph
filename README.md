@@ -40,13 +40,19 @@ flowchart TD
     acceptance -->|stale| ESCALATE
     validate-acceptance -->|pass| review
     validate-acceptance -->|fail| acceptance
-    review --> code-review
+    review --> spec-review
+    review --> standards-review
     review --> overengineering-review
+    review --> test-review
     review -->|pass| pr
     review -->|fail| review-loop
     review-loop -->|pass| implement
     review-loop -->|fail| implement
     review-loop -->|LIMIT| summary
+    spec-review -->|stale| ESCALATE
+    standards-review -->|stale| ESCALATE
+    overengineering-review -->|stale| ESCALATE
+    test-review -->|stale| ESCALATE
     summary -->|done| pr
     pr -->|done| END
 ```
@@ -139,8 +145,10 @@ implement: done
 test: pass
 acceptance: pass
 validate-acceptance: pass
-review/code-review: pass
+review/spec-review: pass
+review/standards-review: pass
 review/overengineering-review: pass
+review/test-review: pass
 review: pass
 pr: done
 END · spent 24m10s · $3.85

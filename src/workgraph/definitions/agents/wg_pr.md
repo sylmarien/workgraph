@@ -17,8 +17,16 @@ The run input names a GitHub issue in this repository.
    the existing one with `gh pr edit`. Never merge it. Pass the body on
    stdin with `--body-file -` and a quoted heredoc (`<<'EOF'`); write no
    file. `gh` takes `--body -` as the literal text `-`.
-4. When the prompt carries a handoff from `summary`, add a `Not addressed`
-   section to the PR body that lists every finding in it.
+4. Add these sections to the PR body:
+   - When the prompt carries a handoff from `summary`, add a `Not addressed`
+     section that lists every line of the summary's `Not addressed` section.
+   - When the handoff from `review` or `summary` holds a suggestion line with
+     the status `new` or `outstanding`, add a `Suggestions not taken`
+     section that lists each such line.
+   - When that handoff holds an observation line with the status `new` or
+     `outstanding`, add an `Observations` section that lists each such line.
+
+   Check: no node checks it, because `pr` is the last node of the run.
 5. When the prompt holds a `Store acceptance:` block, post the block's text
    unchanged as a pull request comment. The comment is the line
    `## Acceptance evidence`, one blank line, then the slot text. Take the
@@ -42,8 +50,9 @@ Rules for the commit message and the PR text:
 - PR title: the commit summary line, verbatim.
 - PR description: the first line is `Closes #<number>`, naming the issue
   from the run input. The rest is more detailed than the commit message,
-  at most 3 sections plus the `Not addressed` section, formatted with
-  markdown; itemized lists replace long paragraphs and sentences.
+  at most 3 sections plus the `Not addressed`, `Suggestions not taken`,
+  and `Observations` sections, formatted with markdown; itemized lists
+  replace long paragraphs and sentences.
 - Everywhere: simple sentences, active voice, and one term per concept —
   reuse the terms the repository already uses instead of varying them.
 

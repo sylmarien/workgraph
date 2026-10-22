@@ -143,7 +143,7 @@ pass = "review"
 fail = "acceptance"
 
 [nodes.review]
-map = ["code-review", "overengineering-review"]
+map = ["spec-review", "standards-review", "overengineering-review", "test-review"]
 resolve = "all"
 
 [nodes.review.transitions]
@@ -162,13 +162,37 @@ pass = "implement"
 fail = "implement"
 LIMIT = "summary"
 
-[nodes.code-review]
-agent = "wg_code-review"
-outcomes = ["pass", "fail"]
+[nodes.spec-review]
+agent = "wg_spec-review"
+read = ["design"]
+outcomes = ["pass", "fail", "stale"]
+
+[nodes.spec-review.transitions]
+stale = "ESCALATE"
+
+[nodes.standards-review]
+agent = "wg_standards-review"
+read = ["design"]
+outcomes = ["pass", "fail", "stale"]
+
+[nodes.standards-review.transitions]
+stale = "ESCALATE"
 
 [nodes.overengineering-review]
 agent = "wg_overengineering-review"
-outcomes = ["pass", "fail"]
+read = ["design"]
+outcomes = ["pass", "fail", "stale"]
+
+[nodes.overengineering-review.transitions]
+stale = "ESCALATE"
+
+[nodes.test-review]
+agent = "wg_test-review"
+read = ["design"]
+outcomes = ["pass", "fail", "stale"]
+
+[nodes.test-review.transitions]
+stale = "ESCALATE"
 
 [nodes.summary]
 agent = "wg_summarize-review"
