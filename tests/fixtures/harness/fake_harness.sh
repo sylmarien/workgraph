@@ -1,5 +1,6 @@
 #!/bin/sh
-printf '%s\0' "$@" '===' >> "$(basename "$0")-calls.txt"
+# Append the call record to the log while holding a lock on the log.
+{ flock 9; printf '%s\0' "$@" '===' >&9; } 9>> "$(basename "$0")-calls.txt"
 # The response key is the Claude agent, the Codex thread a spawn resumes, the first word of a
 # fresh Codex spawn's developer instructions, the Pi session a spawn resumes, or the first word
 # of a fresh Pi spawn's system prompt. A Pi session wins over a system prompt.

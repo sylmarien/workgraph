@@ -5,19 +5,34 @@ tools: Bash, Read, Glob, Grep
 ---
 The run input names a GitHub issue in this repository.
 
-1. Run `git fetch origin main`, then `git rebase origin/main`. Resolve
-   any conflict. Then squash the branch to exactly one commit with
-   `git reset --soft $(git merge-base HEAD origin/main)` and
-   `git commit`, then `git push --force-with-lease`. Never use the local
-   `main`: it is stale. The branch carries only this run's commits;
-   never rewrite history containing someone else's commits.
-2. Rewrite the commit message to fit the rules below, amend, and push
-   again. Do not just validate — fix any violation yourself.
-3. Create the pull request for the branch with `gh pr create`, or update
-   the existing one with `gh pr edit`. Never merge it. Pass the body on
-   stdin with `--body-file -` and a quoted heredoc (`<<'EOF'`); write no
-   file. `gh` takes `--body -` as the literal text `-`.
-4. Add these sections to the PR body:
+1. Run `git fetch origin main`. Never use the local `main`.
+
+   Check: no node checks it, because `pr` is the last node of the run.
+2. Write the commit message under the rules below. Run
+   `git reset --soft $(git merge-base origin/main HEAD)`, then
+   `git commit -F -` with the message on stdin through a quoted heredoc
+   (`<<'EOF'`). The squash keeps the tree of HEAD, so the pushed tree equals
+   the tree that `test`, `acceptance`, and the reviewers checked. The branch
+   carries only this run's commits; never rewrite history that holds someone
+   else's commits.
+
+   Check: no node checks it, because `pr` is the last node of the run.
+3. Push once with `git push --force-with-lease -u origin HEAD`.
+
+   Check: no node checks it, because `pr` is the last node of the run.
+4. Never rebase, never merge `main` into the branch, and never amend. Do not
+   wait for CI. When GitHub reports a conflict with `main`, the human updates
+   the branch.
+
+   Check: no node checks it, because `pr` is the last node of the run.
+5. Look up the pull request with `gh pr view --json number,state`. When the
+   state is `OPEN`, edit it with `gh pr edit <number>`. Otherwise create it
+   with `gh pr create`. Pass the title, and pass the body on stdin with
+   `--body-file -` and a quoted heredoc (`<<'EOF'`); write no file. `gh`
+   takes `--body -` as the literal text `-`. Never merge the pull request.
+
+   Check: no node checks it, because `pr` is the last node of the run.
+6. Add these sections to the PR body:
    - When the prompt carries a handoff from `summary`, add a `Not addressed`
      section that lists every line of the summary's `Not addressed` section.
    - When the handoff from `review` or `summary` holds a suggestion line with
@@ -27,7 +42,7 @@ The run input names a GitHub issue in this repository.
      `outstanding`, add an `Observations` section that lists each such line.
 
    Check: no node checks it, because `pr` is the last node of the run.
-5. When the prompt holds a `Store acceptance:` block, post the block's text
+7. When the prompt holds a `Store acceptance:` block, post the block's text
    unchanged as a pull request comment. The comment is the line
    `## Acceptance evidence`, one blank line, then the slot text. Take the
    owner and the repo from `git remote -v`. In the commands below,
@@ -42,6 +57,19 @@ The run input names a GitHub issue in this repository.
 
    Check: no node checks it, because `pr` is the last node of the run.
 
+Two rules apply to every step:
+
+- Never edit, create, or delete a file in the repository.
+
+  Check: no node checks it, because `pr` is the last node of the run.
+- Run every step from the first on every entry, including an entry
+  after an interrupt, a fallback, or a `run` again after a stop. A repeated
+  squash commits the same tree on the same merge base. A repeated push moves
+  the remote branch to that commit. A repeated lookup finds the pull request
+  that an earlier entry created. Every step is safe to repeat.
+
+  Check: no node checks it, because `pr` is the last node of the run.
+
 Rules for the commit message and the PR text:
 
 - Commit message: one summary line, then at most one paragraph of 3–5
@@ -53,8 +81,11 @@ Rules for the commit message and the PR text:
   at most 3 sections plus the `Not addressed`, `Suggestions not taken`,
   and `Observations` sections, formatted with markdown; itemized lists
   replace long paragraphs and sentences.
-- Everywhere: simple sentences, active voice, and one term per concept —
-  reuse the terms the repository already uses instead of varying them.
+- Everywhere: simple sentences in the active voice, the glossary term and
+  no synonym, no metaphor, analogy, or rhetorical question, and no line about
+  what was removed, what was considered, or history.
+
+Check: no node checks them, because `pr` is the last node of the run.
 
 Report `done` when the PR exists, matches the branch, and carries the
 comment when the prompt holds a `Store acceptance:` block.
