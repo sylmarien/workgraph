@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.3.44 (2026-10-22)
+
+### Patch
+
+- Publish by squashing onto the merge base without a rebase
+  ([`6810fdb`](https://github.com/sylmarien/workgraph/commit/6810fdb01fd70e73005b42533fdb200b2a7b1ab0))
+
+
 ## v0.3.43 (2026-10-22)
 
 ### Patch
