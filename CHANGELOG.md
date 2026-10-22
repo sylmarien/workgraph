@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.3.41 (2026-10-22)
+
+### Patch
+
+- Run implement as task cycles of fresh test and implement sub-agents
+  ([`d13f5dc`](https://github.com/sylmarien/workgraph/commit/d13f5dcfc05a30b8c839d05ad1115eefe04d3963))
+
+
 ## v0.3.40 (2026-10-21)
 
 ### Patch
