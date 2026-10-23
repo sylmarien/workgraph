@@ -80,6 +80,10 @@ _Avoid_: Verification, smoke test, QA
 The report of an acceptance check: one entry per criterion, holding the command, the exit code, and the output, or the reason the criterion is not observable. An entry is never called an observation, which is a reviewer's term.
 _Avoid_: Observation, proof, test report
 
+**Acceptance run**:
+A run that an acceptance check starts to exercise a changed workgraph; its agent nodes run on a local model.
+_Avoid_: Inner run, nested run, self-check run
+
 **Finding**:
 A request for a change that a reviewer or an acceptance check reports. The node run that reports it ends with `fail` while one finding is `new` or `outstanding`.
 _Avoid_: Blocker, violation, must-fix
