@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.4.1 (2026-10-23)
+
+### Patch
+
+- Run this repository's acceptance runs on Haiku 5.5 through Pi
+  ([`647b714`](https://github.com/sylmarien/workgraph/commit/647b714a01ce3caa1e6f6968d50e532017fdf259))
+
+
 ## v0.4.0 (2026-10-23)
 
 
