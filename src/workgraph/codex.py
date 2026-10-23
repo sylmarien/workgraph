@@ -81,43 +81,48 @@ def build_argv(invocation: AgentInvocation) -> Iterator[list[str]]:
 
     The outcome schema lives in a temporary file for the duration of the with block.
     """
-    session = invocation.session
     with tempfile.NamedTemporaryFile("w", suffix=".json") as schema_file:
         schema_file.write(json.dumps(_build_strict_schema(invocation.outcome_schema)))
         schema_file.flush()
-        # A resumed session already holds the developer instructions, and `codex exec resume`
-        # has no --sandbox flag, so the sandbox goes as a configuration override.
-        session_dependent_argv = (
-            [
-                "--sandbox",
-                invocation.sandbox,
-                "-c",
-                f"developer_instructions={_format_toml_string(invocation.agent_definition['prompt'])}",
-            ]
-            if session is None
-            else ["-c", f"sandbox_mode={_format_toml_string(invocation.sandbox)}"]
-        )
-        argv = [
-            "codex",
-            "exec",
-            *([] if session is None else ["resume", session]),
-            "--json",
-            # The target directory of a run is any directory; codex exec refuses a non-git one.
-            "--skip-git-repo-check",
-            "--model",
-            invocation.model,
+        yield _build_codex_argv(invocation, schema_file.name)
+
+
+def _build_codex_argv(invocation: AgentInvocation, schema_path: str) -> list[str]:
+    """Return the argv of `codex exec`, or of `codex exec resume` for a resumed session."""
+    session = invocation.session
+    # A resumed session already holds the developer instructions, and `codex exec resume`
+    # has no --sandbox flag, so the sandbox goes as a configuration override.
+    session_dependent_argv = (
+        [
+            "--sandbox",
+            invocation.sandbox,
             "-c",
-            f"model_reasoning_effort={_format_toml_string(invocation.effort)}",
-            *session_dependent_argv,
-            "--output-schema",
-            schema_file.name,
+            f"developer_instructions={_format_toml_string(invocation.agent_definition['prompt'])}",
         ]
-        if invocation.web_search is not None:
-            web_search = tomlkit.inline_table()
-            web_search["value"] = invocation.web_search
-            argv += ["-c", f"tools.web_search={tomlkit.item(web_search['value']).as_string()}"]
-        # The prompt is any text; `--` keeps one starting with a hyphen out of the options.
-        yield [*argv, "--", invocation.prompt]
+        if session is None
+        else ["-c", f"sandbox_mode={_format_toml_string(invocation.sandbox)}"]
+    )
+    argv = [
+        "codex",
+        "exec",
+        *([] if session is None else ["resume", session]),
+        "--json",
+        # The target directory of a run is any directory; codex exec refuses a non-git one.
+        "--skip-git-repo-check",
+        "--model",
+        invocation.model,
+        "-c",
+        f"model_reasoning_effort={_format_toml_string(invocation.effort)}",
+        *session_dependent_argv,
+        "--output-schema",
+        schema_path,
+    ]
+    if invocation.web_search is not None:
+        web_search = tomlkit.inline_table()
+        web_search["value"] = invocation.web_search
+        argv += ["-c", f"tools.web_search={tomlkit.item(web_search['value']).as_string()}"]
+    # The prompt is any text; `--` keeps one starting with a hyphen out of the options.
+    return [*argv, "--", invocation.prompt]
 
 
 def _read_auth_mode() -> str:

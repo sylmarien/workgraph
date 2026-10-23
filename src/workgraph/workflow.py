@@ -496,52 +496,12 @@ def _validate_node(
         fail("'script': a node cannot declare both 'command' and 'script'")
     if sum(kind in node_definition for kind in NODE_KINDS) != 1:
         fail("declare exactly one of 'agent', 'command', 'script', 'map', or 'gate'")
-    if "agent" not in node_definition:
-        kind = find_node_kind(node_definition)
-        if "outcomes" in node_definition:
-            fail(f"a {kind} node cannot declare 'outcomes'")
-        if "store" in node_definition:
-            fail(f"a {kind} node cannot declare 'store'")
-        if kind in ("map", "gate") and "read" in node_definition:
-            fail(f"a {kind} node cannot declare 'read'")
-        for setting in (*AGENT_SETTINGS, *HARNESS_SETTINGS):
-            if setting in node_definition:
-                fail(f"a {kind} node cannot declare '{setting}'")
-        if kind == "map" and node_definition.get("resolve") not in ("any", "all"):
-            fail("'resolve' must be 'any' or 'all'")
-        if kind == "gate" and "limits" in node_definition:
-            fail("a gate node cannot declare 'limits'")
-        outcomes = ["accept", "reject"] if kind == "gate" else ["pass", "fail"]
+    if "agent" in node_definition:
+        outcomes = _validate_agent_node(fail, node_definition, defaults)
     else:
-        outcomes = node_definition.get("outcomes", [])
-        if not outcomes:
-            fail("an agent node must declare a non-empty 'outcomes' list")
-        for outcome in outcomes:
-            if outcome in RESERVED_NAMES:
-                fail(f"'{outcome}' is reserved and cannot name an outcome")
-        settings = resolve_agent_settings(node_definition, defaults)
-        for setting in AGENT_SETTINGS:
-            if settings[setting] is None:
-                fail(f"'{setting}' is set neither on the node nor in [defaults]")
-        harness = settings["harness"]
-        if harness not in HARNESS_NAMES:
-            accepted = ", ".join(repr(name) for name in HARNESS_NAMES)
-            fail(f"harness '{harness}' is not supported; accepted: {accepted}")
-        for setting, owner in HARNESS_SETTINGS.items():
-            if setting in node_definition and harness != owner:
-                fail(f"'{setting}' belongs to harness '{owner}', but the node uses '{harness}'")
+        outcomes = _validate_non_agent_node(fail, node_definition)
     if node_name in fanned_out_by:
-        if "limits" in node_definition:
-            fail("a fanned-out node cannot declare 'limits'")
-        if "pass" not in outcomes:
-            fail("a fanned-out node must have 'pass' in its outcomes")
-        for outcome, target in node_definition.get("transitions", {}).items():
-            if outcome not in outcomes:
-                fail(f"transition key '{outcome}' is not an outcome of the node")
-            if target != ESCALATE:
-                fail(
-                    f"'transitions.{outcome}': a fanned-out node can transition only to '{ESCALATE}'"
-                )
+        _validate_fanned_out_node(fail, node_definition, outcomes)
         return
     limits = node_definition.get("limits", {})
     if "reset" in limits:
@@ -549,6 +509,77 @@ def _validate_node(
             fail("'reset' requires 'visits' in the same limits table")
         if limits["reset"] not in outcomes:
             fail(f"reset outcome '{limits['reset']}' is not an outcome of the node")
+    _validate_transitions(fail, nodes, fanned_out_by, node_definition, outcomes)
+
+
+def _validate_non_agent_node(
+    fail: Callable[[str], NoReturn], node_definition: NodeDefinition
+) -> list[str]:
+    """Check the keys a command, map, or gate node declares; return the node's fixed outcomes."""
+    kind = find_node_kind(node_definition)
+    if "outcomes" in node_definition:
+        fail(f"a {kind} node cannot declare 'outcomes'")
+    if "store" in node_definition:
+        fail(f"a {kind} node cannot declare 'store'")
+    if kind in ("map", "gate") and "read" in node_definition:
+        fail(f"a {kind} node cannot declare 'read'")
+    for setting in (*AGENT_SETTINGS, *HARNESS_SETTINGS):
+        if setting in node_definition:
+            fail(f"a {kind} node cannot declare '{setting}'")
+    if kind == "map" and node_definition.get("resolve") not in ("any", "all"):
+        fail("'resolve' must be 'any' or 'all'")
+    if kind == "gate" and "limits" in node_definition:
+        fail("a gate node cannot declare 'limits'")
+    return ["accept", "reject"] if kind == "gate" else ["pass", "fail"]
+
+
+def _validate_agent_node(
+    fail: Callable[[str], NoReturn], node_definition: NodeDefinition, defaults: AgentSettings
+) -> list[str]:
+    """Check an agent node's outcomes and resolved settings; return its outcomes."""
+    outcomes = node_definition.get("outcomes", [])
+    if not outcomes:
+        fail("an agent node must declare a non-empty 'outcomes' list")
+    for outcome in outcomes:
+        if outcome in RESERVED_NAMES:
+            fail(f"'{outcome}' is reserved and cannot name an outcome")
+    settings = resolve_agent_settings(node_definition, defaults)
+    for setting in AGENT_SETTINGS:
+        if settings[setting] is None:
+            fail(f"'{setting}' is set neither on the node nor in [defaults]")
+    harness = settings["harness"]
+    if harness not in HARNESS_NAMES:
+        accepted = ", ".join(repr(name) for name in HARNESS_NAMES)
+        fail(f"harness '{harness}' is not supported; accepted: {accepted}")
+    for setting, owner in HARNESS_SETTINGS.items():
+        if setting in node_definition and harness != owner:
+            fail(f"'{setting}' belongs to harness '{owner}', but the node uses '{harness}'")
+    return outcomes
+
+
+def _validate_fanned_out_node(
+    fail: Callable[[str], NoReturn], node_definition: NodeDefinition, outcomes: list[str]
+) -> None:
+    """Check that a fanned-out node has no limits, can pass, and transitions only to ESCALATE."""
+    if "limits" in node_definition:
+        fail("a fanned-out node cannot declare 'limits'")
+    if "pass" not in outcomes:
+        fail("a fanned-out node must have 'pass' in its outcomes")
+    for outcome, target in node_definition.get("transitions", {}).items():
+        if outcome not in outcomes:
+            fail(f"transition key '{outcome}' is not an outcome of the node")
+        if target != ESCALATE:
+            fail(f"'transitions.{outcome}': a fanned-out node can transition only to '{ESCALATE}'")
+
+
+def _validate_transitions(
+    fail: Callable[[str], NoReturn],
+    nodes: dict[str, NodeDefinition],
+    fanned_out_by: dict[str, str],
+    node_definition: NodeDefinition,
+    outcomes: list[str],
+) -> None:
+    """Check that every outcome has a transition and every transition has a valid key and target."""
     transitions = node_definition.get("transitions", {})
     for outcome in outcomes:
         if outcome not in transitions:
