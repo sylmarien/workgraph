@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.4.2 (2026-10-23)
+
+### Patch
+
+- Wait for a starting run in show-journal and show-node
+  ([`0ae6461`](https://github.com/sylmarien/workgraph/commit/0ae646173b492f00b21bff1887b65a14de7d2654))
+
+
 ## v0.4.1 (2026-10-23)
 
 ### Patch
