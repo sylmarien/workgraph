@@ -214,6 +214,30 @@ def test_a_run_replaced_before_the_open_of_its_output_files_is_an_error(
     assert capsys.readouterr().err == "the run was replaced\n"
 
 
+def test_a_journal_replaced_before_its_first_read_is_read_anew(
+    dev_project: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    queue_actions: Callable[..., None],
+) -> None:
+    write_record(dev_project, PARKED_EVENTS, {"checks"})
+    run_started = False
+    real_fstat = os.fstat
+
+    def start_new_run_then_fstat(file_descriptor: int) -> os.stat_result:
+        """Model a new run wiping the record before the first freshness check of the journal."""
+        nonlocal run_started
+        if not run_started:
+            run_started = True
+            start_new_run(dev_project)
+        return real_fstat(file_descriptor)
+
+    monkeypatch.setattr(os, "fstat", start_new_run_then_fstat)
+    queue_actions(lambda: None)
+    assert main(["show-journal", "--follow"]) == 0
+    assert capsys.readouterr() == (JOURNAL_ENDED_OUTPUT, "")
+
+
 def test_ctrl_c_ends_the_follow_silently(
     dev_project: Path,
     capsys: pytest.CaptureFixture[str],
@@ -227,6 +251,16 @@ def test_ctrl_c_ends_the_follow_silently(
     output, error_output = capsys.readouterr()
     assert output.endswith("\n2026-08-31T12:01:40+02:00  plan#2: done → checks  9s  $0.10\n")
     assert error_output == ""
+
+
+def test_ctrl_c_during_the_start_wait_exits_130(
+    dev_project: Path,
+    capsys: pytest.CaptureFixture[str],
+    queue_actions: Callable[..., None],
+) -> None:
+    queue_actions(lambda: os.kill(os.getpid(), signal.SIGINT))
+    assert main(["show-journal", "--follow"]) == 130
+    assert capsys.readouterr() == ("", "")
 
 
 def test_a_closed_stdout_ends_the_follow_quietly(
@@ -458,6 +492,58 @@ pass → END
 
 """
     )
+
+
+PR_1_ENDED_OUTPUT = """pr#1
+started  2026-08-31T13:06:40+02:00
+ended    2026-08-31T13:06:50+02:00  10s
+cost     $0.20  spent $2.47
+
+── input ──
+issue #5
+
+── stdout ──
+(empty)
+
+── stderr ──
+(empty)
+
+── outcome ──
+done → END
+
+── handoff ──
+(none)
+
+"""
+
+
+def test_show_node_follow_waits_for_the_start_of_the_node_run(
+    dev_project: Path,
+    capsys: pytest.CaptureFixture[str],
+    queue_actions: Callable[..., None],
+    hold_run_lock: RunLockHolder,
+) -> None:
+    write_record(dev_project, ENDED_EVENTS[:-3], {"checks"})
+    hold_run_lock(dev_project)
+
+    def start_and_end_the_node_run() -> None:
+        append_output(dev_project, "pr#1.stderr", "")
+        append_output(dev_project, "pr#1.stdout", "", *ENDED_EVENTS[-3:])
+
+    queue_actions(start_and_end_the_node_run)
+    assert main(["show-node", "pr", "--follow"]) == 0
+    assert capsys.readouterr() == (PR_1_ENDED_OUTPUT, "")
+
+
+def test_show_node_follow_waits_through_a_new_run_that_wipes_the_record(
+    dev_project: Path,
+    capsys: pytest.CaptureFixture[str],
+    queue_actions: Callable[..., None],
+) -> None:
+    write_record(dev_project, PARKED_EVENTS, {"checks"})
+    queue_actions(lambda: start_new_run(dev_project))
+    assert main(["show-node", "pr", "--follow"]) == 0
+    assert capsys.readouterr() == (PR_1_ENDED_OUTPUT, "")
 
 
 def test_show_node_follow_on_a_run_that_exits_without_a_stop_is_an_error(

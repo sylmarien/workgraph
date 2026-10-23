@@ -12,7 +12,13 @@ from rich.text import Text
 
 from workgraph import show
 from workgraph.run import GREY, format_duration, parse_node_name
-from workgraph.show import DECISION_STYLE, Event, _RunRecord, format_resumed_suffix
+from workgraph.show import (
+    DECISION_STYLE,
+    Event,
+    _RunRecord,
+    _wait_for_run_record,
+    format_resumed_suffix,
+)
 from workgraph.workflow import END
 
 # Seconds between two redraws under follow; the journal poll keeps show.POLL_INTERVAL.
@@ -74,7 +80,7 @@ class _Row:
 
 def show_graph(directory: Path) -> list[Text]:
     """Render the run's path once: the header line, then the chain."""
-    return _render_graph(_RunRecord(directory), pulse=None)
+    return _render_graph(_wait_for_run_record(directory), pulse=None)
 
 
 def follow_graph(directory: Path, until_end: bool) -> Iterator[list[Text]]:
@@ -83,7 +89,7 @@ def follow_graph(directory: Path, until_end: bool) -> Iterator[list[Text]]:
     The current glyph fades with the frame count. The journal poll stays at show.POLL_INTERVAL,
     one poll every POLL_INTERVAL / REDRAW_INTERVAL frames.
     """
-    record = _RunRecord(directory)
+    record = _wait_for_run_record(directory)
     frame_count = 0
     while True:
         pulse = frame_count * REDRAW_INTERVAL % PULSE_PERIOD / PULSE_PERIOD

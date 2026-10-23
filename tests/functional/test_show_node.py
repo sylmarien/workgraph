@@ -1,6 +1,7 @@
 """Tests for show-node, read from a hand-written run record."""
 
 import re
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -8,6 +9,7 @@ import pytest
 from tests.helpers import (
     CHECKS_2_CUT_BY_RESUME_EVENTS,
     CHECKS_2_CUT_EVENTS,
+    ENDED_EVENTS,
     FAN_ESCALATION_EVENTS,
     PLAN_HANDOFF,
     PLAN_STDOUT,
@@ -22,6 +24,7 @@ from tests.helpers import (
     write_record,
     write_workflow,
 )
+from workgraph import show
 from workgraph.cli import main
 from workgraph.run import JOURNAL_FILE, LOCK_FILE, RUN_DIR
 
@@ -388,10 +391,15 @@ def test_a_trailing_partial_journal_line_is_dropped(
     ],
 )
 def test_missing_node_run_is_an_error(
-    recorded_project: Path, capsys: pytest.CaptureFixture[str], node_run_argument: str, message: str
+    recorded_project: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    node_run_argument: str,
+    message: str,
 ) -> None:
+    monkeypatch.setattr(show, "RUN_START_WAIT_SECONDS", 0)
     assert main(["show-node", node_run_argument]) == 1
-    assert capsys.readouterr().err == message + "\n"
+    assert capsys.readouterr() == ("", message + "\n")
 
 
 @pytest.mark.parametrize("stream", ["stdout", "stderr"])
@@ -405,11 +413,52 @@ def test_a_missing_output_file_is_an_error(
     assert output == ""
 
 
-def test_no_run_is_an_error(project: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_no_run_is_an_error(
+    project: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(show, "RUN_START_WAIT_SECONDS", 0)
     elsewhere = project / "elsewhere"
     elsewhere.mkdir()
     assert main(["--directory", str(elsewhere), "show-node", "plan"]) == 1
-    assert capsys.readouterr().err == f"no run in {elsewhere}\n"
+    assert capsys.readouterr() == ("", f"no run in {elsewhere}\n")
+
+
+PLAN_3_ENDED_OUTPUT = """plan#3
+started  2026-08-31T12:03:20+02:00
+ended    2026-08-31T12:03:50+02:00  30s
+cost     $0.50  spent $1.52
+
+── input ──
+issue #5
+
+Handoff from ship:
+{"received": null, "feedback": "No."}
+
+── stdout ──
+(empty)
+
+── stderr ──
+(empty)
+
+── outcome ──
+done → checks
+
+── handoff ──
+(none)
+
+"""
+
+
+@pytest.mark.parametrize("extra_arguments", [[], ["--follow"]])
+def test_show_node_waits_for_the_journal_of_a_starting_run(
+    dev_project: Path,
+    capsys: pytest.CaptureFixture[str],
+    queue_actions: Callable[..., None],
+    extra_arguments: list[str],
+) -> None:
+    queue_actions(lambda: write_record(dev_project, ENDED_EVENTS, {"checks"}))
+    assert main(["show-node", "plan", *extra_arguments]) == 0
+    assert capsys.readouterr() == (PLAN_3_ENDED_OUTPUT, "")
 
 
 def test_secondary_text_is_grey66_on_a_terminal(

@@ -76,6 +76,16 @@ def test_ended_run_draws_the_chain_with_costs_and_the_header(
     assert "\x1b" not in output
 
 
+def test_show_graph_waits_for_the_journal_of_a_starting_run(
+    dev_project: Path,
+    capsys: pytest.CaptureFixture[str],
+    queue_actions: Callable[..., None],
+) -> None:
+    queue_actions(lambda: write_record(dev_project, ENDED_EVENTS, {"checks"}))
+    assert main(["show-journal", "--graph"]) == 0
+    assert capsys.readouterr() == (GRAPH_ENDED_OUTPUT, "")
+
+
 def test_the_graph_ignores_the_heads(dev_project: Path, capsys: pytest.CaptureFixture[str]) -> None:
     head_by_event_kind = {"start": "a" * 40, "end": "b" * 40}
     events_with_heads = [
