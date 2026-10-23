@@ -1,0 +1,45 @@
+description = "Runs an agent node, a command node, a gate node, and a map node of two agent nodes on the local model."
+start = "report"
+
+[defaults]
+harness = "pi"
+model = "local/qwen3-4b-instruct-2507"
+effort = "off"
+
+[nodes.report]
+agent = "report-fixed-outcome"
+outcomes = ["done"]
+
+[nodes.report.transitions]
+done = "check"
+
+[nodes.check]
+command = "true"
+
+[nodes.check.transitions]
+pass = "approve"
+fail = "ESCALATE"
+
+[nodes.approve]
+gate = "Run the map?"
+
+[nodes.approve.transitions]
+accept = "fan"
+reject = "report"
+
+[nodes.fan]
+map = ["choose", "verify"]
+resolve = "all"
+
+[nodes.fan.transitions]
+pass = "END"
+fail = "ESCALATE"
+
+[nodes.choose]
+agent = "choose-outcome-from-handoff"
+outcomes = ["pass", "fail"]
+
+[nodes.verify]
+agent = "run-one-command"
+tools = "bash"
+outcomes = ["pass", "fail"]
