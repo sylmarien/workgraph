@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.3.45 (2026-10-23)
+
+### Patch
+
+- Run this repository's acceptance runs on a local model
+  ([`178f868`](https://github.com/sylmarien/workgraph/commit/178f868d5365ed882dd1e2628dc39b3d770d6cb3))
+
+
 ## v0.3.44 (2026-10-22)
 
 ### Patch
