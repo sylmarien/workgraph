@@ -1,6 +1,7 @@
 """Tests for show-journal, read from a hand-written run record."""
 
 import re
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -36,6 +37,7 @@ from tests.helpers import (
     write_state,
     write_workflow,
 )
+from workgraph import show
 from workgraph.cli import main
 from workgraph.run import JOURNAL_FILE, LOCK_FILE, RUN_DIR, STATE_FILE
 
@@ -299,13 +301,29 @@ def test_with_nodes_reports_a_missing_output_file(
 
 @pytest.mark.parametrize("journal_text", [None, ""])
 def test_no_run_is_an_error(
-    project: Path, capsys: pytest.CaptureFixture[str], journal_text: str | None
+    project: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    journal_text: str | None,
 ) -> None:
+    monkeypatch.setattr(show, "RUN_START_WAIT_SECONDS", 0)
     (project / RUN_DIR).mkdir(parents=True)
     if journal_text is not None:
         (project / JOURNAL_FILE).write_text(journal_text)
     assert main(["show-journal"]) == 1
-    assert capsys.readouterr().err == "no run in .\n"
+    assert capsys.readouterr() == ("", "no run in .\n")
+
+
+@pytest.mark.parametrize("extra_arguments", [[], ["--follow"]])
+def test_show_journal_waits_for_the_journal_of_a_starting_run(
+    dev_project: Path,
+    capsys: pytest.CaptureFixture[str],
+    queue_actions: Callable[..., None],
+    extra_arguments: list[str],
+) -> None:
+    queue_actions(lambda: write_record(dev_project, ENDED_EVENTS, {"checks"}))
+    assert main(["show-journal", *extra_arguments]) == 0
+    assert capsys.readouterr() == (JOURNAL_ENDED_OUTPUT, "")
 
 
 def test_colors_on_a_terminal(

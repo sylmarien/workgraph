@@ -3,7 +3,7 @@
 import json
 import os
 import time
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -29,6 +29,8 @@ WORKGRAPH_ORIGIN = "workgraph#"
 DECISION_STYLE = {"accept": "green", "reject": "red"}
 # Seconds between two polls of the run record under follow.
 POLL_INTERVAL = 0.5
+# The bound in seconds of the start wait, from the command's first read of the run record.
+RUN_START_WAIT_SECONDS: float = 10.0
 
 Event = dict[str, Any]
 # A str prints verbatim; a Text renders through rich.
@@ -37,6 +39,10 @@ Line = Text | str
 
 class StderrLine(str):
     """A line that prints verbatim on stderr: the followed node run's stderr."""
+
+
+class NotYetRecorded(RecordError):
+    """The run record does not yet hold the run or the node run; the start wait reads it again."""
 
 
 class _LineReader:
@@ -78,7 +84,7 @@ class _RunRecord:
 
     def __init__(self, directory: Path) -> None:
         self.directory = directory
-        no_run_error = RecordError(f"no run in {directory}")
+        no_run_error = NotYetRecorded(f"no run in {directory}")
         try:
             self.journal_reader = _LineReader(directory / JOURNAL_FILE)
         except FileNotFoundError:
@@ -89,7 +95,11 @@ class _RunRecord:
         # The stop or resume event that cut each node run: it follows the start without an end.
         self.cutting_events: dict[str, Event] = {}
         self.fallback_events: dict[str, Event] = {}
-        self.read_events()
+        try:
+            self.read_events()
+        except RecordError:
+            # A new `run` wiped the journal between its open and its first read.
+            raise no_run_error from None
         if not self.events:
             raise no_run_error
         if "start" not in self.events[0]:
@@ -172,12 +182,37 @@ class _RunRecord:
         return datetime.now(UTC) if self.in_progress and not self.stop_event else None
 
 
+def _wait_until_recorded[Recorded](read_recorded: Callable[[], Recorded]) -> Recorded:
+    """Return read_recorded's result; on NotYetRecorded, read again until the start wait ends."""
+    deadline = time.monotonic() + RUN_START_WAIT_SECONDS
+    while True:
+        try:
+            return read_recorded()
+        except NotYetRecorded:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(POLL_INTERVAL)
+
+
+def _wait_for_run_record(directory: Path) -> _RunRecord:
+    """Read the run record of a run that may still be starting."""
+    return _wait_until_recorded(lambda: _RunRecord(directory))
+
+
+def _wait_for_node_run(directory: Path, node_run_identifier: str) -> tuple[_RunRecord, str]:
+    """Return the run record and the node run the identifier names, once the run records them."""
+
+    def read_node_run() -> tuple[_RunRecord, str]:
+        record = _RunRecord(directory)
+        return record, _resolve_node_run(node_run_identifier, record.start_events)
+
+    return _wait_until_recorded(read_node_run)
+
+
 def show_node(directory: Path, node_run_identifier: str, raw: bool) -> list[Line]:
     """Render one node run: a header, then the input, stdout, stderr, outcome, and handoff."""
-    record = _RunRecord(directory)
-    return _render_node_run(
-        record, _resolve_node_run(node_run_identifier, record.start_events), raw
-    )
+    record, node_run_name = _wait_for_node_run(directory, node_run_identifier)
+    return _render_node_run(record, node_run_name, raw)
 
 
 def follow_node(directory: Path, node_run_identifier: str, raw: bool) -> Iterator[Line]:
@@ -186,8 +221,7 @@ def follow_node(directory: Path, node_run_identifier: str, raw: bool) -> Iterato
     The node run's stdout renders as show_node renders it; its stderr lines yield as StderrLine.
     For an ended or cut node run, yield show_node's lines.
     """
-    record = _RunRecord(directory)
-    node_run_name = _resolve_node_run(node_run_identifier, record.start_events)
+    record, node_run_name = _wait_for_node_run(directory, node_run_identifier)
     if (
         node_run_name in record.end_events
         or node_run_name in record.cutting_events
@@ -390,7 +424,7 @@ class _JournalRenderer:
     """Render the journal: one line per event, with the node run output under --with-nodes."""
 
     def __init__(self, directory: Path, with_nodes: bool, raw: bool) -> None:
-        self.record = _RunRecord(directory)
+        self.record = _wait_for_run_record(directory)
         self.with_nodes = with_nodes
         self.raw = raw
         self.rendered_event_count = 0
@@ -563,15 +597,16 @@ def _resolve_node_run(node_run_identifier: str, start_events: dict[str, Event]) 
 
     The identifier is either a node run name `<node>#<n>`, which must be in the record,
     or a node name `<node>`, which names the last node run of that node.
+    Raise NotYetRecorded when the record holds no such node run.
     """
     if node_run_identifier in start_events:
         return node_run_identifier
     _, separator, node_run_count = node_run_identifier.rpartition("#")
     if separator and node_run_count.isdigit():
-        raise RecordError(f"no node run '{node_run_identifier}'")
+        raise NotYetRecorded(f"no node run '{node_run_identifier}'")
     node_runs = [name for name in start_events if parse_node_name(name) == node_run_identifier]
     if not node_runs:
-        raise RecordError(f"no node run of '{node_run_identifier}'")
+        raise NotYetRecorded(f"no node run of '{node_run_identifier}'")
     return node_runs[-1]
 
 

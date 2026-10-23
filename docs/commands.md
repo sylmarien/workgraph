@@ -58,6 +58,12 @@
   - `outcome`: `<outcome> → <target>`; a map node run lists its children.
   - `handoff`: the emitted handoff.
 
+  The command waits up to 10 s for the start event of the node run it names,
+  with and without `--follow`. It reads the run record every 0.5 s and prints
+  nothing while it waits. A run record that holds that start event prints at
+  once. After the 10 s it prints `no run in <dir>`, `no node run of '<node>'`,
+  or `no node run '<node>#<n>'`. Every other error prints at once.
+
   Each error prints its message on stderr and exits 1:
   - `no run in <dir>`
   - `no node run of '<node>'`
@@ -114,6 +120,12 @@
   before its `FALLBACK → fresh spawn` marker. The fresh spawn's output
   follows the marker. The lines and their order are the same with and
   without `--follow`, and whenever the follow attached.
+
+  The command waits up to 10 s for a journal that holds the `run` event, with
+  every flag (`--with-nodes`, `--raw`, `--follow`, `--until-end`, `--graph`).
+  It reads the run record every 0.5 s and prints nothing while it waits. A run
+  record that holds the `run` event prints at once. After the 10 s it prints
+  `no run in <dir>`. Every other error prints at once.
 
   Agent stdout renders as a transcript unless `--raw`. Each error prints its
   message on stderr and exits 1:
