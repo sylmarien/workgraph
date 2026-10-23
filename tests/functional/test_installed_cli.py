@@ -1,20 +1,13 @@
 """Tests for the installed workgraph executable, run as a user runs it."""
 
-import re
 import subprocess
 import sys
 from pathlib import Path
 
-from tests.helpers import write_workflow
+from tests.helpers import mask_durations, write_workflow
 
 # The journal prints each event after its local time and two spaces.
 JOURNAL_TIME_WIDTH = len("2026-08-31T12:00:00+02:00  ")
-DURATION_PATTERN = re.compile(r"\b\d+( ?s)\b")
-
-
-def mask_durations(output: str) -> str:
-    """Replace the count of every duration with N, since a real run takes a variable time."""
-    return DURATION_PATTERN.sub(r"N\1", output)
 
 
 def run_installed_cli(project: Path, *arguments: str) -> subprocess.CompletedProcess[str]:

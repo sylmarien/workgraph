@@ -1,10 +1,13 @@
-description = "Runs an agent node, a command node, a gate node, and a map node of two agent nodes on the local model."
+description = "Runs an agent node, a command node, a gate node, and a map node of two agent nodes on Haiku 5.5."
 start = "report"
 
 [defaults]
 harness = "pi"
-model = "local/qwen3-4b-instruct-2507"
+model = "anthropic/claude-haiku-5-5"
 effort = "off"
+
+[budget]
+cost = 15.0
 
 [nodes.report]
 agent = "report-fixed-outcome"
