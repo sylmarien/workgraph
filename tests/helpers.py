@@ -1,6 +1,7 @@
 """Shared run records, builders, and helpers of the test suites."""
 
 import json
+import re
 import subprocess
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
@@ -23,6 +24,13 @@ BUNDLED_PROJECT_GITIGNORE = (
 EMPTY_STATE_ERROR = (
     "malformed run state at .workgraph/run/state.json: Expecting value: line 1 column 1 (char 0)\n"
 )
+
+DURATION_PATTERN = re.compile(r"\b\d+( ?s)\b")
+
+
+def mask_durations(output: str) -> str:
+    """Replace the count of every duration with N, since a real run takes a variable time."""
+    return DURATION_PATTERN.sub(r"N\1", output)
 
 
 def install_script(script_path: Path, target_path: Path) -> None:

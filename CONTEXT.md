@@ -81,7 +81,7 @@ The report of an acceptance check: one entry per criterion, holding the command,
 _Avoid_: Observation, proof, test report
 
 **Acceptance run**:
-A run that an acceptance check starts to exercise a changed workgraph; its agent nodes run on a local model.
+A run that an acceptance check starts to exercise a changed workgraph; its agent nodes run on Haiku 5.5 through Pi.
 _Avoid_: Inner run, nested run, self-check run
 
 **Finding**:

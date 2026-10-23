@@ -148,80 +148,67 @@ Check: no node checks them, because a script cannot judge prose.
 This file shadows the bundled `wg_acceptance` and does not follow changes to
 it. A change to one needs the same change to the other.
 
-Rules 1 and 2 run after the install of the temporary environment and before the
-first criterion that needs an acceptance run.
+Rule 1 runs after the install of the temporary environment and before the first
+criterion that needs an acceptance run.
 
-1. **Prerequisites.** On every entry, check that `pi` 0.84.3 or later and
-   `llama-server` are on `PATH` and that the file
-   `~/.cache/gguf/Qwen3-4B-Instruct-2507-Q4_K_M.gguf` exists. Install each
-   missing one once. Install `pi` with
-   `npm install -g @earendil-works/pi-coding-agent`. Install `llama-server`
-   from the prebuilt CPU release of llama.cpp for the platform at
-   `https://github.com/ggml-org/llama.cpp/releases`. Download the model file
-   from the Hugging Face repository `unsloth/Qwen3-4B-Instruct-2507-GGUF`.
+1. **Prerequisites.** On every entry, check that `pi` 1.1.0 or later is on
+   `PATH`. Install it once when it is missing, with
+   `npm install -g @earendil-works/pi-coding-agent`.
 
    Check: no node checks it, because it happens inside the node run.
 
-2. **Server.** When `curl -sf http://127.0.0.1:8080/health` exits 0, use the
-   running server. Otherwise start
-   `llama-server -m ~/.cache/gguf/Qwen3-4B-Instruct-2507-Q4_K_M.gguf --alias qwen3-4b-instruct-2507 --jinja -c 8192 --host 127.0.0.1 --port 8080 --reasoning off --cache-ram 0`
-   in the background, write its output to a file in the temporary directory,
-   and record its process id. Repeat the health check every second for up to
-   120 s. Before you remove the temporary directory, stop the server you
-   started. Never stop a server you did not start.
+2. **Copy.** Copy `.workgraph/agents` and `.workgraph/workflows` of the
+   repository into `<tmp>/.workgraph/`, and run every acceptance run from
+   `<tmp>`. For each criterion, edit the copies or write new workflows beside
+   them. Never write into the repository's `.workgraph/`.
 
    Check: no node checks it, because it happens inside the node run.
 
-3. **Copy.** Copy `.workgraph/agents`, `.workgraph/workflows`, and
-   `.workgraph/pi` of the repository into `<tmp>/.workgraph/`, and run every
-   acceptance run from `<tmp>`. For each criterion, edit the copies or write
-   new workflows beside them. Never write into the repository's `.workgraph/`.
+3. **Commands.** Run each `workgraph run` and `workgraph resume` of an
+   acceptance run as `timeout 600 <tmp>/venv/bin/workgraph …`, from a tool call
+   that allows at least 600 s. Pi reads its configuration and its credential
+   from the user's `~/.pi/agent` and the environment.
 
    Check: no node checks it, because it happens inside the node run.
 
-4. **Commands.** Run each `workgraph run` and `workgraph resume` of an
-   acceptance run as
-   `PI_CODING_AGENT_DIR=<tmp>/.workgraph/pi timeout 600 <tmp>/venv/bin/workgraph …`,
-   from a tool call that allows at least 600 s.
-
-   Check: no node checks it, because it happens inside the node run.
-
-5. **Harness.** Every agent node of every acceptance run resolves
-   `harness = "pi"`, `model = "local/qwen3-4b-instruct-2507"`, and
-   `effort = "off"`. A node that runs a command declares `tools = "bash"`.
+4. **Harness.** Every agent node of every acceptance run resolves
+   `harness = "pi"`, `model = "anthropic/claude-haiku-5-5"`, and
+   `effort = "off"`. Every workflow of an acceptance run declares
+   `[budget] cost = 15.0`. A node that runs a command declares `tools = "bash"`.
    Every other agent node leaves `tools` unset, so workgraph passes
    `--no-tools`.
 
    Check: no node checks it, because it happens inside the node run.
 
-6. **Evidence.** The entry of a criterion that needs an acceptance run repeats
+5. **Evidence.** The entry of a criterion that needs an acceptance run repeats
    the `command:`, `exit`, and output lines once per `workgraph` command of the
    acceptance run. The stdout of each `workgraph run` and `workgraph resume`
-   holds its stop line. A stop line with no ` · $<c>` segment shows a spent
-   cost of 0.
+   holds its stop line. The ` · $<c>` segment of the stop line shows the spent
+   cost rounded to cents. A stop line with no ` · $<c>` segment shows a spent
+   cost below 0.005 USD.
 
    Check: `validate-acceptance` checks the entry ids. No node checks the
    commands of an entry.
 
-7. **Missing prerequisite.** When a prerequisite stays missing after its
-   install, or the health check does not exit 0 within 120 s, give every
-   criterion that needs an acceptance run `not observable: <missing prerequisite>`.
-   Still run every other criterion.
+6. **Missing prerequisite.** When `pi` 1.1.0 or later stays missing from `PATH`
+   after its install, give every criterion that needs an acceptance run
+   `not observable: <missing prerequisite>`. Still run every other criterion.
 
    Check: no node checks it, because it happens inside the node run.
 
-8. **Definition text.** A criterion on the text of an agent definition gets
+7. **Definition text.** A criterion on the text of an agent definition gets
    `not observable: agent definition text; no agent is evaluated`, with one
    `read:` line per file and the lines read.
 
    Check: no node checks it, because it happens inside the node run.
 
-9. **Graph change.** Run a criterion on the graph of a bundled workflow on a
+8. **Graph change.** Run a criterion on the graph of a bundled workflow on a
    copy of that workflow in `<tmp>/.workgraph/workflows/` under the bundled
    name. The copy declares `[defaults]` with `harness = "pi"`,
-   `model = "local/qwen3-4b-instruct-2507"`, and `effort = "off"`, and keeps no
-   node-level `harness` and no harness setting of another harness. Put one stub
-   agent definition per `wg_*` agent in `<tmp>/.workgraph/agents/`. Each stub
-   reports the scripted outcome that the criterion's route needs, with no tools.
+   `model = "anthropic/claude-haiku-5-5"`, and `effort = "off"`, declares
+   `[budget] cost = 15.0`, and keeps no node-level `harness` and no harness
+   setting of another harness. Put one stub agent definition per `wg_*` agent
+   in `<tmp>/.workgraph/agents/`. Each stub reports the scripted outcome that
+   the criterion's route needs, with no tools.
 
    Check: no node checks it, because it happens inside the node run.
