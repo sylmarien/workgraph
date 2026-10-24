@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.4.5 (2026-10-24)
+
+### Patch
+
+- Store the session cost of every agent node, whatever its harness
+  ([`05b3a4a`](https://github.com/sylmarien/workgraph/commit/05b3a4ae36c61ac684e95ec7e2eb0cca7a5cc1ba))
+
+
 ## v0.4.4 (2026-10-24)
 
 ### Patch
