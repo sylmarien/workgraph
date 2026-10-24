@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.4.3 (2026-10-24)
+
+### Patch
+
+- Split long functions in src/workgraph into named functions
+  ([`1623c59`](https://github.com/sylmarien/workgraph/commit/1623c591a148f9ce5761447a0889dd63cdd0fcfd))
+
+
 ## v0.4.2 (2026-10-23)
 
 ### Patch
