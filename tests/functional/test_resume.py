@@ -99,6 +99,7 @@ def test_a_re_entered_codex_node_resumes_its_session(project: Path, fake_codex: 
         assert find_flag_value(second_plan_argv, flag) == find_flag_value(first_plan_argv, flag)
     assert second_plan_argv[-2:] == ["--", "Handoff from build:\nRedo the plan."]
     assert read_project_state()["sessions"] == {"plan": "plan-2", "build": "build-2"}
+    assert read_project_state()["session_costs"] == {"plan": 0.0, "build": 0.0}
     end_events = [event for event in read_project_journal() if event["event"] == "end"]
     assert [event["session"] for event in end_events] == ["plan-1", "build-1", "plan-2", "build-2"]
 
@@ -143,6 +144,7 @@ def test_fanned_out_codex_nodes_replay_their_own_streams_and_resume_their_own_th
     assert end_events["lint#2"]["handoff"] == "lint again"
     assert end_events["review#2"]["handoff"] == "review again"
     assert read_project_state()["sessions"] == {"lint": "lint-1", "review": "review-1"}
+    assert read_project_state()["session_costs"] == {"lint": 0.0, "review": 0.0}
 
 
 def test_a_re_entry_without_a_handoff_sends_the_fixed_line(
@@ -231,6 +233,7 @@ def test_an_interrupted_codex_node_run_stores_its_session_for_the_resume(
     queue_responses(project, build_codex_thread_event("plan-1") + "\tINTERRUPT")
     assert main(["run", "agents", "issue #9"]) == 130
     assert read_project_state()["sessions"] == {"plan": "plan-1"}
+    assert read_project_state()["session_costs"] == {"plan": 0.0}
     queue_responses(
         project, build_codex_thread_event("plan-1") + "\t" + build_codex_response("done")
     )
@@ -468,6 +471,7 @@ def test_a_failed_codex_resume_falls_back_to_a_fresh_session(
     assert argvs[1][:3] == ["exec", "resume", "plan-1"]
     assert argvs[2][:2] == ["exec", "--json"]
     assert read_project_state()["sessions"] == {"plan": "plan-2"}
+    assert read_project_state()["session_costs"] == {"plan": 0.0}
 
 
 def test_fanned_out_agent_nodes_resume_their_own_sessions(project: Path, fake_claude: None) -> None:
@@ -590,6 +594,7 @@ def test_a_cut_codex_node_run_is_resumed_from_the_session_its_stdout_names(
     resumed_argv = read_spawn_argv(project, "codex")[1]
     assert resumed_argv[:3] == ["exec", "resume", "plan-1"]
     assert resumed_argv[-2:] == ["--", "The run re-entered plan with no handoff."]
+    assert read_project_state()["session_costs"] == {"plan": 0.0}
 
 
 def test_the_resume_of_a_cut_node_run_receives_the_handoff_alone(
@@ -885,6 +890,7 @@ def test_a_re_entered_pi_node_resumes_its_session_and_keeps_every_fresh_flag(
     assert resumed_argv[:-1] == first_plan_argv[:-1]
     assert second_plan_argv[-2:] == ["--", "Handoff from build:\nRedo the plan."]
     assert read_project_state()["sessions"] == {"plan": "plan-2", "build": "build-2"}
+    assert read_project_state()["session_costs"] == {"plan": 0.0, "build": 0.0}
     end_events = [event for event in read_project_journal() if event["event"] == "end"]
     assert [event["session"] for event in end_events] == ["plan-1", "build-1", "plan-2", "build-2"]
 
@@ -910,6 +916,8 @@ def test_a_failed_pi_resume_falls_back_to_a_fresh_session_and_counts_both_costs(
     assert argvs[2][-1] == "issue #9\n\nHandoff from plan:\nAgain."
     state = read_project_state()
     assert state["sessions"] == {"plan": "plan-2"}
+    # Session plan-2 holds only the fallback spawn's cost.
+    assert state["session_costs"] == {"plan": pytest.approx(0.3)}
     [plan_2_end] = [
         event
         for event in read_project_journal()
@@ -920,7 +928,7 @@ def test_a_failed_pi_resume_falls_back_to_a_fresh_session_and_counts_both_costs(
 
 
 def test_two_pi_node_runs_in_the_same_session_each_count_only_their_own_events(
-    project: Path, fake_pi: None
+    project: Path, fake_pi: None, capsys: pytest.CaptureFixture[str]
 ) -> None:
     write_workflow(project, "rework", {"defaults.harness": "pi"})
     write_agent(project, "planner", PLANNER_DEFINITION)
@@ -932,9 +940,36 @@ def test_two_pi_node_runs_in_the_same_session_each_count_only_their_own_events(
         build_pi_session_event("plan-1") + "\t" + build_pi_response("done", cost=0.25),
     )
     assert main(["run", "rework", "issue #9"]) == 0
+    assert capsys.readouterr().out == "plan: rework\nplan: done\nEND · spent 0s · $0.75\n"
     state = read_project_state()
     assert state["spent_cost"] == pytest.approx(0.75)
-    assert "session_costs" not in state
+    assert state["session_costs"] == {"plan": pytest.approx(0.75)}
+    assert state["sessions"] == {"plan": "plan-1"}
+
+
+def test_a_resumed_pi_spawn_that_reports_an_error_stores_the_previous_session_cost_plus_its_own(
+    project: Path, fake_pi: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A resumed Pi spawn that exits 0 and reports an error adds its cost to the session cost."""
+    write_workflow(project, "rework", {"defaults.harness": "pi"})
+    write_agent(project, "planner", PLANNER_DEFINITION)
+    queue_responses(
+        project,
+        build_pi_session_event("plan-1")
+        + "\t"
+        + build_pi_response("rework", handoff="Again.", cost=0.5),
+        build_pi_session_event("plan-1")
+        + "\t"
+        + build_pi_message_end("", cost=0.2, stop_reason="error", error_message="rate limited"),
+    )
+    assert main(["run", "rework", "issue #9"]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == "plan: rework\nplan: failure\nfailure at plan · spent 0s · $0.70\n"
+    assert captured.err == "node 'plan': agent reported an error: rate limited\n"
+    state = read_project_state()
+    assert state["spent_cost"] == pytest.approx(0.7)
+    assert state["session_costs"] == {"plan": pytest.approx(0.7)}
+    assert state["sessions"] == {"plan": "plan-1"}
 
 
 def test_fanned_out_pi_nodes_replay_their_own_streams_and_resume_their_own_sessions(
@@ -972,3 +1007,4 @@ def test_fanned_out_pi_nodes_replay_their_own_streams_and_resume_their_own_sessi
     assert end_events["lint#2"]["handoff"] == "lint again"
     assert end_events["review#2"]["handoff"] == "review again"
     assert read_project_state()["sessions"] == {"lint": "lint-1", "review": "review-1"}
+    assert read_project_state()["session_costs"] == {"lint": 0.0, "review": 0.0}
