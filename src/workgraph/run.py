@@ -884,7 +884,7 @@ def _read_cut_session(
     if stdout_session is None:
         return resumed_session
     if stdout_session != resumed_session:
-        run_context.state.setdefault("session_costs", {})[node_name] = 0.0
+        _store_session_cost(run_context.state, node_name, 0.0)
     return stdout_session
 
 
@@ -910,7 +910,7 @@ def _store_interrupted_session(
     node_name = parse_node_name(node_run_name)
     run_context.state.setdefault("sessions", {})[node_name] = session
     if session != resumed_session:
-        run_context.state.setdefault("session_costs", {})[node_name] = 0.0
+        _store_session_cost(run_context.state, node_name, 0.0)
     save_state(run_context.state, run_context.directory)
 
 
@@ -1467,11 +1467,18 @@ def _store_session_cost(state: dict[str, Any], agent_node_name: str, session_cos
         state.setdefault("session_costs", {})[agent_node_name] = session_cost
 
 
+def _store_spawn_session_cost(
+    state: dict[str, Any], invocation: AgentInvocation, session: str, spawn_cost: float
+) -> None:
+    """Store the spawn's cost plus the cost its session held, when it resumed that session."""
+    previous_cost = invocation.previous_cost if session == invocation.session else 0.0
+    _store_session_cost(state, invocation.agent_node_name, previous_cost + spawn_cost)
+
+
 def _add_cost_and_session_to_failure(
     run_context: RunContext,
     error: NodeFailure,
     harness: Harness,
-    harness_name: str,
     invocation: AgentInvocation,
     resumed_cost: float,
     node_run_name: str,
@@ -1479,12 +1486,9 @@ def _add_cost_and_session_to_failure(
     """Add the resumed spawn's cost and the output's agent session to a failure."""
     error.cost += resumed_cost
     error.session = harness.read_session(_read_stdout_lines(run_context.directory, node_run_name))
-    if harness_name == "claude" and error.session is not None:
-        previous_cost = invocation.previous_cost if error.session == invocation.session else 0.0
-        _store_session_cost(
-            run_context.state,
-            invocation.agent_node_name,
-            previous_cost + error.cost - resumed_cost,
+    if error.session is not None:
+        _store_spawn_session_cost(
+            run_context.state, invocation, error.session, error.cost - resumed_cost
         )
 
 
@@ -1523,7 +1527,6 @@ def _build_fallback_invocation(
 def _read_outcome_and_handoff(
     run_context: RunContext,
     harness: Harness,
-    harness_name: str,
     invocation: AgentInvocation,
     node_definition: NodeDefinition,
     node_run_name: str,
@@ -1533,9 +1536,8 @@ def _read_outcome_and_handoff(
     stdout_lines = _read_stdout_lines(run_context.directory, node_run_name)
     structured_output, cost = harness.read_result(invocation, stdout_lines)
     session = harness.read_session(stdout_lines)
-    if harness_name == "claude" and session is not None:
-        previous_cost = invocation.previous_cost if session == invocation.session else 0.0
-        _store_session_cost(run_context.state, invocation.agent_node_name, previous_cost + cost)
+    if session is not None:
+        _store_spawn_session_cost(run_context.state, invocation, session, cost)
     if (
         not isinstance(structured_output, dict)
         or structured_output.get("outcome") not in node_definition["outcomes"]
@@ -1616,7 +1618,6 @@ def _run_agent(
         return _read_outcome_and_handoff(
             run_context,
             harness,
-            settings["harness"],
             invocation,
             node_definition,
             node_run_name,
@@ -1627,7 +1628,6 @@ def _run_agent(
             run_context,
             error,
             harness,
-            settings["harness"],
             invocation,
             resumed_cost,
             node_run_name,

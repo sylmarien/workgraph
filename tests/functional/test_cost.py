@@ -11,6 +11,7 @@ from tests.helpers import (
     build_claude_session_event,
     build_codex_event,
     build_codex_response,
+    build_codex_thread_event,
     build_outcome_response,
     build_pi_compaction_event,
     build_pi_message_end,
@@ -276,6 +277,31 @@ def test_a_codex_node_run_estimates_its_cost_from_its_usage(
     assert read_project_state()["spent_cost"] == pytest.approx(0.22)
 
 
+def test_two_codex_node_runs_in_one_agent_session_store_the_sum_of_their_estimated_costs(
+    project: Path, fake_codex: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The second node run resumes the first one's agent session, so the stored cost is the sum."""
+    write_workflow(project, "rework", {"defaults.harness": "codex", "defaults.model": "gpt-5.4"})
+    write_agent(project, "planner", PLANNER_DEFINITION)
+    first_response = "\t".join(
+        [
+            build_codex_thread_event("plan-1"),
+            build_codex_response("rework", handoff="Again."),
+            CODEX_USAGE_EVENT,
+        ]
+    )
+    second_response = "\t".join(
+        [build_codex_thread_event("plan-1"), build_codex_response("done"), CODEX_USAGE_EVENT]
+    )
+    queue_responses(project, first_response, second_response)
+    assert main(["run", "rework", "issue #9"]) == 0
+    assert capsys.readouterr().out == "plan: rework\nplan: done\nEND · spent 0s · $0.44\n"
+    state = read_project_state()
+    assert state["session_costs"] == {"plan": pytest.approx(0.44)}
+    assert state["sessions"] == {"plan": "plan-1"}
+    assert state["spent_cost"] == pytest.approx(0.44)
+
+
 @pytest.mark.parametrize(
     ("response", "failure_message"),
     [
@@ -322,7 +348,7 @@ def test_a_pi_node_run_sums_the_costs_pi_reports_per_model_call_and_compaction(
     assert capsys.readouterr().out == "plan: done\nEND · spent 0s · $0.35\n"
     state = read_project_state()
     assert state["spent_cost"] == pytest.approx(0.35)
-    assert "session_costs" not in state
+    assert state["session_costs"] == {"plan": pytest.approx(0.35)}
 
 
 PRICED_PI_TEXT = build_pi_message_end("Working.", cost=0.1)
