@@ -243,6 +243,21 @@ def follow_node(directory: Path, node_run_identifier: str, raw: bool) -> Iterato
     )
     if output_readers is None:
         yield Text("(none: map node)", GREY)
+    yield from _follow_node_run_output(record, node_run_name, output_readers, raw)
+    now = record.now
+    yield Text()
+    yield from _render_status(record, node_run_name, now)
+    yield Text()
+    yield from _render_footer(record, node_run_name, now)
+
+
+def _follow_node_run_output(
+    record: _RunRecord,
+    node_run_name: str,
+    output_readers: tuple[_LineReader, _LineReader] | None,
+    raw: bool,
+) -> Iterator[Line]:
+    """Yield the node run output and the fallback marker until the node run ends or the run stops."""
     transcript_harness = record.find_transcript_harness(node_run_name, raw)
     markers_rendered = False
     while True:
@@ -257,14 +272,9 @@ def follow_node(directory: Path, node_run_identifier: str, raw: bool) -> Iterato
         if output_readers is not None:
             yield from _render_new_output(output_readers, transcript_harness, output_complete)
         if output_complete:
-            break
+            return
         record.check_interrupted()
         record.poll()
-    now = record.now
-    yield Text()
-    yield from _render_status(record, node_run_name, now)
-    yield Text()
-    yield from _render_footer(record, node_run_name, now)
 
 
 def _render_new_output(
@@ -511,18 +521,7 @@ class _JournalRenderer:
                 resumed_suffix = format_resumed_suffix(record, event["node"])
                 event_text = Text(f"{_format_display_name(event)}: started{resumed_suffix}", GREY)
             case "end":
-                event_text = Text(f"{_format_display_name(event)}: ").append_text(
-                    _render_end_text(record, event["node"])
-                )
-                event_text.append(
-                    f"  {_format_event_duration(record.start_events[event['node']], event)}", GREY
-                )
-                if record.start_events[event["node"]]["kind"] == "agent" and "failure" not in event:
-                    event_text.append(f"  ${event['cost']:.2f}", GREY)
-                start_head = record.start_events[event["node"]].get("head")
-                end_head = event.get("head")
-                if start_head and end_head and start_head != end_head:
-                    event_text.append(f"  {start_head[:7]}..{end_head[:7]}", GREY)
+                event_text = _render_end_row_text(record, event)
             case "limit":
                 event_text = Text(f"{event['node']}: LIMIT → {event['target']}", "yellow")
             case "fallback":
@@ -530,23 +529,46 @@ class _JournalRenderer:
                     event, with_error=True, prefix=f"{event['node']}: "
                 )
             case "resume":
-                if event.get("decision"):
-                    event_text = Text(
-                        f"{self.stopped_at_node}: {event['decision']}",
-                        DECISION_STYLE[event["decision"]],
-                    )
-                else:
-                    event_text = Text("resumed", GREY)
-                if "add_time" in event:
-                    event_text.append(f"  +{format_duration(event['add_time'])}", GREY)
-                if "add_cost" in event:
-                    event_text.append(f"  +${event['add_cost']:.2f}", GREY)
+                event_text = _render_resume_row_text(event, self.stopped_at_node)
             case "stop":
                 self.stopped_at_node = event["node"]
                 event_text = format_stop_line(event, event["reason"], event.get("question"))
             case _:
                 raise RecordError(f"unknown event kind: {event['event']}")
         return Text().append(_format_time_column(event["time"]), GREY).append_text(event_text)
+
+
+def _render_end_row_text(record: _RunRecord, event: Event) -> Text:
+    """Render an end event: outcome, duration, the cost of an agent node run, and the head range."""
+    event_text = Text(f"{_format_display_name(event)}: ").append_text(
+        _render_end_text(record, event["node"])
+    )
+    event_text.append(
+        f"  {_format_event_duration(record.start_events[event['node']], event)}", GREY
+    )
+    if record.start_events[event["node"]]["kind"] == "agent" and "failure" not in event:
+        event_text.append(f"  ${event['cost']:.2f}", GREY)
+    start_head = record.start_events[event["node"]].get("head")
+    end_head = event.get("head")
+    if start_head and end_head and start_head != end_head:
+        event_text.append(f"  {start_head[:7]}..{end_head[:7]}", GREY)
+    return event_text
+
+
+def _render_resume_row_text(event: Event, stopped_at_node: str) -> Text:
+    """Render a resume event: the decision or `resumed`, then the time grant and the cost grant."""
+    if event.get("decision"):
+        event_text = Text(
+            f"{stopped_at_node}: {event['decision']}",
+            DECISION_STYLE[event["decision"]],
+        )
+    else:
+        event_text = Text("resumed", GREY)
+    if "add_time" in event:
+        event_text.append(f"  +{format_duration(event['add_time'])}", GREY)
+    if "add_cost" in event:
+        event_text.append(f"  +${event['add_cost']:.2f}", GREY)
+    return event_text
 
 
 def _open_outputs(
