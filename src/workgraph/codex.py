@@ -75,6 +75,29 @@ def _format_toml_string(value: str) -> str:
     return json.dumps(value, ensure_ascii=False)
 
 
+def _build_session_dependent_argv(invocation: AgentInvocation) -> list[str]:
+    """Return the argv elements that differ between a fresh and a resumed agent session."""
+    # A resumed session already holds the developer instructions, and `codex exec resume`
+    # has no --sandbox flag, so the sandbox goes as a configuration override.
+    if invocation.session is None:
+        return [
+            "--sandbox",
+            invocation.sandbox,
+            "-c",
+            f"developer_instructions={_format_toml_string(invocation.agent_definition['prompt'])}",
+        ]
+    return ["-c", f"sandbox_mode={_format_toml_string(invocation.sandbox)}"]
+
+
+def _build_web_search_argv(invocation: AgentInvocation) -> list[str]:
+    """Return the `-c` override of `tools.web_search`, or nothing without a web search setting."""
+    if invocation.web_search is None:
+        return []
+    web_search = tomlkit.inline_table()
+    web_search["value"] = invocation.web_search
+    return ["-c", f"tools.web_search={tomlkit.item(web_search['value']).as_string()}"]
+
+
 @contextmanager
 def build_argv(invocation: AgentInvocation) -> Iterator[list[str]]:
     """Yield the argv that runs the agent through the Codex CLI.
@@ -85,18 +108,6 @@ def build_argv(invocation: AgentInvocation) -> Iterator[list[str]]:
     with tempfile.NamedTemporaryFile("w", suffix=".json") as schema_file:
         schema_file.write(json.dumps(_build_strict_schema(invocation.outcome_schema)))
         schema_file.flush()
-        # A resumed session already holds the developer instructions, and `codex exec resume`
-        # has no --sandbox flag, so the sandbox goes as a configuration override.
-        session_dependent_argv = (
-            [
-                "--sandbox",
-                invocation.sandbox,
-                "-c",
-                f"developer_instructions={_format_toml_string(invocation.agent_definition['prompt'])}",
-            ]
-            if session is None
-            else ["-c", f"sandbox_mode={_format_toml_string(invocation.sandbox)}"]
-        )
         argv = [
             "codex",
             "exec",
@@ -108,14 +119,11 @@ def build_argv(invocation: AgentInvocation) -> Iterator[list[str]]:
             invocation.model,
             "-c",
             f"model_reasoning_effort={_format_toml_string(invocation.effort)}",
-            *session_dependent_argv,
+            *_build_session_dependent_argv(invocation),
             "--output-schema",
             schema_file.name,
+            *_build_web_search_argv(invocation),
         ]
-        if invocation.web_search is not None:
-            web_search = tomlkit.inline_table()
-            web_search["value"] = invocation.web_search
-            argv += ["-c", f"tools.web_search={tomlkit.item(web_search['value']).as_string()}"]
         # The prompt is any text; `--` keeps one starting with a hyphen out of the options.
         yield [*argv, "--", invocation.prompt]
 
