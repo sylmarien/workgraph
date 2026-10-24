@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.4.4 (2026-10-24)
+
+### Patch
+
+- Pass a run context through the node run chain of run.py
+  ([`902ab35`](https://github.com/sylmarien/workgraph/commit/902ab35057b6cdea2cdb709e3f46d82f4945fb65))
+
+
 ## v0.4.3 (2026-10-24)
 
 ### Patch
