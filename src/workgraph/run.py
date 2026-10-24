@@ -11,12 +11,11 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
-from functools import partial
 from pathlib import Path
 from typing import Any, NamedTuple, NoReturn, cast
 
@@ -84,6 +83,16 @@ class NodeRunResult:
     cost: float
     session: str | None = None
     escalation: EscalationStop | None = None
+
+
+@dataclass(frozen=True)
+class RunContext:
+    """The workflow, the mutable run state, the target directory, and the effective hard limit of a run."""
+
+    workflow: WorkflowDefinition
+    state: dict[str, Any]
+    directory: Path
+    hard_time_limit: float | None
 
 
 class RunInProgress(Exception):
@@ -455,54 +464,47 @@ def _run_nodes(
     state.setdefault("spent_cost", 0.0)
     state.setdefault("node_runs", {})
     diverted_nodes: set[str] = set()
+    run_context = RunContext(workflow, state, directory, time_limits.get("hard"))
     while current_node != END:
         node_definition = nodes[current_node]
         if "gate" in node_definition:
-            _park_at_gate(state, directory, current_node, handoff, node_definition["gate"])
+            _park_at_gate(run_context, current_node, handoff, node_definition["gate"])
         limit_target = _divert_at_visit_limit(
-            state, directory, current_node, node_definition, handoff, grace_entry, diverted_nodes
+            run_context, current_node, node_definition, handoff, grace_entry, diverted_nodes
         )
         if limit_target is not None:
             stop_node = current_node
             current_node = limit_target
             continue
         diverted_nodes.clear()
-        _check_budget_limits(state, directory, current_node, handoff, time_limits, cost_limit)
+        _check_budget_limits(run_context, current_node, handoff, time_limits, cost_limit)
         if grace_entry:
             grace_entry = False
         else:
             visits[current_node] = visits.get(current_node, 0) + 1
         node_run_name, result = _run_node_and_add_spent_amounts(
-            state,
-            directory,
-            workflow,
-            current_node,
-            node_definition,
-            handoff,
-            time_limits.get("hard"),
+            run_context, current_node, node_definition, handoff
         )
         target = _end_node_run_and_find_target(
-            state, directory, current_node, node_run_name, node_definition, handoff, result
+            run_context, current_node, node_run_name, node_definition, handoff, result
         )
         handoff = _choose_next_handoff(current_node, node_definition, handoff, result, target)
         # The state names the node the run enters, so an interrupted run resumes there.
-        _write_state(state, directory, target, handoff)
+        _write_state(run_context, target, handoff)
         stop_node = current_node
         current_node = target
-    _stop_run(state, directory, stop_node, None, "end")
+    _stop_run(run_context, stop_node, None, "end")
 
 
 def _park_at_gate(
-    state: dict[str, Any],
-    directory: Path,
+    run_context: RunContext,
     node_name: str,
     handoff: tuple[str, str] | None,
     question: str,
 ) -> NoReturn:
     """Stop the run at the gate, print the review material, and raise Park."""
     _stop_run(
-        state,
-        directory,
+        run_context,
         node_name,
         handoff,
         "gate",
@@ -514,8 +516,7 @@ def _park_at_gate(
 
 
 def _escalate_run(
-    state: dict[str, Any],
-    directory: Path,
+    run_context: RunContext,
     node_name: str,
     handoff: tuple[str, str] | None,
     message: str,
@@ -524,8 +525,7 @@ def _escalate_run(
     """Stop the run with an escalation and raise it."""
     error = Escalation(message)
     _stop_run(
-        state,
-        directory,
+        run_context,
         node_name,
         handoff,
         "escalation",
@@ -536,21 +536,19 @@ def _escalate_run(
 
 
 def _stop_run_on_budget(
-    state: dict[str, Any],
-    directory: Path,
+    run_context: RunContext,
     node_name: str,
     handoff: tuple[str, str] | None,
     message: str,
 ) -> NoReturn:
     """Stop the run at a budget limit and raise the BudgetStop."""
     error = BudgetStop(message)
-    _stop_run(state, directory, node_name, handoff, "budget", error, progress_word="budget")
+    _stop_run(run_context, node_name, handoff, "budget", error, progress_word="budget")
     raise error
 
 
 def _divert_at_visit_limit(
-    state: dict[str, Any],
-    directory: Path,
+    run_context: RunContext,
     node_name: str,
     node_definition: NodeDefinition,
     handoff: tuple[str, str] | None,
@@ -559,20 +557,22 @@ def _divert_at_visit_limit(
 ) -> str | None:
     """Return the LIMIT target of a node at its visit limit, else None; escalate when it cannot divert."""
     visit_limit = node_definition["limits"].get("visits")
-    if grace_entry or visit_limit is None or state["visits"].get(node_name, 0) < visit_limit:
+    if (
+        grace_entry
+        or visit_limit is None
+        or run_context.state["visits"].get(node_name, 0) < visit_limit
+    ):
         return None
     if LIMIT not in node_definition["transitions"]:
         _escalate_run(
-            state,
-            directory,
+            run_context,
             node_name,
             handoff,
             f"node '{node_name}' reached its visit limit of {visit_limit} and has no LIMIT transition",
         )
     if node_name in diverted_nodes:
         _escalate_run(
-            state,
-            directory,
+            run_context,
             node_name,
             handoff,
             f"node '{node_name}' reached its visit limit of {visit_limit}"
@@ -580,13 +580,12 @@ def _divert_at_visit_limit(
         )
     diverted_nodes.add(node_name)
     limit_target = node_definition["transitions"][LIMIT]
-    _append_journal_event(directory, "limit", node=node_name, target=limit_target)
+    _append_journal_event(run_context.directory, "limit", node=node_name, target=limit_target)
     return limit_target
 
 
 def _check_budget_limits(
-    state: dict[str, Any],
-    directory: Path,
+    run_context: RunContext,
     node_name: str,
     handoff: tuple[str, str] | None,
     time_limits: dict[str, float],
@@ -594,18 +593,16 @@ def _check_budget_limits(
 ) -> None:
     """Stop the run when the spent time or the spent cost reaches a limit."""
     for limit_kind in ("hard", "soft"):
-        if limit_kind in time_limits and state["spent_time"] >= time_limits[limit_kind]:
+        if limit_kind in time_limits and run_context.state["spent_time"] >= time_limits[limit_kind]:
             _stop_run_on_budget(
-                state,
-                directory,
+                run_context,
                 node_name,
                 handoff,
                 f"node '{node_name}': {limit_kind} time limit of {time_limits[limit_kind]:g} s reached",
             )
-    if cost_limit is not None and state["spent_cost"] >= cost_limit:
+    if cost_limit is not None and run_context.state["spent_cost"] >= cost_limit:
         _stop_run_on_budget(
-            state,
-            directory,
+            run_context,
             node_name,
             handoff,
             f"node '{node_name}': cost limit of {cost_limit:g} USD reached",
@@ -613,28 +610,24 @@ def _check_budget_limits(
 
 
 def _run_node_and_add_spent_amounts(
-    state: dict[str, Any],
-    directory: Path,
-    workflow: WorkflowDefinition,
+    run_context: RunContext,
     node_name: str,
     node_definition: NodeDefinition,
     handoff: tuple[str, str] | None,
-    hard_time_limit: float | None,
 ) -> tuple[str, NodeRunResult]:
     """Run the node, add its time and cost to the spent amounts, and return its node run name and result."""
-    defaults = workflow["defaults"]
-    spent_time = state["spent_time"]
+    spent_time = run_context.state["spent_time"]
     # _take_session runs before _name_next_node_run saves the state, so the saved state holds
     # no session while the node run is in progress. An interruption stores the session
     # of the node run.
-    resumed_session = _take_session(state, directory, node_name, node_definition, defaults)
-    node_run_name = _name_next_node_run(state, directory, node_name)
-    delivered_slots = _collect_delivered_slots(state.get("store", {}), node_definition)
+    resumed_session = _take_session(run_context, node_name, node_definition)
+    node_run_name = _name_next_node_run(run_context, node_name)
+    delivered_slots = _collect_delivered_slots(run_context.state.get("store", {}), node_definition)
     _start_node_run(
-        directory,
+        run_context.directory,
         node_run_name,
         node_definition,
-        defaults,
+        run_context.workflow["defaults"],
         handoff,
         delivered_slots,
         session=resumed_session,
@@ -642,31 +635,26 @@ def _run_node_and_add_spent_amounts(
     started_monotonic = time.monotonic()
     try:
         result = _run_node_by_kind(
+            run_context,
             node_run_name,
             node_definition,
-            workflow,
-            state,
-            directory,
             handoff,
             delivered_slots,
             resumed_session,
-            hard_time_limit,
             spent_time,
         )
     except KeyboardInterrupt:
         # The node run is cut: it has no end event.
         if "agent" in node_definition:
-            _store_interrupted_session(
-                state, directory, node_run_name, node_definition, defaults, resumed_session
-            )
-        state["spent_time"] += time.monotonic() - started_monotonic
-        _stop_run(state, directory, node_name, handoff, "interrupted")
+            _store_interrupted_session(run_context, node_run_name, node_definition, resumed_session)
+        run_context.state["spent_time"] += time.monotonic() - started_monotonic
+        _stop_run(run_context, node_name, handoff, "interrupted")
         raise
     except NodeFailure as error:
-        state["spent_time"] += time.monotonic() - started_monotonic
-        state["spent_cost"] += error.cost
+        run_context.state["spent_time"] += time.monotonic() - started_monotonic
+        run_context.state["spent_cost"] += error.cost
         _end_node_run(
-            directory,
+            run_context,
             node_run_name,
             node_definition,
             "failure",
@@ -674,18 +662,16 @@ def _run_node_and_add_spent_amounts(
             None,
             error.cost,
             error.session,
-            state,
         )
-        _stop_run(state, directory, node_name, handoff, "failure", error)
+        _stop_run(run_context, node_name, handoff, "failure", error)
         raise error from None
-    state["spent_time"] += time.monotonic() - started_monotonic
-    state["spent_cost"] += result.cost
+    run_context.state["spent_time"] += time.monotonic() - started_monotonic
+    run_context.state["spent_cost"] += result.cost
     return node_run_name, result
 
 
 def _end_node_run_and_find_target(
-    state: dict[str, Any],
-    directory: Path,
+    run_context: RunContext,
     node_name: str,
     node_run_name: str,
     node_definition: NodeDefinition,
@@ -696,10 +682,10 @@ def _end_node_run_and_find_target(
     escalation = result.escalation
     if escalation is None:
         if result.outcome == node_definition["limits"].get("reset"):
-            state["visits"].pop(node_name, None)
+            run_context.state["visits"].pop(node_name, None)
         target = node_definition["transitions"][result.outcome]
         _end_node_run(
-            directory,
+            run_context,
             node_run_name,
             node_definition,
             result.outcome,
@@ -707,7 +693,6 @@ def _end_node_run_and_find_target(
             result.handoff,
             result.cost,
             result.session,
-            state,
             target,
         )
         if target != ESCALATE:
@@ -718,7 +703,7 @@ def _end_node_run_and_find_target(
         )
     else:
         _end_node_run(
-            directory,
+            run_context,
             node_run_name,
             node_definition,
             "escalation",
@@ -726,11 +711,9 @@ def _end_node_run_and_find_target(
             result.handoff,
             result.cost,
             result.session,
-            state,
         )
     _escalate_run(
-        state,
-        directory,
+        run_context,
         node_name,
         handoff,
         escalation.message,
@@ -765,8 +748,7 @@ def _compose_stop_message(node_name: str, outcome: str, handoff: str | None) -> 
 
 
 def _stop_run(
-    state: dict[str, Any],
-    directory: Path,
+    run_context: RunContext,
     node_name: str,
     handoff: tuple[str, str] | None,
     stop_reason: str,
@@ -785,11 +767,10 @@ def _stop_run(
     """
     error_message = None if error is None else str(error)
     if stop_reason == "end":
-        _write_state(state, directory, END, None)
+        _write_state(run_context, END, None)
     else:
         _write_state(
-            state,
-            directory,
+            run_context,
             node_name,
             handoff,
             stop_reason=stop_reason,
@@ -798,17 +779,17 @@ def _stop_run(
     reported_node = stop_line_node or node_name
     message = f"node '{node_name}': interrupted" if stop_reason == "interrupted" else error_message
     _record_event(
-        directory,
+        run_context.directory,
         node_name,
         progress_word,
         "stop",
         reason=stop_reason,
         node=reported_node,
-        **{key: state[key] for key in SPENT_AMOUNT_KEYS},
+        **{key: run_context.state[key] for key in SPENT_AMOUNT_KEYS},
         **({} if message is None else {"message": message}),
         **({} if question is None else {"question": question}),
     )
-    echo(format_stop_line(state, stop_reason, question, reported_node))
+    echo(format_stop_line(run_context.state, stop_reason, question, reported_node))
 
 
 def _record_event(
@@ -832,15 +813,15 @@ def _append_journal_event(directory: Path, event_kind: str, **fields: Any) -> No
         journal_file.write(line)
 
 
-def _name_next_node_run(state: dict[str, Any], directory: Path, node_name: str) -> str:
+def _name_next_node_run(run_context: RunContext, node_name: str) -> str:
     """Count one more node run of the node and name it: <node>#<n>, n from 1 and never reset.
 
     The state is saved before the name is used, so a resume after an interruption
     names a new node run.
     """
-    node_run_counts = state["node_runs"]
+    node_run_counts = run_context.state["node_runs"]
     node_run_counts[node_name] = node_run_counts.get(node_name, 0) + 1
-    save_state(state, directory)
+    save_state(run_context.state, run_context.directory)
     return f"{node_name}#{node_run_counts[node_name]}"
 
 
@@ -855,25 +836,17 @@ def build_output_path(directory: Path, node_run_name: str, stream: str) -> Path:
 
 
 def _take_session(
-    state: dict[str, Any],
-    directory: Path,
-    node_name: str,
-    node_definition: NodeDefinition,
-    defaults: AgentSettings,
+    run_context: RunContext, node_name: str, node_definition: NodeDefinition
 ) -> str | None:
     """Pop and return the stored agent session of the node, else the one a cut node run left."""
-    stored_session = cast(str | None, state.get("sessions", {}).pop(node_name, None))
+    stored_session = cast(str | None, run_context.state.get("sessions", {}).pop(node_name, None))
     if stored_session is not None or "agent" not in node_definition:
         return stored_session
-    return _read_cut_session(state, directory, node_name, node_definition, defaults)
+    return _read_cut_session(run_context, node_name, node_definition)
 
 
 def _read_cut_session(
-    state: dict[str, Any],
-    directory: Path,
-    node_name: str,
-    node_definition: NodeDefinition,
-    defaults: AgentSettings,
+    run_context: RunContext, node_name: str, node_definition: NodeDefinition
 ) -> str | None:
     """Return the session of the node's latest node run when it has no `end` event.
 
@@ -881,11 +854,11 @@ def _read_cut_session(
     when no `fallback` event follows it. A session other than that one starts with no
     session cost.
     """
-    if node_name not in state["node_runs"]:
+    if node_name not in run_context.state["node_runs"]:
         return None
-    node_run_name = f"{node_name}#{state['node_runs'][node_name]}"
+    node_run_name = f"{node_name}#{run_context.state['node_runs'][node_name]}"
     try:
-        journal = read_journal(directory)
+        journal = read_journal(run_context.directory)
     except ValueError:
         return None
     node_run_events = [
@@ -895,10 +868,12 @@ def _read_cut_session(
     if "end" in event_kinds:
         return None
     try:
-        stdout_lines = _read_stdout_lines(directory, node_run_name)
+        stdout_lines = _read_stdout_lines(run_context.directory, node_run_name)
     except (OSError, UnicodeDecodeError):
         stdout_lines = []
-    harness = find_harness(resolve_agent_settings(node_definition, defaults)["harness"])
+    harness = find_harness(
+        resolve_agent_settings(node_definition, run_context.workflow["defaults"])["harness"]
+    )
     stdout_session = harness.read_session(stdout_lines)
     resumed_session = None
     for event in node_run_events:
@@ -909,31 +884,34 @@ def _read_cut_session(
     if stdout_session is None:
         return resumed_session
     if stdout_session != resumed_session:
-        state.setdefault("session_costs", {})[node_name] = 0.0
+        run_context.state.setdefault("session_costs", {})[node_name] = 0.0
     return stdout_session
 
 
 def _store_interrupted_session(
-    state: dict[str, Any],
-    directory: Path,
+    run_context: RunContext,
     node_run_name: str,
     node_definition: NodeDefinition,
-    defaults: AgentSettings,
     resumed_session: str | None,
 ) -> None:
     """Store the session an interrupted agent node run's stdout names, else the one it resumed.
 
     A stored session other than the resumed one starts with no session cost.
     """
-    harness = find_harness(resolve_agent_settings(node_definition, defaults)["harness"])
-    session = harness.read_session(_read_stdout_lines(directory, node_run_name)) or resumed_session
+    harness = find_harness(
+        resolve_agent_settings(node_definition, run_context.workflow["defaults"])["harness"]
+    )
+    session = (
+        harness.read_session(_read_stdout_lines(run_context.directory, node_run_name))
+        or resumed_session
+    )
     if session is None:
         return
     node_name = parse_node_name(node_run_name)
-    state.setdefault("sessions", {})[node_name] = session
+    run_context.state.setdefault("sessions", {})[node_name] = session
     if session != resumed_session:
-        state.setdefault("session_costs", {})[node_name] = 0.0
-    save_state(state, directory)
+        run_context.state.setdefault("session_costs", {})[node_name] = 0.0
+    save_state(run_context.state, run_context.directory)
 
 
 def _collect_delivered_slots(
@@ -992,7 +970,7 @@ def _build_head_field(directory: Path, node_definition: NodeDefinition) -> dict[
 
 
 def _end_node_run(
-    directory: Path,
+    run_context: RunContext,
     node_run_name: str,
     node_definition: NodeDefinition,
     progress_word: str,
@@ -1000,7 +978,6 @@ def _end_node_run(
     handoff: str | None,
     cost: float,
     session: str | None,
-    state: dict[str, Any],
     target: str | None = None,
     map_name: str | None = None,
 ) -> None:
@@ -1018,13 +995,15 @@ def _end_node_run(
         # A fan-out ends its node runs from several threads.
         with _STATE_LOCK:
             if session is not None:
-                state.setdefault("sessions", {})[node_name] = session
+                run_context.state.setdefault("sessions", {})[node_name] = session
             if writes_slot:
-                state.setdefault("store", {})[node_definition["store"]] = handoff
-            save_state(state, directory)
-    spent_amounts = {} if map_name is not None else {key: state[key] for key in SPENT_AMOUNT_KEYS}
+                run_context.state.setdefault("store", {})[node_definition["store"]] = handoff
+            save_state(run_context.state, run_context.directory)
+    spent_amounts = (
+        {} if map_name is not None else {key: run_context.state[key] for key in SPENT_AMOUNT_KEYS}
+    )
     _record_event(
-        directory,
+        run_context.directory,
         node_name if map_name is None else f"{map_name}/{node_name}",
         progress_word,
         "end",
@@ -1036,7 +1015,7 @@ def _end_node_run(
         cost=cost,
         **({} if session is None else {"session": session}),
         **spent_amounts,
-        **_build_head_field(directory, node_definition),
+        **_build_head_field(run_context.directory, node_definition),
     )
 
 
@@ -1167,12 +1146,11 @@ def _format_command_handoff(
 
 
 def _run_command(
+    run_context: RunContext,
     node_run_name: str,
     node_definition: NodeDefinition,
-    directory: Path,
     handoff: tuple[str, str] | None,
     delivered_slots: dict[str, str],
-    hard_time_limit: float | None,
     spent_time: float,
 ) -> NodeRunResult:
     """Run the command. A node run that ends with `fail` reports a handoff. A command node reports no cost.
@@ -1188,13 +1166,15 @@ def _run_command(
         if name not in ("WORKGRAPH_STORE", "WORKGRAPH_HANDOFF")
     }
     if "read" in node_definition:
-        store_directory = build_output_path(directory, node_run_name, "store").absolute()
+        store_directory = build_output_path(
+            run_context.directory, node_run_name, "store"
+        ).absolute()
         store_directory.mkdir()
         for slot, slot_text in delivered_slots.items():
             (store_directory / slot).write_text(slot_text, encoding="utf-8")
         env["WORKGRAPH_STORE"] = str(store_directory)
     if handoff is not None:
-        handoff_file = build_output_path(directory, node_run_name, "handoff").absolute()
+        handoff_file = build_output_path(run_context.directory, node_run_name, "handoff").absolute()
         handoff_file.write_text(handoff[1], encoding="utf-8")
         env["WORKGRAPH_HANDOFF"] = str(handoff_file)
     # _spawn splits the text with shlex.split, which inverts shlex.join.
@@ -1203,85 +1183,72 @@ def _run_command(
         if "script_path" in node_definition
         else node_definition["command"]
     )
-    process = _spawn(node_run_name, command, directory, hard_time_limit, spent_time, env)
+    process = _spawn(
+        node_run_name,
+        command,
+        run_context.directory,
+        run_context.hard_time_limit,
+        spent_time,
+        env,
+    )
     if process.returncode == 0:
         return NodeRunResult("pass", None, 0.0)
     return NodeRunResult(
         "fail",
-        _format_command_handoff(node_run_name, command, process.returncode, directory),
+        _format_command_handoff(node_run_name, command, process.returncode, run_context.directory),
         0.0,
     )
 
 
 def _run_node_by_kind(
+    run_context: RunContext,
     node_run_name: str,
     node_definition: NodeDefinition,
-    workflow: WorkflowDefinition,
-    state: dict[str, Any],
-    directory: Path,
     handoff: tuple[str, str] | None,
     delivered_slots: dict[str, str],
     resumed_session: str | None,
-    hard_time_limit: float | None,
     spent_time: float,
 ) -> NodeRunResult:
     """Run the node as an agent node, a map node, or a command node."""
     if "agent" in node_definition:
         return _run_agent(
+            run_context,
             node_run_name,
             node_definition,
-            workflow["defaults"],
-            state["input"],
             delivered_slots,
             handoff,
-            directory,
-            state,
-            hard_time_limit,
             spent_time,
             resumed_session,
         )
     if "map" in node_definition:
-        return _run_map(
-            node_run_name,
-            node_definition,
-            state,
-            workflow,
-            handoff,
-            directory,
-            hard_time_limit,
-            spent_time,
-        )
+        return _run_map(run_context, node_run_name, node_definition, handoff, spent_time)
     return _run_command(
+        run_context,
         node_run_name,
         node_definition,
-        directory,
         handoff,
         delivered_slots,
-        hard_time_limit,
         spent_time,
     )
 
 
 def _run_fanned_out_node(
+    run_context: RunContext,
     fanned_out_node: str,
     fanned_out_run_name: str,
     resumed_session: str | None,
     delivered_slots: dict[str, str],
     map_name: str,
-    workflow: WorkflowDefinition,
-    state: dict[str, Any],
-    directory: Path,
     handoff: tuple[str, str] | None,
-    hard_time_limit: float | None,
     spent_time: float,
 ) -> tuple[NodeRunResult, str]:
     """Run one fanned-out node and return its node run result and its handoff block."""
-    fanned_out_definition = workflow["nodes"][fanned_out_node]
+    fanned_out_definition = run_context.workflow["nodes"][fanned_out_node]
     _start_node_run(
-        directory,
+        run_context.directory,
         fanned_out_run_name,
         fanned_out_definition,
-        workflow["defaults"],
+        run_context.workflow["defaults"],
         handoff,
         delivered_slots,
         map_name=map_name,
@@ -1289,15 +1256,12 @@ def _run_fanned_out_node(
     )
     try:
         result = _run_node_by_kind(
+            run_context,
             fanned_out_run_name,
             fanned_out_definition,
-            workflow,
-            state,
-            directory,
             handoff,
             delivered_slots,
             resumed_session,
-            hard_time_limit,
             spent_time,
         )
         end_fields: dict[str, Any] = {"outcome": result.outcome}
@@ -1312,7 +1276,7 @@ def _run_fanned_out_node(
         block_header = f"{fanned_out_node}: failure"
         block_body = str(error)
     _end_node_run(
-        directory,
+        run_context,
         fanned_out_run_name,
         fanned_out_definition,
         result.outcome,
@@ -1320,7 +1284,6 @@ def _run_fanned_out_node(
         result.handoff,
         result.cost,
         result.session,
-        state,
         target,
         map_name=map_name,
     )
@@ -1332,9 +1295,10 @@ def _run_fanned_out_node(
 
 
 def _run_fan_out(
-    run_fanned_out_node: Callable[
-        [str, str, str | None, dict[str, str]], tuple[NodeRunResult, str]
-    ],
+    run_context: RunContext,
+    map_name: str,
+    handoff: tuple[str, str] | None,
+    spent_time: float,
     fanned_out_nodes: list[str],
     fanned_out_runs: list[str],
     fanned_out_sessions: list[str | None],
@@ -1344,15 +1308,25 @@ def _run_fan_out(
     try:
         with ThreadPoolExecutor(max_workers=len(fanned_out_nodes)) as pool:
             try:
-                fanned_out_results, handoff_blocks = zip(
-                    *pool.map(
-                        run_fanned_out_node,
+                fanned_out_futures = [
+                    pool.submit(
+                        _run_fanned_out_node,
+                        run_context,
+                        *fanned_out_node_arguments,
+                        map_name,
+                        handoff,
+                        spent_time,
+                    )
+                    for fanned_out_node_arguments in zip(
                         fanned_out_nodes,
                         fanned_out_runs,
                         fanned_out_sessions,
                         fanned_out_delivered_slots,
-                    ),
-                    strict=True,
+                        strict=True,
+                    )
+                ]
+                fanned_out_results, handoff_blocks = zip(
+                    *(future.result() for future in fanned_out_futures), strict=True
                 )
             except KeyboardInterrupt:
                 # Leaving the executor waits for the workers: cancel their spawns first.
@@ -1364,42 +1338,31 @@ def _run_fan_out(
 
 
 def _run_map(
+    run_context: RunContext,
     node_run_name: str,
     node_definition: NodeDefinition,
-    state: dict[str, Any],
-    workflow: WorkflowDefinition,
     handoff: tuple[str, str] | None,
-    directory: Path,
-    hard_time_limit: float | None,
     spent_time: float,
 ) -> NodeRunResult:
     map_name = parse_node_name(node_run_name)
-    nodes = workflow["nodes"]
-    defaults = workflow["defaults"]
+    nodes = run_context.workflow["nodes"]
     fanned_out_nodes = node_definition["map"]
     fanned_out_sessions = [
-        _take_session(state, directory, fanned_out_node, nodes[fanned_out_node], defaults)
+        _take_session(run_context, fanned_out_node, nodes[fanned_out_node])
         for fanned_out_node in fanned_out_nodes
     ]
     fanned_out_delivered_slots = [
-        _collect_delivered_slots(state.get("store", {}), nodes[fanned_out_node])
+        _collect_delivered_slots(run_context.state.get("store", {}), nodes[fanned_out_node])
         for fanned_out_node in fanned_out_nodes
     ]
     fanned_out_runs = [
-        _name_next_node_run(state, directory, fanned_out_node)
-        for fanned_out_node in fanned_out_nodes
+        _name_next_node_run(run_context, fanned_out_node) for fanned_out_node in fanned_out_nodes
     ]
     fanned_out_results, handoff_blocks = _run_fan_out(
-        partial(
-            _run_fanned_out_node,
-            map_name=map_name,
-            workflow=workflow,
-            state=state,
-            directory=directory,
-            handoff=handoff,
-            hard_time_limit=hard_time_limit,
-            spent_time=spent_time,
-        ),
+        run_context,
+        map_name,
+        handoff,
+        spent_time,
         fanned_out_nodes,
         fanned_out_runs,
         fanned_out_sessions,
@@ -1505,97 +1468,74 @@ def _store_session_cost(state: dict[str, Any], agent_node_name: str, session_cos
 
 
 def _add_cost_and_session_to_failure(
+    run_context: RunContext,
     error: NodeFailure,
     harness: Harness,
     harness_name: str,
     invocation: AgentInvocation,
     resumed_cost: float,
     node_run_name: str,
-    directory: Path,
-    state: dict[str, Any],
 ) -> None:
     """Add the resumed spawn's cost and the output's agent session to a failure."""
     error.cost += resumed_cost
-    error.session = harness.read_session(_read_stdout_lines(directory, node_run_name))
+    error.session = harness.read_session(_read_stdout_lines(run_context.directory, node_run_name))
     if harness_name == "claude" and error.session is not None:
         previous_cost = invocation.previous_cost if error.session == invocation.session else 0.0
         _store_session_cost(
-            state, invocation.agent_node_name, previous_cost + error.cost - resumed_cost
+            run_context.state,
+            invocation.agent_node_name,
+            previous_cost + error.cost - resumed_cost,
         )
 
 
-def _spawn_agent_with_fallback(
+def _spawn_agent(
+    run_context: RunContext,
     harness: Harness,
-    harness_name: str,
+    invocation: AgentInvocation,
+    node_run_name: str,
+    spent_time: float,
+) -> int:
+    """Spawn the agent once and return the exit code of the spawn."""
+    with harness.build_argv(invocation) as argv:
+        process = _spawn(
+            node_run_name, argv, run_context.directory, run_context.hard_time_limit, spent_time
+        )
+    return process.returncode
+
+
+def _build_fallback_invocation(
     invocation: AgentInvocation,
     run_input: str,
     delivered_slots: dict[str, str],
     handoff: tuple[str, str] | None,
-    node_run_name: str,
-    directory: Path,
-    state: dict[str, Any],
-    hard_time_limit: float | None,
-    spent_time: float,
-) -> tuple[AgentInvocation, float]:
-    """Spawn the agent, then return the last spawn's invocation and the resumed spawn's cost."""
-    resumed_cost = 0.0
-    started_monotonic = time.monotonic()
-    try:
-        with harness.build_argv(invocation) as argv:
-            process = _spawn(node_run_name, argv, directory, hard_time_limit, spent_time)
-        if invocation.session is not None and process.returncode != 0:
-            resumed_cost = _read_output_cost(harness, invocation, directory, node_run_name)
-            _record_fallback(
-                directory,
-                node_run_name,
-                f"node '{invocation.agent_node_name}': agent exited with code {process.returncode}",
-            )
-            invocation = replace(
-                invocation,
-                session=None,
-                previous_cost=0.0,
-                prompt=_build_agent_message(
-                    invocation.agent_node_name, run_input, delivered_slots, handoff, None
-                ),
-            )
-            with harness.build_argv(invocation) as argv:
-                process = _spawn(
-                    node_run_name,
-                    argv,
-                    directory,
-                    hard_time_limit,
-                    spent_time + time.monotonic() - started_monotonic,
-                )
-        if process.returncode != 0:
-            raise NodeFailure(
-                f"node '{invocation.agent_node_name}': agent exited with code {process.returncode}",
-                _read_output_cost(harness, invocation, directory, node_run_name),
-            )
-    except NodeFailure as error:
-        _add_cost_and_session_to_failure(
-            error, harness, harness_name, invocation, resumed_cost, node_run_name, directory, state
-        )
-        raise
-    return invocation, resumed_cost
+) -> AgentInvocation:
+    """Build the invocation of the fallback: no session, no previous cost, and the prompt of a fresh session."""
+    return replace(
+        invocation,
+        session=None,
+        previous_cost=0.0,
+        prompt=_build_agent_message(
+            invocation.agent_node_name, run_input, delivered_slots, handoff, None
+        ),
+    )
 
 
 def _read_outcome_and_handoff(
+    run_context: RunContext,
     harness: Harness,
     harness_name: str,
     invocation: AgentInvocation,
     node_definition: NodeDefinition,
     node_run_name: str,
-    directory: Path,
-    state: dict[str, Any],
     resumed_cost: float,
 ) -> NodeRunResult:
     """Return the outcome, the handoff, the cost, and the agent session of a finished spawn."""
-    stdout_lines = _read_stdout_lines(directory, node_run_name)
+    stdout_lines = _read_stdout_lines(run_context.directory, node_run_name)
     structured_output, cost = harness.read_result(invocation, stdout_lines)
     session = harness.read_session(stdout_lines)
     if harness_name == "claude" and session is not None:
         previous_cost = invocation.previous_cost if session == invocation.session else 0.0
-        _store_session_cost(state, invocation.agent_node_name, previous_cost + cost)
+        _store_session_cost(run_context.state, invocation.agent_node_name, previous_cost + cost)
     if (
         not isinstance(structured_output, dict)
         or structured_output.get("outcome") not in node_definition["outcomes"]
@@ -1614,15 +1554,11 @@ def _read_outcome_and_handoff(
 
 
 def _run_agent(
+    run_context: RunContext,
     node_run_name: str,
     node_definition: NodeDefinition,
-    defaults: AgentSettings,
-    run_input: str,
     delivered_slots: dict[str, str],
     handoff: tuple[str, str] | None,
-    directory: Path,
-    state: dict[str, Any],
-    hard_time_limit: float | None,
     spent_time: float,
     resumed_session: str | None,
 ) -> NodeRunResult:
@@ -1636,53 +1572,65 @@ def _run_agent(
     # The definition resolves from the invocation directory (the process cwd);
     # only the spawned agent executes in the target directory.
     agent_definition = _load_agent_definition(agent_node_name, node_definition["agent"])
-    settings = resolve_agent_settings(node_definition, defaults)
+    settings = resolve_agent_settings(node_definition, run_context.workflow["defaults"])
     harness = find_harness(settings["harness"])
     invocation = _build_agent_invocation(
         agent_node_name,
         agent_definition,
         node_definition,
         settings,
-        run_input,
+        run_context.state["input"],
         delivered_slots,
         handoff,
-        state,
+        run_context.state,
         resumed_session,
     )
-    invocation, resumed_cost = _spawn_agent_with_fallback(
-        harness,
-        settings["harness"],
-        invocation,
-        run_input,
-        delivered_slots,
-        handoff,
-        node_run_name,
-        directory,
-        state,
-        hard_time_limit,
-        spent_time,
-    )
+    resumed_cost = 0.0
+    started_monotonic = time.monotonic()
     try:
+        exit_code = _spawn_agent(run_context, harness, invocation, node_run_name, spent_time)
+        if invocation.session is not None and exit_code != 0:
+            resumed_cost = _read_output_cost(
+                harness, invocation, run_context.directory, node_run_name
+            )
+            _record_fallback(
+                run_context.directory,
+                node_run_name,
+                f"node '{invocation.agent_node_name}': agent exited with code {exit_code}",
+            )
+            invocation = _build_fallback_invocation(
+                invocation, run_context.state["input"], delivered_slots, handoff
+            )
+            exit_code = _spawn_agent(
+                run_context,
+                harness,
+                invocation,
+                node_run_name,
+                spent_time + time.monotonic() - started_monotonic,
+            )
+        if exit_code != 0:
+            raise NodeFailure(
+                f"node '{invocation.agent_node_name}': agent exited with code {exit_code}",
+                _read_output_cost(harness, invocation, run_context.directory, node_run_name),
+            )
         return _read_outcome_and_handoff(
+            run_context,
             harness,
             settings["harness"],
             invocation,
             node_definition,
             node_run_name,
-            directory,
-            state,
             resumed_cost,
         )
     except NodeFailure as error:
         _add_cost_and_session_to_failure(
+            run_context,
             error,
             harness,
             settings["harness"],
             invocation,
             resumed_cost,
             node_run_name,
-            directory,
-            state,
         )
         raise
 
@@ -1708,20 +1656,19 @@ def _parse_agent_definition(definition_text: str) -> dict[str, str]:
 
 
 def _write_state(
-    state: dict[str, Any],
-    directory: Path,
+    run_context: RunContext,
     node_name: str,
     handoff: tuple[str, str] | None,
     stop_reason: str | None = None,
     error_message: str | None = None,
 ) -> None:
-    state.update(
+    run_context.state.update(
         node=node_name,
         handoff=list(handoff) if handoff else None,
         stopped=stop_reason,
         reason=error_message,
     )
-    save_state(state, directory)
+    save_state(run_context.state, run_context.directory)
 
 
 def save_state(state: dict[str, Any], directory: Path) -> None:
