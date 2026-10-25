@@ -29,6 +29,7 @@ from workgraph.harness import (
     find_harness,
     read_last_value,
 )
+from workgraph.user_configuration import load_harness_commands
 from workgraph.workflow import (
     END,
     ESCALATE,
@@ -87,12 +88,13 @@ class NodeRunResult:
 
 @dataclass(frozen=True)
 class RunContext:
-    """The workflow, the mutable run state, the target directory, and the effective hard limit of a run."""
+    """The workflow, the mutable run state, the target directory, the hard limit, and the harness commands of a run."""
 
     workflow: WorkflowDefinition
     state: dict[str, Any]
     directory: Path
     hard_time_limit: float | None
+    harness_commands: dict[str, list[str]]
 
 
 class RunInProgress(Exception):
@@ -136,11 +138,13 @@ def run_workflow(
 ) -> None:
     """Run the workflow from its start node until END or a stop.
 
-    Takes the lock on LOCK_FILE in directory first and holds it for the whole run;
+    Reads the harness commands of the user configuration file, then takes the lock on
+    LOCK_FILE in directory and holds it for the whole run;
     one run per directory. Inside the lock, a run wipes the previous run record when
     that run reached END or has no state file, or when discard_stopped_run is true.
     Otherwise run_workflow raises StoppedRunExists and keeps the record; a malformed
-    state file raises RecordError and the record stays.
+    state file raises RecordError and the record stays. An invalid user configuration
+    file raises UserConfigurationError before the lock.
     Writes the run record under RUN_DIR:
     - STATE_FILE before and after each node run
     - JOURNAL_FILE as events happen
@@ -153,6 +157,7 @@ def run_workflow(
         "node": workflow["start"],
         "visits": {},
     }
+    harness_commands = load_harness_commands()
     with _lock(directory):
         previous_state = None if discard_stopped_run else read_state(directory)
         if previous_state is not None and previous_state["node"] != END:
@@ -165,7 +170,9 @@ def run_workflow(
         _append_journal_event(
             directory, "run", workflow=workflow_name, input=run_input, start=workflow["start"]
         )
-        _run_nodes(workflow, state, directory, grace_entry=False, stop_node=state["node"])
+        _run_nodes(
+            workflow, state, directory, harness_commands, grace_entry=False, stop_node=state["node"]
+        )
 
 
 def read_state(directory: Path) -> dict[str, Any] | None:
@@ -310,8 +317,9 @@ def resume_run(
 ) -> None:
     """Resume the stopped run from its saved state.
 
-    The resume takes the lock on LOCK_FILE before it reads the state, so it acts on
-    the state the last run or resume left. After a failure, an escalation, a budget
+    The resume reads the harness commands of the user configuration file, then takes the
+    lock on LOCK_FILE before it reads the state, so it acts on the state the last run or
+    resume left. After a failure, an escalation, a budget
     stop, or an interrupt, the run enters the stopped node with the undelivered
     handoff. After a park, the run follows the gate's
     transition for the decision instead: accept forwards the pending handoff,
@@ -320,9 +328,11 @@ def resume_run(
     add_time grants seconds to every declared time limit and add_cost grants
     USD to the declared cost limit; grants accumulate. resume_run raises
     DecisionError when the flags do not fit the run, or when a spent amount is
-    at or past an effective limit after the grants. The resume appends to the
-    run record.
+    at or past an effective limit after the grants. resume_run raises
+    UserConfigurationError for an invalid user configuration file before the lock.
+    The resume appends to the run record.
     """
+    harness_commands = load_harness_commands()
     with _lock(directory):
         state = load_state(directory)
         workflow = load_workflow(state["workflow"])
@@ -337,7 +347,9 @@ def resume_run(
         # The resume drops the stop it resumes from.
         state.update(stopped=None, reason=None)
         _record_event(directory, current_node, decision, "resume", **resume_event)
-        _run_nodes(workflow, state, directory, grace_entry=True, stop_node=current_node)
+        _run_nodes(
+            workflow, state, directory, harness_commands, grace_entry=True, stop_node=current_node
+        )
 
 
 def _grant_time(
@@ -450,6 +462,7 @@ def _run_nodes(
     workflow: WorkflowDefinition,
     state: dict[str, Any],
     directory: Path,
+    harness_commands: dict[str, list[str]],
     grace_entry: bool,
     stop_node: str,
 ) -> None:
@@ -464,7 +477,7 @@ def _run_nodes(
     state.setdefault("spent_cost", 0.0)
     state.setdefault("node_runs", {})
     diverted_nodes: set[str] = set()
-    run_context = RunContext(workflow, state, directory, time_limits.get("hard"))
+    run_context = RunContext(workflow, state, directory, time_limits.get("hard"), harness_commands)
     while current_node != END:
         node_definition = nodes[current_node]
         if "gate" in node_definition:
@@ -1495,14 +1508,19 @@ def _add_cost_and_session_to_failure(
 def _spawn_agent(
     run_context: RunContext,
     harness: Harness,
+    harness_command: list[str],
     invocation: AgentInvocation,
     node_run_name: str,
     spent_time: float,
 ) -> int:
-    """Spawn the agent once and return the exit code of the spawn."""
+    """Spawn the agent once with the harness command and return the exit code of the spawn."""
     with harness.build_argv(invocation) as argv:
         process = _spawn(
-            node_run_name, argv, run_context.directory, run_context.hard_time_limit, spent_time
+            node_run_name,
+            [*harness_command, *argv[1:]],
+            run_context.directory,
+            run_context.hard_time_limit,
+            spent_time,
         )
     return process.returncode
 
@@ -1576,6 +1594,7 @@ def _run_agent(
     agent_definition = _load_agent_definition(agent_node_name, node_definition["agent"])
     settings = resolve_agent_settings(node_definition, run_context.workflow["defaults"])
     harness = find_harness(settings["harness"])
+    harness_command = run_context.harness_commands[settings["harness"]]
     invocation = _build_agent_invocation(
         agent_node_name,
         agent_definition,
@@ -1590,7 +1609,9 @@ def _run_agent(
     resumed_cost = 0.0
     started_monotonic = time.monotonic()
     try:
-        exit_code = _spawn_agent(run_context, harness, invocation, node_run_name, spent_time)
+        exit_code = _spawn_agent(
+            run_context, harness, harness_command, invocation, node_run_name, spent_time
+        )
         if invocation.session is not None and exit_code != 0:
             resumed_cost = _read_output_cost(
                 harness, invocation, run_context.directory, node_run_name
@@ -1606,6 +1627,7 @@ def _run_agent(
             exit_code = _spawn_agent(
                 run_context,
                 harness,
+                harness_command,
                 invocation,
                 node_run_name,
                 spent_time + time.monotonic() - started_monotonic,

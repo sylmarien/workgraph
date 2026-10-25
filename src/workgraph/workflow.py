@@ -6,7 +6,7 @@ import tomllib
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, NoReturn, NotRequired, Required, TypedDict, cast
+from typing import Any, NoReturn, NotRequired, Required, TypedDict, TypeGuard, cast
 
 from workgraph.harness import HARNESS_NAMES
 
@@ -28,6 +28,7 @@ DURATION_PATTERN = re.compile(r"(\d+(?:\.\d+)?)([smh]?)")
 DURATION_UNITS = {"": 1, "s": 1, "m": 60, "h": 3600}
 DEFINITION_SOURCES: tuple[str, str, str] = ("project", "home", "bundled")
 NAME_LIST_SHAPE = "a non-empty list of distinct non-empty strings"
+HARNESS_COMMAND_SHAPE = "a non-empty string or a non-empty list of non-empty strings"
 SLOT_NAME_PATTERN = re.compile(r"[A-Za-z0-9_-]+")
 SLOT_CHARACTERS = "ASCII letters, digits, '_', and '-'"
 SLOT_SHAPE = f"a non-empty string of {SLOT_CHARACTERS}"
@@ -69,13 +70,16 @@ def _is_non_empty_string(value: object) -> bool:
     return isinstance(value, str) and value != ""
 
 
+def _is_non_empty_string_list(value: object) -> TypeGuard[list[str]]:
+    return isinstance(value, list) and len(value) > 0 and all(map(_is_non_empty_string, value))
+
+
 def _is_name_list(value: object) -> bool:
-    return (
-        isinstance(value, list)
-        and len(value) > 0
-        and all(_is_non_empty_string(item) for item in value)
-        and len(set(value)) == len(value)
-    )
+    return _is_non_empty_string_list(value) and len(set(value)) == len(value)
+
+
+def _is_harness_command(value: object) -> bool:
+    return _is_non_empty_string(value) or _is_non_empty_string_list(value)
 
 
 def _is_slot_name(value: object) -> bool:
@@ -96,6 +100,7 @@ SHAPE_CHECKS: dict[str, Callable[[object], bool]] = {
     "a non-empty question": _is_non_empty_string,
     "a table": lambda value: isinstance(value, dict),
     NAME_LIST_SHAPE: _is_name_list,
+    HARNESS_COMMAND_SHAPE: _is_harness_command,
     SLOT_SHAPE: _is_slot_name,
     SLOT_LIST_SHAPE: _is_slot_list,
     "an integer of at least 1": _is_positive_integer,
@@ -336,32 +341,37 @@ def _find_workflow_file(workflow_name: str) -> Path:
     )
 
 
-def _validate_table(
-    message_prefix: str, table: dict[str, Any], field_shapes: dict[str, str], path_prefix: str = ""
+def validate_table(
+    message_prefix: str,
+    table: dict[str, Any],
+    field_shapes: dict[str, str],
+    path_prefix: str = "",
+    *,
+    error_type: type[Exception] = WorkflowError,
 ) -> None:
-    """Check that the table holds only the fields of field_shapes, each of its shape."""
+    """Raise error_type unless the table holds only the fields of field_shapes, each of its shape."""
     for key, value in table.items():
         if key not in field_shapes:
-            raise WorkflowError(f"{message_prefix}unknown key '{path_prefix}{key}'")
+            raise error_type(f"{message_prefix}unknown key '{path_prefix}{key}'")
         if not SHAPE_CHECKS[field_shapes[key]](value):
-            raise WorkflowError(f"{message_prefix}'{path_prefix}{key}' must be {field_shapes[key]}")
+            raise error_type(f"{message_prefix}'{path_prefix}{key}' must be {field_shapes[key]}")
 
 
 def _validate_shapes(workflow_name: str, workflow: dict[str, Any]) -> None:
     """Check the key set and the shapes of every table, and replace the budget with its limits."""
     prefix = f"{workflow_name}: "
-    _validate_table(prefix, workflow, TOP_LEVEL_SHAPES)
+    validate_table(prefix, workflow, TOP_LEVEL_SHAPES)
     nodes = workflow.get("nodes", {})
-    _validate_table(prefix, nodes, dict.fromkeys(nodes, "a table"), "nodes.")
-    _validate_table(f"{prefix}[defaults]: ", workflow.get("defaults", {}), SETTING_SHAPES)
+    validate_table(prefix, nodes, dict.fromkeys(nodes, "a table"), "nodes.")
+    validate_table(f"{prefix}[defaults]: ", workflow.get("defaults", {}), SETTING_SHAPES)
     if "budget" in workflow:
         workflow["budget"] = _validate_budget(workflow_name, workflow["budget"])
     for node_name, node_definition in nodes.items():
         node_prefix = f"{prefix}node '{node_name}': "
-        _validate_table(node_prefix, node_definition, NODE_SHAPES)
-        _validate_table(node_prefix, node_definition.get("limits", {}), LIMITS_SHAPES, "limits.")
+        validate_table(node_prefix, node_definition, NODE_SHAPES)
+        validate_table(node_prefix, node_definition.get("limits", {}), LIMITS_SHAPES, "limits.")
         transitions = node_definition.get("transitions", {})
-        _validate_table(
+        validate_table(
             node_prefix, transitions, dict.fromkeys(transitions, "a string"), "transitions."
         )
 

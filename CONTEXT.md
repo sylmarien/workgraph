@@ -116,12 +116,20 @@ _Avoid_: Global config, user install, home installation
 The workflow and agent definitions the package ships. The CLI reads them from its own package directory. `uv` replaces them on upgrade.
 _Avoid_: Default definitions
 
+**User configuration file**:
+The file `~/.workgraph/config.toml` that holds a user's settings for every run. `run` and `resume` read and validate it before the first node run.
+_Avoid_: Global config, settings file
+
 **Harness**:
 The runtime that executes an agent: `claude` (Claude Code), `codex` (the Codex CLI), or `pi` (Pi), selected by the `harness` setting. Claude reports the cost of a node run; Codex reports token usage, from which workgraph estimates the cost. Pi reports the cost of each model call, and workgraph sums them.
 
 **Harness setting**:
 An agent setting that one harness owns: `allowed_tools` (Claude), `sandbox` and `web_search` (Codex), `tools` (Pi). A node declares it directly or inherits it from `[defaults]`. A node cannot declare a harness setting of another harness; a `[defaults]` harness setting applies only to nodes of its harness. The agent definition's `tools` overrides `allowed_tools`.
 _Avoid_: Tool setting, permission, capability
+
+**Harness command**:
+The executable and the leading arguments that every spawn of a harness runs before the harness arguments. The user configuration file sets it under `[harnesses]`. It defaults to the harness name.
+_Avoid_: Launch command, harness executable
 
 **Run**:
 One execution of a workflow, from its start node until `END`, a failure, an escalation, a park, a budget stop, or an interrupt.

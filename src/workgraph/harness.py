@@ -64,7 +64,10 @@ class Harness(Protocol):
     """What workgraph needs of a harness to run an agent node and render its output."""
 
     def build_argv(self, invocation: AgentInvocation) -> AbstractContextManager[list[str]]:
-        """Yield the argv that runs the agent; a file the argv names exists for the with block."""
+        """Yield the argv that runs the agent; a file the argv names exists for the with block.
+
+        The first item of the argv is the harness name, which the spawn replaces with the harness command.
+        """
 
     def read_result(
         self, invocation: AgentInvocation, stdout_lines: Sequence[str]

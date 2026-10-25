@@ -7,9 +7,12 @@ match. A project workflow therefore shadows a personal one of the same name,
 and both shadow a bundled one. The package bundles three workflows that
 declare the same graph:
 
-- `wg` runs every agent node on Claude Code and requires `claude` on `PATH`.
-- `wg_codex` runs `implement`, `summary`, and `pr` on Codex and requires
-  `codex` on `PATH` as well.
+- `wg` runs every agent node on Claude Code. It requires `claude` on `PATH`,
+  or the harness command that the
+  [user configuration file](user-configuration.md) sets for `claude`.
+- `wg_codex` runs `implement`, `summary`, and `pr` on Codex. It requires
+  `codex` on `PATH` as well, or the harness command that the user
+  configuration file sets for `codex`.
 - `wg-eco` runs every agent node on Claude Code. It runs `dispatch`,
   `implement`, `summary`, and `pr` on Sonnet and the other agent nodes on
   Opus.

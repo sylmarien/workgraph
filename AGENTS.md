@@ -1,8 +1,8 @@
 # workgraph
 
 workgraph orchestrates development workflows declared as graphs. The
-reference pages are `docs/commands.md`, `docs/workflow-files.md`, and
-`docs/agent-definitions.md`.
+reference pages are `docs/commands.md`, `docs/workflow-files.md`,
+`docs/agent-definitions.md`, and `docs/user-configuration.md`.
 The domain language lives in `CONTEXT.md`.
 
 ## Agent skills

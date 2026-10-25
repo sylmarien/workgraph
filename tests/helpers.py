@@ -106,6 +106,17 @@ def write_script(base_directory: Path, script_name: str, script_text: str) -> No
     (directory / f"{script_name}.py").write_text(script_text)
 
 
+def write_user_configuration(home: Path, configuration: str | bytes) -> Path:
+    """Write the user configuration file under the home directory and return its path."""
+    path = home / ".workgraph" / "config.toml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if isinstance(configuration, str):
+        path.write_text(configuration)
+    else:
+        path.write_bytes(configuration)
+    return path
+
+
 def remove_agent(base_directory: Path, agent_name: str) -> None:
     """Delete an agent definition from .workgraph/agents under the base directory."""
     (base_directory / ".workgraph" / "agents" / f"{agent_name}.md").unlink()

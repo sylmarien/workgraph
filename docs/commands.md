@@ -7,13 +7,16 @@
   `a run is stopped at <node>; resume it, or pass --discard to start a new run`
   on stderr, exits 1, and keeps the record. A malformed state file makes `run`
   refuse the same way, with the `malformed run state at <path>: <reason>` line.
-  `--discard` wipes that record and starts a new run.
+  `--discard` wipes that record and starts a new run. `run` reads the
+  [user configuration file](user-configuration.md) before it takes the lock.
 - `workgraph resume` — resume the stopped run in the current directory at the
   node where it stopped. `--decision accept|reject` delivers a decision to a
   parked run. `reject` requires `--feedback "<text>"`; `accept` does not
   take it. `--add-time <duration>` grants the run more time (see
   [Time budget](workflow-files.md#time-budget)); `--add-cost <usd>` grants
-  it more cost (see [Cost budget](workflow-files.md#cost-budget)).
+  it more cost (see [Cost budget](workflow-files.md#cost-budget)). `resume`
+  reads the [user configuration file](user-configuration.md) before it takes
+  the lock.
 - `workgraph status` — report the run in the current directory. Without a
   run: `no run in <dir>` on stderr, exit 1. With a malformed run state:
   `malformed run state at <path>: <reason>` on stderr, exit 1. The first
@@ -240,8 +243,10 @@ The output ends on the stop line:
 The line is colored on a terminal and plain when piped. Exit codes:
 
 - `0` — the run reached `END`.
-- `1` — usage error, invalid workflow, a run already in progress, a stopped
-  run in the directory, nothing to resume, or a malformed run state.
+- `1` — usage error, invalid workflow, an invalid
+  [user configuration file](user-configuration.md#validation), a run already
+  in progress, a stopped run in the directory, nothing to resume, or a
+  malformed run state.
 - `2` — failure: a node run ended without an outcome. The error names the
   node and the failure kind.
 - `3` — escalation: a node hit its visit limit and has no `LIMIT` transition,
