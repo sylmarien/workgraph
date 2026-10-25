@@ -45,6 +45,7 @@ from workgraph.show import (
     show_journal,
     show_node,
 )
+from workgraph.user_configuration import UserConfigurationError
 from workgraph.workflow import (
     END,
     WorkflowError,
@@ -360,6 +361,7 @@ def _report_exit_code(command_action: Callable[[], None]) -> int:
         NothingToResume,
         DecisionError,
         RecordError,
+        UserConfigurationError,
     ) as error:
         print(error, file=sys.stderr)
         return 1

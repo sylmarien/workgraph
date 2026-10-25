@@ -112,7 +112,8 @@ uv tool install workgraph
 `uv tool upgrade workgraph` upgrades it. Requires Python 3.12+. An agent
 node additionally requires the CLI of its harness on `PATH`: `claude` for
 `harness = "claude"`, `codex` for `harness = "codex"`, `pi` for
-`harness = "pi"`.
+`harness = "pi"`. Alternatively, it requires the harness command that the
+[user configuration file](docs/user-configuration.md) sets.
 
 workgraph requires Claude Code 2.1.280 or later, Codex CLI 0.156.1 or
 later, and Pi 0.84.3 or later.
@@ -162,6 +163,7 @@ run.
 - [Commands](docs/commands.md)
 - [Workflow files](docs/workflow-files.md)
 - [Agent definitions](docs/agent-definitions.md)
+- [User configuration file](docs/user-configuration.md)
 
 ## Development
 
