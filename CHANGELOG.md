@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.4.6 (2026-10-25)
+
+### Patch
+
+- Add a user configuration file with harness commands
+  ([`9e6e66d`](https://github.com/sylmarien/workgraph/commit/9e6e66da5df23d8bd2cda0fcb85f47327dd264e2))
+
+
 ## v0.4.5 (2026-10-24)
 
 ### Patch
