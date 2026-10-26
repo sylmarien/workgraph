@@ -22,12 +22,19 @@ from tests.helpers import (
     read_project_output,
     read_project_state,
     read_spawn_argv,
+    read_spawn_prompts,
     remove_agent,
     write_agent,
     write_workflow,
 )
 from workgraph.cli import main
 from workgraph.run import RUN_DIR, is_in_progress
+
+HARNESS_DONE_RESPONSES = [
+    pytest.param("claude", build_outcome_response("done"), id="claude"),
+    pytest.param("codex", build_codex_response("done"), id="codex"),
+    pytest.param("pi", build_pi_response("done"), id="pi"),
+]
 
 
 def test_spawn_flags_follow_the_decisions(
@@ -39,8 +46,10 @@ def test_spawn_flags_follow_the_decisions(
     assert main(["run", "claude_settings", "issue #9"]) == 0
     assert capsys.readouterr().out == "plan: done\nEND · spent 0s\n"
     [argv] = read_spawn_argv(project)
+    [prompt] = read_spawn_prompts(project)
     assert "--bare" not in argv
-    assert find_flag_value(argv, "-p") == "issue #9"
+    assert prompt == "issue #9"
+    assert argv[:2] == ["-p", "--output-format"]
     assert find_flag_value(argv, "--output-format") == "stream-json"
     assert "--verbose" in argv
     schema = json.loads(find_flag_value(argv, "--json-schema"))
@@ -56,6 +65,46 @@ def test_spawn_flags_follow_the_decisions(
     assert find_flag_value(argv, "--model") == "haiku"
     assert find_flag_value(argv, "--effort") == "high"
     assert "sonnet" not in " ".join(argv)
+
+
+@pytest.mark.parametrize(("harness", "response"), HARNESS_DONE_RESPONSES)
+def test_agent_prompts_over_128_kib_reach_the_harness_on_stdin(
+    project: Path,
+    fake_claude: None,
+    fake_codex: None,
+    fake_pi: None,
+    capsys: pytest.CaptureFixture[str],
+    harness: str,
+    response: str,
+) -> None:
+    prompt = "x" * 140_000
+    write_workflow(project, "agents", {"defaults.harness": harness})
+    write_agent(project, "planner", PLANNER_DEFINITION)
+    queue_responses(project, response)
+    assert main(["run", "agents", prompt]) == 0
+    assert capsys.readouterr().out == "plan: done\nEND · spent 0s\n"
+    assert read_spawn_prompts(project, harness) == [prompt]
+    assert read_project_output("plan#1", "prompt") == prompt
+
+
+@pytest.mark.parametrize(("harness", "response"), HARNESS_DONE_RESPONSES)
+def test_a_prompt_that_starts_with_a_hyphen_reaches_the_harness_on_stdin(
+    project: Path,
+    fake_claude: None,
+    fake_codex: None,
+    fake_pi: None,
+    capsys: pytest.CaptureFixture[str],
+    harness: str,
+    response: str,
+) -> None:
+    write_workflow(project, "agents", {"defaults.harness": harness})
+    write_agent(project, "planner", PLANNER_DEFINITION)
+    queue_responses(project, response)
+    assert main(["run", "agents", "--", "-input"]) == 0
+    assert capsys.readouterr().out == "plan: done\nEND · spent 0s\n"
+    assert read_spawn_prompts(project, harness) == ["-input"]
+    [argv] = read_spawn_argv(project, harness)
+    assert "-input" not in argv
 
 
 @pytest.mark.parametrize("allowed_tools", ["Read, BogusTool", "", "Bash(echo *)"])
@@ -251,6 +300,43 @@ def test_unspawnable_harness_stops_the_run(
     assert "node 'plan': spawn failure" in captured.err
 
 
+def test_a_prompt_file_that_cannot_be_written_is_a_spawn_failure(
+    project: Path, fake_claude: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(
+        project, "sandwich", {"nodes.test.command": "mkdir .workgraph/run/build#1.prompt"}
+    )
+    queue_responses(project, build_outcome_response("done"))
+    assert main(["run", "sandwich", "input"]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == "plan: done\ntest: pass\nbuild: failure\nfailure at build · spent 0s\n"
+    assert captured.err == (
+        "node 'build': spawn failure: [Errno 21] Is a directory: '.workgraph/run/build#1.prompt'\n"
+    )
+    state = read_project_state()
+    assert state["stopped"] == "failure"
+    assert state["visits"] == {"plan": 1, "test": 1, "build": 1}
+
+
+def test_a_run_input_that_utf8_cannot_encode_is_a_spawn_failure(
+    project: Path, fake_claude: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "agents")
+    write_agent(project, "planner", PLANNER_DEFINITION)
+    queue_responses(project, build_outcome_response("done"))
+    assert main(["run", "agents", "\udcff"]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == "plan: failure\nfailure at plan · spent 0s\n"
+    assert captured.err == (
+        "node 'plan': spawn failure: "
+        "'utf-8' codec can't encode character '\\udcff' in position 0: surrogates not allowed\n"
+    )
+    state = read_project_state()
+    assert state["stopped"] == "failure"
+    assert state["visits"] == {"plan": 1}
+    assert not (project / "claude-calls.txt").exists()
+
+
 def test_codex_argv_carries_the_definition_model_effort_and_schema(
     project: Path, fake_codex: None, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -269,7 +355,8 @@ def test_codex_argv_carries_the_definition_model_effort_and_schema(
         'model_reasoning_effort="high"',
         'developer_instructions="You are the planner."',
     ]
-    assert argv[-2:] == ["--", "issue #9"]
+    assert argv[-1] == "-"
+    assert read_spawn_prompts(project, "codex") == ["issue #9"]
     # Codex ignores the definition's tools.
     assert "Read, Grep" not in argv
     # The response holds no usage event, so the node run adds nothing to the spent cost.
@@ -340,7 +427,8 @@ def test_codex_web_search_preserves_toml_values(
         if argument == "-c" and argv[index + 1].startswith("tools.web_search=")
     ]
     assert tomllib.loads(override)["tools"]["web_search"] == web_search
-    assert argv[-2:] == ["--", "-input"]
+    assert argv[-1] == "-"
+    assert read_spawn_prompts(project, "codex") == ["-input"]
 
 
 def test_mixed_harness_defaults_apply_only_to_the_owning_harness(
@@ -433,7 +521,7 @@ def test_pi_argv_carries_the_definition_body_model_effort_and_outcome_instructio
     assert main(["run", "agents", "issue #9"]) == 0
     assert capsys.readouterr().out == "plan: done\nEND · spent 0s\n"
     [argv] = read_spawn_argv(project, "pi")
-    assert argv[:-4] == [
+    assert argv[:-2] == [
         "--mode",
         "json",
         "--model",
@@ -444,8 +532,9 @@ def test_pi_argv_carries_the_definition_body_model_effort_and_outcome_instructio
         "You are the planner.",
         "--append-system-prompt",
     ]
-    instruction, no_tools, separator, message = argv[-4:]
-    assert (no_tools, separator, message) == ("--no-tools", "--", "issue #9")
+    instruction, no_tools = argv[-2:]
+    assert no_tools == "--no-tools"
+    assert read_spawn_prompts(project, "pi") == ["issue #9"]
     assert instruction.startswith("When you finish, your final message is a single JSON object")
     schema = json.loads(instruction[instruction.index("{") :])
     assert schema["properties"]["outcome"] == {"enum": ["done"]}

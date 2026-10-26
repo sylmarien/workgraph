@@ -267,10 +267,28 @@ def build_pi_compaction_event(cost: object) -> str:
     return json.dumps({"type": "compaction_end", "result": {"usage": {"cost": {"total": cost}}}})
 
 
+def _read_spawn_records(project: Path, harness_name: str) -> list[tuple[list[str], str]]:
+    """Read the argv and the stdin of each fake-harness spawn, in order.
+
+    A record without a stdin section has an empty stdin.
+    """
+    calls_text = (project / f"{harness_name}-calls.txt").read_bytes().decode()
+    records = []
+    for call in calls_text.split("\0===\0"):
+        if call:
+            argv_text, _, stdin = call.partition("\0===stdin\0")
+            records.append((argv_text.split("\0"), stdin))
+    return records
+
+
 def read_spawn_argv(project: Path, harness_name: str = "claude") -> list[list[str]]:
     """Read the argv of each fake-harness spawn, in order."""
-    calls_text = (project / f"{harness_name}-calls.txt").read_text()
-    return [call.split("\0") for call in calls_text.split("\0===\0") if call]
+    return [argv for argv, _ in _read_spawn_records(project, harness_name)]
+
+
+def read_spawn_prompts(project: Path, harness_name: str = "claude") -> list[str]:
+    """Read the stdin of each fake-harness spawn, in the order of `read_spawn_argv`."""
+    return [stdin for _, stdin in _read_spawn_records(project, harness_name)]
 
 
 def find_flag_value(argv: list[str], flag: str) -> str:

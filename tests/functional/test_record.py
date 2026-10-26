@@ -283,9 +283,11 @@ def test_fanned_out_ends_carry_map_and_no_spent_amounts_and_a_gate_parks(
         "journal.jsonl",
         "lint#1.stderr",
         "lint#1.stdout",
+        "review#1.prompt",
         "review#1.stderr",
         "review#1.stdout",
         "state.json",
+        "test#1.prompt",
         "test#1.stderr",
         "test#1.stdout",
     ]

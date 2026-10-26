@@ -21,6 +21,7 @@ from tests.helpers import (
     read_project_journal,
     read_project_state,
     read_spawn_argv,
+    read_spawn_prompts,
     write_workflow,
 )
 from workgraph import run
@@ -147,10 +148,12 @@ def test_map_delivers_its_incoming_handoff_to_fanned_out_nodes(
     )
     queue_agent_responses(project, "linter", build_outcome_response("pass"))
     assert main(["run", "handoff_into_fan", "issue #9"]) == 0
-    [lint_argv] = [
-        argv for argv in read_spawn_argv(project) if find_flag_value(argv, "--agent") == "linter"
+    [lint_prompt] = [
+        prompt
+        for argv, prompt in zip(read_spawn_argv(project), read_spawn_prompts(project), strict=True)
+        if find_flag_value(argv, "--agent") == "linter"
     ]
-    assert find_flag_value(lint_argv, "-p") == "issue #9\n\nHandoff from plan:\nWatch the edges."
+    assert lint_prompt == "issue #9\n\nHandoff from plan:\nWatch the edges."
 
 
 def test_map_reports_one_header_per_node_and_does_not_forward_the_handoff_it_received(
@@ -163,8 +166,8 @@ def test_map_reports_one_header_per_node_and_does_not_forward_the_handoff_it_rec
         build_outcome_response("done"),
     )
     assert main(["run", "handoff_through_fan", "issue #9"]) == 0
-    build_argv = read_spawn_argv(project)[-1]
-    assert find_flag_value(build_argv, "-p") == "issue #9\n\nHandoff from checks:\nlint: pass"
+    build_prompt = read_spawn_prompts(project)[-1]
+    assert build_prompt == "issue #9\n\nHandoff from checks:\nlint: pass"
 
 
 def test_map_handoffs_concatenate_in_declaration_order(
@@ -180,12 +183,12 @@ def test_map_handoffs_concatenate_in_declaration_order(
         "summarize: done",
         "END · spent 0s",
     ]
-    [summarize_args] = [
-        argv
-        for argv in read_spawn_argv(project)
+    [summarize_prompt] = [
+        prompt
+        for argv, prompt in zip(read_spawn_argv(project), read_spawn_prompts(project), strict=True)
         if find_flag_value(argv, "--agent") == "summarizer"
     ]
-    assert find_flag_value(summarize_args, "-p") == (
+    assert summarize_prompt == (
         "issue #9\n\nHandoff from checks:\n"
         "lint: pass\nLint clean.\n\nreview: pass\nTwo nits.\n\nsmoke: pass"
     )
@@ -204,14 +207,12 @@ def test_map_reports_every_fanned_out_node_outcome_and_failure(
         "lint: pass\nLint clean.\n\nreview: fail\n\nsmoke: failure\n"
         "node 'smoke': spawn failure: [Errno 2] No such file or directory: 'workgraph-no-such-cmd'"
     )
-    [summarize_args] = [
-        argv
-        for argv in read_spawn_argv(project)
+    [summarize_prompt] = [
+        prompt
+        for argv, prompt in zip(read_spawn_argv(project), read_spawn_prompts(project), strict=True)
         if find_flag_value(argv, "--agent") == "summarizer"
     ]
-    assert find_flag_value(summarize_args, "-p") == (
-        f"issue #9\n\nHandoff from checks:\n{expected_handoff}"
-    )
+    assert summarize_prompt == f"issue #9\n\nHandoff from checks:\n{expected_handoff}"
     capsys.readouterr()
     assert main(["show-node", "checks"]) == 0
     assert capsys.readouterr().out.endswith(f"\n── handoff ──\n{expected_handoff}\n\n")

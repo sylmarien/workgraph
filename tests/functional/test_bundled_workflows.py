@@ -22,6 +22,7 @@ from tests.helpers import (
     read_project_output,
     read_repository_head,
     read_spawn_argv,
+    read_spawn_prompts,
     stage_paths,
 )
 from workgraph.cli import main
@@ -256,9 +257,9 @@ def read_last_stop(project: Path) -> tuple[str, str]:
 
 def read_prompts(project: Path) -> list[str]:
     """Return the prompt of each recorded Claude spawn, then of each recorded Codex spawn."""
-    prompts = [find_flag_value(argv, "-p") for argv in read_spawn_argv(project)]
+    prompts = read_spawn_prompts(project)
     if (project / "codex-calls.txt").exists():
-        prompts += [argv[-1] for argv in read_spawn_argv(project, "codex")]
+        prompts += read_spawn_prompts(project, "codex")
     return prompts
 
 
@@ -419,19 +420,20 @@ def test_the_accepted_path_reaches_end(
         assert find_flag_value(implement_argv, "--allowedTools") == (
             "Bash, Read, Edit, Write, Glob, Grep, Agent"
         )
-    claude_spawn_argvs = {
-        find_flag_value(argv, "--agent"): argv for argv in read_spawn_argv(bundled_project)
+    claude_spawns = {
+        find_flag_value(argv, "--agent"): (argv, prompt)
+        for argv, prompt in zip(
+            read_spawn_argv(bundled_project), read_spawn_prompts(bundled_project), strict=True
+        )
     }
-    acceptance_argv = claude_spawn_argvs["wg_acceptance"]
-    assert find_flag_value(acceptance_argv, "-p") == (
-        f"{RUN_INPUT}\n\nStore design:\n{DESIGN_HANDOFF}"
-    )
+    acceptance_argv, acceptance_prompt = claude_spawns["wg_acceptance"]
+    assert acceptance_prompt == f"{RUN_INPUT}\n\nStore design:\n{DESIGN_HANDOFF}"
     assert find_flag_value(acceptance_argv, "--allowedTools") == "Bash, Read, Glob, Grep"
     # validate-acceptance forwards the evidence, and the review node forwards it to each reviewer.
     reviewer_prompt = build_prompt("acceptance", evidence, {"design": DESIGN_HANDOFF})
     for reviewer_name in SORTED_REVIEWER_NAMES:
-        reviewer_argv = claude_spawn_argvs[f"wg_{reviewer_name}"]
-        assert find_flag_value(reviewer_argv, "-p") == reviewer_prompt
+        reviewer_argv, spawned_reviewer_prompt = claude_spawns[f"wg_{reviewer_name}"]
+        assert spawned_reviewer_prompt == reviewer_prompt
         assert find_flag_value(reviewer_argv, "--allowedTools") == "Bash, Read, Glob, Grep"
     assert build_prompt("review", build_review_handoff(), {"acceptance": evidence}) in read_prompts(
         bundled_project
@@ -1357,16 +1359,19 @@ def test_a_defect_without_a_diagnosis_runs_diagnose_and_reset_tree_before_design
     assert (bundled_project / ".gitignore").read_text() == BUNDLED_PROJECT_GITIGNORE
     # The run record survives reset-tree, because its git clean excludes .workgraph/.
     assert read_project_journal(bundled_project)[0]["event"] == "run"
-    spawn_argvs = {
-        find_flag_value(argv, "--agent"): argv for argv in read_spawn_argv(bundled_project)
+    spawns = {
+        find_flag_value(argv, "--agent"): (argv, prompt)
+        for argv, prompt in zip(
+            read_spawn_argv(bundled_project), read_spawn_prompts(bundled_project), strict=True
+        )
     }
-    dispatch_argv = spawn_argvs["wg_dispatch"]
+    dispatch_argv, _ = spawns["wg_dispatch"]
     assert find_flag_value(dispatch_argv, "--model") == "claude-sonnet-5-5"
     assert find_flag_value(dispatch_argv, "--effort") == "medium"
     assert find_flag_value(dispatch_argv, "--allowedTools") == "Bash, Read, Glob, Grep"
-    design_argv = spawn_argvs["wg_design"]
-    assert find_flag_value(design_argv, "-p") == build_prompt("diagnose", DIAGNOSIS_LINK)
-    diagnose_argv = spawn_argvs["wg_diagnose"]
+    design_argv, design_prompt = spawns["wg_design"]
+    assert design_prompt == build_prompt("diagnose", DIAGNOSIS_LINK)
+    diagnose_argv, _ = spawns["wg_diagnose"]
     assert find_flag_value(diagnose_argv, "--model") == find_flag_value(design_argv, "--model")
     assert find_flag_value(diagnose_argv, "--effort") == find_flag_value(design_argv, "--effort")
     assert find_flag_value(diagnose_argv, "--allowedTools") == (

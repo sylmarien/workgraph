@@ -13,7 +13,7 @@ import threading
 import time
 from collections.abc import Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager, nullcontext, suppress
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -843,9 +843,9 @@ def parse_node_name(node_run_name: str) -> str:
     return node_run_name.rpartition("#")[0]
 
 
-def build_output_path(directory: Path, node_run_name: str, stream: str) -> Path:
-    """Return the path of a node run output file: `<run dir>/<node run>.<stream>`."""
-    return directory / RUN_DIR / f"{node_run_name}.{stream}"
+def build_node_run_file_path(directory: Path, node_run_name: str, suffix: str) -> Path:
+    """Return the path of a file that a node run leaves in the run record: `<run dir>/<node run>.<suffix>`."""
+    return directory / RUN_DIR / f"{node_run_name}.{suffix}"
 
 
 def _take_session(
@@ -956,7 +956,7 @@ def _start_node_run(
     """
     if "map" not in node_definition:
         for stream in ("stdout", "stderr"):
-            build_output_path(directory, node_run_name, stream).touch()
+            build_node_run_file_path(directory, node_run_name, stream).touch()
     _append_journal_event(
         directory,
         "start",
@@ -1070,13 +1070,20 @@ def _start_spawn(
     command: str | list[str],
     directory: Path,
     env: dict[str, str] | None,
+    prompt: str | None,
 ) -> subprocess.Popen[bytes]:
-    """Open the node run output files and start the command; raise KeyboardInterrupt for a refused spawn."""
+    """Open the node run files and start the command; raise KeyboardInterrupt for a refused spawn."""
     try:
         argv = shlex.split(command) if isinstance(command, str) else command
+        prompt_path = build_node_run_file_path(directory, node_run_name, "prompt")
+        if prompt is not None:
+            prompt_path.write_text(prompt, encoding="utf-8")
         with (
-            build_output_path(directory, node_run_name, "stdout").open("w") as stdout,
-            build_output_path(directory, node_run_name, "stderr").open("w") as stderr,
+            build_node_run_file_path(directory, node_run_name, "stdout").open("w") as stdout,
+            build_node_run_file_path(directory, node_run_name, "stderr").open("w") as stderr,
+            prompt_path.open("rb")
+            if prompt is not None
+            else nullcontext(subprocess.DEVNULL) as stdin,
             # The lock spans the check, the start, and the add: cancel_spawns_in_progress sees the
             # spawn or _spawn refuses it.
             _SPAWNS_IN_PROGRESS_LOCK,
@@ -1087,7 +1094,7 @@ def _start_spawn(
                 argv,
                 cwd=directory,
                 env=env,
-                stdin=subprocess.DEVNULL,
+                stdin=stdin,
                 stdout=stdout,
                 stderr=stderr,
                 start_new_session=True,
@@ -1107,16 +1114,18 @@ def _spawn(
     hard_time_limit: float | None,
     spent_time: float,
     env: dict[str, str] | None = None,
+    prompt: str | None = None,
 ) -> subprocess.Popen[bytes]:
     """Run the command in its own process group in directory; write its output to the node run's files.
 
-    The command reads no stdin and runs in env, which defaults to workgraph's environment.
+    The command reads the prompt on stdin when _spawn receives one, and no stdin otherwise.
+    The command runs in env, which defaults to workgraph's environment.
     _spawn cancels the spawn when the spent time reaches the hard limit, and when an interrupt
     reaches it. _spawn raises KeyboardInterrupt for a spawn that cancel_spawns_in_progress
     cancelled or refused.
     """
     timeout = None if hard_time_limit is None else hard_time_limit - spent_time
-    process = _start_spawn(node_run_name, command, directory, env)
+    process = _start_spawn(node_run_name, command, directory, env, prompt)
     try:
         process.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -1141,7 +1150,7 @@ def _format_command_handoff(
 ) -> str:
     """Return the handoff of a failed command node run, with the last lines of each non-empty node run output."""
     output_paths = {
-        stream: build_output_path(directory, node_run_name, stream)
+        stream: build_node_run_file_path(directory, node_run_name, stream)
         for stream in ("stdout", "stderr")
     }
     header = "\n".join(
@@ -1179,7 +1188,7 @@ def _run_command(
         if name not in ("WORKGRAPH_STORE", "WORKGRAPH_HANDOFF")
     }
     if "read" in node_definition:
-        store_directory = build_output_path(
+        store_directory = build_node_run_file_path(
             run_context.directory, node_run_name, "store"
         ).absolute()
         store_directory.mkdir()
@@ -1187,7 +1196,9 @@ def _run_command(
             (store_directory / slot).write_text(slot_text, encoding="utf-8")
         env["WORKGRAPH_STORE"] = str(store_directory)
     if handoff is not None:
-        handoff_file = build_output_path(run_context.directory, node_run_name, "handoff").absolute()
+        handoff_file = build_node_run_file_path(
+            run_context.directory, node_run_name, "handoff"
+        ).absolute()
         handoff_file.write_text(handoff[1], encoding="utf-8")
         env["WORKGRAPH_HANDOFF"] = str(handoff_file)
     # _spawn splits the text with shlex.split, which inverts shlex.join.
@@ -1414,7 +1425,7 @@ def _build_agent_message(
 
 def _read_stdout_lines(directory: Path, node_run_name: str) -> list[str]:
     """Read the lines a node run wrote to its stdout file."""
-    return build_output_path(directory, node_run_name, "stdout").read_text().splitlines()
+    return build_node_run_file_path(directory, node_run_name, "stdout").read_text().splitlines()
 
 
 def _record_fallback(directory: Path, node_run_name: str, exit_message: str) -> None:
@@ -1423,8 +1434,8 @@ def _record_fallback(directory: Path, node_run_name: str, exit_message: str) -> 
     The event comes last, so a follower that reads it finds the fresh output files.
     """
     for stream in ("stdout", "stderr"):
-        plain_path = build_output_path(directory, node_run_name, stream)
-        plain_path.rename(build_output_path(directory, node_run_name, f"resume.{stream}"))
+        plain_path = build_node_run_file_path(directory, node_run_name, stream)
+        plain_path.rename(build_node_run_file_path(directory, node_run_name, f"resume.{stream}"))
         plain_path.touch()
     _append_journal_event(directory, "fallback", node=node_run_name, error=exit_message)
 
@@ -1521,6 +1532,7 @@ def _spawn_agent(
             run_context.directory,
             run_context.hard_time_limit,
             spent_time,
+            prompt=invocation.prompt,
         )
     return process.returncode
 

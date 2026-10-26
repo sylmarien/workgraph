@@ -9,11 +9,11 @@ from tests.helpers import (
     ANY_SPENT_SECONDS,
     PLANNER_DEFINITION,
     build_outcome_response,
-    find_flag_value,
     queue_agent_responses,
     queue_responses,
     read_project_state,
     read_spawn_argv,
+    read_spawn_prompts,
     write_agent,
     write_workflow,
 )
@@ -63,8 +63,10 @@ def test_accept_forwards_the_pending_handoff_unchanged(
     queue_responses(project, build_outcome_response("done"))
     assert main(["resume", "--decision", "accept"]) == 0
     assert capsys.readouterr().out == "approve: accept\nbuild: done\nEND · spent 0s\n"
-    prompts = [find_flag_value(argv, "-p") for argv in read_spawn_argv(project)]
-    assert prompts == ["issue #9", "issue #9\n\nHandoff from plan:\nSplit the work in two."]
+    assert read_spawn_prompts(project) == [
+        "issue #9",
+        "issue #9\n\nHandoff from plan:\nSplit the work in two.",
+    ]
     assert read_project_state() == {
         "workflow": "gated_agents",
         "input": "issue #9",
@@ -99,7 +101,7 @@ def test_reject_delivers_the_feedback_as_a_json_handoff_from_the_gate(
     queue_responses(project, build_outcome_response("done"))
     assert main(["resume", "--decision", "reject", "--feedback", "Feedback:\nThree parts."]) == 4
     assert capsys.readouterr().out == "approve: reject\nplan: done\n" + PARKED_PLAN_OUTPUT
-    prompt = find_flag_value(read_spawn_argv(project)[1], "-p")
+    prompt = read_spawn_prompts(project)[1]
     prefix = "issue #9\n\nHandoff from approve:\n"
     assert prompt.startswith(prefix)
     assert json.loads(prompt.removeprefix(prefix)) == {
@@ -129,7 +131,7 @@ def test_reject_without_review_material_sends_null(project: Path, fake_claude: N
     queue_responses(project, build_outcome_response("done"), build_outcome_response("done"))
     assert main(["run", "gated_agents", "issue #9"]) == 4
     assert main(["resume", "--decision", "reject", "--feedback", "No."]) == 4
-    prompt = find_flag_value(read_spawn_argv(project)[1], "-p")
+    prompt = read_spawn_prompts(project)[1]
     assert json.loads(prompt.removeprefix("issue #9\n\nHandoff from approve:\n")) == {
         "received": None,
         "feedback": "No.",

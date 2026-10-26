@@ -4,6 +4,7 @@ the Pi transcript, called without a run."""
 import json
 from dataclasses import replace
 from pathlib import Path
+from types import ModuleType
 from typing import Any
 
 import pytest
@@ -39,6 +40,24 @@ def build_invocation(**fields: Any) -> AgentInvocation:
     return AgentInvocation(**{**defaults, **fields})
 
 
+@pytest.mark.parametrize("harness_module", [claude, codex, pi], ids=["claude", "codex", "pi"])
+@pytest.mark.parametrize("session", [None, "sess-1"], ids=["fresh", "resumed"])
+def test_no_harness_argv_holds_the_prompt_or_a_separator(
+    harness_module: ModuleType, session: str | None
+) -> None:
+    invocation = build_invocation(prompt="issue #9", session=session)
+    with harness_module.build_argv(invocation) as argv:
+        pass
+    assert "issue #9" not in argv
+    assert "--" not in argv
+
+
+def test_a_codex_argv_ends_with_the_stdin_prompt_argument() -> None:
+    with codex.build_argv(build_invocation()) as argv:
+        pass
+    assert argv[-1] == "-"
+
+
 def test_a_resumed_claude_argv_names_the_session_and_keeps_every_fresh_flag() -> None:
     invocation = build_invocation()
     with claude.build_argv(invocation) as fresh_argv:
@@ -51,7 +70,8 @@ def test_a_resumed_claude_argv_names_the_session_and_keeps_every_fresh_flag() ->
     assert "--verbose" in resumed_argv
     for flag in SHARED_CLAUDE_FLAGS:
         assert find_flag_value(resumed_argv, flag) == find_flag_value(fresh_argv, flag)
-    assert find_flag_value(resumed_argv, "-p") == "issue #9"
+    assert fresh_argv[1:3] == ["-p", "--output-format"]
+    assert resumed_argv[1:3] == ["-p", "--output-format"]
 
 
 def test_a_resumed_codex_argv_names_the_session_and_overrides_the_sandbox() -> None:
@@ -67,7 +87,7 @@ def test_a_resumed_codex_argv_names_the_session_and_overrides_the_sandbox() -> N
         'sandbox_mode="read-only"',
         "tools.web_search=true",
     ]
-    assert argv[-2:] == ["--", "issue #9"]
+    assert argv[-1] == "-"
     assert schema["required"] == ["outcome", "handoff"]
     assert schema["additionalProperties"] is False
 
@@ -210,13 +230,13 @@ PI_FRESH_ARGV_START = [
 def test_a_fresh_pi_argv_carries_the_definition_body_and_the_outcome_instruction() -> None:
     with pi.build_argv(build_invocation()) as argv:
         pass
-    assert argv[:-4] == PI_FRESH_ARGV_START
-    instruction, no_tools, separator, prompt = argv[-4:]
+    assert argv[:-2] == PI_FRESH_ARGV_START
+    instruction, no_tools = argv[-2:]
     assert instruction.startswith(PI_INSTRUCTION_START)
     outcome_schema = json.loads(instruction.removeprefix(PI_INSTRUCTION_START))
     assert outcome_schema["properties"]["outcome"] == {"enum": ["done"]}
     assert outcome_schema["required"] == ["outcome"]
-    assert (no_tools, separator, prompt) == ("--no-tools", "--", "issue #9")
+    assert no_tools == "--no-tools"
     assert "Plans the work." not in argv
     assert "Read, Grep" not in argv
 
@@ -236,9 +256,8 @@ def test_a_resumed_pi_argv_names_the_session_and_keeps_every_fresh_flag() -> Non
         pass
     with pi.build_argv(replace(invocation, session="sess-1")) as resumed_argv:
         pass
-    separator_index = resumed_argv.index("--")
-    assert resumed_argv[separator_index - 2 : separator_index] == ["--session", "sess-1"]
-    assert resumed_argv[: separator_index - 2] + resumed_argv[separator_index:] == fresh_argv
+    assert resumed_argv[-2:] == ["--session", "sess-1"]
+    assert resumed_argv[:-2] == fresh_argv
     assert "--session" not in fresh_argv
 
 

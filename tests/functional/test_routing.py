@@ -33,6 +33,7 @@ from tests.helpers import (
     read_project_state,
     read_record_bytes,
     read_spawn_argv,
+    read_spawn_prompts,
     write_agent,
     write_record,
     write_workflow,
@@ -266,8 +267,7 @@ def test_handoff_appears_labelled_in_successor_prompt(project: Path, fake_claude
         build_outcome_response("done"),
     )
     assert main(["run", "pair", "issue #9"]) == 0
-    prompts = [find_flag_value(argv, "-p") for argv in read_spawn_argv(project)]
-    assert prompts == [
+    assert read_spawn_prompts(project) == [
         "issue #9",
         "issue #9\n\nHandoff from plan:\nSplit the work in two.",
         "issue #9",
@@ -305,8 +305,10 @@ def test_command_forwards_the_handoff_it_received(project: Path, fake_claude: No
         build_outcome_response("done"),
     )
     assert main(["run", "sandwich", "issue #9"]) == 0
-    prompts = [find_flag_value(argv, "-p") for argv in read_spawn_argv(project)]
-    assert prompts == ["issue #9", "issue #9\n\nHandoff from plan:\nSplit the work in two."]
+    assert read_spawn_prompts(project) == [
+        "issue #9",
+        "issue #9\n\nHandoff from plan:\nSplit the work in two.",
+    ]
     assert "handoff" not in read_project_state()
 
 
@@ -322,8 +324,7 @@ def test_handoff_forwarded_by_a_command_is_delivered_on_resume(
     assert read_project_state()["handoff"] == ["plan", "Split the work in two."]
     queue_responses(project, build_outcome_response("done"))
     assert main(["resume"]) == 0
-    prompts = [find_flag_value(argv, "-p") for argv in read_spawn_argv(project)]
-    assert prompts == [
+    assert read_spawn_prompts(project) == [
         "issue #9",
         "issue #9\n\nHandoff from plan:\nSplit the work in two.",
         "issue #9\n\nHandoff from plan:\nSplit the work in two.",
@@ -337,8 +338,7 @@ def test_a_failed_command_delivers_its_handoff_to_the_agent_it_routes_to(
     write_agent(project, "planner", PLANNER_DEFINITION)
     queue_responses(project, build_outcome_response("done"), build_outcome_response("done"))
     assert main(["run", "sandwich", "issue #9"]) == 0
-    prompts = [find_flag_value(argv, "-p") for argv in read_spawn_argv(project)]
-    assert prompts == [
+    assert read_spawn_prompts(project) == [
         "issue #9",
         "issue #9\n\nHandoff from test:\n"
         "sh -c 'exit 3'\n"
@@ -358,8 +358,7 @@ def test_a_failed_command_delivers_the_last_lines_of_each_node_run_output(
     write_agent(project, "planner", PLANNER_DEFINITION)
     queue_responses(project, build_outcome_response("done"), build_outcome_response("done"))
     assert main(["run", "sandwich", "issue #9"]) == 0
-    prompts = [find_flag_value(argv, "-p") for argv in read_spawn_argv(project)]
-    assert prompts == [
+    assert read_spawn_prompts(project) == [
         "issue #9",
         "issue #9\n\nHandoff from test:\n"
         "sh -c 'echo out; echo err >&2; exit 3'\n"
@@ -446,8 +445,7 @@ def test_the_handoff_of_a_failed_command_is_delivered_on_resume(
     queue_responses(project, build_outcome_response("done"))
     assert main(["resume"]) == 0
     handoff_prompt = f"issue #9\n\nHandoff from test:\n{handoff_text}"
-    prompts = [find_flag_value(argv, "-p") for argv in read_spawn_argv(project)]
-    assert prompts == ["issue #9", handoff_prompt, handoff_prompt]
+    assert read_spawn_prompts(project) == ["issue #9", handoff_prompt, handoff_prompt]
 
 
 def test_resume_after_a_failure_completes_the_run(
@@ -502,8 +500,7 @@ def test_undelivered_handoff_is_delivered_on_resume(project: Path, fake_claude: 
     assert main(["run", "pair", "issue #9"]) == 2
     queue_responses(project, build_outcome_response("done"))
     assert main(["resume"]) == 0
-    prompts = [find_flag_value(argv, "-p") for argv in read_spawn_argv(project)]
-    assert prompts == [
+    assert read_spawn_prompts(project) == [
         "issue #9",
         "issue #9\n\nHandoff from plan:\nSplit the work in two.",
         "issue #9\n\nHandoff from plan:\nSplit the work in two.",
@@ -997,7 +994,7 @@ def test_codex_run_delivers_the_input_and_the_handoff(
         capsys.readouterr().out
         == "plan: done\nbuild: rework\nplan: done\nbuild: done\nEND · spent 0s\n"
     )
-    assert [argv[-1] for argv in read_spawn_argv(project, "codex")] == [
+    assert read_spawn_prompts(project, "codex") == [
         "issue #9",
         "issue #9\n\nHandoff from plan:\nSplit the work in two.",
         "issue #9",

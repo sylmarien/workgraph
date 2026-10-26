@@ -67,6 +67,7 @@ class Harness(Protocol):
         """Yield the argv that runs the agent; a file the argv names exists for the with block.
 
         The first item of the argv is the harness name, which the spawn replaces with the harness command.
+        The argv holds no prompt; the spawn delivers `invocation.prompt` on stdin.
         """
 
     def read_result(

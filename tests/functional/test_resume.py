@@ -24,6 +24,7 @@ from tests.helpers import (
     read_project_output,
     read_project_state,
     read_spawn_argv,
+    read_spawn_prompts,
     write_agent,
     write_rework_project,
     write_workflow,
@@ -32,7 +33,7 @@ from workgraph.cli import main
 from workgraph.run import (
     JOURNAL_FILE,
     STATE_FILE,
-    build_output_path,
+    build_node_run_file_path,
 )
 
 
@@ -59,7 +60,7 @@ def test_a_re_entered_claude_node_resumes_its_latest_session(
     assert find_flag_value(second_plan_argv, "--resume") == "plan-1"
     for flag in SHARED_CLAUDE_FLAGS:
         assert find_flag_value(second_plan_argv, flag) == find_flag_value(first_plan_argv, flag)
-    assert find_flag_value(second_plan_argv, "-p") == "Handoff from build:\nRedo the plan."
+    assert read_spawn_prompts(project)[2] == "Handoff from build:\nRedo the plan."
     assert read_project_state()["sessions"] == {"plan": "plan-2", "build": "build-2"}
 
 
@@ -97,7 +98,7 @@ def test_a_re_entered_codex_node_resumes_its_session(project: Path, fake_codex: 
     assert not any(arg.startswith("developer_instructions=") for arg in second_plan_argv)
     for flag in ("--model", "-c"):
         assert find_flag_value(second_plan_argv, flag) == find_flag_value(first_plan_argv, flag)
-    assert second_plan_argv[-2:] == ["--", "Handoff from build:\nRedo the plan."]
+    assert read_spawn_prompts(project, "codex")[2] == "Handoff from build:\nRedo the plan."
     assert read_project_state()["sessions"] == {"plan": "plan-2", "build": "build-2"}
     assert read_project_state()["session_costs"] == {"plan": 0.0, "build": 0.0}
     end_events = [event for event in read_project_journal() if event["event"] == "end"]
@@ -159,10 +160,7 @@ def test_a_re_entry_without_a_handoff_sends_the_fixed_line(
         build_outcome_response("done"),
     )
     assert main(["run", "pair", "issue #9"]) == 0
-    assert (
-        find_flag_value(read_spawn_argv(project)[2], "-p")
-        == "The run re-entered plan with no handoff."
-    )
+    assert read_spawn_prompts(project)[2] == "The run re-entered plan with no handoff."
 
 
 def test_a_grace_entry_resumes_the_session_of_the_failed_node_run(
@@ -201,7 +199,7 @@ def test_a_grace_entry_after_a_budget_stop_resumes_the_session(
     assert read_project_state()["session_costs"] == {"plan": 1.2}
     resumed_argv = read_spawn_argv(project)[1]
     assert find_flag_value(resumed_argv, "--resume") == "plan-1"
-    assert find_flag_value(resumed_argv, "-p") == "Handoff from plan:\nAgain."
+    assert read_spawn_prompts(project)[1] == "Handoff from plan:\nAgain."
     assert "fallback" not in [event["event"] for event in read_project_journal()]
 
 
@@ -217,7 +215,7 @@ def test_an_interrupted_claude_node_run_stores_its_session_for_the_resume(
     assert main(["resume"]) == 0
     resumed_argv = read_spawn_argv(project)[1]
     assert find_flag_value(resumed_argv, "--resume") == "plan-1"
-    assert find_flag_value(resumed_argv, "-p") == "The run re-entered plan with no handoff."
+    assert read_spawn_prompts(project)[1] == "The run re-entered plan with no handoff."
     journal = read_project_journal()
     start_events = [event for event in journal if event["event"] == "start"]
     assert start_events[1]["node"] == "plan#2"
@@ -240,7 +238,7 @@ def test_an_interrupted_codex_node_run_stores_its_session_for_the_resume(
     assert main(["resume"]) == 0
     resumed_argv = read_spawn_argv(project, "codex")[1]
     assert resumed_argv[:3] == ["exec", "resume", "plan-1"]
-    assert resumed_argv[-2:] == ["--", "The run re-entered plan with no handoff."]
+    assert read_spawn_prompts(project, "codex")[1] == "The run re-entered plan with no handoff."
     journal = read_project_journal()
     start_events = [event for event in journal if event["event"] == "start"]
     assert start_events[1]["node"] == "plan#2"
@@ -270,7 +268,7 @@ def test_the_resume_of_an_interrupted_session_receives_the_handoff_alone(
     assert main(["resume"]) == 0
     resumed_argv = read_spawn_argv(project)[2]
     assert find_flag_value(resumed_argv, "--resume") == "plan-1"
-    assert find_flag_value(resumed_argv, "-p") == "Handoff from plan:\nAgain."
+    assert read_spawn_prompts(project)[2] == "Handoff from plan:\nAgain."
 
 
 def test_a_failed_resume_of_an_interrupted_session_falls_back_to_one_fresh_spawn(
@@ -283,7 +281,7 @@ def test_a_failed_resume_of_an_interrupted_session_falls_back_to_one_fresh_spawn
     assert len(argvs) == 4
     assert find_flag_value(argvs[2], "--resume") == "plan-1"
     assert "--resume" not in argvs[3]
-    assert find_flag_value(argvs[3], "-p") == "issue #9\n\nHandoff from plan:\nAgain."
+    assert read_spawn_prompts(project)[3] == "issue #9\n\nHandoff from plan:\nAgain."
     assert [event["event"] for event in read_project_journal()].count("fallback") == 1
 
 
@@ -299,7 +297,7 @@ def test_a_fresh_node_run_cut_before_its_stdout_names_a_session_stores_none(
     assert main(["resume"]) == 0
     fresh_argv = read_spawn_argv(project)[1]
     assert "--resume" not in fresh_argv
-    assert find_flag_value(fresh_argv, "-p") == "issue #9"
+    assert read_spawn_prompts(project)[1] == "issue #9"
     start_events = [event for event in read_project_journal() if event["event"] == "start"]
     assert start_events[1]["node"] == "plan#2"
     assert "session" not in start_events[1]
@@ -374,7 +372,12 @@ def test_a_failed_resume_falls_back_to_one_fresh_spawn(
     argvs = read_spawn_argv(project)
     assert len(argvs) == 3
     assert "--resume" not in argvs[2]
-    assert find_flag_value(argvs[2], "-p") == "issue #9\n\nHandoff from plan:\nAgain."
+    assert read_spawn_prompts(project) == [
+        "issue #9",
+        "Handoff from plan:\nAgain.",
+        "issue #9\n\nHandoff from plan:\nAgain.",
+    ]
+    assert read_project_output("plan#2", "prompt") == "issue #9\n\nHandoff from plan:\nAgain."
     state = read_project_state()
     assert state["visits"] == {"plan": 2}
     assert state["sessions"] == {"plan": "plan-2"}
@@ -555,7 +558,7 @@ def cut_the_first_plan_node_run(
     drop_stored_session("plan")
 
 
-PLAN_STDOUT_FILE = build_output_path(Path(), "plan#1", "stdout")
+PLAN_STDOUT_FILE = build_node_run_file_path(Path(), "plan#1", "stdout")
 
 
 def resume_into_the_next_plan_spawn(project: Path, spawn_index: int = 1) -> list[str]:
@@ -571,7 +574,7 @@ def test_a_cut_claude_node_run_is_resumed_from_the_session_its_stdout_names(
     cut_the_first_plan_node_run(project, build_claude_session_event("plan-1") + "\tINTERRUPT")
     resumed_argv = resume_into_the_next_plan_spawn(project)
     assert find_flag_value(resumed_argv, "--resume") == "plan-1"
-    assert find_flag_value(resumed_argv, "-p") == "The run re-entered plan with no handoff."
+    assert read_spawn_prompts(project)[1] == "The run re-entered plan with no handoff."
     journal = read_project_journal()
     start_events = [event for event in journal if event["event"] == "start"]
     assert start_events[1]["node"] == "plan#2"
@@ -593,7 +596,7 @@ def test_a_cut_codex_node_run_is_resumed_from_the_session_its_stdout_names(
     assert main(["resume"]) == 0
     resumed_argv = read_spawn_argv(project, "codex")[1]
     assert resumed_argv[:3] == ["exec", "resume", "plan-1"]
-    assert resumed_argv[-2:] == ["--", "The run re-entered plan with no handoff."]
+    assert read_spawn_prompts(project, "codex")[1] == "The run re-entered plan with no handoff."
     assert read_project_state()["session_costs"] == {"plan": 0.0}
 
 
@@ -604,7 +607,7 @@ def test_the_resume_of_a_cut_node_run_receives_the_handoff_alone(
     drop_stored_session("plan")
     resumed_argv = resume_into_the_next_plan_spawn(project, spawn_index=2)
     assert find_flag_value(resumed_argv, "--resume") == "plan-1"
-    assert find_flag_value(resumed_argv, "-p") == "Handoff from plan:\nAgain."
+    assert read_spawn_prompts(project)[2] == "Handoff from plan:\nAgain."
 
 
 def test_a_stored_session_wins_over_the_session_the_stdout_names(
@@ -627,7 +630,7 @@ def test_an_ended_node_run_without_a_stored_session_starts_fresh(
     drop_stored_session("plan")
     fresh_argv = resume_into_the_next_plan_spawn(project)
     assert "--resume" not in fresh_argv
-    assert find_flag_value(fresh_argv, "-p") == "issue #9"
+    assert read_spawn_prompts(project)[1] == "issue #9"
 
 
 def test_a_cut_fanned_out_agent_node_run_is_resumed_and_a_command_runs_as_before(
@@ -727,7 +730,7 @@ def test_a_read_session_the_harness_cannot_resume_falls_back_to_one_fresh_spawn(
     argvs = read_spawn_argv(project)
     assert find_flag_value(argvs[1], "--resume") == "plan-1"
     assert "--resume" not in argvs[2]
-    assert find_flag_value(argvs[2], "-p") == "issue #9"
+    assert read_spawn_prompts(project)[2] == "issue #9"
     assert [event["event"] for event in read_project_journal()].count("fallback") == 1
 
 
@@ -788,12 +791,12 @@ def test_a_cut_node_run_whose_stdout_names_no_session_is_resumed_from_the_sessio
     )
     assert main(["run", "rework", "issue #9"]) == 130
     drop_stored_session("plan", session_cost=0.5)
-    change_stdout_file(build_output_path(Path(), "plan#2", "stdout"))
+    change_stdout_file(build_node_run_file_path(Path(), "plan#2", "stdout"))
     queue_responses(project, build_outcome_response("done", cost=0.75, session="plan-1"))
     assert main(["resume"]) == 0
     resumed_argv = read_spawn_argv(project)[2]
     assert find_flag_value(resumed_argv, "--resume") == "plan-1"
-    assert find_flag_value(resumed_argv, "-p") == "Handoff from plan:\nAgain."
+    assert read_spawn_prompts(project)[2] == "Handoff from plan:\nAgain."
     assert read_project_state()["spent_cost"] == 0.75
 
 
@@ -811,7 +814,7 @@ def test_a_cut_node_run_that_fell_back_and_names_no_session_starts_fresh(
     drop_stored_session("plan")
     fresh_argv = resume_into_the_next_plan_spawn(project, spawn_index=3)
     assert "--resume" not in fresh_argv
-    assert find_flag_value(fresh_argv, "-p") == "issue #9\n\nHandoff from plan:\nAgain."
+    assert read_spawn_prompts(project)[3] == "issue #9\n\nHandoff from plan:\nAgain."
 
 
 def test_a_cut_node_run_is_resumed_from_the_session_of_a_start_event_after_its_fallback(
@@ -887,8 +890,8 @@ def test_a_re_entered_pi_node_resumes_its_session_and_keeps_every_fresh_flag(
     assert split_pi_argv_at_session(first_plan_argv)[1] is None
     resumed_argv, session = split_pi_argv_at_session(second_plan_argv)
     assert session == "plan-1"
-    assert resumed_argv[:-1] == first_plan_argv[:-1]
-    assert second_plan_argv[-2:] == ["--", "Handoff from build:\nRedo the plan."]
+    assert resumed_argv == first_plan_argv
+    assert read_spawn_prompts(project, "pi")[2] == "Handoff from build:\nRedo the plan."
     assert read_project_state()["sessions"] == {"plan": "plan-2", "build": "build-2"}
     assert read_project_state()["session_costs"] == {"plan": 0.0, "build": 0.0}
     end_events = [event for event in read_project_journal() if event["event"] == "end"]
@@ -913,7 +916,7 @@ def test_a_failed_pi_resume_falls_back_to_a_fresh_session_and_counts_both_costs(
     fallback_argv, fallback_session = split_pi_argv_at_session(argvs[2])
     assert fallback_session is None
     assert fallback_argv == argvs[2]
-    assert argvs[2][-1] == "issue #9\n\nHandoff from plan:\nAgain."
+    assert read_spawn_prompts(project, "pi")[2] == "issue #9\n\nHandoff from plan:\nAgain."
     state = read_project_state()
     assert state["sessions"] == {"plan": "plan-2"}
     # Session plan-2 holds only the fallback spawn's cost.

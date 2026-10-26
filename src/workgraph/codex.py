@@ -124,8 +124,8 @@ def build_argv(invocation: AgentInvocation) -> Iterator[list[str]]:
             schema_file.name,
             *_build_web_search_argv(invocation),
         ]
-        # The prompt is any text; `--` keeps one starting with a hyphen out of the options.
-        yield [*argv, "--", invocation.prompt]
+        # The prompt `-` makes Codex read the prompt from stdin.
+        yield [*argv, "-"]
 
 
 def _read_auth_mode() -> str:

@@ -15,7 +15,7 @@ from workgraph.run import (
     GREY,
     JOURNAL_FILE,
     RecordError,
-    build_output_path,
+    build_node_run_file_path,
     format_duration,
     format_running_line,
     format_stop_line,
@@ -585,7 +585,7 @@ def _open_output(
     record: _RunRecord, node_run_name: str, stream: str, resumed_spawn: bool = False
 ) -> _LineReader:
     """Return the reader of one node run output file; a missing file is an error."""
-    output_path = build_output_path(
+    output_path = build_node_run_file_path(
         record.directory, node_run_name, f"resume.{stream}" if resumed_spawn else stream
     )
     try:
