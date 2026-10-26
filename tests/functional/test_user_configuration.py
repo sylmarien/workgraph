@@ -18,6 +18,7 @@ from tests.helpers import (
     queue_responses,
     read_record_bytes,
     read_spawn_argv,
+    read_spawn_prompts,
     write_rework_project,
     write_user_configuration,
     write_workflow,
@@ -65,7 +66,8 @@ def test_a_harness_without_a_harness_command_runs_its_name(
     assert captured.err == ""
     [argv] = read_spawn_argv(project, harness)
     assert argv[0] == FIRST_HARNESS_ARGUMENTS[harness]
-    assert "issue #9" in argv
+    assert "issue #9" not in argv
+    assert read_spawn_prompts(project, harness) == ["issue #9"]
 
 
 @pytest.mark.parametrize("harness", ["claude", "codex", "pi"])
@@ -90,7 +92,8 @@ def test_a_string_harness_command_runs_the_executable_on_path(
     assert captured.err == ""
     [argv] = read_spawn_argv(project, special_executable)
     assert argv[0] == FIRST_HARNESS_ARGUMENTS[harness]
-    assert "issue #9" in argv
+    assert "issue #9" not in argv
+    assert read_spawn_prompts(project, special_executable) == ["issue #9"]
     assert not (project / f"{harness}-calls.txt").exists()
 
 
@@ -116,7 +119,8 @@ def test_a_list_harness_command_runs_its_items_before_the_harness_arguments(
     assert captured.err == ""
     [argv] = read_spawn_argv(project, special_executable)
     assert argv[:3] == ["--profile", "work", FIRST_HARNESS_ARGUMENTS[harness]]
-    assert "issue #9" in argv
+    assert "issue #9" not in argv
+    assert read_spawn_prompts(project, special_executable) == ["issue #9"]
 
 
 def test_a_separator_at_the_end_of_a_harness_command_precedes_the_harness_arguments(
@@ -134,7 +138,8 @@ def test_a_separator_at_the_end_of_a_harness_command_precedes_the_harness_argume
     assert captured.err == ""
     [argv] = read_spawn_argv(project, "wrapper")
     assert argv[:2] == ["--", FIRST_HARNESS_ARGUMENTS["claude"]]
-    assert "issue #9" in argv
+    assert "issue #9" not in argv
+    assert read_spawn_prompts(project, "wrapper") == ["issue #9"]
     assert not (project / "claude-calls.txt").exists()
 
 
@@ -162,7 +167,8 @@ def test_a_leading_tilde_expands_only_in_the_executable(
     assert captured.err == ""
     [argv] = read_spawn_argv(project, "pi")
     assert argv[: len(leading_arguments) + 1] == [*leading_arguments, FIRST_HARNESS_ARGUMENTS["pi"]]
-    assert "issue #9" in argv
+    assert "issue #9" not in argv
+    assert read_spawn_prompts(project, "pi") == ["issue #9"]
 
 
 def test_a_resumed_spawn_and_its_fallback_run_the_harness_command(

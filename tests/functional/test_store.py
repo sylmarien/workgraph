@@ -11,6 +11,7 @@ from tests.helpers import (
     queue_agent_responses,
     read_project_state,
     read_spawn_argv,
+    read_spawn_prompts,
     write_workflow,
 )
 from workgraph.cli import main
@@ -25,8 +26,8 @@ BUILD_FRESH_PROMPT = f"issue #9\n\n{PLAN_THEN_BRIEF_BLOCKS}\n\nHandoff from plan
 def read_agent_prompts(project: Path, agent_name: str) -> list[str]:
     """Return the prompts of the spawns of the agent, in order."""
     return [
-        find_flag_value(argv, "-p")
-        for argv in read_spawn_argv(project)
+        prompt
+        for argv, prompt in zip(read_spawn_argv(project), read_spawn_prompts(project), strict=True)
         if find_flag_value(argv, "--agent") == agent_name
     ]
 
@@ -111,9 +112,7 @@ def test_a_resumed_spawn_receives_the_slots_then_the_handoff_or_the_fixed_line(
     assert main(["run", "store", "issue #9"]) == 0
     resumed_argv = read_spawn_argv(project)[3]
     assert find_flag_value(resumed_argv, "--resume") == "build-1"
-    assert (
-        find_flag_value(resumed_argv, "-p") == f"{PLAN_THEN_BRIEF_BLOCKS}\n\n{expected_last_part}"
-    )
+    assert read_spawn_prompts(project)[3] == f"{PLAN_THEN_BRIEF_BLOCKS}\n\n{expected_last_part}"
 
 
 def test_the_fallback_spawn_receives_the_slots_in_the_fresh_prompt(
@@ -132,7 +131,7 @@ def test_the_fallback_spawn_receives_the_slots_in_the_fresh_prompt(
     resumed_argv, fallback_argv = read_spawn_argv(project)[3:5]
     assert find_flag_value(resumed_argv, "--resume") == "build-1"
     assert "--resume" not in fallback_argv
-    assert find_flag_value(fallback_argv, "-p") == (
+    assert read_spawn_prompts(project)[4] == (
         f"issue #9\n\n{PLAN_THEN_BRIEF_BLOCKS}\n\nHandoff from build:\nAgain."
     )
 

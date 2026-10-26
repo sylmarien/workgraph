@@ -29,7 +29,8 @@ def build_argv(invocation: AgentInvocation) -> Iterator[list[str]]:
     """Yield the argv that runs the agent through the Pi CLI.
 
     A resumed spawn passes every flag of a fresh one, because Pi rebuilds the system prompt
-    from the flags on every run.
+    from the flags on every run. Pi reads the prompt from stdin and trims its leading and
+    trailing whitespace.
     """
     argv = [
         "pi",
@@ -47,8 +48,7 @@ def build_argv(invocation: AgentInvocation) -> Iterator[list[str]]:
     ]
     if invocation.session is not None:
         argv += ["--session", invocation.session]
-    # The prompt is any text; `--` keeps one starting with a hyphen out of the options.
-    yield [*argv, "--", invocation.prompt]
+    yield argv
 
 
 def _read_assistant_message(event: dict[str, Any]) -> dict[str, Any] | None:

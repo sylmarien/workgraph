@@ -212,6 +212,8 @@ resolution from execution:
   - `.workgraph/run/journal.jsonl`: the journal, one JSON event per line.
   - `.workgraph/run/<node>#<n>.stdout` and `.stderr`: the output of every
     command and agent node run, `n` counting the node's node runs from 1.
+  - `.workgraph/run/<node>#<n>.prompt`: the prompt that the last spawn of an
+    agent node run reads on stdin.
   - `.workgraph/run/<node>#<n>.resume.stdout` and `.resume.stderr`: the output
     of a resumed spawn, present only after a fallback (see
     [Agent sessions](workflow-files.md#agent-sessions)).

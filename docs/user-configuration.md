@@ -40,6 +40,9 @@ followed by the harness arguments. This covers the first spawn, the resumed
 spawn, the fresh spawn of a fallback, and fanned-out agent node runs. The
 harness arguments are the same as without the file.
 
+The stdin of every spawn holds the prompt. A harness command that wraps the
+harness forwards its stdin to the harness.
+
 A list that ends with `--` places `--` right before the harness arguments,
 for a wrapper that forwards the remaining arguments:
 

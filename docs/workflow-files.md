@@ -200,8 +200,9 @@ blocks, then the handoff.
 - The `fallback` event carries `node`, the node run name, and `error`, the
   exit message of the resumed spawn.
 - Before the fresh spawn, workgraph renames the resumed spawn's output files
-  to `<node run>.resume.stdout` and `.resume.stderr`. The plain files always
-  hold the spawn that ended the node run.
+  to `<node run>.resume.stdout` and `.resume.stderr`. The fresh spawn writes
+  its prompt to `<node run>.prompt` again. The plain files `.prompt`,
+  `.stdout`, and `.stderr` always hold the spawn that ended the node run.
 - Only a non-zero exit of a resumed spawn causes a fallback. A first entry
   that exits non-zero, a spawn failure, a hard time limit, and a fresh spawn
   that fails after a fallback are node failures.

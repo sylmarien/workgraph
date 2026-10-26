@@ -36,7 +36,7 @@ from tests.helpers import (
 )
 from workgraph import show
 from workgraph.cli import main
-from workgraph.run import JOURNAL_FILE, RUN_DIR, build_output_path, is_in_progress
+from workgraph.run import JOURNAL_FILE, RUN_DIR, build_node_run_file_path, is_in_progress
 
 
 def append_output(
@@ -203,13 +203,15 @@ def test_a_run_replaced_before_the_open_of_its_output_files_is_an_error(
     write_record(dev_project, AT_CHECKS_2_EVENTS, {"checks"})
     hold_run_lock(dev_project)
 
-    def wipe_then_build_output_path(directory: Path, node_run_name: str, stream: str) -> Path:
+    def wipe_then_build_node_run_file_path(
+        directory: Path, node_run_name: str, suffix: str
+    ) -> Path:
         """Model a new run wiping the record between the read of test#2's start and the open."""
         if node_run_name == "test#2":
             shutil.rmtree(dev_project / RUN_DIR, ignore_errors=True)
-        return build_output_path(directory, node_run_name, stream)
+        return build_node_run_file_path(directory, node_run_name, suffix)
 
-    monkeypatch.setattr(show, "build_output_path", wipe_then_build_output_path)
+    monkeypatch.setattr(show, "build_node_run_file_path", wipe_then_build_node_run_file_path)
     assert main(argv) == 1
     assert capsys.readouterr().err == "the run was replaced\n"
 

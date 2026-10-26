@@ -33,8 +33,8 @@ def build_argv(invocation: AgentInvocation) -> Iterator[list[str]]:
     # load on every spawn.
     argv = [
         "claude",
+        # -p with no prompt argument reads the prompt from stdin.
         "-p",
-        invocation.prompt,
         "--output-format",
         "stream-json",
         "--verbose",

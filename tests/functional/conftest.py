@@ -73,7 +73,7 @@ def install_fake_executable(
 
 @pytest.fixture
 def fake_claude(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Put a fake claude on PATH that logs its argv and replays queued responses."""
+    """Put a fake claude on PATH that logs its argv and its stdin and replays queued responses."""
     install_fake_executable(
         project, monkeypatch, FIXTURES_DIR / "harness" / "fake_harness.sh", "claude"
     )
@@ -81,7 +81,7 @@ def fake_claude(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture
 def fake_codex(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Put a fake codex on PATH that logs its argv and replays queued responses."""
+    """Put a fake codex on PATH that logs its argv and its stdin and replays queued responses."""
     install_fake_executable(
         project, monkeypatch, FIXTURES_DIR / "harness" / "fake_harness.sh", "codex"
     )
@@ -89,7 +89,7 @@ def fake_codex(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture
 def fake_pi(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Put a fake pi on PATH that logs its argv and replays queued responses."""
+    """Put a fake pi on PATH that logs its argv and its stdin and replays queued responses."""
     install_fake_executable(
         project, monkeypatch, FIXTURES_DIR / "harness" / "fake_harness.sh", "pi"
     )

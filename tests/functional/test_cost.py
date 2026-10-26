@@ -17,12 +17,11 @@ from tests.helpers import (
     build_pi_message_end,
     build_pi_response,
     build_pi_session_event,
-    find_flag_value,
     queue_agent_responses,
     queue_responses,
     read_project_journal,
     read_project_state,
-    read_spawn_argv,
+    read_spawn_prompts,
     set_up_cost_run,
     write_agent,
     write_workflow,
@@ -97,9 +96,7 @@ def test_cost_grant_enters_the_node_as_a_grace_entry_and_accumulates(
     capsys.readouterr()
     assert main(["resume", "--add-cost", "0.5"]) == 0
     assert capsys.readouterr().out == "build: done\nEND · spent 0s · $2.00\n"
-    assert (
-        find_flag_value(read_spawn_argv(project)[1], "-p") == "input\n\nHandoff from plan:\nplan 0"
-    )
+    assert read_spawn_prompts(project)[1] == "input\n\nHandoff from plan:\nplan 0"
     assert read_project_state()["visits"] == {"plan": 1}
     assert read_project_state()["added_cost"] == 0.8
     assert read_project_state()["spent_cost"] == 2.0

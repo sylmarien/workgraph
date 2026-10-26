@@ -10,10 +10,9 @@ from tests.helpers import (
     PLANNER_DEFINITION,
     AtLeastSeconds,
     build_outcome_response,
-    find_flag_value,
     queue_responses,
     read_project_state,
-    read_spawn_argv,
+    read_spawn_prompts,
     write_agent,
     write_workflow,
 )
@@ -218,7 +217,7 @@ def test_budget_stop_keeps_the_pending_handoff_for_the_resume(
     queue_responses(project, build_outcome_response("done"))
     assert main(["resume", "--add-time", "1s"]) == 0
     assert capsys.readouterr().out == "build: done\nEND · spent 0s\n"
-    prompts = [find_flag_value(argv, "-p") for argv in read_spawn_argv(project)]
+    prompts = read_spawn_prompts(project)
     assert prompts == ["issue #9", "issue #9\n\nHandoff from plan:\nSplit the work in two."]
     assert read_project_state()["node"] == "END"
 
