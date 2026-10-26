@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.4.7 (2026-10-26)
+
+### Patch
+
+- Deliver the agent prompt on stdin from a file
+  ([`9eb2167`](https://github.com/sylmarien/workgraph/commit/9eb2167988a7a1f9e61c39d6aeb640b8248be702))
+
+
 ## v0.4.6 (2026-10-25)
 
 ### Patch
