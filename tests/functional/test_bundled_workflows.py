@@ -10,7 +10,6 @@ import pytest
 
 from tests.helpers import (
     BUNDLED_PROJECT_GITIGNORE,
-    build_codex_response,
     build_outcome_response,
     find_event,
     find_event_index,
@@ -28,15 +27,8 @@ from tests.helpers import (
 from workgraph.cli import main
 from workgraph.run import RUN_DIR
 
-BUNDLED_WORKFLOW_NAMES = ("wg", "wg_codex", "wg-eco")
+BUNDLED_WORKFLOW_NAMES = ("wg", "wg-eco")
 for_each_bundled_workflow = pytest.mark.parametrize("workflow_name", BUNDLED_WORKFLOW_NAMES)
-
-# The nodes each bundled workflow runs on Codex; every other agent node runs on Claude Code.
-CODEX_NODES: dict[str, frozenset[str]] = {
-    "wg": frozenset(),
-    "wg_codex": frozenset({"implement", "summary", "pr"}),
-    "wg-eco": frozenset(),
-}
 
 RUN_INPUT = "issue #9"
 ACCEPT_ARGV = ["resume", "--decision", "accept"]
@@ -165,27 +157,15 @@ def write_gh_api_comments(project: Path, *comments: tuple[str, str]) -> None:
     )
 
 
-def build_node_response(
-    workflow_name: str, node_name: str, outcome: str, handoff: str | None = None
-) -> str:
-    """Build the response of the node in the format of the harness it runs on in the workflow.
-
-    No response names a session, so every spawn is fresh.
-    """
-    if node_name in CODEX_NODES[workflow_name]:
-        return build_codex_response(outcome, handoff)
-    return build_outcome_response(outcome, handoff)
-
-
-def build_change_design_and_plan_responses(workflow_name: str) -> list[str]:
+def build_change_design_and_plan_responses() -> list[str]:
     """Build the dispatch response that reports a change, then the design and plan responses.
 
     The design response reports the specification and the plan response passes.
     """
     return [
-        build_node_response(workflow_name, "dispatch", "change"),
-        build_node_response(workflow_name, "design", "done", DESIGN_HANDOFF),
-        build_node_response(workflow_name, "plan", "done", VALID_PLAN_TEXT),
+        build_outcome_response("change"),
+        build_outcome_response("done", DESIGN_HANDOFF),
+        build_outcome_response("done", VALID_PLAN_TEXT),
     ]
 
 
@@ -255,14 +235,6 @@ def read_last_stop(project: Path) -> tuple[str, str]:
     return last_event["reason"], last_event["node"]
 
 
-def read_prompts(project: Path) -> list[str]:
-    """Return the prompt of each recorded Claude spawn, then of each recorded Codex spawn."""
-    prompts = read_spawn_prompts(project)
-    if (project / "codex-calls.txt").exists():
-        prompts += read_spawn_prompts(project, "codex")
-    return prompts
-
-
 def build_prompt(source: str, handoff_text: str, store: dict[str, str] | None = None) -> str:
     """Build the prompt of a fresh spawn that receives the slots and the handoff from the source node."""
     slot_blocks = "".join(f"Store {slot}:\n{text}\n\n" for slot, text in (store or {}).items())
@@ -282,10 +254,10 @@ def run_until_a_failed_validation_reruns_plan(
     """
     queue_responses(
         project,
-        build_node_response(workflow_name, "dispatch", "change"),
-        build_node_response(workflow_name, "design", "done", design_handoff),
-        build_node_response(workflow_name, "plan", "done", plan_text),
-        build_node_response(workflow_name, "plan", "stale", STALE_HANDOFF),
+        build_outcome_response("change"),
+        build_outcome_response("done", design_handoff),
+        build_outcome_response("done", plan_text),
+        build_outcome_response("stale", STALE_HANDOFF),
     )
     assert main(["run", workflow_name, RUN_INPUT]) == 4
     capsys.readouterr()
@@ -322,10 +294,10 @@ def run_until_a_failed_validation_reruns_acceptance(
     """
     queue_responses(
         project,
-        *build_change_design_and_plan_responses(workflow_name),
-        build_node_response(workflow_name, "implement", "done"),
-        build_node_response(workflow_name, "acceptance", "pass", evidence),
-        build_node_response(workflow_name, "acceptance", "stale", STALE_HANDOFF),
+        *build_change_design_and_plan_responses(),
+        build_outcome_response("done"),
+        build_outcome_response("pass", evidence),
+        build_outcome_response("stale", STALE_HANDOFF),
     )
     assert main(["run", workflow_name, RUN_INPUT]) == 4
     capsys.readouterr()
@@ -357,7 +329,7 @@ def run_until_a_failed_validation_reruns_acceptance(
     assert (validation_end["outcome"], validation_end["target"]) == ("fail", "acceptance")
     assert build_prompt(
         "validate-acceptance", validation_end["handoff"], {"design": DESIGN_HANDOFF}
-    ) in read_prompts(project)
+    ) in read_spawn_prompts(project)
     return validation_end
 
 
@@ -368,10 +340,10 @@ def test_the_accepted_path_reaches_end(
     evidence = build_acceptance_evidence(read_repository_head(bundled_project))
     queue_responses(
         bundled_project,
-        *build_change_design_and_plan_responses(workflow_name),
-        build_node_response(workflow_name, "implement", "done"),
-        build_node_response(workflow_name, "acceptance", "pass", evidence),
-        build_node_response(workflow_name, "pr", "done"),
+        *build_change_design_and_plan_responses(),
+        build_outcome_response("done"),
+        build_outcome_response("pass", evidence),
+        build_outcome_response("done"),
     )
     queue_review_responses(bundled_project, build_outcome_response("pass"))
     assert main(["run", workflow_name, RUN_INPUT]) == 4
@@ -411,15 +383,14 @@ def test_the_accepted_path_reaches_end(
         "pr#1",
     ]
     assert read_last_stop(bundled_project) == ("end", "pr")
-    if "implement" not in CODEX_NODES[workflow_name]:
-        implement_argv = next(
-            argv
-            for argv in read_spawn_argv(bundled_project)
-            if find_flag_value(argv, "--agent") == "wg_implement"
-        )
-        assert find_flag_value(implement_argv, "--allowedTools") == (
-            "Bash, Read, Edit, Write, Glob, Grep, Agent"
-        )
+    implement_argv = next(
+        argv
+        for argv in read_spawn_argv(bundled_project)
+        if find_flag_value(argv, "--agent") == "wg_implement"
+    )
+    assert find_flag_value(implement_argv, "--allowedTools") == (
+        "Bash, Read, Edit, Write, Glob, Grep, Agent"
+    )
     claude_spawns = {
         find_flag_value(argv, "--agent"): (argv, prompt)
         for argv, prompt in zip(
@@ -435,9 +406,9 @@ def test_the_accepted_path_reaches_end(
         reviewer_argv, spawned_reviewer_prompt = claude_spawns[f"wg_{reviewer_name}"]
         assert spawned_reviewer_prompt == reviewer_prompt
         assert find_flag_value(reviewer_argv, "--allowedTools") == "Bash, Read, Glob, Grep"
-    assert build_prompt("review", build_review_handoff(), {"acceptance": evidence}) in read_prompts(
-        bundled_project
-    )
+    assert build_prompt(
+        "review", build_review_handoff(), {"acceptance": evidence}
+    ) in read_spawn_prompts(bundled_project)
 
 
 @for_each_bundled_workflow
@@ -446,9 +417,9 @@ def test_a_rejected_design_reruns_design_with_the_feedback(
 ) -> None:
     queue_responses(
         bundled_project,
-        build_node_response(workflow_name, "dispatch", "change"),
-        build_node_response(workflow_name, "design", "done", "Brief."),
-        build_node_response(workflow_name, "design", "done", "Brief 2."),
+        build_outcome_response("change"),
+        build_outcome_response("done", "Brief."),
+        build_outcome_response("done", "Brief 2."),
     )
     assert main(["run", workflow_name, RUN_INPUT]) == 4
     assert main(REJECT_ARGV) == 4
@@ -456,7 +427,7 @@ def test_a_rejected_design_reruns_design_with_the_feedback(
     assert read_last_stop(bundled_project) == ("gate", "approve-design")
     assert build_prompt(
         "approve-design", json.dumps({"received": "Brief.", "feedback": "Rework."})
-    ) in read_prompts(bundled_project)
+    ) in read_spawn_prompts(bundled_project)
 
 
 @for_each_bundled_workflow
@@ -467,11 +438,11 @@ def test_a_failed_test_reruns_implement_with_its_handoff(
     evidence = build_acceptance_evidence(read_repository_head(bundled_project))
     queue_responses(
         bundled_project,
-        *build_change_design_and_plan_responses(workflow_name),
-        build_node_response(workflow_name, "implement", "done", "Implemented."),
-        "\t".join([build_node_response(workflow_name, "implement", "done"), "DELETEuntracked.txt"]),
-        build_node_response(workflow_name, "acceptance", "pass", evidence),
-        build_node_response(workflow_name, "pr", "done"),
+        *build_change_design_and_plan_responses(),
+        build_outcome_response("done", "Implemented."),
+        "\t".join([build_outcome_response("done"), "DELETEuntracked.txt"]),
+        build_outcome_response("pass", evidence),
+        build_outcome_response("done"),
     )
     queue_review_responses(bundled_project, build_outcome_response("pass"))
     assert main(["run", workflow_name, RUN_INPUT]) == 4
@@ -502,7 +473,7 @@ def test_a_failed_test_reruns_implement_with_its_handoff(
         f"{bundled_project / RUN_DIR / 'test#1.stderr'}\n\n"
         "stdout:\n?? untracked.txt"
     )
-    assert build_prompt("test", handoff, ACCEPTED_PATH_STORE) in read_prompts(bundled_project)
+    assert build_prompt("test", handoff, ACCEPTED_PATH_STORE) in read_spawn_prompts(bundled_project)
 
 
 @for_each_bundled_workflow
@@ -514,12 +485,12 @@ def test_a_failed_acceptance_check_reruns_implement_with_the_evidence(
     passing_evidence = build_acceptance_evidence(head)
     queue_responses(
         bundled_project,
-        *build_change_design_and_plan_responses(workflow_name),
-        build_node_response(workflow_name, "implement", "done"),
-        build_node_response(workflow_name, "acceptance", "fail", failing_evidence),
-        build_node_response(workflow_name, "implement", "done"),
-        build_node_response(workflow_name, "acceptance", "pass", passing_evidence),
-        build_node_response(workflow_name, "pr", "done"),
+        *build_change_design_and_plan_responses(),
+        build_outcome_response("done"),
+        build_outcome_response("fail", failing_evidence),
+        build_outcome_response("done"),
+        build_outcome_response("pass", passing_evidence),
+        build_outcome_response("done"),
     )
     queue_review_responses(bundled_project, build_outcome_response("pass"))
     assert main(["run", workflow_name, RUN_INPUT]) == 4
@@ -563,7 +534,7 @@ def test_a_failed_acceptance_check_reruns_implement_with_the_evidence(
         "fail",
         "implement",
     )
-    prompts = read_prompts(bundled_project)
+    prompts = read_spawn_prompts(bundled_project)
     assert build_prompt("acceptance", failing_evidence, ACCEPTED_PATH_STORE) in prompts
     # The slot holds the evidence of the last acceptance check, which pr posts.
     assert (
@@ -578,11 +549,11 @@ def test_a_blocked_implement_rejected_at_resolve_dispute_reruns_implement_with_t
     evidence = build_acceptance_evidence(read_repository_head(bundled_project))
     queue_responses(
         bundled_project,
-        *build_change_design_and_plan_responses(workflow_name),
-        build_node_response(workflow_name, "implement", "blocked", BLOCKED_HANDOFF),
-        build_node_response(workflow_name, "implement", "done"),
-        build_node_response(workflow_name, "acceptance", "pass", evidence),
-        build_node_response(workflow_name, "pr", "done"),
+        *build_change_design_and_plan_responses(),
+        build_outcome_response("blocked", BLOCKED_HANDOFF),
+        build_outcome_response("done"),
+        build_outcome_response("pass", evidence),
+        build_outcome_response("done"),
     )
     queue_review_responses(bundled_project, build_outcome_response("pass"))
     assert main(["run", workflow_name, RUN_INPUT]) == 4
@@ -618,7 +589,7 @@ def test_a_blocked_implement_rejected_at_resolve_dispute_reruns_implement_with_t
         "resolve-dispute",
         json.dumps({"received": BLOCKED_HANDOFF, "feedback": "Rework."}),
         ACCEPTED_PATH_STORE,
-    ) in read_prompts(bundled_project)
+    ) in read_spawn_prompts(bundled_project)
 
 
 @for_each_bundled_workflow
@@ -627,8 +598,8 @@ def test_a_stale_implement_escalates_at_implement(
 ) -> None:
     queue_responses(
         bundled_project,
-        *build_change_design_and_plan_responses(workflow_name),
-        build_node_response(workflow_name, "implement", "stale", STALE_HANDOFF),
+        *build_change_design_and_plan_responses(),
+        build_outcome_response("stale", STALE_HANDOFF),
     )
     assert main(["run", workflow_name, RUN_INPUT]) == 4
     capsys.readouterr()
@@ -652,9 +623,9 @@ def test_a_stale_acceptance_check_escalates_at_acceptance(
 ) -> None:
     queue_responses(
         bundled_project,
-        *build_change_design_and_plan_responses(workflow_name),
-        build_node_response(workflow_name, "implement", "done"),
-        build_node_response(workflow_name, "acceptance", "stale", STALE_HANDOFF),
+        *build_change_design_and_plan_responses(),
+        build_outcome_response("done"),
+        build_outcome_response("stale", STALE_HANDOFF),
     )
     assert main(["run", workflow_name, RUN_INPUT]) == 4
     capsys.readouterr()
@@ -681,9 +652,9 @@ def test_a_stale_test_review_escalates_after_every_reviewer_ends(
     evidence = build_acceptance_evidence(read_repository_head(bundled_project))
     queue_responses(
         bundled_project,
-        *build_change_design_and_plan_responses(workflow_name),
-        build_node_response(workflow_name, "implement", "done"),
-        build_node_response(workflow_name, "acceptance", "pass", evidence),
+        *build_change_design_and_plan_responses(),
+        build_outcome_response("done"),
+        build_outcome_response("pass", evidence),
     )
     queue_review_responses(bundled_project, build_outcome_response("pass"))
     queue_agent_responses(
@@ -724,8 +695,8 @@ def test_a_test_failing_on_every_entry_escalates_on_the_sixth(
     queue_uv_exits(bundled_project, 1, 1, 1, 1, 1)
     queue_responses(
         bundled_project,
-        *build_change_design_and_plan_responses(workflow_name),
-        *[build_node_response(workflow_name, "implement", "done")] * 6,
+        *build_change_design_and_plan_responses(),
+        *[build_outcome_response("done")] * 6,
     )
     assert main(["run", workflow_name, RUN_INPUT]) == 4
     assert main(ACCEPT_ARGV) == 3
@@ -758,11 +729,11 @@ def test_an_acceptance_check_failing_on_every_entry_escalates_on_the_sixth(
     )
     queue_responses(
         bundled_project,
-        *build_change_design_and_plan_responses(workflow_name),
-        build_node_response(workflow_name, "implement", "done"),
+        *build_change_design_and_plan_responses(),
+        build_outcome_response("done"),
         *[
-            build_node_response(workflow_name, "acceptance", "fail", failing_evidence),
-            build_node_response(workflow_name, "implement", "done"),
+            build_outcome_response("fail", failing_evidence),
+            build_outcome_response("done"),
         ]
         * 5,
     )
@@ -818,13 +789,13 @@ def test_a_failed_review_reruns_implement_with_the_findings(
     spec_review_report = build_spec_review_report(head, 1)
     queue_responses(
         bundled_project,
-        *build_change_design_and_plan_responses(workflow_name),
+        *build_change_design_and_plan_responses(),
         *[
-            build_node_response(workflow_name, "implement", "done"),
-            build_node_response(workflow_name, "acceptance", "pass", evidence),
+            build_outcome_response("done"),
+            build_outcome_response("pass", evidence),
         ]
         * 2,
-        build_node_response(workflow_name, "pr", "done"),
+        build_outcome_response("done"),
     )
     queue_review_responses(
         bundled_project,
@@ -857,7 +828,7 @@ def test_a_failed_review_reruns_implement_with_the_findings(
         "review",
         build_review_handoff(spec_review_block=f"spec-review: fail\n{spec_review_report}"),
         ACCEPTED_PATH_STORE,
-    ) in read_prompts(bundled_project)
+    ) in read_spawn_prompts(bundled_project)
 
 
 @for_each_bundled_workflow
@@ -867,13 +838,13 @@ def test_a_failed_reviewer_spawn_reruns_implement_with_its_failure_block(
     evidence = build_acceptance_evidence(read_repository_head(bundled_project))
     queue_responses(
         bundled_project,
-        *build_change_design_and_plan_responses(workflow_name),
+        *build_change_design_and_plan_responses(),
         *[
-            build_node_response(workflow_name, "implement", "done"),
-            build_node_response(workflow_name, "acceptance", "pass", evidence),
+            build_outcome_response("done"),
+            build_outcome_response("pass", evidence),
         ]
         * 2,
-        build_node_response(workflow_name, "pr", "done"),
+        build_outcome_response("done"),
     )
     queue_review_responses(
         bundled_project, build_outcome_response("pass"), build_outcome_response("pass")
@@ -916,7 +887,7 @@ def test_a_failed_reviewer_spawn_reruns_implement_with_its_failure_block(
         "review",
         build_review_handoff(standards_review_block=f"standards-review: failure\n{failure}"),
         ACCEPTED_PATH_STORE,
-    ) in read_prompts(bundled_project)
+    ) in read_spawn_prompts(bundled_project)
 
 
 @for_each_bundled_workflow
@@ -930,14 +901,14 @@ def test_exhausted_review_attempts_divert_to_summary(
     ]
     queue_responses(
         bundled_project,
-        *build_change_design_and_plan_responses(workflow_name),
+        *build_change_design_and_plan_responses(),
         *[
-            build_node_response(workflow_name, "implement", "done"),
-            build_node_response(workflow_name, "acceptance", "pass", evidence),
+            build_outcome_response("done"),
+            build_outcome_response("pass", evidence),
         ]
         * 3,
-        build_node_response(workflow_name, "summary", "done", "Summary."),
-        build_node_response(workflow_name, "pr", "done"),
+        build_outcome_response("done", "Summary."),
+        build_outcome_response("done"),
     )
     queue_review_responses(
         bundled_project,
@@ -977,7 +948,7 @@ def test_exhausted_review_attempts_divert_to_summary(
         ("review-loop", "summary")
     ]
     assert read_last_stop(bundled_project) == ("end", "pr")
-    prompts = read_prompts(bundled_project)
+    prompts = read_spawn_prompts(bundled_project)
     assert (
         build_prompt(
             "review",
@@ -994,9 +965,9 @@ def test_a_stale_plan_escalates_at_plan(
 ) -> None:
     queue_responses(
         bundled_project,
-        build_node_response(workflow_name, "dispatch", "change"),
-        build_node_response(workflow_name, "design", "done", DESIGN_HANDOFF),
-        build_node_response(workflow_name, "plan", "stale", STALE_HANDOFF),
+        build_outcome_response("change"),
+        build_outcome_response("done", DESIGN_HANDOFF),
+        build_outcome_response("stale", STALE_HANDOFF),
     )
     assert main(["run", workflow_name, RUN_INPUT]) == 4
     capsys.readouterr()
@@ -1110,7 +1081,7 @@ def test_a_plan_missing_an_item_reruns_plan_with_the_script_report(
     assert (
         f"{RUN_INPUT}\n\nStore design:\n{design_handoff}\n\n"
         f"Handoff from validate-plan:\n{validation_end['handoff']}"
-    ) in read_prompts(bundled_project)
+    ) in read_spawn_prompts(bundled_project)
 
 
 @for_each_bundled_workflow
@@ -1253,12 +1224,12 @@ def test_a_linked_specification_and_plan_pass_to_implement(
     evidence = build_acceptance_evidence(read_repository_head(bundled_project))
     queue_responses(
         bundled_project,
-        build_node_response(workflow_name, "dispatch", "change"),
-        build_node_response(workflow_name, "design", "done", LINKED_DESIGN_HANDOFF),
-        build_node_response(workflow_name, "plan", "done", PLAN_COMMENT_LINK),
-        build_node_response(workflow_name, "implement", "done"),
-        build_node_response(workflow_name, "acceptance", "pass", evidence),
-        build_node_response(workflow_name, "pr", "done"),
+        build_outcome_response("change"),
+        build_outcome_response("done", LINKED_DESIGN_HANDOFF),
+        build_outcome_response("done", PLAN_COMMENT_LINK),
+        build_outcome_response("done"),
+        build_outcome_response("pass", evidence),
+        build_outcome_response("done"),
     )
     queue_review_responses(bundled_project, build_outcome_response("pass"))
     assert main(["run", workflow_name, RUN_INPUT]) == 4
@@ -1280,7 +1251,7 @@ def test_a_linked_specification_and_plan_pass_to_implement(
     assert read_project_output("validate-plan#1", "stdout", bundled_project) == ""
     assert build_prompt(
         "plan", PLAN_COMMENT_LINK, {"design": LINKED_DESIGN_HANDOFF, "plan": PLAN_COMMENT_LINK}
-    ) in read_prompts(bundled_project)
+    ) in read_spawn_prompts(bundled_project)
 
 
 @for_each_bundled_workflow
@@ -1329,9 +1300,9 @@ def test_a_defect_without_a_diagnosis_runs_diagnose_and_reset_tree_before_design
         gitignore_file.write("# modified before the run\n")
     queue_responses(
         bundled_project,
-        build_node_response(workflow_name, "dispatch", "defect"),
-        build_node_response(workflow_name, "diagnose", "done", DIAGNOSIS_LINK),
-        build_node_response(workflow_name, "design", "done", DESIGN_HANDOFF),
+        build_outcome_response("defect"),
+        build_outcome_response("done", DIAGNOSIS_LINK),
+        build_outcome_response("done", DESIGN_HANDOFF),
     )
     assert main(["run", workflow_name, RUN_INPUT]) == 4
     captured = capsys.readouterr()
@@ -1387,9 +1358,9 @@ def test_a_blocked_diagnosis_accepted_at_its_gate_reaches_design_after_a_failed_
     (bundled_project / ".git" / "index.lock").touch()
     queue_responses(
         bundled_project,
-        build_node_response(workflow_name, "dispatch", "defect"),
-        build_node_response(workflow_name, "diagnose", "blocked", "No cause."),
-        build_node_response(workflow_name, "design", "done", DESIGN_HANDOFF),
+        build_outcome_response("defect"),
+        build_outcome_response("blocked", "No cause."),
+        build_outcome_response("done", DESIGN_HANDOFF),
     )
     assert main(["run", workflow_name, RUN_INPUT]) == 4
     assert read_last_stop(bundled_project) == ("gate", "resolve-diagnosis")
@@ -1414,7 +1385,7 @@ def test_a_blocked_diagnosis_accepted_at_its_gate_reaches_design_after_a_failed_
     ]
     assert read_last_stop(bundled_project) == ("gate", "approve-design")
     reset_handoff = find_event(bundled_project, "reset-tree#1", "end")["handoff"]
-    assert build_prompt("reset-tree", reset_handoff) in read_prompts(bundled_project)
+    assert build_prompt("reset-tree", reset_handoff) in read_spawn_prompts(bundled_project)
 
 
 @for_each_bundled_workflow

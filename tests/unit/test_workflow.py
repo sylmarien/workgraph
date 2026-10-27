@@ -304,7 +304,6 @@ def test_list_workflows_lists_the_bundled_workflows(project: Path, home: Path) -
     assert list_workflows() == [
         ListedWorkflow("wg", "bundled", load_workflow("wg")["description"], None),
         ListedWorkflow("wg-eco", "bundled", load_workflow("wg-eco")["description"], None),
-        ListedWorkflow("wg_codex", "bundled", load_workflow("wg_codex")["description"], None),
     ]
 
 
@@ -320,7 +319,6 @@ def test_list_workflows_names_the_project_and_home_sources(project: Path, home: 
         ("alpha", "home"),
         ("wg", "bundled"),
         ("wg-eco", "bundled"),
-        ("wg_codex", "bundled"),
         ("zeta", "project"),
     ]
 
@@ -329,14 +327,14 @@ def test_list_workflows_describes_the_file_run_uses(project: Path, home: Path) -
     write_workflow(project, "described", {"description": "project"}, workflow_name="wg")
     write_workflow(home, "described", {"description": "home"}, workflow_name="wg")
     assert list_workflows()[0] == ListedWorkflow("wg", "project", "project", None)
-    assert list(list_sources_by_name()) == ["wg", "wg-eco", "wg_codex"]
+    assert list(list_sources_by_name()) == ["wg", "wg-eco"]
 
 
 def test_list_workflows_shadows_the_bundled_file_with_the_home_one(
     project: Path, home: Path
 ) -> None:
     write_workflow(home, "minimal", workflow_name="wg")
-    assert list_sources_by_name() == {"wg": "home", "wg-eco": "bundled", "wg_codex": "bundled"}
+    assert list_sources_by_name() == {"wg": "home", "wg-eco": "bundled"}
 
 
 def test_list_workflows_without_description_has_neither_description_nor_error(
@@ -372,7 +370,7 @@ def test_list_workflows_ignores_directories_other_extensions_and_a_bare_extensio
     (workflows_directory / "folder.toml").mkdir()
     (workflows_directory / "notes.txt").write_text(minimal_toml)
     (workflows_directory / ".toml").write_text(minimal_toml)
-    assert list(list_sources_by_name()) == ["wg", "wg-eco", "wg_codex"]
+    assert list(list_sources_by_name()) == ["wg", "wg-eco"]
 
 
 def test_loaded_workflow_holds_empty_optional_tables(project: Path) -> None:
