@@ -163,7 +163,6 @@ def test_list_workflows_prints_the_bundled_workflows(
     assert [lines[index] for index in header_indexes] == [
         "wg  bundled",
         "wg-eco  bundled",
-        "wg_codex  bundled",
     ]
     for index in header_indexes:
         assert lines[index + 1].startswith("    ")
