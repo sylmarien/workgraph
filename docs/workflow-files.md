@@ -4,15 +4,12 @@ A workflow lives in `.workgraph/workflows/<name>.toml`; the filename is the
 workflow name. `workgraph` searches the invocation directory, then the home
 directory, then the workflows bundled in the package, and takes the first
 match. A project workflow therefore shadows a personal one of the same name,
-and both shadow a bundled one. The package bundles three workflows that
+and both shadow a bundled one. The package bundles two workflows that
 declare the same graph:
 
 - `wg` runs every agent node on Claude Code. It requires `claude` on `PATH`,
   or the harness command that the
   [user configuration file](user-configuration.md) sets for `claude`.
-- `wg_codex` runs `implement`, `summary`, and `pr` on Codex. It requires
-  `codex` on `PATH` as well, or the harness command that the user
-  configuration file sets for `codex`.
 - `wg-eco` runs every agent node on Claude Code. It runs `dispatch`,
   `implement`, `summary`, and `pr` on Sonnet and the other agent nodes on
   Opus.
@@ -153,7 +150,9 @@ node run's session is resumed too.
   last part is the line `The run re-entered <node> with no handoff.`
 - Every setting of a fresh spawn applies: the model, the effort, the outcome
   schema, and the harness settings. Claude resumes with `--resume <session>`
-  and passes the agent definition again. Codex runs
+  and passes the agent definition again. The session keeps the definition of
+  its first spawn, so an edited definition takes effect in a fresh session
+  only. Codex runs
   `codex exec resume <session>`, passes the sandbox as
   `-c sandbox_mode=<value>` because that form has no `--sandbox` flag, and
   passes no `developer_instructions`; the session holds them. Pi resumes with
