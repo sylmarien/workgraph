@@ -2,6 +2,17 @@
 
 <!-- version list -->
 
+## v0.4.8 (2026-10-27)
+
+### Patch
+
+- Document that a Claude resume keeps the agent definition of its first spawn
+  ([`6ea3c42`](https://github.com/sylmarien/workgraph/commit/6ea3c42db704c4d992380daf7fe22aee4685740b))
+
+- Remove the wg_codex workflow
+  ([`f0269ce`](https://github.com/sylmarien/workgraph/commit/f0269cef5f859e55fcbcc217f21903166c428ffb))
+
+
 ## v0.4.7 (2026-10-26)
 
 ### Patch
