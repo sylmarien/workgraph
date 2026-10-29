@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.4.10 (2026-10-29)
+
+### Patch
+
+- Show sub-agent messages, permission denials, and web searches in show-node
+  ([`e29a1f2`](https://github.com/sylmarien/workgraph/commit/e29a1f2af2202cfa77c4d2267b050784944d09d1))
+
+
 ## v0.4.9 (2026-10-29)
 
 ### Patch
