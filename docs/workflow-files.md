@@ -338,10 +338,11 @@ time_hard = 2700             # hard limit: kill the node run in progress
   limit, the run stops with exit 5 and `stopped = "budget"`. The pending
   handoff stays in the state; `workgraph resume --add-time <duration>`
   enters that node as a grace entry.
-- Hard limit: workgraph kills the process group of the node run's spawn
-  when the spent time reaches the hard limit; each fanned-out node gets the
-  time left at the start of the fan-out. A killed node run is a failure (exit 2,
-  `stopped = "failure"`) whose message names the hard limit.
+- Hard limit: workgraph kills the process group and every descendant of the
+  node run's spawn when the spent time reaches the hard limit; each
+  fanned-out node gets the time left at the start of the fan-out. A killed
+  node run is a failure (exit 2, `stopped = "failure"`) whose message names
+  the hard limit.
   `resume --add-time <duration>` re-enters it as a grace entry. A
   killed fanned-out node counts as not passing.
 - Every failure, escalation, and budget stop stores its message in the run

@@ -1049,11 +1049,39 @@ def read_head(directory: Path) -> str | None:
     return completed_process.stdout.strip() if completed_process.returncode == 0 else None
 
 
+def _collect_descendant_pidfds(spawn_pid: int, descendant_pidfds: list[int]) -> None:
+    """Append a pidfd for each descendant of the spawn, found through the parent links in /proc."""
+    child_pids_by_parent_pid: dict[int, list[int]] = {}
+    for entry in os.listdir("/proc"):
+        if entry.isdigit():
+            with suppress(FileNotFoundError, ProcessLookupError):
+                stat_after_name = Path(f"/proc/{entry}/stat").read_bytes().rpartition(b")")[2]
+                parent_pid = int(stat_after_name.split()[1])
+                child_pids_by_parent_pid.setdefault(parent_pid, []).append(int(entry))
+    parent_pids_to_follow = [spawn_pid]
+    while parent_pids_to_follow:
+        for child_pid in child_pids_by_parent_pid.get(parent_pids_to_follow.pop(), []):
+            with suppress(ProcessLookupError):
+                descendant_pidfds.append(os.pidfd_open(child_pid))
+            parent_pids_to_follow.append(child_pid)
+
+
 def cancel_spawn(process: subprocess.Popen[bytes]) -> None:
-    """Kill the process group of the spawn, then reap its leader; a group that is gone is no error."""
+    """Kill the process group and every descendant of the spawn, then reap it; a gone process is no error."""
     with suppress(ProcessLookupError):
-        os.killpg(process.pid, signal.SIGKILL)
-    process.wait()
+        os.killpg(process.pid, signal.SIGSTOP)
+    descendant_pidfds: list[int] = []
+    try:
+        if process.returncode is None:
+            _collect_descendant_pidfds(process.pid, descendant_pidfds)
+    finally:
+        with suppress(ProcessLookupError):
+            os.killpg(process.pid, signal.SIGKILL)
+        for descendant_pidfd in descendant_pidfds:
+            with suppress(ProcessLookupError):
+                signal.pidfd_send_signal(descendant_pidfd, signal.SIGKILL)
+            os.close(descendant_pidfd)
+        process.wait()
 
 
 def cancel_spawns_in_progress() -> None:
