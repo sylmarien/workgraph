@@ -213,6 +213,12 @@ def build_claude_session_event(session_id: object) -> str:
     return json.dumps({"type": "system", "session_id": session_id})
 
 
+def build_permission_denials_event(tool_name: str, **tool_input: Any) -> str:
+    """Build a fake Claude result event that denied one call of the tool, carrying the input."""
+    denial = {"tool_name": tool_name, "tool_use_id": "toolu_01", "tool_input": tool_input}
+    return json.dumps({"type": "result", "permission_denials": [denial]})
+
+
 def build_codex_thread_event(thread_id: object) -> str:
     """Build a fake codex thread.started event naming the thread."""
     return json.dumps({"type": "thread.started", "thread_id": thread_id})

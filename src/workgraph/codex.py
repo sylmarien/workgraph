@@ -219,7 +219,7 @@ def read_session(stdout_lines: Sequence[str]) -> str | None:
 
 
 def render_transcript(stdout_lines: Sequence[str]) -> list[Text]:
-    """Render the narration of the agent messages, command executions, and file changes.
+    """Render the narration of the agent messages, command executions, file changes, and web searches.
 
     Reasoning and every other item are dropped.
     """
@@ -238,4 +238,6 @@ def render_transcript(stdout_lines: Sequence[str]) -> list[Text]:
             case "file_change":
                 paths = ", ".join(change["path"] for change in item["changes"])
                 transcript_rows.append(Text(f"▸ file_change: {paths}", "bold"))
+            case "web_search":
+                transcript_rows.append(Text(f"▸ web_search: {item['query']}", "bold"))
     return transcript_rows

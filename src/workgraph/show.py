@@ -10,6 +10,7 @@ from typing import Any
 
 from rich.text import Text
 
+from workgraph import claude
 from workgraph.harness import Harness, find_harness, split_lines
 from workgraph.run import (
     GREY,
@@ -210,15 +211,16 @@ def _wait_for_node_run(directory: Path, node_run_identifier: str) -> tuple[_RunR
 
 
 def show_node(directory: Path, node_run_identifier: str, raw: bool) -> list[Line]:
-    """Render one node run: a header, then the input, stdout, stderr, outcome, and handoff."""
+    """Render one node run: a header, then the input, stdout, stderr, permission denials, outcome, and handoff."""
     record, node_run_name = _wait_for_node_run(directory, node_run_identifier)
     return _render_node_run(record, node_run_name, raw)
 
 
 def follow_node(directory: Path, node_run_identifier: str, raw: bool) -> Iterator[Line]:
-    """Yield the name, start, and input, the output as it arrives, then the end and the outcome.
+    """Yield the name, start, and input, the output as it arrives, then the end, permission denials, and the outcome.
 
     The node run's stdout renders as show_node renders it; its stderr lines yield as StderrLine.
+    Only a Claude agent node run yields permission denials.
     For an ended or cut node run, yield show_node's lines.
     """
     record, node_run_name = _wait_for_node_run(directory, node_run_identifier)
@@ -388,10 +390,24 @@ def _render_stream_body(
     ]
 
 
+def _render_permission_denials(record: _RunRecord, node_run_name: str) -> list[Line]:
+    """Render the permission denials of a Claude agent node run, resumed spawn first."""
+    start_event = record.start_events[node_run_name]
+    if start_event["kind"] != "agent" or start_event["harness"] != "claude":
+        return []
+    fell_back = node_run_name in record.fallback_events
+    denial_rows: list[Line] = []
+    for resumed_spawn in (True, False) if fell_back else (False,):
+        stdout = _open_output(record, node_run_name, "stdout", resumed_spawn)
+        denial_rows.extend(claude.read_permission_denials(stdout.read_lines(include_partial=True)))
+    return _render_section("permission denials", denial_rows)
+
+
 def _render_footer(record: _RunRecord, node_run_name: str, now: datetime | None) -> list[Line]:
-    """Render the outcome and handoff sections."""
+    """Render the permission denials, outcome, and handoff sections."""
     end_event = record.end_events.get(node_run_name)
     return [
+        *_render_permission_denials(record, node_run_name),
         *_render_section("outcome", _render_outcome(record, node_run_name, now)),
         *_render_section("handoff", split_lines(end_event["handoff"] if end_event else None)),
     ]

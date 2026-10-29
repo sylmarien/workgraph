@@ -38,6 +38,7 @@ def build_argv(invocation: AgentInvocation) -> Iterator[list[str]]:
         "--output-format",
         "stream-json",
         "--verbose",
+        "--forward-subagent-text",
         "--json-schema",
         json.dumps(invocation.outcome_schema),
         "--agents",
@@ -86,17 +87,35 @@ def read_session(stdout_lines: Sequence[str]) -> str | None:
     return read_last_value(iter_jsonl_events(stdout_lines), "session_id")
 
 
+def read_permission_denials(stdout_lines: Sequence[str]) -> list[Text]:
+    """Return one row per permission denial of every result event, in stdout order."""
+    return [
+        Text(f"{denial['tool_name']}: {summarize_tool_input(denial['tool_input'])}")
+        for event in iter_jsonl_events(stdout_lines)
+        if event.get("type") == "result"
+        for denial in event.get("permission_denials", [])
+    ]
+
+
 def render_transcript(stdout_lines: Sequence[str]) -> list[Text]:
-    """Render the text blocks and tool calls of stream-json lines. Drop every other line."""
+    """Render the text blocks and tool calls of stream-json lines. Drop every other line.
+
+    Each row of a sub-agent starts with two spaces.
+    """
     transcript_rows: list[Text] = []
     for stream_event in iter_jsonl_events(stdout_lines):
         if stream_event.get("type") != "assistant":
             continue
+        event_rows: list[Text] = []
         for block in stream_event["message"]["content"]:
             if block["type"] == "text":
-                transcript_rows += split_lines(block["text"])
+                event_rows += split_lines(block["text"])
             elif block["type"] == "tool_use" and block["name"] != "StructuredOutput":
-                transcript_rows.append(
+                event_rows.append(
                     Text(f"▸ {block['name']}: {summarize_tool_input(block['input'])}", "bold")
                 )
+        if stream_event.get("parent_tool_use_id"):
+            for row in event_rows:
+                row.pad_left(2)
+        transcript_rows += event_rows
     return transcript_rows

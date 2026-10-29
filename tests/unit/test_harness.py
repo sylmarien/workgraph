@@ -1,5 +1,5 @@
 """Tests for the harness argv forms, the session readers, the Claude and Pi result readers, and
-the Pi transcript, called without a run."""
+the Claude, Codex, and Pi transcripts, called without a run."""
 
 import json
 from dataclasses import replace
@@ -10,9 +10,12 @@ from typing import Any
 import pytest
 
 from tests.helpers import (
+    PLAN_STDOUT,
+    PLAN_TRANSCRIPT,
     SHARED_CLAUDE_FLAGS,
     build_claude_session_event,
     build_codex_thread_event,
+    build_permission_denials_event,
     build_pi_compaction_event,
     build_pi_message_end,
     build_pi_response,
@@ -432,8 +435,90 @@ def test_pi_fails_on_output_without_an_assistant_message(
     assert failure.value.cost == cost
 
 
-def render_pi_transcript(stdout_lines: list[str]) -> list[tuple[str, str]]:
-    return [(str(row), str(row.style)) for row in pi.render_transcript(stdout_lines)]
+def render_transcript_rows(
+    harness_module: ModuleType, stdout_lines: list[str]
+) -> list[tuple[str, str]]:
+    return [(str(row), str(row.style)) for row in harness_module.render_transcript(stdout_lines)]
+
+
+def test_claude_indents_the_text_and_tool_call_rows_of_a_sub_agent() -> None:
+    subagent_stdout = read_transcript("subagent_claude")
+    expected_rows = [
+        (
+            '▸ Agent: {"description": "Read two files and report", '
+            '"prompt": "Read the file ./secret.txt with the Read...',
+            "bold",
+        ),
+        ("  ▸ Read: /tmp/wg202-claude/secret.txt", "bold"),
+        ("  ▸ Read: /tmp/wg202-claude/notes.txt", "bold"),
+        (
+            "  secret.txt was not read because its directory is blocked by the permission "
+            'settings, and notes.txt was read successfully and contains "Notes: ship on Friday."',
+            "",
+        ),
+        (
+            "The sub-agent couldn't read `./secret.txt` because its directory is blocked by "
+            'permission settings, but it read `./notes.txt`, which says "Notes: ship on Friday."',
+            "",
+        ),
+    ]
+    assert render_transcript_rows(claude, subagent_stdout.splitlines()) == expected_rows
+    one_line_at_a_time = [
+        row
+        for line in subagent_stdout.splitlines()
+        for row in render_transcript_rows(claude, [line])
+    ]
+    assert one_line_at_a_time == expected_rows
+
+
+def test_claude_renders_the_plan_stream_to_the_plan_transcript() -> None:
+    rows = claude.render_transcript(PLAN_STDOUT.splitlines())
+    assert "".join(f"{row}\n" for row in rows) == PLAN_TRANSCRIPT
+
+
+def test_claude_lists_the_permission_denials_of_every_result_event_in_stdout_order() -> None:
+    result_line_without_denials = PLAN_STDOUT.splitlines()[-1]
+    lines = [
+        build_permission_denials_event("Read", file_path="secret.txt"),
+        result_line_without_denials,
+        build_permission_denials_event("Bash", command="git push"),
+    ]
+    assert [str(row) for row in claude.read_permission_denials(lines)] == [
+        "Read: secret.txt",
+        "Bash: git push",
+    ]
+
+
+def test_claude_lists_every_permission_denial_of_one_result_event_in_list_order() -> None:
+    denials = [
+        {"tool_name": "Bash", "tool_use_id": "toolu_01", "tool_input": {"command": "git push"}},
+        {"tool_name": "Read", "tool_use_id": "toolu_02", "tool_input": {"file_path": "secret.txt"}},
+    ]
+    line = json.dumps({"type": "result", "permission_denials": denials})
+    assert [str(row) for row in claude.read_permission_denials([line])] == [
+        "Bash: git push",
+        "Read: secret.txt",
+    ]
+
+
+def test_codex_renders_each_web_search_as_one_bold_row() -> None:
+    web_search_stdout = read_transcript("web_search_codex")
+    expected_rows = [
+        (
+            "I’ll search for the official Python 3.13 release notes, then open the specified page.",
+            "",
+        ),
+        ("▸ web_search: Python 3.13 release notes official", "bold"),
+        ("▸ web_search: https://docs.python.org/3.13/whatsnew/3.13.html", "bold"),
+        (
+            "Python’s official release notes say Python 3.13 introduced a new interactive "
+            "interpreter, experimental free-threaded mode and JIT support, plus standard library "
+            "and typing changes. [Python 3.13 release notes]"
+            "(https://docs.python.org/3.13/whatsnew/3.13.html)",
+            "",
+        ),
+    ]
+    assert render_transcript_rows(codex, web_search_stdout.splitlines()) == expected_rows
 
 
 def test_pi_renders_the_text_blocks_and_tool_executions_of_a_stream() -> None:
@@ -447,8 +532,8 @@ def test_pi_renders_the_text_blocks_and_tool_executions_of_a_stream() -> None:
         ("Plan.", ""),
         ("Two steps.", ""),
     ]
-    assert render_pi_transcript(plan_stdout.splitlines()) == expected_rows
+    assert render_transcript_rows(pi, plan_stdout.splitlines()) == expected_rows
     one_line_at_a_time = [
-        row for line in plan_stdout.splitlines() for row in render_pi_transcript([line])
+        row for line in plan_stdout.splitlines() for row in render_transcript_rows(pi, [line])
     ]
     assert one_line_at_a_time == expected_rows
