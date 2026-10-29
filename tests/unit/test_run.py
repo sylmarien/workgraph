@@ -1,9 +1,14 @@
 """Tests for the limit computations of a run, its run state, and the commit of its directory."""
 
+import errno
 import os
 import re
+import select
+import signal
 import subprocess
-from collections.abc import Callable
+import sys
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any
 
@@ -226,6 +231,157 @@ def test_cancel_spawn_accepts_a_spawn_whose_group_is_gone() -> None:
     cancel_spawn(process)
 
     assert process.returncode == 0
+
+
+SPAWN_WITH_A_CHILD_IN_A_NEW_SESSION = """
+import subprocess
+child = subprocess.Popen(["sleep", "60"], start_new_session=True)
+print(child.pid, flush=True)
+child.wait()
+"""
+
+
+@contextmanager
+def run_spawn_in_a_new_session(argv: list[str]) -> Iterator[subprocess.Popen[bytes]]:
+    process = subprocess.Popen(argv, start_new_session=True, stdout=subprocess.PIPE)
+    assert process.stdout is not None
+    try:
+        yield process
+    finally:
+        with suppress(ProcessLookupError):
+            os.killpg(process.pid, signal.SIGKILL)
+        with suppress(ChildProcessError):
+            os.waitpid(process.pid, 0)
+        process.stdout.close()
+
+
+@contextmanager
+def start_shell_with_a_sleeping_child() -> Iterator[subprocess.Popen[bytes]]:
+    with run_spawn_in_a_new_session(["sh", "-c", "sleep 60 & echo started; wait"]) as process:
+        assert process.stdout is not None
+        assert process.stdout.readline() == b"started\n"
+        yield process
+
+
+def test_cancel_spawn_ends_a_descendant_that_runs_in_a_new_session() -> None:
+    with run_spawn_in_a_new_session(
+        [sys.executable, "-c", SPAWN_WITH_A_CHILD_IN_A_NEW_SESSION]
+    ) as process:
+        assert process.stdout is not None
+        child_pidfd = os.pidfd_open(int(process.stdout.readline()))
+        try:
+            cancel_spawn(process)
+
+            select.select([child_pidfd], [], [])
+
+            assert process.returncode == -signal.SIGKILL
+        finally:
+            with suppress(ProcessLookupError):
+                signal.pidfd_send_signal(child_pidfd, signal.SIGKILL)
+            os.close(child_pidfd)
+
+
+def test_cancel_spawn_of_a_reaped_spawn_opens_no_pidfd_and_keeps_its_return_code(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with start_shell_with_a_sleeping_child() as process:
+        # The PID of the reaped spawn now names a live process that has a child.
+        process.returncode = 0
+        opened_pids: list[int] = []
+        open_pidfd = os.pidfd_open
+
+        def record_then_open_pidfd(pid: int) -> int:
+            opened_pids.append(pid)
+            return open_pidfd(pid)
+
+        monkeypatch.setattr(os, "pidfd_open", record_then_open_pidfd)
+
+        cancel_spawn(process)
+
+        assert opened_pids == []
+        assert process.returncode == 0
+
+
+def test_cancel_spawn_skips_a_descendant_that_exits_before_its_pidfd_opens(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def open_pidfd_of_an_exited_process(pid: int) -> int:
+        raise ProcessLookupError
+
+    with start_shell_with_a_sleeping_child() as process:
+        monkeypatch.setattr(os, "pidfd_open", open_pidfd_of_an_exited_process)
+
+        cancel_spawn(process)
+
+        assert process.returncode == -signal.SIGKILL
+
+
+def test_cancel_spawn_accepts_a_descendant_that_exits_before_its_kill(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    opened_pidfds: list[int] = []
+    open_pidfd = os.pidfd_open
+
+    def open_then_record_pidfd(pid: int) -> int:
+        pidfd = open_pidfd(pid)
+        opened_pidfds.append(pidfd)
+        return pidfd
+
+    def send_signal_to_an_exited_process(pidfd: int, signal_number: int) -> None:
+        raise ProcessLookupError
+
+    with start_shell_with_a_sleeping_child() as process:
+        monkeypatch.setattr(os, "pidfd_open", open_then_record_pidfd)
+        monkeypatch.setattr(signal, "pidfd_send_signal", send_signal_to_an_exited_process)
+        try:
+            cancel_spawn(process)
+
+            assert opened_pidfds
+            for pidfd in opened_pidfds:
+                with pytest.raises(OSError) as closed_pidfd_error:
+                    os.fstat(pidfd)
+                assert closed_pidfd_error.value.errno == errno.EBADF
+            assert process.returncode == -signal.SIGKILL
+        finally:
+            for pidfd in opened_pidfds:
+                with suppress(OSError):
+                    os.close(pidfd)
+
+
+def test_cancel_spawn_skips_a_process_that_exits_during_the_collection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    exited_process = subprocess.Popen(["true"])
+    exited_process.wait()
+    list_directory = os.listdir
+
+    def list_proc_with_an_exited_process(path: str = ".") -> list[str]:
+        entries = list_directory(path)
+        if path == "/proc":
+            entries.append(str(exited_process.pid))
+        return entries
+
+    with start_shell_with_a_sleeping_child() as process:
+        monkeypatch.setattr(os, "listdir", list_proc_with_an_exited_process)
+
+        cancel_spawn(process)
+
+        assert process.returncode == -signal.SIGKILL
+
+
+def test_cancel_spawn_kills_and_reaps_the_spawn_when_the_collection_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def refuse_to_open_pidfd(pid: int) -> int:
+        raise PermissionError("pidfd refused")
+
+    with start_shell_with_a_sleeping_child() as process:
+        monkeypatch.setattr(os, "pidfd_open", refuse_to_open_pidfd)
+
+        with pytest.raises(PermissionError, match="pidfd refused"):
+            cancel_spawn(process)
+
+        assert process.returncode == -signal.SIGKILL
 
 
 FAN_OUT_WORKFLOW: WorkflowDefinition = {

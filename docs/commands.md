@@ -262,8 +262,9 @@ The line is colored on a terminal and plain when piped. Exit codes:
   line; the error names the limit.
 - `130` — interrupted: Ctrl+C, SIGTERM, or SIGHUP during a node run. A run
   started under `nohup` ignores SIGHUP. The run
-  kills the process group of every spawn in progress. It records a stop
-  with reason `interrupted` and adds the node run's time to the spent time.
+  kills the process group and every descendant of every spawn in progress.
+  It records a stop with reason `interrupted` and adds the node run's time
+  to the spent time.
   `resume` enters the node.
 
 `workgraph resume` restarts a stopped run; a run that reached `END` cannot
