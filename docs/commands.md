@@ -54,10 +54,20 @@
   - `input`: the run input, the script path of a script node run, the
     delivered slots, and the delivered handoff.
   - `stdout` and `stderr`: the node run output. Agent stdout renders as a
-    transcript; `--raw` prints the harness's JSONL lines instead. After a
-    fallback each section holds the resumed spawn's output, the marker
-    `FALLBACK → fresh spawn` (with the error on `stdout`), then the fresh
-    spawn's output; `--raw` applies to both spawns.
+    transcript; `--raw` prints the harness's JSONL lines instead. Each row of
+    a sub-agent of a Claude node run starts with two spaces, at any depth.
+    This holds for a sub-agent of Claude Code 2.1.211, a nested sub-agent of
+    2.1.219, and a forked skill and its sub-agents of 2.1.275. A Codex node
+    run renders each web search of Codex CLI 0.156.0 as
+    `▸ web_search: <query>`. After a fallback each section holds the resumed
+    spawn's output, the marker `FALLBACK → fresh spawn` (with the error on
+    `stdout`), then the fresh spawn's output; `--raw` applies to both spawns.
+  - `permission denials`: for a Claude node run, one row
+    `<tool_name>: <summary>` per permission denial of each `result` event, in
+    stdout order. After a fallback, the denials of the resumed spawn come
+    first. The section reads `(none)` without a denial and prints with
+    `--raw`. Claude Code 2.1.269 reports the denials of a path rule. Other
+    node runs print no such section.
   - `outcome`: `<outcome> → <target>`; a map node run lists its children.
   - `handoff`: the emitted handoff.
 
@@ -81,7 +91,8 @@
   - the node run's stdout on stdout and its stderr on stderr, as complete
     lines arrive;
   - the `fallback`, end time, duration, cost, and `session` lines, then the
-    `outcome` and `handoff` sections, at the node run's end.
+    `permission denials`, `outcome`, and `handoff` sections, at the node run's
+    end.
 
   For an ended node run, a cut node run, or a run that has stopped, `show-node
   --follow` prints the output of `show-node` and ends.

@@ -80,6 +80,22 @@ def test_a_resumed_claude_session_counts_only_its_new_cost(
     assert state["session_costs"] == {"plan": 0.75}
 
 
+def test_a_fresh_and_a_resumed_claude_spawn_forward_the_sub_agent_text(
+    project: Path, fake_claude: None
+) -> None:
+    write_rework_project(project)
+    queue_responses(
+        project,
+        build_outcome_response("rework", session="plan-1"),
+        build_outcome_response("done", session="plan-1"),
+    )
+    assert main(["run", "rework", "issue #9"]) == 0
+    fresh_argv, resumed_argv = read_spawn_argv(project)
+    assert find_flag_value(resumed_argv, "--resume") == "plan-1"
+    assert find_flag_value(fresh_argv, "--verbose") == "--forward-subagent-text"
+    assert find_flag_value(resumed_argv, "--verbose") == "--forward-subagent-text"
+
+
 def test_a_re_entered_codex_node_resumes_its_session(project: Path, fake_codex: None) -> None:
     write_workflow(project, "pair", {"defaults.harness": "codex"})
     write_agent(project, "planner", PLANNER_DEFINITION)

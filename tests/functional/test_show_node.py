@@ -16,6 +16,7 @@ from tests.helpers import (
     PLAN_TRANSCRIPT,
     RunLockHolder,
     build_assistant_event,
+    build_permission_denials_event,
     build_start_event,
     build_text_block,
     find_event_index,
@@ -143,6 +144,9 @@ issue #5
 {PLAN_TRANSCRIPT}
 ── stderr ──
 (empty)
+
+── permission denials ──
+(none)
 
 ── outcome ──
 done → checks
@@ -301,7 +305,10 @@ def test_node_run_in_progress_shows_running_and_exits_zero(
         r"checks/test#2\nstarted  2026-08-31T12:01:40\+02:00\nrunning  \S+…\n\n── input ──\n",
         output,
     )
-    assert "\n── stdout ──\nWorking.\n\n── stderr ──\n(empty)\n\n── outcome ──\nrunning " in output
+    assert (
+        "\n── stdout ──\nWorking.\n\n── stderr ──\n(empty)\n\n"
+        "── permission denials ──\n(none)\n\n── outcome ──\nrunning "
+    ) in output
     assert output.endswith("…\n\n── handoff ──\n(none)\n\n")
 
 
@@ -440,6 +447,9 @@ Handoff from ship:
 ── stderr ──
 (empty)
 
+── permission denials ──
+(none)
+
 ── outcome ──
 done → checks
 
@@ -564,6 +574,49 @@ def test_the_recorded_harness_renders_the_transcript_whatever_the_workflow_file_
     assert prefixed_lines == PLAN_TRANSCRIPT.splitlines()
 
 
+@pytest.mark.parametrize("raw_arguments", [[], ["--raw"]], ids=["rendered", "raw"])
+def test_a_claude_node_run_lists_its_permission_denials_between_stderr_and_outcome(
+    project: Path, capsys: pytest.CaptureFixture[str], raw_arguments: list[str]
+) -> None:
+    write_record_with_plan_harness(project, "claude", read_transcript("subagent_claude"))
+    assert main(["show-node", *raw_arguments, "plan#1"]) == 0
+    output = capsys.readouterr().out
+    headings = re.findall(r"^── (.+) ──$", output, flags=re.MULTILINE)
+    assert headings[headings.index("stderr") :][:3] == ["stderr", "permission denials", "outcome"]
+    assert output.partition("── permission denials ──\n")[2].partition("\n── outcome ──")[0] == (
+        "Read: /tmp/wg202-claude/secret.txt\n"
+    )
+
+
+@pytest.mark.parametrize(
+    "node_run_name", ["plan#1", "plan#2"], ids=["result-without-denial", "no-result-event"]
+)
+def test_a_claude_node_run_without_a_denial_prints_none_under_permission_denials(
+    recorded_project: Path, capsys: pytest.CaptureFixture[str], node_run_name: str
+) -> None:
+    assert main(["show-node", node_run_name]) == 0
+    output = capsys.readouterr().out
+    headings = re.findall(r"^── (.+) ──$", output, flags=re.MULTILINE)
+    assert headings[headings.index("stderr") :][:3] == ["stderr", "permission denials", "outcome"]
+    assert output.partition("── permission denials ──\n")[2].partition("\n── outcome ──")[0] == (
+        "(none)\n"
+    )
+
+
+@pytest.mark.parametrize(
+    ("harness", "plan_stdout"),
+    [("codex", CODEX_STDOUT), ("pi", PI_STDOUT)],
+    ids=["codex", "pi"],
+)
+def test_a_codex_or_pi_node_run_prints_no_permission_denials_section(
+    project: Path, capsys: pytest.CaptureFixture[str], harness: str, plan_stdout: str
+) -> None:
+    write_record_with_plan_harness(project, harness, plan_stdout)
+    assert main(["show-node", "plan#1"]) == 0
+    headings = re.findall(r"^── (.+) ──$", capsys.readouterr().out, flags=re.MULTILINE)
+    assert headings == ["input", "stdout", "stderr", "outcome", "handoff"]
+
+
 def test_an_ended_node_run_without_a_session_prints_no_session_line(
     recorded_project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -595,6 +648,9 @@ Handoff from checks:
 
 ── stderr ──
 (empty)
+
+── permission denials ──
+(none)
 
 ── outcome ──
 done → checks
@@ -642,6 +698,9 @@ Starting over.
 resumed warn
 FALLBACK → fresh spawn
 
+── permission denials ──
+(none)
+
 ── outcome ──
 done → checks
 
@@ -649,6 +708,30 @@ done → checks
 (none)
 
 """
+    )
+
+
+def test_a_claude_node_run_that_fell_back_lists_the_resumed_spawn_denials_first(
+    recorded_project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_record(
+        recorded_project,
+        PLAN_2_FELL_BACK_EVENTS,
+        {"checks"},
+        {
+            **RESUMED_SPAWN_OUTPUT,
+            "plan#2.resume.stdout": RESUMED_SPAWN_OUTPUT["plan#2.resume.stdout"]
+            + build_permission_denials_event("Read", file_path="resumed.txt")
+            + "\n",
+            "plan#2.stdout": RESUMED_SPAWN_OUTPUT["plan#2.stdout"]
+            + build_permission_denials_event("Bash", command="git push")
+            + "\n",
+        },
+    )
+    assert main(["show-node", "plan#2"]) == 0
+    output = capsys.readouterr().out
+    assert output.partition("── permission denials ──\n")[2].partition("\n── outcome ──")[0] == (
+        "Read: resumed.txt\nBash: git push\n"
     )
 
 
@@ -664,7 +747,10 @@ def test_an_empty_resumed_spawn_still_shows_the_marker(
     assert main(["show-node", "plan#2"]) == 0
     output = capsys.readouterr().out
     assert read_stdout_section(output) == "FALLBACK → fresh spawn  boom\nStarting over.\n"
-    assert "\n── stderr ──\nFALLBACK → fresh spawn\n\n── outcome ──\n" in output
+    assert (
+        "\n── stderr ──\nFALLBACK → fresh spawn\n\n"
+        "── permission denials ──\n(none)\n\n── outcome ──\n"
+    ) in output
 
 
 def test_raw_prints_both_spawns_json_lines_around_the_marker(

@@ -168,8 +168,11 @@ The stdout and stderr the process of a node run writes. workgraph keeps them for
 _Avoid_: Logs, capture
 
 **Transcript**:
-The rendered view of an agent node run's stdout. A Claude node run renders its text blocks and one `▸ <tool>: <summary>` line per tool call; show-node and show-journal `--with-nodes` drop thinking, the StructuredOutput call, tool results, and the system, rate-limit, and result lines. A Codex node run renders the narration of its agent messages and one `▸ <item type>: <summary>` line per command execution and file change. Reasoning and every other item are dropped. A Pi node run renders the text blocks of its assistant messages and one `▸ <tool>: <summary>` line per tool execution; a text block that is a JSON object with a `handoff` key renders as that handoff.
+The rendered view of an agent node run's stdout. A Claude node run renders its text blocks and one `▸ <tool>: <summary>` line per tool call; each row of a sub-agent starts with two spaces, at any depth. show-node and show-journal `--with-nodes` drop thinking, the StructuredOutput call, tool results, and the system, rate-limit, and result lines. A Codex node run renders the narration of its agent messages and one `▸ <item type>: <summary>` line per command execution, file change, and web search. Reasoning and every other item are dropped. A Pi node run renders the text blocks of its assistant messages and one `▸ <tool>: <summary>` line per tool execution; a text block that is a JSON object with a `handoff` key renders as that handoff.
 _Avoid_: Log, conversation
+
+**Permission denial**:
+A tool call that Claude Code denied. show-node lists each one in the `permission denials` section of a Claude agent node run.
 
 **Journal**:
 The append-only record of a run's events, written as they happen.

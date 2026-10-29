@@ -28,6 +28,7 @@ from tests.helpers import (
     build_assistant_event,
     build_end_event,
     build_event,
+    build_permission_denials_event,
     build_start_event,
     build_text_block,
     build_tool_use_block,
@@ -345,7 +346,7 @@ def test_show_node_follow_prints_the_output_as_it_arrives_then_the_end_and_the_o
         lambda: append_output(
             dev_project,
             "test#2.stdout",
-            "\n",
+            "\n" + build_permission_denials_event("Bash", command="git push") + "\n",
             build_end_event(
                 "test#2", 102, outcome="pass", handoff="Green.", map="checks", cost=0.75
             ),
@@ -367,6 +368,9 @@ Testing.
 
 ended    2026-08-31T12:01:42+02:00  2s
 cost     $0.75
+
+── permission denials ──
+Bash: git push
 
 ── outcome ──
 pass
@@ -510,6 +514,9 @@ issue #5
 ── stderr ──
 (empty)
 
+── permission denials ──
+(none)
+
 ── outcome ──
 done → END
 
@@ -632,6 +639,9 @@ fallback 2026-08-31T12:01:35+02:00  boom
 ended    2026-08-31T12:01:40+02:00  9s
 cost     $0.10  spent $1.02
 session  plan-2
+
+── permission denials ──
+(none)
 
 ── outcome ──
 done → checks
