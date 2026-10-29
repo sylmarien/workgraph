@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.4.9 (2026-10-29)
+
+### Patch
+
+- Kill every descendant of a cancelled spawn
+  ([`02a58af`](https://github.com/sylmarien/workgraph/commit/02a58af58b77b489a265be6a9cabe72c92120cea))
+
+
 ## v0.4.8 (2026-10-27)
 
 ### Patch
