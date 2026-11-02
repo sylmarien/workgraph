@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.4.11 (2026-11-02)
+
+### Patch
+
+- Add the sandboxing terms to the glossary
+  ([`c0c2094`](https://github.com/sylmarien/workgraph/commit/c0c20948b7a4a9dc4e80628dea853fe054dd2040))
+
+
 ## v0.4.10 (2026-10-29)
 
 ### Patch
