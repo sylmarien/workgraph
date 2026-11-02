@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.5.0 (2026-11-02)
+
+### Features
+
+- Derive the release version from Conventional Commits prefixes
+  ([`3ca1be3`](https://github.com/sylmarien/workgraph/commit/3ca1be343f81427a9fbc662f02ac207377328a6e))
+
+
 ## v0.4.11 (2026-11-02)
 
 ### Patch
