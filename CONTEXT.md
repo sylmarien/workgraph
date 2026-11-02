@@ -58,8 +58,11 @@ _Avoid_: Bug, fix
 The issue comment under the heading `## Diagnosis` that states a defect's reproduction with command and output, the minimized scenario, the hypotheses considered, the supported cause, and the experiment that distinguished it. The `diagnose` node writes it and the `design` node reads it.
 
 **Specification**:
-The design of a change: the issue body or issue comment under the heading `## Specification` that states the change's category, summary, current behavior, desired behavior, key interfaces, acceptance criteria, open choices, and out-of-scope items. The `design` node finds, writes, or revises it; the `plan` node plans from it.
+The design of a change: the issue body or issue comment under the heading `## Specification` that states the change's category, semver category, summary, current behavior, desired behavior, key interfaces, acceptance criteria, open choices, and out-of-scope items. The `design` node finds, writes, or revises it; the `plan` node plans from it.
 _Avoid_: Agent brief, design doc, spec, PRD
+
+**Semver category**:
+The kind of version bump a change causes: `major`, `minor`, or `patch`. The `design` node writes it on the `Semver category:` line of the specification. The `pr` node writes it as the Conventional Commits prefix of the commit summary.
 
 **Implementation plan**:
 The ordered tasks that implement a specification: the issue comment under the heading `## Implementation Plan` that states the goal, the approach, the files, and the tasks, each with its files, interfaces, tests, and commit summary. The `plan` node finds, writes, or revises it; the `implement` node follows it task by task.

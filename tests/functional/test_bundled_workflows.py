@@ -36,12 +36,14 @@ REJECT_ARGV = ["resume", "--decision", "reject", "--feedback", "Rework."]
 
 SPECIFICATION_TEXT = """## Specification
 
+Semver category: minor
+
 **Acceptance criteria**
 
 - [ ] AC1: The run prints each step.
 - [ ] AC2: The README names the flag."""
 # The first 12 characters of the SHA-256 of SPECIFICATION_TEXT, as `sha256sum` prints them.
-SPECIFICATION_HASH = "7402cdadb456"
+SPECIFICATION_HASH = "4b146504ba8f"
 DESIGN_HANDOFF = f"{SPECIFICATION_TEXT}\nsha256 {SPECIFICATION_HASH}"
 MISMATCHED_HASH = "000000000000"
 STALE_HANDOFF = (
@@ -109,11 +111,22 @@ def build_acceptance_evidence(
     return "\n\n".join([first_line, *entries, f"Findings\n{findings}"])
 
 
+def hash_specification_text(specification_text: str) -> str:
+    """Return the first 12 hex characters of the SHA-256 of the specification text."""
+    return hashlib.sha256(specification_text.encode()).hexdigest()[:12]
+
+
 VALID_PLAN_TEXT = build_plan_text(INLINE_SPECIFICATION_LINE, TASK_CITING_AC1, TASK_CITING_AC2)
 VALID_PLAN_LINE_COUNT = len(VALID_PLAN_TEXT.splitlines())
 ACCEPTED_PATH_STORE = {"design": DESIGN_HANDOFF, "plan": VALID_PLAN_TEXT}
 UNTITLED_SPECIFICATION_TEXT = SPECIFICATION_TEXT.replace("## Specification\n\n", "")
-UNTITLED_SPECIFICATION_HASH = hashlib.sha256(UNTITLED_SPECIFICATION_TEXT.encode()).hexdigest()[:12]
+UNTITLED_SPECIFICATION_HASH = hash_specification_text(UNTITLED_SPECIFICATION_TEXT)
+UNCATEGORIZED_SPECIFICATION_TEXT = SPECIFICATION_TEXT.replace("Semver category: minor\n\n", "")
+UNCATEGORIZED_SPECIFICATION_HASH = hash_specification_text(UNCATEGORIZED_SPECIFICATION_TEXT)
+UNKNOWN_CATEGORY_SPECIFICATION_TEXT = SPECIFICATION_TEXT.replace(
+    "Semver category: minor", "Semver category: huge"
+)
+UNKNOWN_CATEGORY_SPECIFICATION_HASH = hash_specification_text(UNKNOWN_CATEGORY_SPECIFICATION_TEXT)
 
 
 SPECIFICATION_ISSUE_LINK = "https://github.com/acme/widgets/issues/9"
@@ -407,7 +420,7 @@ def test_the_accepted_path_reaches_end(
         assert spawned_reviewer_prompt == reviewer_prompt
         assert find_flag_value(reviewer_argv, "--allowedTools") == "Bash, Read, Glob, Grep"
     assert build_prompt(
-        "review", build_review_handoff(), {"acceptance": evidence}
+        "review", build_review_handoff(), {"design": DESIGN_HANDOFF, "acceptance": evidence}
     ) in read_spawn_prompts(bundled_project)
 
 
@@ -538,7 +551,12 @@ def test_a_failed_acceptance_check_reruns_implement_with_the_evidence(
     assert build_prompt("acceptance", failing_evidence, ACCEPTED_PATH_STORE) in prompts
     # The slot holds the evidence of the last acceptance check, which pr posts.
     assert (
-        build_prompt("review", build_review_handoff(), {"acceptance": passing_evidence}) in prompts
+        build_prompt(
+            "review",
+            build_review_handoff(),
+            {"design": DESIGN_HANDOFF, "acceptance": passing_evidence},
+        )
+        in prompts
     )
 
 
@@ -956,7 +974,10 @@ def test_exhausted_review_attempts_divert_to_summary(
         )
         in prompts
     )
-    assert build_prompt("summary", "Summary.", {"acceptance": evidence}) in prompts
+    assert (
+        build_prompt("summary", "Summary.", {"design": DESIGN_HANDOFF, "acceptance": evidence})
+        in prompts
+    )
 
 
 @for_each_bundled_workflow
@@ -1030,6 +1051,18 @@ def test_a_stale_plan_escalates_at_plan(
             VALID_PLAN_TEXT.replace(SPECIFICATION_HASH, UNTITLED_SPECIFICATION_HASH),
             "the specification has no ## Specification heading",
             id="no-specification-heading",
+        ),
+        pytest.param(
+            f"{UNCATEGORIZED_SPECIFICATION_TEXT}\nsha256 {UNCATEGORIZED_SPECIFICATION_HASH}",
+            VALID_PLAN_TEXT.replace(SPECIFICATION_HASH, UNCATEGORIZED_SPECIFICATION_HASH),
+            "the specification has no Semver category line",
+            id="no-semver-category-line",
+        ),
+        pytest.param(
+            f"{UNKNOWN_CATEGORY_SPECIFICATION_TEXT}\nsha256 {UNKNOWN_CATEGORY_SPECIFICATION_HASH}",
+            VALID_PLAN_TEXT.replace(SPECIFICATION_HASH, UNKNOWN_CATEGORY_SPECIFICATION_HASH),
+            "the specification has no Semver category line",
+            id="unknown-semver-category",
         ),
         pytest.param(
             DESIGN_HANDOFF,
@@ -1252,6 +1285,44 @@ def test_a_linked_specification_and_plan_pass_to_implement(
     assert build_prompt(
         "plan", PLAN_COMMENT_LINK, {"design": LINKED_DESIGN_HANDOFF, "plan": PLAN_COMMENT_LINK}
     ) in read_spawn_prompts(bundled_project)
+
+
+@for_each_bundled_workflow
+@pytest.mark.parametrize(
+    ("semver_category", "line_ending"),
+    [
+        pytest.param("major", "\n", id="major"),
+        pytest.param("patch", "\n", id="patch"),
+        pytest.param("minor", "\r\n", id="minor-with-crlf"),
+    ],
+)
+def test_a_linked_specification_with_a_semver_category_reports_no_category_item(
+    bundled_project: Path,
+    fake_gh: None,
+    workflow_name: str,
+    semver_category: str,
+    line_ending: str,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    specification_text = SPECIFICATION_TEXT.replace(
+        "Semver category: minor", f"Semver category: {semver_category}"
+    ).replace("\n", line_ending)
+    specification_hash = hash_specification_text(specification_text)
+    write_gh_api_body(bundled_project, "repos/acme/widgets/issues/9", specification_text)
+    write_gh_api_comments(bundled_project)
+    run_until_a_failed_validation_reruns_plan(
+        bundled_project,
+        workflow_name,
+        f"{SPECIFICATION_ISSUE_LINK}\nsha256 {specification_hash}",
+        build_plan_text(
+            f"Specification: {SPECIFICATION_ISSUE_LINK}, sha256 {specification_hash}",
+            TASK_CITING_AC1,
+        ),
+        capsys,
+    )
+    assert read_project_output("validate-plan#1", "stdout", bundled_project) == (
+        "AC2 is in no task's criteria: line\n"
+    )
 
 
 @for_each_bundled_workflow

@@ -45,6 +45,7 @@ passed verbatim as one argument.
      `gh api repos/<owner>/<repo>/issues/comments/<id> --jq .body` for a
      comment link. For a specification, print the link, then:
 
+     - its `Semver category` line;
      - its `Summary` line;
      - its `Desired behavior` in full;
      - every `Acceptance criteria` line;

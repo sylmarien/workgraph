@@ -98,8 +98,8 @@ require `claude` and `uv` on `PATH` in Codex too.
 Codex reads the repository's existing marketplace at
 `.claude-plugin/marketplace.json` and its manifest at
 `.codex-plugin/plugin.json`. Both plugins ship in the same Git release.
-The patch, minor, and major release workflows update both manifests and
-the CLI to the same version. See the
+The `release.yml` workflow updates both manifests and the CLI to the
+same version. See the
 [Codex packaging documentation](https://developers.openai.com/plugins/build/plugins).
 
 Without the plugin:
@@ -173,3 +173,8 @@ uv run ruff check && uv run ruff format --check && uv run mypy && uv run pytest 
 ```
 
 The dogfood workflow runs the same gate: `workgraph run wg "#<issue>"`.
+
+Every push to `main` runs `release.yml`. A `fix:` commit bumps the patch
+version, a `feat:` commit bumps the minor version, and a `feat!:` commit
+bumps the major version. The highest bump among the commits since the last
+release wins. A commit with no recognized prefix makes no release.
