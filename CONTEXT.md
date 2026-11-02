@@ -131,6 +131,63 @@ _Avoid_: Tool setting, permission, capability
 The executable and the leading arguments that every spawn of a harness runs before the harness arguments. The user configuration file sets it under `[harnesses]`. It defaults to the harness name.
 _Avoid_: Launch command, harness executable
 
+**Sandboxing**:
+workgraph's isolation of every spawn of a run, selected by `sandboxing` in the user configuration file: `"podman"` runs each spawn in a container, `"none"` runs it on the host.
+_Avoid_: Sandbox, containerization
+
+**Codex sandbox**:
+The isolation Codex applies to its own commands, set by the Codex harness setting `sandbox`. It nests inside sandboxing.
+_Avoid_: Sandbox
+
+**Catalog**:
+The catalog entries of the user configuration file. Mounts, network rules, variable entries, and groups share one name space.
+_Avoid_: Container definition, environment, profile
+
+**Catalog entry**:
+One named item of the catalog: a mount, a network rule, a variable entry, or a group.
+_Avoid_: Grant, permission
+
+**Access**:
+The catalog names a node lists in its `access` setting. With sandboxing on, a node run gets only its access and what workgraph provides.
+_Avoid_: Selection, grants, permissions
+
+**Mount**:
+A catalog entry that places a host directory or file at a destination path in a node run's container: a bound mount or a prepared mount.
+
+**Bound mount**:
+A mount of its source as it is.
+
+**Prepared mount**:
+A mount of a directory workgraph builds per run from the entries of a source that `include` selects and `exclude` does not. Each entry is bound or copied; no write to a copied entry reaches the source.
+_Avoid_: Filtered mount
+
+**Run working tree**:
+The top level of the git working tree that holds the target directory. A mount names it with the source `@tree`.
+_Avoid_: Workspace, checkout
+
+**Run git directory**:
+The common git directory of the run working tree. A mount names it with the source `@git`.
+
+**Network rule**:
+A catalog entry that gives a node network destinations: hosts through workgraph's proxy, host loopback ports, or the open network.
+_Avoid_: Allowlist, firewall rule
+
+**Variable entry**:
+A catalog entry that sets environment variables in a node run, each to a literal or to the value of a host variable.
+_Avoid_: Environment entry, env
+
+**Group**:
+A catalog entry that lists other catalog names. A node that lists a group gets every entry it lists.
+_Avoid_: Alias, role, bundle
+
+**Leftover container**:
+A container of a node run that outlives the `run` or `resume` that started it. The next `run` or `resume` in the same directory removes it when sandboxing is `"podman"`.
+_Avoid_: Orphan, stale container
+
+**Start check**:
+The checks `run` and `resume` apply before the first spawn when sandboxing is `"podman"`: they resolve the access of every spawning node against the catalog and check its sources, host variables, destinations, home mounts, harness executable, and the image.
+_Avoid_: Preflight, start validation
+
 **Run**:
 One execution of a workflow, from its start node until `END`, a failure, an escalation, a park, a budget stop, or an interrupt.
 _Avoid_: Execution, instance, job
