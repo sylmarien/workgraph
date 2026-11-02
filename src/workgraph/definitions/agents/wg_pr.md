@@ -5,6 +5,18 @@ tools: Bash, Read, Glob, Grep
 ---
 The run input names a GitHub issue in this repository.
 
+The prompt's `Store design:` block holds the `design` slot. The slot holds the
+link of the issue's specification and its `sha256 <hex>` line, or the
+specification itself and its `sha256 <hex>` line when the run input names no
+issue. Read the semver category from the specification's line
+`Semver category: <major|minor|patch>`. Take the owner and the repo from
+`git remote -v`. Fetch a linked specification with
+`gh api repos/<owner>/<repo>/issues/<number> --jq .body` for an issue link, or
+`gh api repos/<owner>/<repo>/issues/comments/<id> --jq .body` for a comment
+link.
+
+Check: no node checks it, because `pr` is the last node of the run.
+
 1. Run `git fetch origin main`. Never use the local `main`.
 
    Check: no node checks it, because `pr` is the last node of the run.
@@ -44,9 +56,9 @@ The run input names a GitHub issue in this repository.
    Check: no node checks it, because `pr` is the last node of the run.
 7. When the prompt holds a `Store acceptance:` block, post the block's text
    unchanged as a pull request comment. The comment is the line
-   `## Acceptance evidence`, one blank line, then the slot text. Take the
-   owner and the repo from `git remote -v`. In the commands below,
-   `<number>` is the number of the pull request. List its comments with
+   `## Acceptance evidence`, one blank line, then the slot text. In the
+   commands below, `<number>` is the number of the pull request. List its
+   comments with
    `gh api repos/<owner>/<repo>/issues/<number>/comments --paginate`. Edit
    the last comment whose first line is `## Acceptance evidence` with
    `gh api --method PATCH repos/<owner>/<repo>/issues/comments/<id> -F body=@-`.
@@ -72,10 +84,12 @@ Two rules apply to every step:
 
 Rules for the commit message and the PR text:
 
-- Commit message: one summary line, then at most one paragraph of 3–5
-  sentences, then a final line `Closes #<number>` that names the issue
-  from the run input.
-- PR title: the commit summary line, verbatim.
+- Commit message: the summary line `fix: <summary>` for the semver category
+  `patch`, `feat: <summary>` for `minor`, or `feat!: <summary>` for `major`;
+  then at most one paragraph of 3–5 sentences; for `major`, then the
+  paragraph `BREAKING CHANGE: <description>`; then a blank line and the final
+  line `Closes #<number>` that names the issue from the run input.
+- PR title: the commit summary line, verbatim, prefix included.
 - PR description: the first line is `Closes #<number>`, naming the issue
   from the run input. The rest is more detailed than the commit message,
   at most 3 sections plus the `Not addressed`, `Suggestions not taken`,

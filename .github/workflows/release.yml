@@ -1,6 +1,8 @@
-name: Bump minor version
+name: Release
 
 on:
+  push:
+    branches: [main]
   workflow_dispatch: {}
 
 permissions:
@@ -19,8 +21,9 @@ jobs:
           fetch-depth: 0
       - uses: astral-sh/setup-uv@v6
       - run: uv sync
-      - run: uv run semantic-release version --minor
+      - id: release
+        run: uv run semantic-release version
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PYTHONPATH: .
-      - run: uv publish
+      - if: steps.release.outputs.released == 'true'
+        run: uv publish

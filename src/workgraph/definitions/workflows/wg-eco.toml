@@ -207,7 +207,7 @@ done = "pr"
 agent = "wg_pr"
 model = "claude-sonnet-5-5"
 effort = "medium"
-read = ["acceptance"]
+read = ["design", "acceptance"]
 outcomes = ["done"]
 
 [nodes.pr.transitions]
