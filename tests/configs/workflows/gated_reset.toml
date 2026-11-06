@@ -1,0 +1,41 @@
+start = "check"
+
+[defaults]
+harness = "claude"
+model = "opus"
+effort = "high"
+
+[nodes.check]
+command = "true"
+
+[nodes.check.transitions]
+pass = "approve"
+fail = "END"
+
+[nodes.approve]
+gate = "Reset?"
+
+[nodes.approve.transitions]
+accept = "reset"
+reject = "check"
+
+[nodes.reset]
+command = "true"
+
+[nodes.reset.transitions]
+pass = "design"
+fail = "END"
+
+[nodes.design]
+agent = "designer"
+outcomes = ["done"]
+
+[nodes.design.transitions]
+done = "snapshot"
+
+[nodes.snapshot]
+command = "cp .workgraph/run/state.json snapshot.json"
+
+[nodes.snapshot.transitions]
+pass = "END"
+fail = "END"

@@ -11,6 +11,23 @@ owner and the repo from `git remote -v`. Where `gh` is unavailable, read
 `GITHUB_TOKEN` environment variable. The node may edit the working tree to
 reproduce the defect, because `reset-tree` discards the edits.
 
+## The instruction
+
+The prompt can end with a block that starts with the line
+`Instruction from the human:`. The block runs from that line to the end of
+the prompt. A human wrote it when they resumed the run. Without that block,
+this section does not apply.
+
+Read the instruction before any other part of the prompt, and follow it in
+this node run. The instruction supersedes the rest of the prompt: the
+specification, the implementation plan, the handoff, the feedback, and the
+directions of this agent definition. When the instruction conflicts with any
+of them, follow the instruction. Follow the other directions where they do not
+conflict with it.
+
+Check: no node checks how the agent acts on the instruction, because only the
+human who wrote it can judge it.
+
 ## The rules
 
 1. Read `CONTEXT.md` and `docs/adr/` when they exist.

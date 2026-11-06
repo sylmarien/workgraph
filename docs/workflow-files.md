@@ -148,6 +148,11 @@ node run's session is resumed too.
 - A resumed spawn receives the slot blocks, then the handoff block in the
   `Handoff from <source>:` form, without the run input. Without a handoff, the
   last part is the line `The run re-entered <node> with no handoff.`
+- When the run holds an instruction from `workgraph resume --instruction`, the
+  instruction block is the last part of the prompt of a fresh spawn, a resumed
+  spawn, and the fresh spawn of a fallback. The block is the line
+  `Instruction from the human:`, then the text on the next lines, after one
+  blank line.
 - Every setting of a fresh spawn applies: the model, the effort, the outcome
   schema, and the harness settings. Claude resumes with `--resume <session>`
   and passes the agent definition again. The session keeps the definition of
@@ -192,7 +197,7 @@ node run's session is resumed too.
 
 When a resumed spawn exits non-zero, the same node run spawns once more as a
 fresh agent with the full prompt of a fresh spawn: the run input, the slot
-blocks, then the handoff.
+blocks, the handoff, then the instruction block.
 
 - The entry, the resumed spawn, and the fallback are one node run and one
   visit. The resumed spawn's cost and time count toward the run.
@@ -224,8 +229,9 @@ workflow.
 
 workgraph runs the interpreter that runs workgraph, with the resolved path as
 its only argument and no stdin, in the target directory. Exit 0 is `pass` and
-any other exit is `fail`. `WORKGRAPH_STORE`, `WORKGRAPH_HANDOFF`, the output
-files, the hard time limit, and interrupts follow the command node rules. A
+any other exit is `fail`. `WORKGRAPH_STORE`, `WORKGRAPH_HANDOFF`,
+`WORKGRAPH_INSTRUCTION`, the output files, the hard time limit, and interrupts
+follow the command node rules. A
 script deleted after the load makes the interpreter exit non-zero, so the node
 run ends with `fail`.
 
@@ -251,8 +257,8 @@ letters, digits, `_`, and `-`.
 - A slot block is the line `Store <slot>:` followed by the slot text on the
   next lines.
 
-A command node receives no run input. It receives the store and its incoming
-handoff in files, fanned-out command nodes included:
+A command node receives no run input. It receives the store, its incoming
+handoff, and the instruction in files, fanned-out command nodes included:
 
 - A command node with `read` finds one file per delivered slot, named after
   the slot, in the directory `<run dir>/<node run>.store/`. The environment
@@ -261,10 +267,16 @@ handoff in files, fanned-out command nodes included:
 - A command node with an incoming handoff finds the handoff text in the file
   `<run dir>/<node run>.handoff`. The environment variable `WORKGRAPH_HANDOFF`
   holds the file path. This applies with or without `read`.
-- Both paths are absolute. The files hold UTF-8 text.
-- `WORKGRAPH_STORE` is unset for a node without `read`, and `WORKGRAPH_HANDOFF`
-  is unset when the node has no incoming handoff. In both cases workgraph
-  removes a value that its own environment sets.
+- A command node run that starts while the run state holds an instruction finds
+  the text in the file `<run dir>/<node run>.instruction`. The environment
+  variable `WORKGRAPH_INSTRUCTION` holds the file path. This applies with or
+  without `read` and with or without an incoming handoff.
+- All paths are absolute. The files hold UTF-8 text.
+- `WORKGRAPH_STORE` is unset for a node without `read`, `WORKGRAPH_HANDOFF` is
+  unset when the node has no incoming handoff, and `WORKGRAPH_INSTRUCTION` is
+  unset when the run state holds no instruction. In each case workgraph removes
+  a value that its own environment sets. Without an instruction, workgraph
+  creates no `.instruction` file.
 - The file delivery changes neither the outcome nor the handoff the node run
   reports or forwards.
 
@@ -457,7 +469,8 @@ Rules, all validated at load time:
   `<node>: failure`, and its body is the failure string. The successor sees
   the map node as the handoff source. A map node never forwards the handoff
   it received. A handoff delivered to the map node is forwarded to every
-  fanned-out node.
+  fanned-out node. A fanned-out agent node run and a fanned-out command node
+  run receive the instruction as any other node run does.
 - A gate node has the fixed outcomes `accept` and `reject`. `gate` is a
   non-empty question. It declares no `outcomes`, `store`, `read`, `limits`, or
   agent settings, and cannot be fanned out. It may be a `LIMIT` transition

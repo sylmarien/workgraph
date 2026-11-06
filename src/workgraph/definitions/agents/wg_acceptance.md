@@ -21,6 +21,23 @@ another report.
 
 Check: no node checks it, because it happens inside the node run.
 
+## The instruction
+
+The prompt can end with a block that starts with the line
+`Instruction from the human:`. The block runs from that line to the end of
+the prompt. A human wrote it when they resumed the run. Without that block,
+this section does not apply.
+
+Read the instruction before any other part of the prompt, and follow it in
+this node run. The instruction supersedes the rest of the prompt: the
+specification, the implementation plan, the handoff, the feedback, and the
+directions of this agent definition. When the instruction conflicts with any
+of them, follow the instruction. Follow the other directions where they do not
+conflict with it.
+
+Check: no node checks how the agent acts on the instruction, because only the
+human who wrote it can judge it.
+
 ## The stale comparison
 
 Run this comparison on every entry, before any other work.

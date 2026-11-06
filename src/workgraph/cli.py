@@ -128,6 +128,9 @@ def _add_resume_parser(subparsers: "argparse._SubParsersAction[argparse.Argument
     resume_parser.add_argument(
         "--add-cost", type=_parse_cost_argument, help="Grant the run more cost, in USD."
     )
+    resume_parser.add_argument(
+        "--instruction", help="Instruction delivered to the node run the resume starts."
+    )
 
 
 def _add_run_parser(subparsers: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
@@ -259,7 +262,14 @@ def _run(args: argparse.Namespace) -> int:
 
 def _resume(args: argparse.Namespace) -> int:
     def command_action() -> None:
-        resume_run(args.directory, args.decision, args.feedback, args.add_time, args.add_cost)
+        resume_run(
+            args.directory,
+            args.decision,
+            args.feedback,
+            args.add_time,
+            args.add_cost,
+            instruction=args.instruction,
+        )
 
     return _report_exit_code(command_action)
 
