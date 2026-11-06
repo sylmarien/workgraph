@@ -1,6 +1,7 @@
 """Tests for the limit computations of a run, its run state, and the commit of its directory."""
 
 import errno
+import json
 import os
 import re
 import select
@@ -15,10 +16,12 @@ from typing import Any
 import pytest
 
 from tests.helpers import commit_index, init_repository, read_repository_head
+from workgraph.harness import iter_jsonl_events
 from workgraph.run import (
     RUN_DIR,
     STATE_FILE,
     RecordError,
+    build_node_run_file_path,
     cancel_spawn,
     cancel_spawns_in_progress,
     compute_cost_limit,
@@ -26,6 +29,7 @@ from workgraph.run import (
     read_head,
     read_journal,
     read_state,
+    read_stdout_lines,
     run_workflow,
     save_state,
 )
@@ -222,6 +226,43 @@ def test_read_state_rejects_a_malformed_state_file(
 
 def test_read_state_returns_none_without_a_state_file(tmp_path: Path) -> None:
     assert read_state(tmp_path) is None
+
+
+def test_read_stdout_lines_keeps_an_event_with_unicode_line_separators_in_one_line(
+    tmp_path: Path,
+) -> None:
+    event = {
+        "type": "result",
+        "is_error": False,
+        "structured_output": {
+            "outcome": "done",
+            "handoff": "a" + chr(0x85) + "b" + chr(0x2028) + "c" + chr(0x2029) + "d",
+        },
+    }
+    event_line = json.dumps(event, ensure_ascii=False)
+    stdout_path = build_node_run_file_path(tmp_path, "plan#1", "stdout")
+    stdout_path.parent.mkdir(parents=True)
+    stdout_path.write_text(event_line + "\n", encoding="utf-8")
+
+    stdout_lines = read_stdout_lines(tmp_path, "plan#1")
+
+    assert stdout_lines == [event_line]
+    assert list(iter_jsonl_events(stdout_lines)) == [event]
+
+
+@pytest.mark.parametrize(
+    ("stdout_text", "stdout_lines"),
+    [("", []), ("first\nsecond", ["first", "second"])],
+    ids=["empty-file", "last-line-without-newline"],
+)
+def test_read_stdout_lines_returns_no_empty_last_line(
+    tmp_path: Path, stdout_text: str, stdout_lines: list[str]
+) -> None:
+    stdout_path = build_node_run_file_path(tmp_path, "plan#1", "stdout")
+    stdout_path.parent.mkdir(parents=True)
+    stdout_path.write_text(stdout_text, encoding="utf-8")
+
+    assert read_stdout_lines(tmp_path, "plan#1") == stdout_lines
 
 
 def test_cancel_spawn_accepts_a_spawn_whose_group_is_gone() -> None:
