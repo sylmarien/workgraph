@@ -19,8 +19,14 @@ The run input names a GitHub issue. Read it, implement it, write tests.
   through `--agents`; Codex receives it as `developer_instructions`; Pi
   receives it as `--system-prompt`. The run input, plus any handoff,
   arrives on stdin as the user message of a fresh session; a resumed session
-  receives the handoff alone on stdin (see
+  receives the handoff alone on stdin. The instruction block, when the run
+  holds an instruction, arrives on stdin as the last part of the user message
+  of a fresh and a resumed session (see
   [Agent sessions](workflow-files.md#agent-sessions)).
+- Every bundled agent definition carries the section `## The instruction`.
+  It tells the agent to follow the instruction over the rest of its prompt,
+  including the directions of the agent definition. A home or project agent
+  definition that shadows a bundled one carries no such section.
 - `tools` becomes Claude's `--allowedTools` and overrides the workflow's
   `allowed_tools`. Without either setting, workgraph passes no
   `--allowedTools`. Claude agents run with `--permission-mode dontAsk`;

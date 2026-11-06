@@ -14,9 +14,15 @@
   parked run. `reject` requires `--feedback "<text>"`; `accept` does not
   take it. `--add-time <duration>` grants the run more time (see
   [Time budget](workflow-files.md#time-budget)); `--add-cost <usd>` grants
-  it more cost (see [Cost budget](workflow-files.md#cost-budget)). `resume`
-  reads the [user configuration file](user-configuration.md) before it takes
-  the lock.
+  it more cost (see [Cost budget](workflow-files.md#cost-budget)).
+  `--instruction "<text>"` attaches free text to the resume. It works on
+  every resume: with `--decision accept`, with `--decision reject --feedback`,
+  and with `--add-time` and `--add-cost`. A new instruction replaces a stored
+  one, and a resume without the option keeps it. `resume` refuses
+  `--instruction` when the transition of the decision targets `END`: it prints
+  `the <decision> transition of gate '<gate>' targets END; drop --instruction`
+  on stderr, exits 1, and changes nothing. `resume` reads the
+  [user configuration file](user-configuration.md) before it takes the lock.
 - `workgraph status` — report the run in the current directory. Without a
   run: `no run in <dir>` on stderr, exit 1. With a malformed run state:
   `malformed run state at <path>: <reason>` on stderr, exit 1. The first
@@ -286,6 +292,18 @@ be resumed. What the resume does depends on the stop:
   stopped node is the map node, and the run fans out again.
 - After a park, `--decision accept|reject` prints `<gate>: <decision>` and
   follows the matching transition without re-running the gate.
+
+The resume delivers the instruction to the node run it starts. The run state
+keeps the instruction until the run follows the transition of a node run's
+outcome:
+
+- A command node run that ends with `pass` passes the instruction to the next
+  node run, unless its `pass` targets `END`.
+- The run drops the instruction when it follows the transition of any other
+  outcome, and when the `pass` of a command node run targets `END`.
+- A failure, an escalation, a budget stop, a park, an interrupt, and a `LIMIT`
+  diversion keep the instruction. The node run that the next resume or the
+  diversion starts receives it.
 
 The first entry of every resume is a grace entry: it does not count toward
 the visit limit. A grace entry into an agent node resumes the node's latest

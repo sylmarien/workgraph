@@ -315,6 +315,7 @@ def resume_run(
     feedback: str | None = None,
     add_time: float | None = None,
     add_cost: float | None = None,
+    instruction: str | None = None,
 ) -> None:
     """Resume the stopped run from its saved state.
 
@@ -327,8 +328,11 @@ def resume_run(
     reject delivers the feedback as JSON. Every resume causes a grace entry: the
     entry does not count toward the visit limit.
     add_time grants seconds to every declared time limit and add_cost grants
-    USD to the declared cost limit; grants accumulate. resume_run raises
-    DecisionError when the flags do not fit the run, or when a spent amount is
+    USD to the declared cost limit; grants accumulate. instruction stores a
+    text in the run state and in the resume event; it replaces a stored
+    instruction, and a resume without it keeps the stored one. resume_run raises
+    DecisionError when the flags do not fit the run, when instruction goes with a
+    decision whose transition targets END, or when a spent amount is
     at or past an effective limit after the grants. resume_run raises
     UserConfigurationError for an invalid user configuration file before the lock.
     The resume appends to the run record.
@@ -340,11 +344,15 @@ def resume_run(
         current_node = state["node"]
         stop_reason = state.get("stopped")
         _check_decision(current_node, stop_reason == "gate", decision, feedback)
+        _check_instruction(workflow, current_node, decision, instruction)
         resume_event: dict[str, Any] = {
             **_grant_time(workflow, state, add_time),
             **_grant_cost(workflow, state, add_cost),
             **_apply_decision(workflow, state, current_node, decision, feedback),
         }
+        if instruction is not None:
+            state["instruction"] = instruction
+            resume_event["instruction"] = instruction
         # The resume drops the stop it resumes from.
         state.update(stopped=None, reason=None)
         _record_event(directory, current_node, decision, "resume", **resume_event)
@@ -429,6 +437,19 @@ def _check_decision(
         raise DecisionError("--decision accept does not take --feedback")
 
 
+def _check_instruction(
+    workflow: WorkflowDefinition, node_name: str, decision: str | None, instruction: str | None
+) -> None:
+    if (
+        instruction is not None
+        and decision is not None
+        and workflow["nodes"][node_name]["transitions"][decision] == END
+    ):
+        raise DecisionError(
+            f"the {decision} transition of gate '{node_name}' targets END; drop --instruction"
+        )
+
+
 def is_in_progress(directory: Path) -> bool:
     """Return whether a run holds the lock in the directory."""
     try:
@@ -503,6 +524,13 @@ def _run_nodes(
             run_context, current_node, node_run_name, node_definition, handoff, result
         )
         handoff = _choose_next_handoff(current_node, node_definition, handoff, result, target)
+        forwards_instruction = (
+            find_node_kind(node_definition) == "command"
+            and result.outcome == "pass"
+            and target != END
+        )
+        if not forwards_instruction:
+            state.pop("instruction", None)
         # The state names the node the run enters, so an interrupted run resumes there.
         _write_state(run_context, target, handoff)
         stop_node = current_node
@@ -1194,6 +1222,13 @@ def _format_command_handoff(
     return "\n\n".join(sections)
 
 
+def _write_node_run_text_file(directory: Path, node_run_name: str, suffix: str, text: str) -> str:
+    """Write the text in UTF-8 to the node run file with the suffix and return its absolute path."""
+    file_path = build_node_run_file_path(directory, node_run_name, suffix).absolute()
+    file_path.write_text(text, encoding="utf-8")
+    return str(file_path)
+
+
 def _run_command(
     run_context: RunContext,
     node_run_name: str,
@@ -1207,12 +1242,14 @@ def _run_command(
     A script node runs its script with the interpreter that runs workgraph.
 
     A node that reads slots finds them in the files of WORKGRAPH_STORE, and a node with an incoming
-    handoff finds it in the file WORKGRAPH_HANDOFF names. Both variables are unset otherwise.
+    handoff finds it in the file WORKGRAPH_HANDOFF names. A node run that starts while the run state
+    holds an instruction finds it in the file WORKGRAPH_INSTRUCTION names. These variables are unset
+    otherwise.
     """
     env = {
         name: value
         for name, value in os.environ.items()
-        if name not in ("WORKGRAPH_STORE", "WORKGRAPH_HANDOFF")
+        if name not in ("WORKGRAPH_STORE", "WORKGRAPH_HANDOFF", "WORKGRAPH_INSTRUCTION")
     }
     if "read" in node_definition:
         store_directory = build_node_run_file_path(
@@ -1223,11 +1260,14 @@ def _run_command(
             (store_directory / slot).write_text(slot_text, encoding="utf-8")
         env["WORKGRAPH_STORE"] = str(store_directory)
     if handoff is not None:
-        handoff_file = build_node_run_file_path(
-            run_context.directory, node_run_name, "handoff"
-        ).absolute()
-        handoff_file.write_text(handoff[1], encoding="utf-8")
-        env["WORKGRAPH_HANDOFF"] = str(handoff_file)
+        env["WORKGRAPH_HANDOFF"] = _write_node_run_text_file(
+            run_context.directory, node_run_name, "handoff", handoff[1]
+        )
+    instruction = run_context.state.get("instruction")
+    if instruction is not None:
+        env["WORKGRAPH_INSTRUCTION"] = _write_node_run_text_file(
+            run_context.directory, node_run_name, "instruction", instruction
+        )
     # _spawn splits the text with shlex.split, which inverts shlex.join.
     command = (
         shlex.join([sys.executable, node_definition["script_path"]])
@@ -1436,18 +1476,25 @@ def _build_agent_message(
     delivered_slots: dict[str, str],
     handoff: tuple[str, str] | None,
     resumed_session: str | None,
+    instruction: str | None,
 ) -> str:
     """Build the user message of an agent node run.
 
     A fresh session receives the run input, the slot blocks, and the handoff; a resumed session
-    receives the slot blocks and the handoff, or a fixed line when there is none.
+    receives the slot blocks and the handoff, or a fixed line when there is none. Both end with the
+    instruction block.
     """
     slot_blocks = [f"Store {slot}:\n{text}" for slot, text in delivered_slots.items()]
     handoff_blocks = [] if handoff is None else [f"Handoff from {handoff[0]}:\n{handoff[1]}"]
     if resumed_session is None:
-        return "\n\n".join([run_input, *slot_blocks, *handoff_blocks])
-    no_handoff_line = f"The run re-entered {agent_node_name} with no handoff."
-    return "\n\n".join([*slot_blocks, *(handoff_blocks or [no_handoff_line])])
+        leading_blocks = [run_input, *slot_blocks, *handoff_blocks]
+    else:
+        no_handoff_line = f"The run re-entered {agent_node_name} with no handoff."
+        leading_blocks = [*slot_blocks, *(handoff_blocks or [no_handoff_line])]
+    instruction_blocks = (
+        [] if instruction is None else [f"Instruction from the human:\n{instruction}"]
+    )
+    return "\n\n".join([*leading_blocks, *instruction_blocks])
 
 
 def read_stdout_lines(directory: Path, node_run_name: str) -> list[str]:
@@ -1483,7 +1530,6 @@ def _build_agent_invocation(
     agent_definition: dict[str, str],
     node_definition: NodeDefinition,
     settings: dict[str, Any],
-    run_input: str,
     delivered_slots: dict[str, str],
     handoff: tuple[str, str] | None,
     state: dict[str, Any],
@@ -1495,7 +1541,12 @@ def _build_agent_invocation(
         agent_name=node_definition["agent"],
         agent_definition=agent_definition,
         prompt=_build_agent_message(
-            agent_node_name, run_input, delivered_slots, handoff, resumed_session
+            agent_node_name,
+            state["input"],
+            delivered_slots,
+            handoff,
+            resumed_session,
+            state.get("instruction"),
         ),
         model=settings["model"],
         effort=settings["effort"],
@@ -1567,9 +1618,9 @@ def _spawn_agent(
 
 def _build_fallback_invocation(
     invocation: AgentInvocation,
-    run_input: str,
     delivered_slots: dict[str, str],
     handoff: tuple[str, str] | None,
+    state: dict[str, Any],
 ) -> AgentInvocation:
     """Build the invocation of the fallback: no session, no previous cost, and the prompt of a fresh session."""
     return replace(
@@ -1577,7 +1628,12 @@ def _build_fallback_invocation(
         session=None,
         previous_cost=0.0,
         prompt=_build_agent_message(
-            invocation.agent_node_name, run_input, delivered_slots, handoff, None
+            invocation.agent_node_name,
+            state["input"],
+            delivered_slots,
+            handoff,
+            None,
+            state.get("instruction"),
         ),
     )
 
@@ -1640,7 +1696,6 @@ def _run_agent(
         agent_definition,
         node_definition,
         settings,
-        run_context.state["input"],
         delivered_slots,
         handoff,
         run_context.state,
@@ -1662,7 +1717,7 @@ def _run_agent(
                 f"node '{invocation.agent_node_name}': agent exited with code {exit_code}",
             )
             invocation = _build_fallback_invocation(
-                invocation, run_context.state["input"], delivered_slots, handoff
+                invocation, delivered_slots, handoff, run_context.state
             )
             exit_code = _spawn_agent(
                 run_context,

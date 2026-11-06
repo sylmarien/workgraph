@@ -50,6 +50,10 @@ _Avoid_: Artifact, payload
 Free text a human attaches to a `reject`. The gate node delivers it as its handoff.
 _Avoid_: Comment, note
 
+**Instruction**:
+Free text a human attaches to a resume. Every node run that starts while the run state holds an instruction receives it: an agent node run as the last part of its prompt, in the block that starts with the line `Instruction from the human:`, and a command node run in the file that `WORKGRAPH_INSTRUCTION` names. The handoff and the feedback stay unchanged. The run drops the instruction when it follows the transition of a node run's outcome. A command node run that ends with `pass` keeps it for the next node run.
+_Avoid_: Note, comment, message
+
 **Defect**:
 A change whose issue reports behavior that differs from the intended behavior.
 _Avoid_: Bug, fix

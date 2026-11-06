@@ -94,6 +94,15 @@ passed verbatim as one argument.
      `workgraph run --discard <workflow> "<input>"`, with the same
      `--directory`. Run it as step 1 states.
      Every other error line means nothing is resumable.
+
+   At exit codes 2, 3, 4, 5, and 130, tell the user that the resume you
+   offer or ask for can carry an instruction to the node the resume enters.
+   When the user gives an instruction, draft the text, show the draft, and
+   wait for the user's confirmation. Then add `--instruction "<text>"` to
+   the resume command, `--decision accept` and
+   `--decision reject --feedback "<text>"` included. The automatic resume
+   after a background time limit carries no instruction. When the user gives
+   no instruction, run the resume command as the exit code states.
 4. Run every resume like the run: launch it in the background, poll the
    shell session in Codex, relay no progress lines, and report its stop by
    exit code as step 3 states.
