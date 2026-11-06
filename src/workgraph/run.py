@@ -28,6 +28,7 @@ from workgraph.harness import (
     NodeFailure,
     find_harness,
     read_last_value,
+    split_at_newlines,
 )
 from workgraph.user_configuration import load_harness_commands
 from workgraph.workflow import (
@@ -881,7 +882,7 @@ def _read_cut_session(
     if "end" in event_kinds:
         return None
     try:
-        stdout_lines = _read_stdout_lines(run_context.directory, node_run_name)
+        stdout_lines = read_stdout_lines(run_context.directory, node_run_name)
     except (OSError, UnicodeDecodeError):
         stdout_lines = []
     harness = find_harness(
@@ -915,7 +916,7 @@ def _store_interrupted_session(
         resolve_agent_settings(node_definition, run_context.workflow["defaults"])["harness"]
     )
     session = (
-        harness.read_session(_read_stdout_lines(run_context.directory, node_run_name))
+        harness.read_session(read_stdout_lines(run_context.directory, node_run_name))
         or resumed_session
     )
     if session is None:
@@ -1188,9 +1189,7 @@ def _format_command_handoff(
     for stream, path in output_paths.items():
         output_bytes = path.read_bytes()
         if output_bytes:
-            lines = output_bytes.decode("utf-8", errors="replace").split("\n")
-            if lines[-1] == "":
-                lines.pop()
+            lines = split_at_newlines(output_bytes.decode("utf-8", errors="replace"))
             sections.append("\n".join([f"{stream}:", *lines[-COMMAND_HANDOFF_OUTPUT_LINE_LIMIT:]]))
     return "\n\n".join(sections)
 
@@ -1451,9 +1450,10 @@ def _build_agent_message(
     return "\n\n".join([*slot_blocks, *(handoff_blocks or [no_handoff_line])])
 
 
-def _read_stdout_lines(directory: Path, node_run_name: str) -> list[str]:
-    """Read the lines a node run wrote to its stdout file."""
-    return build_node_run_file_path(directory, node_run_name, "stdout").read_text().splitlines()
+def read_stdout_lines(directory: Path, node_run_name: str) -> list[str]:
+    """Read the lines a node run wrote to its stdout file, split at newlines only."""
+    stdout_path = build_node_run_file_path(directory, node_run_name, "stdout")
+    return split_at_newlines(stdout_path.read_text(encoding="utf-8"))
 
 
 def _record_fallback(directory: Path, node_run_name: str, exit_message: str) -> None:
@@ -1473,7 +1473,7 @@ def _read_output_cost(
 ) -> float:
     """Return what the spawn spent, whether or not its output holds a result."""
     try:
-        return harness.read_result(invocation, _read_stdout_lines(directory, node_run_name))[1]
+        return harness.read_result(invocation, read_stdout_lines(directory, node_run_name))[1]
     except NodeFailure as read_failure:
         return read_failure.cost
 
@@ -1537,7 +1537,7 @@ def _add_cost_and_session_to_failure(
 ) -> None:
     """Add the resumed spawn's cost and the output's agent session to a failure."""
     error.cost += resumed_cost
-    error.session = harness.read_session(_read_stdout_lines(run_context.directory, node_run_name))
+    error.session = harness.read_session(read_stdout_lines(run_context.directory, node_run_name))
     if error.session is not None:
         _store_spawn_session_cost(
             run_context.state, invocation, error.session, error.cost - resumed_cost
@@ -1591,7 +1591,7 @@ def _read_outcome_and_handoff(
     resumed_cost: float,
 ) -> NodeRunResult:
     """Return the outcome, the handoff, the cost, and the agent session of a finished spawn."""
-    stdout_lines = _read_stdout_lines(run_context.directory, node_run_name)
+    stdout_lines = read_stdout_lines(run_context.directory, node_run_name)
     structured_output, cost = harness.read_result(invocation, stdout_lines)
     session = harness.read_session(stdout_lines)
     if session is not None:

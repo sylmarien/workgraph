@@ -110,12 +110,17 @@ def read_last_value(events: Iterable[dict[str, Any]], key: str) -> str | None:
     return strings[-1] if strings else None
 
 
-def split_lines(text: str | None) -> list[Text]:
-    """Split on newlines only; a `\\r` or `\\f` stays in its line."""
-    lines = (text or "").split("\n")
+def split_at_newlines(text: str) -> list[str]:
+    """Split on newlines only, with no empty last line; a `\\r` or `\\f` stays in its line."""
+    lines = text.split("\n")
     if not lines[-1]:
         lines.pop()
-    return [Text(line) for line in lines]
+    return lines
+
+
+def split_lines(text: str | None) -> list[Text]:
+    """Split on newlines only into rendered rows; a `\\r` or `\\f` stays in its line."""
+    return [Text(line) for line in split_at_newlines(text or "")]
 
 
 def summarize_tool_input(tool_input: dict[str, Any]) -> str:
