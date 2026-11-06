@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.5.1 (2026-11-06)
+
+### Bug Fixes
+
+- Split agent stdout at newlines only ([#373](https://github.com/sylmarien/workgraph/pull/373),
+  [`aad235d`](https://github.com/sylmarien/workgraph/commit/aad235d33067bdb231837f01158c037007dc942b))
+
+
 ## v0.5.0 (2026-11-02)
 
 ### Features
