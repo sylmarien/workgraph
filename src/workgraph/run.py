@@ -28,6 +28,7 @@ from workgraph.harness import (
     NodeFailure,
     find_harness,
     read_last_value,
+    split_at_newlines,
 )
 from workgraph.user_configuration import load_harness_commands
 from workgraph.workflow import (
@@ -1188,9 +1189,7 @@ def _format_command_handoff(
     for stream, path in output_paths.items():
         output_bytes = path.read_bytes()
         if output_bytes:
-            lines = output_bytes.decode("utf-8", errors="replace").split("\n")
-            if lines[-1] == "":
-                lines.pop()
+            lines = split_at_newlines(output_bytes.decode("utf-8", errors="replace"))
             sections.append("\n".join([f"{stream}:", *lines[-COMMAND_HANDOFF_OUTPUT_LINE_LIMIT:]]))
     return "\n\n".join(sections)
 
@@ -1453,10 +1452,8 @@ def _build_agent_message(
 
 def read_stdout_lines(directory: Path, node_run_name: str) -> list[str]:
     """Read the lines a node run wrote to its stdout file, split at newlines only."""
-    lines = build_node_run_file_path(directory, node_run_name, "stdout").read_text().split("\n")
-    if not lines[-1]:
-        lines.pop()
-    return lines
+    stdout_path = build_node_run_file_path(directory, node_run_name, "stdout")
+    return split_at_newlines(stdout_path.read_text(encoding="utf-8"))
 
 
 def _record_fallback(directory: Path, node_run_name: str, exit_message: str) -> None:
