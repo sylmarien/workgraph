@@ -115,7 +115,7 @@ node additionally requires the CLI of its harness on `PATH`: `claude` for
 `harness = "pi"`. Alternatively, it requires the harness command that the
 [user configuration file](docs/user-configuration.md) sets.
 
-workgraph requires Claude Code 2.1.280 or later, Codex CLI 0.156.1 or
+workgraph requires Claude Code 2.1.284 or later, Codex CLI 0.156.1 or
 later, and Pi 0.84.3 or later.
 
 ## Example
