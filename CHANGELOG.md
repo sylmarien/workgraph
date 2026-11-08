@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.6.0 (2026-11-08)
+
+### Features
+
+- Pass a text to the node that a resume enters
+  ([`bcc6a6e`](https://github.com/sylmarien/workgraph/commit/bcc6a6e5bc02a67ceb115dea0cd75249438bd482))
+
+
 ## v0.5.1 (2026-11-06)
 
 ### Bug Fixes
