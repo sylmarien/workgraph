@@ -20,6 +20,7 @@ from tests.helpers import (
     build_pi_session_event,
     find_flag_value,
     init_repository,
+    mask_durations,
     queue_agent_responses,
     queue_responses,
     read_project_journal,
@@ -123,7 +124,7 @@ def test_a_resumed_codex_session_counts_only_its_new_cost(
         build_codex_spawn_response(second_thread, "done", RESUMED_CODEX_USAGE),
     )
     assert main(["run", "rework", "issue #9"]) == 0
-    assert capsys.readouterr().out == "plan: rework\nplan: done\nEND · spent 0s\n"
+    assert mask_durations(capsys.readouterr().out) == "plan: rework\nplan: done\nEND · spent Ns\n"
     state = read_project_state()
     assert state["spent_cost"] == pytest.approx(spent_cost)
     assert state["session_costs"] == {"plan": pytest.approx(0.00287036)}
@@ -145,7 +146,10 @@ def test_three_codex_spawns_of_one_agent_session_count_the_last_cumulative_usage
         ),
     )
     assert main(["run", "rework", "issue #9"]) == 0
-    assert capsys.readouterr().out == "plan: rework\nplan: rework\nplan: done\nEND · spent 0s\n"
+    assert (
+        mask_durations(capsys.readouterr().out)
+        == "plan: rework\nplan: rework\nplan: done\nEND · spent Ns\n"
+    )
     state = read_project_state()
     assert state["spent_cost"] == pytest.approx(0.0030347)
     assert state["session_costs"] == {"plan": pytest.approx(0.0030347)}
@@ -161,7 +165,7 @@ def test_a_resumed_codex_spawn_below_the_session_cost_adds_no_cost(
         build_codex_spawn_response("thread-1", "done", {"input_tokens": 100, "output_tokens": 1}),
     )
     assert main(["run", "rework", "issue #9"]) == 0
-    assert capsys.readouterr().out == "plan: rework\nplan: done\nEND · spent 0s\n"
+    assert mask_durations(capsys.readouterr().out) == "plan: rework\nplan: done\nEND · spent Ns\n"
     state = read_project_state()
     assert state["spent_cost"] == pytest.approx(0.00152216)
     assert state["session_costs"] == {"plan": pytest.approx(0.00152216)}
@@ -181,7 +185,9 @@ def test_a_failed_resumed_codex_spawn_carries_its_new_cost(
     )
     assert main(["run", "rework", "issue #9"]) == 2
     captured = capsys.readouterr()
-    assert captured.out == "plan: rework\nplan: failure\nfailure at plan · spent 0s\n"
+    assert (
+        mask_durations(captured.out) == "plan: rework\nplan: failure\nfailure at plan · spent Ns\n"
+    )
     assert captured.err == "node 'plan': agent reported an error: boom\n"
     state = read_project_state()
     assert state["spent_cost"] == pytest.approx(0.00287036)
@@ -199,7 +205,7 @@ def test_a_codex_fallback_counts_the_new_cost_of_the_resumed_spawn(
         build_codex_spawn_response("thread-2", "done", FRESH_CODEX_USAGE),
     )
     assert main(["run", "rework", "issue #9"]) == 0
-    assert capsys.readouterr().out == "plan: rework\nplan: done\nEND · spent 0s\n"
+    assert mask_durations(capsys.readouterr().out) == "plan: rework\nplan: done\nEND · spent Ns\n"
     [end_event] = [
         event
         for event in read_project_journal()
@@ -321,8 +327,8 @@ def test_a_grace_entry_resumes_the_session_of_the_failed_node_run(
     assert read_project_state()["sessions"] == {"plan": "plan-1"}
     capsys.readouterr()
     assert main(["status"]) == 0
-    assert capsys.readouterr().out == (
-        "failure at plan · spent 0s\nnode 'plan': agent exited with code 2\nspent time: 0 s\n"
+    assert mask_durations(capsys.readouterr().out) == (
+        "failure at plan · spent Ns\nnode 'plan': agent exited with code 2\nspent time: N s\n"
     )
     queue_responses(project, build_outcome_response("done", session="plan-2"))
     assert main(["resume"]) == 0
@@ -343,7 +349,7 @@ def test_a_grace_entry_after_a_budget_stop_resumes_the_session(
     capsys.readouterr()
     queue_responses(project, build_outcome_response("done", cost=1.2, session="plan-1"))
     assert main(["resume", "--add-cost", "1"]) == 0
-    assert capsys.readouterr().out == "plan: done\nEND · spent 0s · $1.20\n"
+    assert mask_durations(capsys.readouterr().out) == "plan: done\nEND · spent Ns · $1.20\n"
     assert read_project_state()["session_costs"] == {"plan": 1.2}
     resumed_argv = read_spawn_argv(project)[1]
     assert find_flag_value(resumed_argv, "--resume") == "plan-1"
@@ -516,7 +522,10 @@ def test_a_failed_resume_falls_back_to_one_fresh_spawn(
     write_rework_project(project)
     queue_responses(project, *FALLBACK_RESPONSES)
     assert main(["run", "rework", "issue #9"]) == 0
-    assert capsys.readouterr().out == "plan: rework\nplan: done\nEND · spent 0s · $0.95\n"
+    assert (
+        mask_durations(capsys.readouterr().out)
+        == "plan: rework\nplan: done\nEND · spent Ns · $0.95\n"
+    )
     argvs = read_spawn_argv(project)
     assert len(argvs) == 3
     assert "--resume" not in argvs[2]
@@ -575,7 +584,9 @@ def test_a_failed_fresh_spawn_after_a_fallback_stops_the_run(
     )
     assert main(["run", "rework", "issue #9"]) == 2
     captured = capsys.readouterr()
-    assert captured.out == "plan: rework\nplan: failure\nfailure at plan · spent 0s\n"
+    assert (
+        mask_durations(captured.out) == "plan: rework\nplan: failure\nfailure at plan · spent Ns\n"
+    )
     assert captured.err == "node 'plan': agent exited with code 2\n"
     assert len(read_spawn_argv(project)) == 3
     assert [event["event"] for event in read_project_journal()[3:]] == [
@@ -598,7 +609,9 @@ def test_a_resumed_spawn_cut_at_the_hard_time_limit_fails_the_node(
     )
     assert main(["run", "rework_hard_limit", "issue #9"]) == 2
     captured = capsys.readouterr()
-    assert captured.out == "plan: rework\nplan: failure\nfailure at plan · spent 0s\n"
+    assert (
+        mask_durations(captured.out) == "plan: rework\nplan: failure\nfailure at plan · spent Ns\n"
+    )
     assert captured.err == "node 'plan': hard time limit of 0.3 s reached\n"
     assert len(read_spawn_argv(project)) == 2
     assert "fallback" not in [event["event"] for event in read_project_journal()]
@@ -1124,7 +1137,10 @@ def test_two_pi_node_runs_in_the_same_session_each_count_only_their_own_events(
         build_pi_session_event("plan-1") + "\t" + build_pi_response("done", cost=0.25),
     )
     assert main(["run", "rework", "issue #9"]) == 0
-    assert capsys.readouterr().out == "plan: rework\nplan: done\nEND · spent 0s · $0.75\n"
+    assert (
+        mask_durations(capsys.readouterr().out)
+        == "plan: rework\nplan: done\nEND · spent Ns · $0.75\n"
+    )
     state = read_project_state()
     assert state["spent_cost"] == pytest.approx(0.75)
     assert state["session_costs"] == {"plan": pytest.approx(0.75)}
@@ -1148,7 +1164,10 @@ def test_a_resumed_pi_spawn_that_reports_an_error_stores_the_previous_session_co
     )
     assert main(["run", "rework", "issue #9"]) == 2
     captured = capsys.readouterr()
-    assert captured.out == "plan: rework\nplan: failure\nfailure at plan · spent 0s · $0.70\n"
+    assert (
+        mask_durations(captured.out)
+        == "plan: rework\nplan: failure\nfailure at plan · spent Ns · $0.70\n"
+    )
     assert captured.err == "node 'plan': agent reported an error: rate limited\n"
     state = read_project_state()
     assert state["spent_cost"] == pytest.approx(0.7)

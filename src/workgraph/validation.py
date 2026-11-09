@@ -1,0 +1,89 @@
+"""The shapes of the values of the workflow file and the user configuration file, and their check."""
+
+import re
+from collections.abc import Callable
+from typing import Any, TypeGuard, cast
+
+NAME_LIST_SHAPE = "a non-empty list of distinct non-empty strings"
+HARNESS_COMMAND_SHAPE = "a non-empty string or a non-empty list of non-empty strings"
+ASCII_NAME_PATTERN = re.compile(r"[A-Za-z0-9_-]+")
+ASCII_NAME_CHARACTERS = "ASCII letters, digits, '_', and '-'"
+ASCII_NAME_SHAPE = f"a non-empty string of {ASCII_NAME_CHARACTERS}"
+SLOT_LIST_SHAPE = f"a non-empty list of distinct non-empty strings of {ASCII_NAME_CHARACTERS}"
+ACCESS_SHAPE = f"a list of non-empty strings of {ASCII_NAME_CHARACTERS}"
+SANDBOXING_SHAPE = '"podman" or "none"'
+SELINUX_SHAPE = '"confined" or "disabled"'
+MOUNT_MODE_SHAPE = '"ro" or "rw"'
+MOUNT_PATH_SHAPE = "an absolute path, ~, or a path that starts with ~/"
+
+
+def _is_non_empty_string(value: object) -> bool:
+    return isinstance(value, str) and value != ""
+
+
+def _is_non_empty_string_list(value: object) -> TypeGuard[list[str]]:
+    return isinstance(value, list) and len(value) > 0 and all(map(_is_non_empty_string, value))
+
+
+def _is_name_list(value: object) -> bool:
+    return _is_non_empty_string_list(value) and len(set(value)) == len(value)
+
+
+def _is_harness_command(value: object) -> bool:
+    return _is_non_empty_string(value) or _is_non_empty_string_list(value)
+
+
+def is_ascii_name(value: object) -> bool:
+    """Return whether the value is a non-empty string of ASCII letters, digits, '_', and '-'."""
+    return isinstance(value, str) and ASCII_NAME_PATTERN.fullmatch(value) is not None
+
+
+def _is_slot_list(value: object) -> bool:
+    return _is_name_list(value) and all(is_ascii_name(item) for item in cast(list[str], value))
+
+
+def _is_access_list(value: object) -> bool:
+    return isinstance(value, list) and all(is_ascii_name(item) for item in value)
+
+
+def _is_mount_path(value: object) -> bool:
+    return isinstance(value, str) and (value == "~" or value.startswith(("/", "~/")))
+
+
+def _is_positive_integer(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 1
+
+
+SHAPE_CHECKS: dict[str, Callable[[object], bool]] = {
+    "a string": lambda value: isinstance(value, str),
+    "a non-empty string": _is_non_empty_string,
+    "a non-empty question": _is_non_empty_string,
+    "a table": lambda value: isinstance(value, dict),
+    NAME_LIST_SHAPE: _is_name_list,
+    HARNESS_COMMAND_SHAPE: _is_harness_command,
+    ASCII_NAME_SHAPE: is_ascii_name,
+    SLOT_LIST_SHAPE: _is_slot_list,
+    ACCESS_SHAPE: _is_access_list,
+    SANDBOXING_SHAPE: lambda value: value in ("podman", "none"),
+    SELINUX_SHAPE: lambda value: value in ("confined", "disabled"),
+    MOUNT_MODE_SHAPE: lambda value: value in ("ro", "rw"),
+    MOUNT_PATH_SHAPE: _is_mount_path,
+    "an integer of at least 1": _is_positive_integer,
+    "any value": lambda value: True,
+}
+
+
+def validate_table(
+    message_prefix: str,
+    table: dict[str, Any],
+    field_shapes: dict[str, str],
+    path_prefix: str = "",
+    *,
+    error_type: type[Exception],
+) -> None:
+    """Raise error_type unless the table holds only the fields of field_shapes, each of its shape."""
+    for key, value in table.items():
+        if key not in field_shapes:
+            raise error_type(f"{message_prefix}unknown key '{path_prefix}{key}'")
+        if not SHAPE_CHECKS[field_shapes[key]](value):
+            raise error_type(f"{message_prefix}'{path_prefix}{key}' must be {field_shapes[key]}")

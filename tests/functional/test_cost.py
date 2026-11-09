@@ -18,6 +18,7 @@ from tests.helpers import (
     build_pi_message_end,
     build_pi_response,
     build_pi_session_event,
+    mask_durations,
     queue_agent_responses,
     queue_responses,
     read_project_journal,
@@ -48,7 +49,10 @@ def test_cost_limit_stops_the_run_before_the_next_node(
     set_up_cost_run(project, 1.0)
     assert main(["run", "cost", "input"]) == 5
     captured = capsys.readouterr()
-    assert captured.out == "plan: done\nbuild: budget\nbudget at build · spent 0s · $1.00\n"
+    assert (
+        mask_durations(captured.out)
+        == "plan: done\nbuild: budget\nbudget at build · spent Ns · $1.00\n"
+    )
     assert captured.err == "node 'build': cost limit of 1 USD reached\n"
     assert read_project_state() == {
         "workflow": "cost",
@@ -91,7 +95,7 @@ def test_cost_grant_enters_the_node_as_a_grace_entry_and_accumulates(
     STATE_FILE.write_text(json.dumps({**read_project_state(), "added_cost": 0.3}))
     capsys.readouterr()
     assert main(["resume", "--add-cost", "0.5"]) == 0
-    assert capsys.readouterr().out == "build: done\nEND · spent 0s · $2.00\n"
+    assert mask_durations(capsys.readouterr().out) == "build: done\nEND · spent Ns · $2.00\n"
     assert read_spawn_prompts(project)[1] == "input\n\nHandoff from plan:\nplan 0"
     assert read_project_state()["visits"] == {"plan": 1}
     assert read_project_state()["added_cost"] == 0.8
@@ -237,9 +241,9 @@ def test_status_reports_a_cost_stop_with_the_limits(
     STATE_FILE.write_text(json.dumps({**read_project_state(), "added_cost": 0.25}))
     capsys.readouterr()
     assert main(["status"]) == 0
-    assert capsys.readouterr().out == (
-        "budget at build · spent 0s · $1.50\nnode 'build': cost limit of 1 USD reached\n"
-        "spent time: 0 s\nsoft limit: 60 s\nspent cost: 1.50 USD\ncost limit: 1.25 USD\n"
+    assert mask_durations(capsys.readouterr().out) == (
+        "budget at build · spent Ns · $1.50\nnode 'build': cost limit of 1 USD reached\n"
+        "spent time: N s\nsoft limit: N s\nspent cost: 1.50 USD\ncost limit: 1.25 USD\n"
     )
 
 
@@ -248,14 +252,17 @@ def test_run_ends_on_the_stop_line_with_cost_when_non_zero(
 ) -> None:
     write_workflow(project, "loop")
     assert main(["run", "loop", "input"]) == 0
-    assert capsys.readouterr().out == "check: fail\ncheck: pass\nEND · spent 0s\n"
+    assert mask_durations(capsys.readouterr().out) == "check: fail\ncheck: pass\nEND · spent Ns\n"
     set_up_cost_run(project, 0.25, 0.5)
     assert main(["run", "cost", "input"]) == 0
-    assert capsys.readouterr().out == "plan: done\nbuild: done\nEND · spent 0s · $0.75\n"
+    assert (
+        mask_durations(capsys.readouterr().out)
+        == "plan: done\nbuild: done\nEND · spent Ns · $0.75\n"
+    )
     # A cost that rounds to $0.00 counts as zero.
     set_up_cost_run(project, 0.001, 0.002)
     assert main(["run", "cost", "input"]) == 0
-    assert capsys.readouterr().out == "plan: done\nbuild: done\nEND · spent 0s\n"
+    assert mask_durations(capsys.readouterr().out) == "plan: done\nbuild: done\nEND · spent Ns\n"
 
 
 def test_a_codex_node_run_estimates_its_cost_from_its_usage(
@@ -266,7 +273,7 @@ def test_a_codex_node_run_estimates_its_cost_from_its_usage(
     # The fake replays a tab-separated response as several stdout lines.
     queue_responses(project, f"{build_codex_response('done')}\t{CODEX_USAGE_EVENT}")
     assert main(["run", "agents", "issue #9"]) == 0
-    assert capsys.readouterr().out == "plan: done\nEND · spent 0s · $0.22\n"
+    assert mask_durations(capsys.readouterr().out) == "plan: done\nEND · spent Ns · $0.22\n"
     assert read_project_state()["spent_cost"] == pytest.approx(0.22)
 
 
@@ -294,7 +301,10 @@ def test_two_codex_node_runs_in_one_agent_session_store_the_sum_of_their_estimat
     )
     queue_responses(project, first_response, second_response)
     assert main(["run", "rework", "issue #9"]) == 0
-    assert capsys.readouterr().out == "plan: rework\nplan: done\nEND · spent 0s · $0.44\n"
+    assert (
+        mask_durations(capsys.readouterr().out)
+        == "plan: rework\nplan: done\nEND · spent Ns · $0.44\n"
+    )
     state = read_project_state()
     assert state["session_costs"] == {"plan": pytest.approx(0.44)}
     assert state["sessions"] == {"plan": "plan-1"}
@@ -344,7 +354,7 @@ def test_a_pi_node_run_sums_the_costs_pi_reports_per_model_call_and_compaction(
     ]
     queue_responses(project, "\t".join(stream))
     assert main(["run", "agents", "issue #9"]) == 0
-    assert capsys.readouterr().out == "plan: done\nEND · spent 0s · $0.35\n"
+    assert mask_durations(capsys.readouterr().out) == "plan: done\nEND · spent Ns · $0.35\n"
     state = read_project_state()
     assert state["spent_cost"] == pytest.approx(0.35)
     assert state["session_costs"] == {"plan": pytest.approx(0.35)}

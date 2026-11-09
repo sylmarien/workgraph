@@ -3,6 +3,7 @@
 import fcntl
 import json
 import os
+import secrets
 import shlex
 import shutil
 import signal
@@ -30,7 +31,16 @@ from workgraph.harness import (
     read_last_value,
     split_at_newlines,
 )
-from workgraph.user_configuration import load_harness_commands
+from workgraph.sandboxing import (
+    NODE_RUN_FILE_VARIABLES,
+    build_podman_argv,
+    check_podman_on_path,
+    create_home_directory,
+    list_container_mounts,
+    remove_container,
+    run_start_check,
+)
+from workgraph.user_configuration import UserConfiguration, load_user_configuration
 from workgraph.workflow import (
     END,
     ESCALATE,
@@ -42,6 +52,7 @@ from workgraph.workflow import (
     find_agent_definition_file,
     find_node_kind,
     load_workflow,
+    resolve_access,
     resolve_agent_settings,
 )
 
@@ -59,7 +70,7 @@ GREY = "grey66"
 
 _JOURNAL_LOCK = threading.Lock()
 _STATE_LOCK = threading.Lock()
-_SPAWNS_IN_PROGRESS: set[subprocess.Popen[bytes]] = set()
+_SPAWNS_IN_PROGRESS: dict[subprocess.Popen[bytes], str | None] = {}
 _SPAWNS_IN_PROGRESS_LOCK = threading.Lock()
 _SPAWNS_REFUSED = threading.Event()
 
@@ -89,13 +100,13 @@ class NodeRunResult:
 
 @dataclass(frozen=True)
 class RunContext:
-    """The workflow, the mutable run state, the target directory, the hard limit, and the harness commands of a run."""
+    """The workflow, the mutable run state, the target directory, the hard limit, and the user configuration."""
 
     workflow: WorkflowDefinition
     state: dict[str, Any]
     directory: Path
     hard_time_limit: float | None
-    harness_commands: dict[str, list[str]]
+    user_configuration: UserConfiguration
 
 
 class RunInProgress(Exception):
@@ -139,13 +150,15 @@ def run_workflow(
 ) -> None:
     """Run the workflow from its start node until END or a stop.
 
-    Reads the harness commands of the user configuration file, then takes the lock on
+    Reads the user configuration file, then takes the lock on
     LOCK_FILE in directory and holds it for the whole run;
     one run per directory. Inside the lock, a run wipes the previous run record when
     that run reached END or has no state file, or when discard_stopped_run is true.
     Otherwise run_workflow raises StoppedRunExists and keeps the record; a malformed
     state file raises RecordError and the record stays. An invalid user configuration
-    file raises UserConfigurationError before the lock.
+    file raises UserConfigurationError before the lock. With sandboxing "podman", a missing
+    podman on PATH raises SandboxingError before the lock, and a failed start check raises
+    SandboxingError before the wipe and keeps the record.
     Writes the run record under RUN_DIR:
     - STATE_FILE before and after each node run
     - JOURNAL_FILE as events happen
@@ -158,7 +171,7 @@ def run_workflow(
         "node": workflow["start"],
         "visits": {},
     }
-    harness_commands = load_harness_commands()
+    user_configuration = _load_user_configuration_for_run()
     with _lock(directory):
         previous_state = None if discard_stopped_run else read_state(directory)
         if previous_state is not None and previous_state["node"] != END:
@@ -166,13 +179,40 @@ def run_workflow(
                 f"a run is stopped at {previous_state['node']};"
                 " resume it, or pass --discard to start a new run"
             )
+        _check_start_when_sandboxed(workflow_name, workflow, user_configuration, directory)
         shutil.rmtree(directory / RUN_DIR, ignore_errors=True)
         (directory / RUN_DIR).mkdir()
         _append_journal_event(
             directory, "run", workflow=workflow_name, input=run_input, start=workflow["start"]
         )
         _run_nodes(
-            workflow, state, directory, harness_commands, grace_entry=False, stop_node=state["node"]
+            workflow,
+            state,
+            directory,
+            user_configuration,
+            grace_entry=False,
+            stop_node=state["node"],
+        )
+
+
+def _load_user_configuration_for_run() -> UserConfiguration:
+    """Read the user configuration file, then check podman on PATH when it selects podman."""
+    user_configuration = load_user_configuration()
+    if user_configuration.sandboxing == "podman":
+        check_podman_on_path()
+    return user_configuration
+
+
+def _check_start_when_sandboxed(
+    workflow_name: str,
+    workflow: WorkflowDefinition,
+    user_configuration: UserConfiguration,
+    directory: Path,
+) -> None:
+    """Run the start check of the sandboxing when the user configuration selects podman."""
+    if user_configuration.sandboxing == "podman":
+        run_start_check(
+            workflow_name, workflow, user_configuration, os.path.abspath(directory / RUN_DIR)
         )
 
 
@@ -319,7 +359,7 @@ def resume_run(
 ) -> None:
     """Resume the stopped run from its saved state.
 
-    The resume reads the harness commands of the user configuration file, then takes the
+    The resume reads the user configuration file, then takes the
     lock on LOCK_FILE before it reads the state, so it acts on the state the last run or
     resume left. After a failure, an escalation, a budget
     stop, or an interrupt, the run enters the stopped node with the undelivered
@@ -335,9 +375,12 @@ def resume_run(
     decision whose transition targets END, or when a spent amount is
     at or past an effective limit after the grants. resume_run raises
     UserConfigurationError for an invalid user configuration file before the lock.
+    With sandboxing "podman", a missing podman on PATH raises SandboxingError before the
+    lock, and a failed start check raises SandboxingError before the resume event and
+    keeps the run record.
     The resume appends to the run record.
     """
-    harness_commands = load_harness_commands()
+    user_configuration = _load_user_configuration_for_run()
     with _lock(directory):
         state = load_state(directory)
         workflow = load_workflow(state["workflow"])
@@ -345,6 +388,7 @@ def resume_run(
         stop_reason = state.get("stopped")
         _check_decision(current_node, stop_reason == "gate", decision, feedback)
         _check_instruction(workflow, current_node, decision, instruction)
+        _check_start_when_sandboxed(state["workflow"], workflow, user_configuration, directory)
         resume_event: dict[str, Any] = {
             **_grant_time(workflow, state, add_time),
             **_grant_cost(workflow, state, add_cost),
@@ -357,7 +401,7 @@ def resume_run(
         state.update(stopped=None, reason=None)
         _record_event(directory, current_node, decision, "resume", **resume_event)
         _run_nodes(
-            workflow, state, directory, harness_commands, grace_entry=True, stop_node=current_node
+            workflow, state, directory, user_configuration, grace_entry=True, stop_node=current_node
         )
 
 
@@ -484,7 +528,7 @@ def _run_nodes(
     workflow: WorkflowDefinition,
     state: dict[str, Any],
     directory: Path,
-    harness_commands: dict[str, list[str]],
+    user_configuration: UserConfiguration,
     grace_entry: bool,
     stop_node: str,
 ) -> None:
@@ -499,7 +543,9 @@ def _run_nodes(
     state.setdefault("spent_cost", 0.0)
     state.setdefault("node_runs", {})
     diverted_nodes: set[str] = set()
-    run_context = RunContext(workflow, state, directory, time_limits.get("hard"), harness_commands)
+    run_context = RunContext(
+        workflow, state, directory, time_limits.get("hard"), user_configuration
+    )
     while current_node != END:
         node_definition = nodes[current_node]
         if "gate" in node_definition:
@@ -1110,7 +1156,11 @@ def _collect_descendant_pidfds(spawn_pid: int, descendant_pidfds: list[int]) -> 
 
 
 def cancel_spawn(process: subprocess.Popen[bytes]) -> None:
-    """Kill the process group and every descendant of the spawn, then reap it; a gone process is no error."""
+    """Kill the process group and every descendant of the spawn, reap it, then remove its container.
+
+    A gone process is no error.
+    """
+    container_name = _SPAWNS_IN_PROGRESS.get(process)
     with suppress(ProcessLookupError):
         os.killpg(process.pid, signal.SIGSTOP)
     descendant_pidfds: list[int] = []
@@ -1125,6 +1175,8 @@ def cancel_spawn(process: subprocess.Popen[bytes]) -> None:
                 signal.pidfd_send_signal(descendant_pidfd, signal.SIGKILL)
             os.close(descendant_pidfd)
         process.wait()
+        if container_name is not None:
+            remove_container(container_name)
 
 
 def cancel_spawns_in_progress() -> None:
@@ -1136,12 +1188,18 @@ def cancel_spawns_in_progress() -> None:
         cancel_spawn(process)
 
 
+def _build_spawn_failure(node_run_name: str, error: Exception) -> NodeFailure:
+    """Return the failure of a node run whose command cannot start."""
+    return NodeFailure(f"node '{parse_node_name(node_run_name)}': spawn failure: {error}")
+
+
 def _start_spawn(
     node_run_name: str,
     command: str | list[str],
     directory: Path,
     env: dict[str, str] | None,
     prompt: str | None,
+    container_name: str | None,
 ) -> subprocess.Popen[bytes]:
     """Open the node run files and start the command; raise KeyboardInterrupt for a refused spawn."""
     try:
@@ -1170,11 +1228,9 @@ def _start_spawn(
                 stderr=stderr,
                 start_new_session=True,
             )
-            _SPAWNS_IN_PROGRESS.add(process)
+            _SPAWNS_IN_PROGRESS[process] = container_name
     except (OSError, ValueError, IndexError) as error:
-        raise NodeFailure(
-            f"node '{parse_node_name(node_run_name)}': spawn failure: {error}"
-        ) from error
+        raise _build_spawn_failure(node_run_name, error) from error
     return process
 
 
@@ -1186,17 +1242,19 @@ def _spawn(
     spent_time: float,
     env: dict[str, str] | None = None,
     prompt: str | None = None,
+    container_name: str | None = None,
 ) -> subprocess.Popen[bytes]:
     """Run the command in its own process group in directory; write its output to the node run's files.
 
     The command reads the prompt on stdin when _spawn receives one, and no stdin otherwise.
     The command runs in env, which defaults to workgraph's environment.
+    A spawn of podman run receives the name of its container, which a cancellation removes.
     _spawn cancels the spawn when the spent time reaches the hard limit, and when an interrupt
     reaches it. _spawn raises KeyboardInterrupt for a spawn that cancel_spawns_in_progress
     cancelled or refused.
     """
     timeout = None if hard_time_limit is None else hard_time_limit - spent_time
-    process = _start_spawn(node_run_name, command, directory, env, prompt)
+    process = _start_spawn(node_run_name, command, directory, env, prompt, container_name)
     try:
         process.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -1209,11 +1267,61 @@ def _spawn(
         raise
     finally:
         with _SPAWNS_IN_PROGRESS_LOCK:
-            _SPAWNS_IN_PROGRESS.discard(process)
+            del _SPAWNS_IN_PROGRESS[process]
     # A spawn that ended on its own before the cancellation keeps its result.
     if _SPAWNS_REFUSED.is_set() and process.returncode == -signal.SIGKILL:
         raise KeyboardInterrupt
     return process
+
+
+def _spawn_in_container(
+    run_context: RunContext,
+    node_run_name: str,
+    node_definition: NodeDefinition,
+    command: str,
+    env: dict[str, str],
+    spent_time: float,
+) -> subprocess.Popen[bytes]:
+    """Run the command in a podman container that holds the access of the node; see _spawn."""
+    try:
+        command_argv = shlex.split(command)
+    except ValueError as error:
+        raise _build_spawn_failure(node_run_name, error) from error
+    target_directory = os.path.realpath(run_context.directory)
+    home_directory = build_node_run_file_path(
+        run_context.directory, node_run_name, "home"
+    ).absolute()
+    container_mounts = list_container_mounts(
+        run_context.user_configuration,
+        resolve_access(node_definition, run_context.workflow["defaults"]),
+        env,
+        node_definition.get("script_path"),
+        target_directory,
+        home_directory,
+    )
+    container_name = f"workgraph-{secrets.token_hex(8)}"
+    podman_argv = build_podman_argv(
+        container_name,
+        node_run_name,
+        run_context.user_configuration,
+        target_directory,
+        container_mounts,
+        env,
+        command_argv,
+    )
+    try:
+        create_home_directory(home_directory, container_mounts)
+        return _spawn(
+            node_run_name,
+            podman_argv,
+            run_context.directory,
+            run_context.hard_time_limit,
+            spent_time,
+            env,
+            container_name=container_name,
+        )
+    finally:
+        shutil.rmtree(home_directory, ignore_errors=True)
 
 
 def _format_command_handoff(
@@ -1253,18 +1361,15 @@ def _run_command(
 ) -> NodeRunResult:
     """Run the command. A node run that ends with `fail` reports a handoff. A command node reports no cost.
 
-    A script node runs its script with the interpreter that runs workgraph.
+    A script node runs its script with the interpreter that runs workgraph. With sandboxing
+    "podman", the command runs in a container.
 
     A node that reads slots finds them in the files of WORKGRAPH_STORE, and a node with an incoming
     handoff finds it in the file WORKGRAPH_HANDOFF names. A node run that starts while the run state
     holds an instruction finds it in the file WORKGRAPH_INSTRUCTION names. These variables are unset
     otherwise.
     """
-    env = {
-        name: value
-        for name, value in os.environ.items()
-        if name not in ("WORKGRAPH_STORE", "WORKGRAPH_HANDOFF", "WORKGRAPH_INSTRUCTION")
-    }
+    env = {name: value for name, value in os.environ.items() if name not in NODE_RUN_FILE_VARIABLES}
     if "read" in node_definition:
         store_directory = build_node_run_file_path(
             run_context.directory, node_run_name, "store"
@@ -1282,20 +1387,25 @@ def _run_command(
         env["WORKGRAPH_INSTRUCTION"] = _write_node_run_text_file(
             run_context.directory, node_run_name, "instruction", instruction
         )
-    # _spawn splits the text with shlex.split, which inverts shlex.join.
+    # _spawn and _spawn_in_container split the text with shlex.split, which inverts shlex.join.
     command = (
         shlex.join([sys.executable, node_definition["script_path"]])
         if "script_path" in node_definition
         else node_definition["command"]
     )
-    process = _spawn(
-        node_run_name,
-        command,
-        run_context.directory,
-        run_context.hard_time_limit,
-        spent_time,
-        env,
-    )
+    if run_context.user_configuration.sandboxing == "podman":
+        process = _spawn_in_container(
+            run_context, node_run_name, node_definition, command, env, spent_time
+        )
+    else:
+        process = _spawn(
+            node_run_name,
+            command,
+            run_context.directory,
+            run_context.hard_time_limit,
+            spent_time,
+            env,
+        )
     if process.returncode == 0:
         return NodeRunResult("pass", None, 0.0)
     return NodeRunResult(
@@ -1709,7 +1819,7 @@ def _run_agent(
     agent_definition = _load_agent_definition(agent_node_name, node_definition["agent"])
     settings = resolve_agent_settings(node_definition, run_context.workflow["defaults"])
     harness = find_harness(settings["harness"])
-    harness_command = run_context.harness_commands[settings["harness"]]
+    harness_command = run_context.user_configuration.harness_commands[settings["harness"]]
     invocation = _build_agent_invocation(
         agent_node_name,
         agent_definition,

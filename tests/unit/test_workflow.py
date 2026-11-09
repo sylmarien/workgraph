@@ -16,7 +16,9 @@ from tests.helpers import (
 )
 from workgraph.harness import HARNESS_NAMES
 from workgraph.workflow import (
+    AgentSettings,
     ListedWorkflow,
+    NodeDefinition,
     WorkflowError,
     find_node_kind,
     find_script_file,
@@ -25,6 +27,7 @@ from workgraph.workflow import (
     parse_cost,
     parse_duration,
     render_mermaid,
+    resolve_access,
 )
 
 VALID_MERMAID = """\
@@ -162,6 +165,53 @@ def test_store_and_read_load_on_agent_and_command_nodes(
     node_definition = load_workflow(name)["nodes"][node_name]
     assert node_definition.get("store") == store
     assert node_definition.get("read") == read
+
+
+def test_access_loads_empty_or_with_a_repeated_name_on_command_and_agent_nodes_and_in_defaults(
+    project: Path,
+) -> None:
+    write_workflow(project, "accessing")
+    workflow = load_workflow("accessing")
+    assert workflow["defaults"]["access"] == ["cache", "cache", "data"]
+    nodes = workflow["nodes"]
+    assert nodes["plan"]["access"] == ["source", "scratch"]
+    assert nodes["empty_access"]["access"] == []
+    assert nodes["repeated_access"]["access"] == ["source", "source"]
+    assert nodes["no_access"].get("access") is None
+
+
+@pytest.mark.parametrize(
+    ("node_access", "defaults_access", "expected_access"),
+    [
+        pytest.param(
+            ["source", "scratch"], ["cache"], ["source", "scratch"], id="node-over-defaults"
+        ),
+        pytest.param(None, ["cache", "data"], ["cache", "data"], id="defaults-without-node-value"),
+        pytest.param(None, None, [], id="neither-set"),
+        pytest.param(
+            ["scratch", "source", "scratch", "data", "source"],
+            None,
+            ["scratch", "source", "data"],
+            id="repeated-node-name-once-in-first-order",
+        ),
+        pytest.param(
+            None, ["data", "cache", "data"], ["data", "cache"], id="repeated-defaults-name-once"
+        ),
+        pytest.param([], ["cache", "data"], [], id="empty-node-list-replaces-defaults"),
+    ],
+)
+def test_resolve_access_takes_the_node_value_over_the_defaults_and_lists_each_name_once(
+    node_access: list[str] | None,
+    defaults_access: list[str] | None,
+    expected_access: list[str],
+) -> None:
+    node_definition = NodeDefinition(command="true", transitions={}, limits={})
+    if node_access is not None:
+        node_definition["access"] = node_access
+    defaults = AgentSettings()
+    if defaults_access is not None:
+        defaults["access"] = defaults_access
+    assert resolve_access(node_definition, defaults) == expected_access
 
 
 def test_start_node_is_marked_even_when_declared_second(
@@ -740,8 +790,8 @@ INVALID_WORKFLOWS = [
         id="transitions-on-fanned-out-node",
     ),
     pytest.param(
-        "escalate_as_node_name",
-        'start = "ESCALATE"\n\n[nodes.ESCALATE]\ncommand = "true"\n',
+        "minimal",
+        {"start": "ESCALATE", "nodes": {"ESCALATE": {"command": "true"}}},
         "node 'ESCALATE': 'ESCALATE' is reserved and cannot name a node",
         id="escalate-as-node-name",
     ),
@@ -855,20 +905,20 @@ INVALID_WORKFLOWS = [
         id="gate-fanned-out",
     ),
     pytest.param(
-        "scalar_nodes",
-        'start = "check"\nnodes = 1\n',
+        "minimal",
+        {"nodes": 1},
         "'nodes' must be a table",
         id="scalar-nodes",
     ),
     pytest.param(
-        "scalar_node",
-        'start = "check"\nnodes.check = 1\n',
+        "minimal",
+        {"nodes.check": 1},
         "'nodes.check' must be a table",
         id="scalar-node",
     ),
     pytest.param(
         "unknown_top_level_key",
-        'retries = 2\nstart = "check"\n',
+        None,
         "unknown key 'retries'",
         id="unknown-top-level-key",
     ),
@@ -1164,12 +1214,9 @@ def test_a_fanned_out_node_with_escalate_transitions_loads(project: Path) -> Non
 
 @pytest.mark.parametrize(("name", "overrides", "message"), INVALID_WORKFLOWS)
 def test_invalid_workflow_names_node_and_rule(
-    project: Path, name: str, overrides: dict[str, object] | str | None, message: str
+    project: Path, name: str, overrides: dict[str, object] | None, message: str
 ) -> None:
-    if isinstance(overrides, str):
-        write_workflow_text(project, name, overrides)
-    else:
-        write_workflow(project, name, overrides)
+    write_workflow(project, name, overrides)
     with pytest.raises(WorkflowError) as excinfo:
         load_workflow(name)
     assert message in str(excinfo.value)

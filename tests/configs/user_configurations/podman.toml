@@ -1,0 +1,7 @@
+sandboxing = "podman"
+
+[podman]
+image = "docker.io/library/debian:bookworm-slim"
+selinux = "confined"
+
+[mounts]

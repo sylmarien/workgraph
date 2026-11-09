@@ -1,0 +1,9 @@
+start = "check"
+
+[nodes.check]
+script = "probe"
+access = ["cache"]
+
+[nodes.check.transitions]
+pass = "END"
+fail = "END"

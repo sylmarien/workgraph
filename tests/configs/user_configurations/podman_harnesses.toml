@@ -1,0 +1,10 @@
+sandboxing = "podman"
+
+[harnesses]
+claude = "claude"
+
+[podman]
+image = "docker.io/library/debian:bookworm-slim"
+selinux = "confined"
+
+[mounts]

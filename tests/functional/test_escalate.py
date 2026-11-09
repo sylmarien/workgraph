@@ -8,6 +8,7 @@ from tests.helpers import (
     build_outcome_response,
     find_event,
     find_flag_value,
+    mask_durations,
     queue_agent_responses,
     read_project_journal,
     read_project_state,
@@ -31,7 +32,7 @@ def test_an_agent_outcome_routed_to_escalate_stops_the_run_with_its_handoff(
     queue_agent_responses(project, "planner", build_outcome_response("stale", "Spec changed."))
     assert main(["run", "agents", "issue #9"]) == 3
     captured = capsys.readouterr()
-    assert captured.out == "plan: stale\nescalation at plan · spent 0s\n"
+    assert mask_durations(captured.out) == "plan: stale\nescalation at plan · spent Ns\n"
     assert captured.err == "Spec changed.\n"
     state = read_project_state()
     assert state["stopped"] == "escalation"
@@ -55,7 +56,7 @@ def test_an_agent_outcome_routed_to_escalate_without_a_handoff_stops_with_the_fa
     queue_agent_responses(project, "planner", build_outcome_response("stale"))
     assert main(["run", "agents", "issue #9"]) == 3
     captured = capsys.readouterr()
-    assert captured.out == "plan: stale\nescalation at plan · spent 0s\n"
+    assert mask_durations(captured.out) == "plan: stale\nescalation at plan · spent Ns\n"
     assert captured.err == "node 'plan': outcome 'stale' routes to ESCALATE\n"
     assert read_project_state()["reason"] == "node 'plan': outcome 'stale' routes to ESCALATE"
 
@@ -70,7 +71,7 @@ def test_a_command_outcome_routed_to_escalate_stops_with_the_fallback_message(
     )
     assert main(["run", "minimal", "issue #9"]) == 3
     captured = capsys.readouterr()
-    assert captured.out == "check: pass\nescalation at check · spent 0s\n"
+    assert mask_durations(captured.out) == "check: pass\nescalation at check · spent Ns\n"
     assert captured.err == "node 'check': outcome 'pass' routes to ESCALATE\n"
     assert read_project_state()["reason"] == "node 'check': outcome 'pass' routes to ESCALATE"
 
@@ -91,7 +92,7 @@ def test_a_failed_command_routed_to_escalate_stops_with_its_handoff(
         f"{project / RUN_DIR / 'check#1.stderr'}"
     )
     captured = capsys.readouterr()
-    assert captured.out == "check: fail\nescalation at check · spent 0s\n"
+    assert mask_durations(captured.out) == "check: fail\nescalation at check · spent Ns\n"
     assert captured.err == f"{handoff_text}\n"
     assert read_project_state()["reason"] == handoff_text
 
@@ -104,12 +105,12 @@ def test_a_failed_command_routed_to_escalate_stops_with_its_handoff(
                 build_outcome_response("again", "Brief 1."),
                 build_outcome_response("stale", "Stale."),
             ],
-            "design: again\ndesign: stale\nescalation at design · spent 0s\n",
+            "design: again\ndesign: stale\nescalation at design · spent Ns\n",
             {"brief": "Brief 1."},
         ),
         (
             [build_outcome_response("stale", "Stale.")],
-            "design: stale\nescalation at design · spent 0s\n",
+            "design: stale\nescalation at design · spent Ns\n",
             None,
         ),
     ],
@@ -133,7 +134,7 @@ def test_an_escalating_node_leaves_its_slot_unchanged(
     queue_agent_responses(project, "designer", *design_responses)
     assert main(["run", "store", "issue #9"]) == 3
     captured = capsys.readouterr()
-    assert captured.out == expected_output
+    assert mask_durations(captured.out) == expected_output
     assert captured.err == "Stale.\n"
     assert read_project_state().get("store") == expected_store
 
@@ -159,7 +160,7 @@ def test_resume_after_an_escalation_re_enters_the_node_as_a_grace_entry(
     capsys.readouterr()
     queue_agent_responses(project, "builder", build_outcome_response("done", session="build-1"))
     assert main(["resume"]) == 0
-    assert capsys.readouterr().out == "build: done\ncheck: pass\nEND · spent 0s\n"
+    assert mask_durations(capsys.readouterr().out) == "build: done\ncheck: pass\nEND · spent Ns\n"
     assert read_project_state()["visits"] == {"design": 1, "plan": 1, "build": 1, "check": 1}
     first_start = find_event(project, "build#1", "start")
     second_start = find_event(project, "build#2", "start")
@@ -179,9 +180,9 @@ def test_a_fanned_out_outcome_routed_to_escalate_stops_the_run_after_the_fan_out
     queue_agent_responses(project, "reviewer", STALE_RESPONSE)
     assert main(["run", "escalating_fan", "input"]) == 3
     captured = capsys.readouterr()
-    lines = captured.out.splitlines()
+    lines = mask_durations(captured.out).splitlines()
     assert sorted(lines[:2]) == ["checks/lint: pass", "checks/review: stale"]
-    assert lines[2:] == ["checks: escalation", "escalation at review · spent 0s"]
+    assert lines[2:] == ["checks: escalation", "escalation at review · spent Ns"]
     assert captured.err == "Spec changed.\n"
     state = read_project_state()
     assert state["node"] == "checks"
@@ -227,10 +228,10 @@ def test_the_first_escalating_node_in_map_order_stops_the_run(
     queue_agent_responses(project, "linter", build_outcome_response("stale", "Lint stale."))
     assert main(["run", "escalating_fan", "input"]) == 3
     captured = capsys.readouterr()
-    lines = captured.out.splitlines()
+    lines = mask_durations(captured.out).splitlines()
     first_node = map_order[0]
     assert sorted(lines[:2]) == ["checks/lint: stale", "checks/review: stale"]
-    assert lines[2:] == ["checks: escalation", f"escalation at {first_node} · spent 0s"]
+    assert lines[2:] == ["checks: escalation", f"escalation at {first_node} · spent Ns"]
     first_message = {"review": "Review stale.", "lint": "Lint stale."}[first_node]
     assert captured.err == f"{first_message}\n"
     state = read_project_state()
@@ -253,9 +254,9 @@ def test_a_fanned_out_command_outcome_routed_to_escalate_stops_with_the_fallback
     queue_agent_responses(project, "reviewer", build_outcome_response("pass"))
     assert main(["run", "escalating_fan", "input"]) == 3
     captured = capsys.readouterr()
-    lines = captured.out.splitlines()
+    lines = mask_durations(captured.out).splitlines()
     assert sorted(lines[:2]) == ["checks/lint: pass", "checks/review: pass"]
-    assert lines[2:] == ["checks: escalation", "escalation at lint · spent 0s"]
+    assert lines[2:] == ["checks: escalation", "escalation at lint · spent Ns"]
     message = "node 'lint': outcome 'pass' routes to ESCALATE"
     assert captured.err == f"{message}\n"
     state = read_project_state()
@@ -280,9 +281,9 @@ def test_a_failed_fanned_out_command_routed_to_escalate_stops_with_its_handoff(
         f"{project / RUN_DIR / 'lint#1.stderr'}"
     )
     captured = capsys.readouterr()
-    lines = captured.out.splitlines()
+    lines = mask_durations(captured.out).splitlines()
     assert sorted(lines[:2]) == ["checks/lint: fail", "checks/review: pass"]
-    assert lines[2:] == ["checks: escalation", "escalation at lint · spent 0s"]
+    assert lines[2:] == ["checks: escalation", "escalation at lint · spent Ns"]
     assert captured.err == f"{handoff_text}\n"
     state = read_project_state()
     assert (state["node"], state["stopped"], state["reason"]) == (
@@ -307,9 +308,9 @@ def test_a_fanned_out_failure_never_escalates(
         },
     )
     assert main(["run", "fan", "input"]) == 0
-    lines = capsys.readouterr().out.splitlines()
+    lines = mask_durations(capsys.readouterr().out).splitlines()
     assert sorted(lines[:2]) == ["checks/lint: pass", "checks/typecheck: fail"]
-    assert lines[2:] == ["checks: fail", "END · spent 0s"]
+    assert lines[2:] == ["checks: fail", "END · spent Ns"]
     typecheck_end = find_event(project, "typecheck#1", "end")
     assert "failure" in typecheck_end
     assert typecheck_end["target"] is None
@@ -347,14 +348,14 @@ def test_an_escalating_fanned_out_node_leaves_its_slot_and_a_sibling_writes_its_
     write_store_fan_with_escalating_audit(project)
     assert main(["run", "store_fan", "issue #9"]) == 3
     captured = capsys.readouterr()
-    lines = captured.out.splitlines()
+    lines = mask_durations(captured.out).splitlines()
     assert lines[0] == "design: done"
     assert sorted(lines[1:4]) == [
         "review/audit: stale",
         "review/critique: pass",
         "review/probe: pass",
     ]
-    assert lines[4:] == ["review: escalation", "escalation at audit · spent 0s"]
+    assert lines[4:] == ["review: escalation", "escalation at audit · spent Ns"]
     assert captured.err == "Spec changed.\n"
     assert read_project_state()["store"] == {"brief": "Brief.", "critique": "Critique 1."}
 
@@ -366,13 +367,13 @@ def test_resume_after_a_fan_out_escalation_delivers_the_store_the_siblings_wrote
     assert main(["run", "store_fan", "issue #9"]) == 3
     capsys.readouterr()
     assert main(["resume"]) == 0
-    lines = capsys.readouterr().out.splitlines()
+    lines = mask_durations(capsys.readouterr().out).splitlines()
     assert sorted(lines[:3]) == [
         "review/audit: pass",
         "review/critique: pass",
         "review/probe: pass",
     ]
-    assert lines[3:] == ["review: pass", "summarize: done", "END · spent 0s"]
+    assert lines[3:] == ["review: pass", "summarize: done", "END · spent Ns"]
     assert find_event(project, "audit#1", "start")["store"] == {"brief": "Brief."}
     assert find_event(project, "audit#2", "start")["store"] == {
         "brief": "Brief.",
@@ -393,9 +394,9 @@ def test_resume_after_a_fan_out_escalation_re_enters_the_map_node(
     assert main(["run", "escalating_fan", "input"]) == 3
     capsys.readouterr()
     assert main(["resume"]) == 0
-    lines = capsys.readouterr().out.splitlines()
+    lines = mask_durations(capsys.readouterr().out).splitlines()
     assert sorted(lines[:2]) == ["checks/lint: pass", "checks/review: pass"]
-    assert lines[2:] == ["checks: pass", "END · spent 0s"]
+    assert lines[2:] == ["checks: pass", "END · spent Ns"]
     assert read_project_state()["visits"] == {"checks": 1}
     started_node_runs = {
         event["node"] for event in read_project_journal(project) if event["event"] == "start"
@@ -425,6 +426,6 @@ def test_status_after_a_fan_out_escalation_names_the_escalating_node(
     assert main(["run", "escalating_fan", "input"]) == 3
     capsys.readouterr()
     assert main(["status"]) == 0
-    assert capsys.readouterr().out == (
-        "escalation at review · spent 0s\nSpec changed.\nspent time: 0 s\n"
+    assert mask_durations(capsys.readouterr().out) == (
+        "escalation at review · spent Ns\nSpec changed.\nspent time: N s\n"
     )

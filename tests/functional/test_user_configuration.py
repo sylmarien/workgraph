@@ -1,6 +1,5 @@
 """Tests for the user configuration file: the harness command of each spawn of an agent node."""
 
-import json
 import tomllib
 from pathlib import Path
 
@@ -14,6 +13,7 @@ from tests.helpers import (
     build_pi_response,
     find_flag_value,
     install_script,
+    mask_durations,
     queue_agent_responses,
     queue_responses,
     read_record_bytes,
@@ -21,6 +21,7 @@ from tests.helpers import (
     read_spawn_prompts,
     write_rework_project,
     write_user_configuration,
+    write_user_configuration_text,
     write_workflow,
 )
 from workgraph.cli import main
@@ -57,12 +58,15 @@ def test_a_harness_without_a_harness_command_runs_its_name(
         other_harnesses = [name for name in FIRST_HARNESS_ARGUMENTS if name != harness]
         write_user_configuration(
             home,
-            "[harnesses]\n"
-            + "".join(f'{name} = "no-such-executable"\n' for name in other_harnesses),
+            "every_key",
+            {
+                f"harnesses.{harness}": None,
+                **{f"harnesses.{name}": "no-such-executable" for name in other_harnesses},
+            },
         )
     assert main(["run", "agents", "issue #9"]) == 0
     captured = capsys.readouterr()
-    assert captured.out == "plan: done\nEND · spent 0s\n"
+    assert mask_durations(captured.out) == "plan: done\nEND · spent Ns\n"
     assert captured.err == ""
     [argv] = read_spawn_argv(project, harness)
     assert argv[0] == FIRST_HARNESS_ARGUMENTS[harness]
@@ -85,10 +89,10 @@ def test_a_string_harness_command_runs_the_executable_on_path(
         FIXTURES_DIR / "harness" / "fake_harness.sh", project / "bin" / special_executable
     )
     write_agents_project(project, harness)
-    write_user_configuration(home, f'[harnesses]\n{harness} = "{special_executable}"\n')
+    write_user_configuration(home, "every_key", {f"harnesses.{harness}": special_executable})
     assert main(["run", "agents", "issue #9"]) == 0
     captured = capsys.readouterr()
-    assert captured.out == "plan: done\nEND · spent 0s\n"
+    assert mask_durations(captured.out) == "plan: done\nEND · spent Ns\n"
     assert captured.err == ""
     [argv] = read_spawn_argv(project, special_executable)
     assert argv[0] == FIRST_HARNESS_ARGUMENTS[harness]
@@ -112,10 +116,10 @@ def test_a_list_harness_command_runs_its_items_before_the_harness_arguments(
     install_script(FIXTURES_DIR / "harness" / "fake_harness.sh", special_path)
     write_agents_project(project, harness)
     harness_command = [str(special_path), "--profile", "work"]
-    write_user_configuration(home, f"[harnesses]\n{harness} = {json.dumps(harness_command)}\n")
+    write_user_configuration(home, "every_key", {f"harnesses.{harness}": harness_command})
     assert main(["run", "agents", "issue #9"]) == 0
     captured = capsys.readouterr()
-    assert captured.out == "plan: done\nEND · spent 0s\n"
+    assert mask_durations(captured.out) == "plan: done\nEND · spent Ns\n"
     assert captured.err == ""
     [argv] = read_spawn_argv(project, special_executable)
     assert argv[:3] == ["--profile", "work", FIRST_HARNESS_ARGUMENTS[harness]]
@@ -131,10 +135,10 @@ def test_a_separator_at_the_end_of_a_harness_command_precedes_the_harness_argume
 ) -> None:
     install_script(FIXTURES_DIR / "harness" / "fake_harness.sh", project / "bin" / "wrapper")
     write_agents_project(project, "claude")
-    write_user_configuration(home, '[harnesses]\nclaude = ["wrapper", "--"]\n')
+    write_user_configuration(home, "every_key", {"harnesses.claude": ["wrapper", "--"]})
     assert main(["run", "agents", "issue #9"]) == 0
     captured = capsys.readouterr()
-    assert captured.out == "plan: done\nEND · spent 0s\n"
+    assert mask_durations(captured.out) == "plan: done\nEND · spent Ns\n"
     assert captured.err == ""
     [argv] = read_spawn_argv(project, "wrapper")
     assert argv[:2] == ["--", FIRST_HARNESS_ARGUMENTS["claude"]]
@@ -160,10 +164,10 @@ def test_a_leading_tilde_expands_only_in_the_executable(
     monkeypatch.setenv("PATH", "/usr/bin:/bin")
     install_script(FIXTURES_DIR / "harness" / "fake_harness.sh", home / "bin" / "pi")
     write_agents_project(project, "pi")
-    write_user_configuration(home, f"[harnesses]\npi = {json.dumps(configured_value)}\n")
+    write_user_configuration(home, "every_key", {"harnesses.pi": configured_value})
     assert main(["run", "agents", "issue #9"]) == 0
     captured = capsys.readouterr()
-    assert captured.out == "plan: done\nEND · spent 0s\n"
+    assert mask_durations(captured.out) == "plan: done\nEND · spent Ns\n"
     assert captured.err == ""
     [argv] = read_spawn_argv(project, "pi")
     assert argv[: len(leading_arguments) + 1] == [*leading_arguments, FIRST_HARNESS_ARGUMENTS["pi"]]
@@ -187,10 +191,10 @@ def test_a_resumed_spawn_and_its_fallback_run_the_harness_command(
         "EXIT1",
         build_outcome_response("done"),
     )
-    write_user_configuration(home, '[harnesses]\nclaude = "special-claude.sh"\n')
+    write_user_configuration(home, "every_key", {"harnesses.claude": "special-claude.sh"})
     assert main(["run", "rework", "issue #9"]) == 0
     captured = capsys.readouterr()
-    assert captured.out == "plan: rework\nplan: done\nEND · spent 0s\n"
+    assert mask_durations(captured.out) == "plan: rework\nplan: done\nEND · spent Ns\n"
     assert captured.err == ""
     first_argv, resumed_argv, fallback_argv = read_spawn_argv(project, "special-claude.sh")
     assert "--resume" not in first_argv
@@ -209,16 +213,16 @@ def test_resume_runs_the_harness_command(
         FIXTURES_DIR / "harness" / "fake_harness.sh", project / "bin" / "special-claude.sh"
     )
     write_workflow(project, "agents")
-    write_user_configuration(home, '[harnesses]\nclaude = "special-claude.sh"\n')
+    write_user_configuration(home, "every_key", {"harnesses.claude": "special-claude.sh"})
     queue_responses(project, build_claude_session_event("plan-1") + "\tEXIT2")
     assert main(["run", "agents", "issue #9"]) == 2
     captured = capsys.readouterr()
-    assert captured.out == "plan: failure\nfailure at plan · spent 0s\n"
+    assert mask_durations(captured.out) == "plan: failure\nfailure at plan · spent Ns\n"
     assert captured.err == "node 'plan': agent exited with code 2\n"
     queue_responses(project, DONE_RESPONSES["claude"])
     assert main(["resume"]) == 0
     captured = capsys.readouterr()
-    assert captured.out == "plan: done\nEND · spent 0s\n"
+    assert mask_durations(captured.out) == "plan: done\nEND · spent Ns\n"
     assert captured.err == ""
     first_argv, resumed_argv = read_spawn_argv(project, "special-claude.sh")
     assert "--resume" not in first_argv
@@ -239,12 +243,12 @@ def test_fanned_out_agent_node_runs_run_the_harness_command(
     queue_agent_responses(project, "linter", build_outcome_response("pass"))
     queue_agent_responses(project, "reviewer", build_outcome_response("pass"))
     queue_agent_responses(project, "summarizer", DONE_RESPONSES["claude"])
-    write_user_configuration(home, '[harnesses]\nclaude = "special-claude.sh"\n')
+    write_user_configuration(home, "every_key", {"harnesses.claude": "special-claude.sh"})
     assert main(["run", "fan_agents", "issue #9"]) == 0
     captured = capsys.readouterr()
-    lines = captured.out.splitlines()
+    lines = mask_durations(captured.out).splitlines()
     assert sorted(lines[:3]) == ["checks/lint: pass", "checks/review: pass", "checks/smoke: pass"]
-    assert lines[3:] == ["checks: pass", "summarize: done", "END · spent 0s"]
+    assert lines[3:] == ["checks: pass", "summarize: done", "END · spent Ns"]
     assert captured.err == ""
     spawns = read_spawn_argv(project, "special-claude.sh")
     assert sorted(find_flag_value(argv, "--agent") for argv in spawns) == [
@@ -262,10 +266,10 @@ def test_a_missing_harness_executable_fails_the_node_run(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     write_agents_project(project, "claude")
-    write_user_configuration(home, '[harnesses]\nclaude = "no-such-claude"\n')
+    write_user_configuration(home, "every_key", {"harnesses.claude": "no-such-claude"})
     assert main(["run", "agents", "issue #9"]) == 2
     captured = capsys.readouterr()
-    assert captured.out == "plan: failure\nfailure at plan · spent 0s\n"
+    assert mask_durations(captured.out) == "plan: failure\nfailure at plan · spent Ns\n"
     assert captured.err == (
         "node 'plan': spawn failure: [Errno 2] No such file or directory: 'no-such-claude'\n"
     )
@@ -280,20 +284,28 @@ def read_toml_error_reason(configuration_text: str) -> str:
 
 
 INVALID_HARNESS_COMMAND_VALUES = {
-    "empty-string": '""',
-    "empty-list": "[]",
-    "list-of-empty-string": '[""]',
-    "integer": "3",
-    "list-with-integer": '["x", 3]',
+    "empty-string": "",
+    "empty-list": [],
+    "list-of-empty-string": [""],
+    "integer": 3,
+    "list-with-integer": ["x", 3],
 }
-# The pytest id of each case maps to the file content and the message after `<path>: `.
-INVALID_CONFIGURATION_CASES: dict[str, tuple[str | bytes, str]] = {
-    "unknown-top-level-key": ('editor = "vim"\n', "unknown key 'editor'"),
-    "unknown-harness": ('[harnesses]\ngemini = "x"\n', "unknown key 'harnesses.gemini'"),
-    "harnesses-not-a-table": ('harnesses = "claude"\n', "'harnesses' must be a table"),
+# A fixture name with its overrides, or the content of a file that does not parse as TOML.
+CaseConfiguration = tuple[str, dict[str, object]] | str | bytes
+# The pytest id of each case maps to the configuration and the message after `<path>: `.
+INVALID_CONFIGURATION_CASES: dict[str, tuple[CaseConfiguration, str]] = {
+    "unknown-top-level-key": (("unknown_top_level_key", {}), "unknown key 'editor'"),
+    "unknown-harness": (
+        ("every_key", {"harnesses": {"gemini": "x"}}),
+        "unknown key 'harnesses.gemini'",
+    ),
+    "harnesses-not-a-table": (
+        ("every_key", {"harnesses": "claude"}),
+        "'harnesses' must be a table",
+    ),
     **{
         f"{harness}-{value_name}": (
-            f"[harnesses]\n{harness} = {value}\n",
+            ("every_key", {f"harnesses.{harness}": value}),
             f"'harnesses.{harness}' must be a non-empty string"
             " or a non-empty list of non-empty strings",
         )
@@ -308,6 +320,13 @@ INVALID_CONFIGURATION_CASES: dict[str, tuple[str | bytes, str]] = {
 }
 
 
+def write_case_configuration(home: Path, configuration: CaseConfiguration) -> Path:
+    """Write the fixture with its overrides, or the text of a file that does not parse as TOML."""
+    if isinstance(configuration, tuple):
+        return write_user_configuration(home, *configuration)
+    return write_user_configuration_text(home, configuration)
+
+
 @pytest.mark.parametrize(
     ("configuration", "message"),
     INVALID_CONFIGURATION_CASES.values(),
@@ -318,14 +337,14 @@ def test_an_invalid_user_configuration_file_refuses_the_run(
     home: Path,
     fake_claude: None,
     capsys: pytest.CaptureFixture[str],
-    configuration: str | bytes,
+    configuration: CaseConfiguration,
     message: str,
 ) -> None:
     write_agents_project(project, "claude")
     assert main(["run", "agents", "issue #9"]) == 0
     capsys.readouterr()
     record_bytes = read_record_bytes()
-    configuration_path = write_user_configuration(home, configuration)
+    configuration_path = write_case_configuration(home, configuration)
     assert main(["run", "agents", "issue #9"]) == 1
     captured = capsys.readouterr()
     assert captured.out == ""
@@ -344,7 +363,7 @@ def test_an_invalid_user_configuration_file_refuses_the_resume(
     home: Path,
     fake_claude: None,
     capsys: pytest.CaptureFixture[str],
-    configuration: str | bytes,
+    configuration: CaseConfiguration,
     message: str,
 ) -> None:
     write_workflow(project, "agents")
@@ -352,13 +371,210 @@ def test_an_invalid_user_configuration_file_refuses_the_resume(
     assert main(["run", "agents", "issue #9"]) == 2
     capsys.readouterr()
     record_bytes = read_record_bytes()
-    configuration_path = write_user_configuration(home, configuration)
+    configuration_path = write_case_configuration(home, configuration)
     assert main(["resume"]) == 1
     captured = capsys.readouterr()
     assert captured.out == ""
     assert captured.err == f"{configuration_path}: {message}\n"
     assert read_record_bytes() == record_bytes
     assert len(read_spawn_argv(project)) == 1
+
+
+VALID_MOUNT = {"source": "/srv/x", "mode": "ro"}
+CATALOG_NAME_SHAPE = "a non-empty string of ASCII letters, digits, '_', and '-'"
+PATH_SHAPE = "an absolute path, ~, or a path that starts with ~/"
+SANDBOXING_SHAPE = '"podman" or "none"'
+SELINUX_SHAPE = '"confined" or "disabled"'
+MODE_SHAPE = '"ro" or "rw"'
+# The pytest id of each case maps to the overrides of every_key and the message after `<path>: `.
+INVALID_SANDBOXING_KEY_CASES: dict[str, tuple[dict[str, object], str]] = {
+    "podman-not-a-table": ({"podman": "image"}, "'podman' must be a table"),
+    "podman-unknown-key": ({"podman": {"registry": "x"}}, "unknown key 'podman.registry'"),
+    "podman-image-empty": ({"podman.image": ""}, "'podman.image' must be a non-empty string"),
+    "podman-image-integer": ({"podman.image": 3}, "'podman.image' must be a non-empty string"),
+    "podman-selinux-unknown-value": (
+        {"podman.selinux": "relabel"},
+        f"'podman.selinux' must be {SELINUX_SHAPE}",
+    ),
+    "podman-selinux-boolean": (
+        {"podman.selinux": True},
+        f"'podman.selinux' must be {SELINUX_SHAPE}",
+    ),
+    "mounts-not-a-table": ({"mounts": "cache"}, "'mounts' must be a table"),
+    "mount-not-a-table": ({"mounts.cache": "x"}, "'mounts.cache' must be a table"),
+    "mount-name-with-space": (
+        {"mounts": {"bad name": VALID_MOUNT}},
+        f"catalog name 'bad name' must be {CATALOG_NAME_SHAPE}",
+    ),
+    "mount-name-with-dot": (
+        {"mounts": {"a.b": VALID_MOUNT}},
+        f"catalog name 'a.b' must be {CATALOG_NAME_SHAPE}",
+    ),
+    "mount-name-empty": (
+        {"mounts": {"": VALID_MOUNT}},
+        f"catalog name '' must be {CATALOG_NAME_SHAPE}",
+    ),
+    "mount-name-checked-before-table": (
+        {"mounts": {"bad name": "x"}},
+        f"catalog name 'bad name' must be {CATALOG_NAME_SHAPE}",
+    ),
+    "mount-unknown-key": (
+        {"mounts.cache": {**VALID_MOUNT, "owner": "x"}},
+        "unknown key 'mounts.cache.owner'",
+    ),
+    "mount-without-source": (
+        {"mounts.cache.source": None},
+        "'mounts.cache.source' is required",
+    ),
+    "mount-without-mode": (
+        {"mounts.cache.mode": None},
+        "'mounts.cache.mode' is required",
+    ),
+    "mount-without-source-and-mode": ({"mounts.cache": {}}, "'mounts.cache.source' is required"),
+    "mount-source-relative": (
+        {"mounts.cache.source": "relative/dir"},
+        f"'mounts.cache.source' must be {PATH_SHAPE}",
+    ),
+    "mount-source-of-another-user": (
+        {"mounts.cache.source": "~other/x"},
+        f"'mounts.cache.source' must be {PATH_SHAPE}",
+    ),
+    "mount-source-empty": (
+        {"mounts.cache.source": ""},
+        f"'mounts.cache.source' must be {PATH_SHAPE}",
+    ),
+    "mount-source-integer": (
+        {"mounts.cache.source": 3},
+        f"'mounts.cache.source' must be {PATH_SHAPE}",
+    ),
+    "mount-destination-relative": (
+        {"mounts.cache.destination": "relative/dir"},
+        f"'mounts.cache.destination' must be {PATH_SHAPE}",
+    ),
+    "mount-destination-of-another-user": (
+        {"mounts.cache.destination": "~other/x"},
+        f"'mounts.cache.destination' must be {PATH_SHAPE}",
+    ),
+    "mount-mode-unknown-value": (
+        {"mounts.cache.mode": "rx"},
+        f"'mounts.cache.mode' must be {MODE_SHAPE}",
+    ),
+    "mount-mode-integer": (
+        {"mounts.cache.mode": 1},
+        f"'mounts.cache.mode' must be {MODE_SHAPE}",
+    ),
+}
+
+
+@pytest.mark.parametrize("sandboxing_mode", ["none", "podman"])
+@pytest.mark.parametrize(
+    ("overrides", "message"),
+    INVALID_SANDBOXING_KEY_CASES.values(),
+    ids=INVALID_SANDBOXING_KEY_CASES.keys(),
+)
+def test_an_invalid_sandboxing_key_refuses_the_run(
+    project: Path,
+    home: Path,
+    fake_claude: None,
+    capsys: pytest.CaptureFixture[str],
+    sandboxing_mode: str,
+    overrides: dict[str, object],
+    message: str,
+) -> None:
+    write_agents_project(project, "claude")
+    assert main(["run", "agents", "issue #9"]) == 0
+    capsys.readouterr()
+    record_bytes = read_record_bytes()
+    configuration_path = write_user_configuration(
+        home, "every_key", {"sandboxing": sandboxing_mode, **overrides}
+    )
+    assert main(["run", "agents", "issue #9"]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == f"{configuration_path}: {message}\n"
+    assert read_record_bytes() == record_bytes
+    assert len(read_spawn_argv(project)) == 1
+
+
+@pytest.mark.parametrize(
+    "sandboxing_value",
+    ["docker", "Podman", "", 3, True],
+    ids=["unknown-string", "wrong-case", "empty-string", "integer", "boolean"],
+)
+def test_an_invalid_sandboxing_value_refuses_the_run(
+    project: Path,
+    home: Path,
+    fake_claude: None,
+    capsys: pytest.CaptureFixture[str],
+    sandboxing_value: object,
+) -> None:
+    write_agents_project(project, "claude")
+    assert main(["run", "agents", "issue #9"]) == 0
+    capsys.readouterr()
+    record_bytes = read_record_bytes()
+    configuration_path = write_user_configuration(
+        home, "every_key", {"sandboxing": sandboxing_value}
+    )
+    assert main(["run", "agents", "issue #9"]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == f"{configuration_path}: 'sandboxing' must be {SANDBOXING_SHAPE}\n"
+    assert read_record_bytes() == record_bytes
+    assert len(read_spawn_argv(project)) == 1
+
+
+@pytest.mark.parametrize(
+    "podman_overrides",
+    [{"podman": None}, {"podman.image": None, "podman.selinux": "disabled"}],
+    ids=["no-podman-table", "podman-table-without-image"],
+)
+def test_podman_sandboxing_without_an_image_refuses_the_run(
+    project: Path,
+    home: Path,
+    fake_claude: None,
+    capsys: pytest.CaptureFixture[str],
+    podman_overrides: dict[str, object],
+) -> None:
+    write_agents_project(project, "claude")
+    assert main(["run", "agents", "issue #9"]) == 0
+    capsys.readouterr()
+    record_bytes = read_record_bytes()
+    configuration_path = write_user_configuration(home, "podman", podman_overrides)
+    assert main(["run", "agents", "issue #9"]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == (
+        f"{configuration_path}: 'podman.image' is required when 'sandboxing' is \"podman\"\n"
+    )
+    assert read_record_bytes() == record_bytes
+    assert len(read_spawn_argv(project)) == 1
+
+
+@pytest.mark.parametrize(
+    "sandboxing_value",
+    ["none", None],
+    ids=["sandboxing-none", "sandboxing-default"],
+)
+def test_a_podman_table_without_an_image_loads_when_sandboxing_is_none(
+    project: Path,
+    home: Path,
+    fake_claude: None,
+    capsys: pytest.CaptureFixture[str],
+    sandboxing_value: str | None,
+) -> None:
+    write_agents_project(project, "claude")
+    write_user_configuration(
+        home,
+        "every_key",
+        {"sandboxing": sandboxing_value, "podman.image": None, "podman.selinux": "disabled"},
+    )
+    assert main(["run", "agents", "issue #9"]) == 0
+    captured = capsys.readouterr()
+    assert mask_durations(captured.out) == "plan: done\nEND · spent Ns\n"
+    assert captured.err == ""
+    [argv] = read_spawn_argv(project, "claude")
+    assert argv[0] == FIRST_HARNESS_ARGUMENTS["claude"]
+    assert read_spawn_prompts(project, "claude") == ["issue #9"]
 
 
 def test_an_unreadable_user_configuration_file_refuses_the_run(

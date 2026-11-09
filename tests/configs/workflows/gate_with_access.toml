@@ -1,0 +1,9 @@
+start = "approve"
+
+[nodes.approve]
+gate = "Ship it?"
+access = ["cache"]
+
+[nodes.approve.transitions]
+accept = "END"
+reject = "END"

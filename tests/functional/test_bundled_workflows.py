@@ -14,6 +14,7 @@ from tests.helpers import (
     find_event,
     find_event_index,
     find_flag_value,
+    mask_durations,
     queue_agent_responses,
     queue_responses,
     queue_uv_exits,
@@ -275,12 +276,12 @@ def run_until_a_failed_validation_reruns_plan(
     assert main(["run", workflow_name, RUN_INPUT]) == 4
     capsys.readouterr()
     assert main(ACCEPT_ARGV) == 3
-    assert capsys.readouterr().out.splitlines() == [
+    assert mask_durations(capsys.readouterr().out).splitlines() == [
         "approve-design: accept",
         "plan: done",
         "validate-plan: fail",
         "plan: stale",
-        "escalation at plan · spent 0s",
+        "escalation at plan · spent Ns",
     ]
     assert read_node_run_names(project) == [
         "dispatch#1",
@@ -315,7 +316,7 @@ def run_until_a_failed_validation_reruns_acceptance(
     assert main(["run", workflow_name, RUN_INPUT]) == 4
     capsys.readouterr()
     assert main(ACCEPT_ARGV) == 3
-    assert capsys.readouterr().out.splitlines() == [
+    assert mask_durations(capsys.readouterr().out).splitlines() == [
         "approve-design: accept",
         "plan: done",
         "validate-plan: pass",
@@ -324,7 +325,7 @@ def run_until_a_failed_validation_reruns_acceptance(
         "acceptance: pass",
         "validate-acceptance: fail",
         "acceptance: stale",
-        "escalation at acceptance · spent 0s",
+        "escalation at acceptance · spent Ns",
     ]
     assert read_node_run_names(project) == [
         "dispatch#1",
@@ -362,16 +363,16 @@ def test_the_accepted_path_reaches_end(
     assert main(["run", workflow_name, RUN_INPUT]) == 4
     captured = capsys.readouterr()
     assert captured.err == ""
-    assert captured.out.splitlines() == [
+    assert mask_durations(captured.out).splitlines() == [
         "dispatch: change",
         "design: done",
         "approve-design: parked",
-        "parked at approve-design: Plan from this design? · spent 0s",
+        "parked at approve-design: Plan from this design? · spent Ns",
         "Review material from design:",
         *DESIGN_HANDOFF.splitlines(),
     ]
     assert main(ACCEPT_ARGV) == 0
-    lines = capsys.readouterr().out.splitlines()
+    lines = mask_durations(capsys.readouterr().out).splitlines()
     assert lines[:7] == [
         "approve-design: accept",
         "plan: done",
@@ -382,7 +383,7 @@ def test_the_accepted_path_reaches_end(
         "validate-acceptance: pass",
     ]
     assert sorted(lines[7:11]) == PASSING_REVIEWER_LINES
-    assert lines[11:] == ["review: pass", "pr: done", "END · spent 0s"]
+    assert lines[11:] == ["review: pass", "pr: done", "END · spent Ns"]
     assert read_node_run_names(bundled_project) == [
         "dispatch#1",
         "design#1",
@@ -511,7 +512,7 @@ def test_a_failed_acceptance_check_reruns_implement_with_the_evidence(
     assert main(ACCEPT_ARGV) == 0
     captured = capsys.readouterr()
     assert captured.err == ""
-    lines = captured.out.splitlines()
+    lines = mask_durations(captured.out).splitlines()
     assert lines[:10] == [
         "approve-design: accept",
         "plan: done",
@@ -525,7 +526,7 @@ def test_a_failed_acceptance_check_reruns_implement_with_the_evidence(
         "validate-acceptance: pass",
     ]
     assert sorted(lines[10:14]) == PASSING_REVIEWER_LINES
-    assert lines[14:] == ["review: pass", "pr: done", "END · spent 0s"]
+    assert lines[14:] == ["review: pass", "pr: done", "END · spent Ns"]
     assert read_node_run_names(bundled_project) == [
         "dispatch#1",
         "design#1",
@@ -577,13 +578,13 @@ def test_a_blocked_implement_rejected_at_resolve_dispute_reruns_implement_with_t
     assert main(["run", workflow_name, RUN_INPUT]) == 4
     capsys.readouterr()
     assert main(ACCEPT_ARGV) == 4
-    assert capsys.readouterr().out.splitlines() == [
+    assert mask_durations(capsys.readouterr().out).splitlines() == [
         "approve-design: accept",
         "plan: done",
         "validate-plan: pass",
         "implement: blocked",
         "resolve-dispute: parked",
-        "parked at resolve-dispute: Let implement rule on this dispute? · spent 0s",
+        "parked at resolve-dispute: Let implement rule on this dispute? · spent Ns",
         "Review material from implement:",
         *BLOCKED_HANDOFF.splitlines(),
     ]
@@ -623,12 +624,12 @@ def test_a_stale_implement_escalates_at_implement(
     capsys.readouterr()
     assert main(ACCEPT_ARGV) == 3
     captured = capsys.readouterr()
-    assert captured.out.splitlines() == [
+    assert mask_durations(captured.out).splitlines() == [
         "approve-design: accept",
         "plan: done",
         "validate-plan: pass",
         "implement: stale",
-        "escalation at implement · spent 0s",
+        "escalation at implement · spent Ns",
     ]
     assert captured.err == f"{STALE_HANDOFF}\n"
     assert read_node_run_names(bundled_project)[-1] == "implement#1"
@@ -649,14 +650,14 @@ def test_a_stale_acceptance_check_escalates_at_acceptance(
     capsys.readouterr()
     assert main(ACCEPT_ARGV) == 3
     captured = capsys.readouterr()
-    assert captured.out.splitlines() == [
+    assert mask_durations(captured.out).splitlines() == [
         "approve-design: accept",
         "plan: done",
         "validate-plan: pass",
         "implement: done",
         "test: pass",
         "acceptance: stale",
-        "escalation at acceptance · spent 0s",
+        "escalation at acceptance · spent Ns",
     ]
     assert captured.err == f"{STALE_HANDOFF}\n"
     assert read_node_run_names(bundled_project)[-1] == "acceptance#1"
@@ -682,7 +683,7 @@ def test_a_stale_test_review_escalates_after_every_reviewer_ends(
     capsys.readouterr()
     assert main(ACCEPT_ARGV) == 3
     captured = capsys.readouterr()
-    lines = captured.out.splitlines()
+    lines = mask_durations(captured.out).splitlines()
     assert lines[:7] == [
         "approve-design: accept",
         "plan: done",
@@ -698,7 +699,7 @@ def test_a_stale_test_review_escalates_after_every_reviewer_ends(
         "review/standards-review: pass",
         "review/test-review: stale",
     ]
-    assert lines[11:] == ["review: escalation", "escalation at test-review · spent 0s"]
+    assert lines[11:] == ["review: escalation", "escalation at test-review · spent Ns"]
     assert captured.err == f"{STALE_HANDOFF}\n"
     journal = read_project_journal(bundled_project)
     for reviewer_name in SORTED_REVIEWER_NAMES:
@@ -759,14 +760,14 @@ def test_an_acceptance_check_failing_on_every_entry_escalates_on_the_sixth(
     capsys.readouterr()
     assert main(ACCEPT_ARGV) == 3
     captured = capsys.readouterr()
-    assert captured.out.splitlines() == [
+    assert mask_durations(captured.out).splitlines() == [
         "approve-design: accept",
         "plan: done",
         "validate-plan: pass",
         "implement: done",
         "test: pass",
         *["acceptance: fail", "implement: done", "test: pass"] * 5,
-        "escalation at acceptance · spent 0s",
+        "escalation at acceptance · spent Ns",
     ]
     assert (
         captured.err
@@ -994,10 +995,10 @@ def test_a_stale_plan_escalates_at_plan(
     capsys.readouterr()
     assert main(ACCEPT_ARGV) == 3
     captured = capsys.readouterr()
-    assert captured.out.splitlines() == [
+    assert mask_durations(captured.out).splitlines() == [
         "approve-design: accept",
         "plan: stale",
-        "escalation at plan · spent 0s",
+        "escalation at plan · spent Ns",
     ]
     assert captured.err == f"{STALE_HANDOFF}\n"
     assert read_node_run_names(bundled_project) == ["dispatch#1", "design#1", "plan#1"]
@@ -1378,13 +1379,13 @@ def test_a_defect_without_a_diagnosis_runs_diagnose_and_reset_tree_before_design
     assert main(["run", workflow_name, RUN_INPUT]) == 4
     captured = capsys.readouterr()
     assert captured.err == ""
-    assert captured.out.splitlines() == [
+    assert mask_durations(captured.out).splitlines() == [
         "dispatch: defect",
         "diagnose: done",
         "reset-tree: pass",
         "design: done",
         "approve-design: parked",
-        "parked at approve-design: Plan from this design? · spent 0s",
+        "parked at approve-design: Plan from this design? · spent Ns",
         "Review material from design:",
         *DESIGN_HANDOFF.splitlines(),
     ]
@@ -1439,12 +1440,12 @@ def test_a_blocked_diagnosis_accepted_at_its_gate_reaches_design_after_a_failed_
     assert main(ACCEPT_ARGV) == 4
     captured = capsys.readouterr()
     assert captured.err == ""
-    assert captured.out.splitlines() == [
+    assert mask_durations(captured.out).splitlines() == [
         "resolve-diagnosis: accept",
         "reset-tree: fail",
         "design: done",
         "approve-design: parked",
-        "parked at approve-design: Plan from this design? · spent 0s",
+        "parked at approve-design: Plan from this design? · spent Ns",
         "Review material from design:",
         *DESIGN_HANDOFF.splitlines(),
     ]

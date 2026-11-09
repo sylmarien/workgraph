@@ -1,0 +1,218 @@
+"""Tests of the removal of the container of a podman spawn when a cancellation ends the spawn."""
+
+import contextlib
+import json
+import os
+import re
+import signal
+import subprocess
+import threading
+from collections.abc import Callable, Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from tests.helpers import (
+    find_flag_value,
+    mask_durations,
+    read_project_journal,
+    read_project_state,
+    write_user_configuration,
+    write_workflow,
+)
+from workgraph.cli import main
+from workgraph.run import RUN_DIR
+
+pytestmark = pytest.mark.usefixtures("podman_image_store")
+
+# The `hard` workflow without its budget runs one command node `wait`.
+SLEEP_OVERRIDES: dict[str, object] = {"budget": None, "nodes.wait.command": "sleep 60"}
+
+
+def list_run_containers(directory: Path) -> list[str]:
+    """List the names of the containers that the runs in the directory created, stopped ones too."""
+    completed_process = subprocess.run(
+        [
+            "podman",
+            "ps",
+            "-a",
+            "--filter",
+            f"label=workgraph.directory={os.path.realpath(directory)}",
+            "--format",
+            "{{.Names}}",
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return completed_process.stdout.split()
+
+
+def list_home_directories(directory: Path) -> list[str]:
+    """List the names of the node run home directories in the run record of the directory."""
+    return sorted(path.name for path in (directory / RUN_DIR).glob("*.home"))
+
+
+@pytest.fixture(autouse=True)
+def remove_run_containers(project: Path, podman_image_store: None) -> Iterator[None]:
+    """Remove every container of the project's runs at teardown, so a failing test leaves none."""
+    yield
+    subprocess.run(
+        [
+            "podman",
+            "rm",
+            "-f",
+            "-t0",
+            "--filter",
+            f"label=workgraph.directory={os.path.realpath(project)}",
+        ],
+        check=True,
+        capture_output=True,
+    )
+
+
+@contextlib.contextmanager
+def perform_step_once_containers_exist(
+    directory: Path, container_count: int, step: Callable[[], None]
+) -> Iterator[None]:
+    """Run a thread that performs the step once the directory's runs have created the containers.
+
+    The thread stops polling when the with block ends.
+    """
+    block_ended = threading.Event()
+
+    def poll_then_perform_step() -> None:
+        while len(list_run_containers(directory)) < container_count:
+            if block_ended.wait(0.05):
+                return
+        step()
+
+    thread = threading.Thread(target=poll_then_perform_step, daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        block_ended.set()
+        thread.join()
+
+
+@pytest.mark.parametrize(
+    ("selinux", "expected_security_options"),
+    [
+        pytest.param(None, [], id="selinux-unset"),
+        pytest.param("confined", [], id="selinux-confined"),
+        pytest.param("disabled", ["label=disable"], id="selinux-disabled"),
+    ],
+)
+def test_the_container_shows_its_name_labels_network_working_directory_and_create_command(
+    project: Path,
+    home: Path,
+    capsys: pytest.CaptureFixture[str],
+    selinux: str | None,
+    expected_security_options: list[str],
+) -> None:
+    write_user_configuration(home, "podman", {"podman.selinux": selinux})
+    write_workflow(project, "hard", SLEEP_OVERRIDES)
+    inspections: list[dict[str, Any]] = []
+
+    def inspect_container_then_interrupt() -> None:
+        try:
+            (container_name,) = list_run_containers(project)
+            completed_process = subprocess.run(
+                ["podman", "inspect", container_name],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            inspections.extend(json.loads(completed_process.stdout))
+        finally:
+            os.kill(os.getpid(), signal.SIGINT)
+
+    with perform_step_once_containers_exist(project, 1, inspect_container_then_interrupt):
+        assert main(["run", "hard", "input"]) == 130
+    captured = capsys.readouterr()
+    assert mask_durations(captured.out) == "interrupted at wait · spent Ns\n"
+    assert captured.err == ""
+    (inspection,) = inspections
+    target_directory = os.path.realpath(project)
+    assert re.fullmatch(r"workgraph-[0-9a-f]{16}", inspection["Name"])
+    assert inspection["Config"]["Labels"]["workgraph.directory"] == target_directory
+    assert inspection["Config"]["Labels"]["workgraph.node-run"] == "wait#1"
+    assert inspection["HostConfig"]["NetworkMode"] == "none"
+    assert inspection["Config"]["WorkingDir"] == target_directory
+    create_command = inspection["Config"]["CreateCommand"]
+    assert {"--rm", "--init", "--userns=keep-id"} <= set(create_command)
+    assert find_flag_value(create_command, "--pull") == "never"
+    security_options = [
+        value
+        for flag, value in zip(create_command, create_command[1:], strict=False)
+        if flag == "--security-opt"
+    ]
+    assert security_options == expected_security_options
+
+
+def test_an_interrupt_removes_the_container(
+    project: Path, home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_user_configuration(home, "podman")
+    write_workflow(project, "hard", SLEEP_OVERRIDES)
+    with perform_step_once_containers_exist(
+        project, 1, lambda: os.kill(os.getpid(), signal.SIGINT)
+    ):
+        assert main(["run", "hard", "input"]) == 130
+    captured = capsys.readouterr()
+    assert mask_durations(captured.out) == "interrupted at wait · spent Ns\n"
+    assert captured.err == ""
+    assert list_run_containers(project) == []
+    assert list_home_directories(project) == []
+    stop_event = read_project_journal()[-1]
+    assert (stop_event["event"], stop_event["reason"], stop_event["node"]) == (
+        "stop",
+        "interrupted",
+        "wait",
+    )
+    assert read_project_state()["stopped"] == "interrupted"
+
+
+def test_an_interrupt_removes_the_container_of_every_fanned_out_node_run(
+    project: Path, home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_user_configuration(home, "podman")
+    write_workflow(
+        project, "sleeps", {"nodes.slow.command": "sleep 60", "nodes.slower.command": "sleep 60"}
+    )
+    with perform_step_once_containers_exist(
+        project, 2, lambda: os.kill(os.getpid(), signal.SIGINT)
+    ):
+        assert main(["run", "sleeps", "input"]) == 130
+    captured = capsys.readouterr()
+    assert mask_durations(captured.out) == "interrupted at checks · spent Ns\n"
+    assert captured.err == ""
+    assert list_run_containers(project) == []
+    assert list_home_directories(project) == []
+    stop_event = read_project_journal()[-1]
+    assert (stop_event["event"], stop_event["reason"], stop_event["node"]) == (
+        "stop",
+        "interrupted",
+        "checks",
+    )
+    assert read_project_state()["stopped"] == "interrupted"
+
+
+def test_the_hard_limit_removes_the_container(
+    project: Path, home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_user_configuration(home, "podman")
+    write_workflow(project, "hard", {"budget.time_hard": 3, "nodes.wait.command": "sleep 60"})
+    assert main(["run", "hard", "input"]) == 2
+    captured = capsys.readouterr()
+    assert mask_durations(captured.out) == "wait: failure\nfailure at wait · spent Ns\n"
+    assert captured.err == "node 'wait': hard time limit of 3 s reached\n"
+    assert list_run_containers(project) == []
+    assert list_home_directories(project) == []
+    state = read_project_state()
+    assert (state["stopped"], state["reason"]) == (
+        "failure",
+        "node 'wait': hard time limit of 3 s reached",
+    )

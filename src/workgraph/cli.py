@@ -37,6 +37,7 @@ from workgraph.run import (
     resume_run,
     run_workflow,
 )
+from workgraph.sandboxing import SandboxingError
 from workgraph.show import (
     Line,
     StderrLine,
@@ -371,6 +372,7 @@ def _report_exit_code(command_action: Callable[[], None]) -> int:
         NothingToResume,
         DecisionError,
         RecordError,
+        SandboxingError,
         UserConfigurationError,
     ) as error:
         print(error, file=sys.stderr)

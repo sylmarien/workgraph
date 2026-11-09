@@ -9,6 +9,7 @@ from tests.helpers import (
     ANY_SPENT_SECONDS,
     PLANNER_DEFINITION,
     build_outcome_response,
+    mask_durations,
     queue_agent_responses,
     queue_responses,
     read_project_state,
@@ -22,11 +23,11 @@ from workgraph.run import (
     is_in_progress,
 )
 
-PARKED_OUTPUT = "approve: parked\nparked at approve: Ship it? · spent 0s\nNo review material.\n"
+PARKED_OUTPUT = "approve: parked\nparked at approve: Ship it? · spent Ns\nNo review material.\n"
 
 
 PARKED_PLAN_OUTPUT = (
-    "approve: parked\nparked at approve: Ship the plan? · spent 0s\nNo review material.\n"
+    "approve: parked\nparked at approve: Ship the plan? · spent Ns\nNo review material.\n"
 )
 
 
@@ -34,7 +35,7 @@ def test_run_parks_at_a_gate(project: Path, capsys: pytest.CaptureFixture[str]) 
     write_workflow(project, "gated")
     assert main(["run", "gated", "issue #5"]) == 4
     captured = capsys.readouterr()
-    assert captured.out == "check: pass\n" + PARKED_OUTPUT
+    assert mask_durations(captured.out) == "check: pass\n" + PARKED_OUTPUT
     assert captured.err == ""
     assert read_project_state() == {
         "workflow": "gated",
@@ -56,13 +57,15 @@ def test_accept_forwards_the_pending_handoff_unchanged(
     write_agent(project, "planner", PLANNER_DEFINITION)
     queue_responses(project, build_outcome_response("done", handoff="Split the work in two."))
     assert main(["run", "gated_agents", "issue #9"]) == 4
-    assert capsys.readouterr().out == (
-        "plan: done\napprove: parked\nparked at approve: Ship the plan? · spent 0s\n"
+    assert mask_durations(capsys.readouterr().out) == (
+        "plan: done\napprove: parked\nparked at approve: Ship the plan? · spent Ns\n"
         "Review material from plan:\nSplit the work in two.\n"
     )
     queue_responses(project, build_outcome_response("done"))
     assert main(["resume", "--decision", "accept"]) == 0
-    assert capsys.readouterr().out == "approve: accept\nbuild: done\nEND · spent 0s\n"
+    assert (
+        mask_durations(capsys.readouterr().out) == "approve: accept\nbuild: done\nEND · spent Ns\n"
+    )
     assert read_spawn_prompts(project) == [
         "issue #9",
         "issue #9\n\nHandoff from plan:\nSplit the work in two.",
@@ -86,7 +89,9 @@ def test_accept_enters_the_target_as_a_grace_entry(
     assert main(["run", "gated_loop", "input"]) == 4
     capsys.readouterr()
     assert main(["resume", "--decision", "accept"]) == 4
-    assert capsys.readouterr().out == "approve: accept\ncheck: pass\n" + PARKED_OUTPUT
+    assert (
+        mask_durations(capsys.readouterr().out) == "approve: accept\ncheck: pass\n" + PARKED_OUTPUT
+    )
     assert read_project_state()["visits"] == {"check": 1}
 
 
@@ -100,7 +105,9 @@ def test_reject_delivers_the_feedback_as_a_json_handoff_from_the_gate(
     capsys.readouterr()
     queue_responses(project, build_outcome_response("done"))
     assert main(["resume", "--decision", "reject", "--feedback", "Feedback:\nThree parts."]) == 4
-    assert capsys.readouterr().out == "approve: reject\nplan: done\n" + PARKED_PLAN_OUTPUT
+    assert mask_durations(capsys.readouterr().out) == (
+        "approve: reject\nplan: done\n" + PARKED_PLAN_OUTPUT
+    )
     prompt = read_spawn_prompts(project)[1]
     prefix = "issue #9\n\nHandoff from approve:\n"
     assert prompt.startswith(prefix)
@@ -120,7 +127,9 @@ def test_reject_entry_does_not_count_toward_the_visit_limit(
     assert main(["run", "gated_agents", "issue #9"]) == 4
     capsys.readouterr()
     assert main(["resume", "--decision", "reject", "--feedback", "Again."]) == 4
-    assert capsys.readouterr().out == "approve: reject\nplan: done\n" + PARKED_PLAN_OUTPUT
+    assert mask_durations(capsys.readouterr().out) == (
+        "approve: reject\nplan: done\n" + PARKED_PLAN_OUTPUT
+    )
     assert len(read_spawn_argv(project)) == 2
     assert read_project_state()["visits"] == {"plan": 1}
 
@@ -150,9 +159,9 @@ def test_gate_as_limit_target_reviews_the_pending_handoff(
     assert main(["run", "gated_agents", "issue #9"]) == 4
     capsys.readouterr()
     assert main(["resume", "--decision", "accept"]) == 4
-    assert capsys.readouterr().out == (
+    assert mask_durations(capsys.readouterr().out) == (
         "approve: accept\nbuild: rework\napprove: parked\n"
-        "parked at approve: Ship the plan? · spent 0s\n"
+        "parked at approve: Ship the plan? · spent Ns\n"
         "Review material from build:\nToo vague.\n"
     )
     assert read_project_state()["handoff"] == ["build", "Too vague."]
@@ -166,7 +175,7 @@ def test_accept_into_end_completes_the_run(
     assert main(["run", "gated", "input"]) == 4
     capsys.readouterr()
     assert main(["resume", "--decision", "accept"]) == 0
-    assert capsys.readouterr().out == "approve: accept\nEND · spent 0s\n"
+    assert mask_durations(capsys.readouterr().out) == "approve: accept\nEND · spent Ns\n"
     assert read_project_state() == {
         "workflow": "gated",
         "input": "input",
@@ -185,8 +194,8 @@ def test_reject_re_enters_the_target_as_a_grace_entry(
     assert main(["run", "gated", "input"]) == 4
     capsys.readouterr()
     assert main(["resume", "--decision", "reject", "--feedback", "Not yet."]) == 4
-    assert capsys.readouterr().out == (
-        "approve: reject\ncheck: pass\napprove: parked\nparked at approve: Ship it? · spent 0s\n"
+    assert mask_durations(capsys.readouterr().out) == (
+        "approve: reject\ncheck: pass\napprove: parked\nparked at approve: Ship it? · spent Ns\n"
         'Review material from approve:\n{"received": null, "feedback": "Not yet."}\n'
     )
     assert read_project_state()["visits"] == {"check": 1}

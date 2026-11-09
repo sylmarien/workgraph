@@ -120,6 +120,9 @@ node additionally requires the CLI of its harness on `PATH`: `claude` for
 workgraph requires Claude Code 2.1.280 or later, Codex CLI 0.156.1 or
 later, and Pi 0.84.3 or later.
 
+`sandboxing = "podman"` in the [user configuration file](docs/user-configuration.md)
+additionally requires rootless podman on `PATH`. The tests ran on podman 5.7.0.
+
 ## Example
 
 ```sh
@@ -166,6 +169,7 @@ run.
 - [Workflow files](docs/workflow-files.md)
 - [Agent definitions](docs/agent-definitions.md)
 - [User configuration file](docs/user-configuration.md)
+- [Sandboxing](docs/sandboxing.md)
 
 ## Development
 

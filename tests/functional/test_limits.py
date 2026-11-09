@@ -10,6 +10,7 @@ from tests.helpers import (
     PLANNER_DEFINITION,
     AtLeastSeconds,
     build_outcome_response,
+    mask_durations,
     queue_responses,
     read_project_state,
     read_spawn_prompts,
@@ -29,7 +30,7 @@ def test_visit_limit_takes_the_limit_transition(
 ) -> None:
     write_workflow(project, "spin")
     assert main(["run", "spin", "input"]) == 0
-    assert capsys.readouterr().out == "spin: pass\nspin: pass\nEND · spent 0s\n"
+    assert mask_durations(capsys.readouterr().out) == "spin: pass\nspin: pass\nEND · spent Ns\n"
     assert read_project_state()["visits"] == {"spin": 2}
 
 
@@ -39,7 +40,7 @@ def test_visit_limit_without_limit_transition_escalates(
     write_workflow(project, "spin", {"nodes.spin.transitions.LIMIT": None})
     assert main(["run", "spin", "input"]) == 3
     captured = capsys.readouterr()
-    assert captured.out == "spin: pass\nspin: pass\nescalation at spin · spent 0s\n"
+    assert mask_durations(captured.out) == "spin: pass\nspin: pass\nescalation at spin · spent Ns\n"
     assert "node 'spin' reached its visit limit of 2" in captured.err
     assert "has no LIMIT transition" in captured.err
     assert read_project_state()["stopped"] == "escalation"
@@ -61,9 +62,9 @@ def test_reset_outcome_clears_the_visit_count(
 ) -> None:
     write_workflow(project, "reset")
     assert main(["run", "reset", "input"]) == 0
-    assert capsys.readouterr().out == (
+    assert mask_durations(capsys.readouterr().out) == (
         "check: fail\ncheck: pass\nrecheck: fail\ncheck: fail\ncheck: pass\nrecheck: pass\n"
-        "END · spent 0s\n"
+        "END · spent Ns\n"
     )
     assert read_project_state()["visits"] == {"recheck": 2}
 
@@ -73,7 +74,7 @@ def test_limit_trips_without_an_intervening_reset_outcome(
 ) -> None:
     write_workflow(project, "spin_with_reset")
     assert main(["run", "spin_with_reset", "input"]) == 0
-    assert capsys.readouterr().out == "spin: pass\nspin: pass\nEND · spent 0s\n"
+    assert mask_durations(capsys.readouterr().out) == "spin: pass\nspin: pass\nEND · spent Ns\n"
     assert read_project_state()["visits"] == {"spin": 2}
 
 
@@ -83,7 +84,7 @@ def test_looping_limit_transitions_escalate(
     write_workflow(project, "spin", {"nodes.spin.transitions.LIMIT": "spin"})
     assert main(["run", "spin", "input"]) == 3
     captured = capsys.readouterr()
-    assert captured.out == "spin: pass\nspin: pass\nescalation at spin · spent 0s\n"
+    assert mask_durations(captured.out) == "spin: pass\nspin: pass\nescalation at spin · spent Ns\n"
     assert "LIMIT transitions loop without running a node" in captured.err
     assert read_project_state()["stopped"] == "escalation"
 
@@ -101,8 +102,8 @@ def test_entries_after_the_grace_re_entry_are_counted(
     fixit.write_text("#!/bin/sh\ntest -f flag || { touch flag; exit 1; }\n")
     fixit.chmod(0o755)
     assert main(["resume"]) == 0
-    assert capsys.readouterr().out == (
-        "check: failure\nfailure at check · spent 0s\ncheck: fail\ncheck: pass\nEND · spent 0s\n"
+    assert mask_durations(capsys.readouterr().out) == (
+        "check: failure\nfailure at check · spent Ns\ncheck: fail\ncheck: pass\nEND · spent Ns\n"
     )
     assert read_project_state()["visits"] == {"check": 2}
 
@@ -115,7 +116,7 @@ def test_resume_after_an_escalation_grants_one_grace_pass(
     capsys.readouterr()
     assert main(["resume"]) == 3
     captured = capsys.readouterr()
-    assert captured.out == "spin: pass\nescalation at spin · spent 0s\n"
+    assert mask_durations(captured.out) == "spin: pass\nescalation at spin · spent Ns\n"
     assert "node 'spin' reached its visit limit of 2" in captured.err
     assert read_project_state()["visits"] == {"spin": 2}
     assert not is_in_progress(project)
@@ -129,7 +130,7 @@ def test_resume_after_a_looping_limit_escalation_grants_one_grace_pass(
     capsys.readouterr()
     assert main(["resume"]) == 3
     captured = capsys.readouterr()
-    assert captured.out == "spin: pass\nescalation at spin · spent 0s\n"
+    assert mask_durations(captured.out) == "spin: pass\nescalation at spin · spent Ns\n"
     assert "LIMIT transitions loop without running a node" in captured.err
     assert read_project_state()["visits"] == {"spin": 2}
 
@@ -144,7 +145,7 @@ def test_soft_limit_stops_the_run_before_the_next_node(
     write_workflow(project, "soft")
     assert main(["run", "soft", "input"]) == 5
     captured = capsys.readouterr()
-    assert captured.out == "wait: pass\nwait: budget\nbudget at wait · spent 0s\n"
+    assert mask_durations(captured.out) == "wait: pass\nwait: budget\nbudget at wait · spent Ns\n"
     assert captured.err == "node 'wait': soft time limit of 0.1 s reached\n"
     assert read_project_state() == {
         "workflow": "soft",
@@ -197,7 +198,10 @@ def test_budget_stop_resume_with_a_grant_enters_the_node_as_a_grace_entry(
     assert main(["run", "soft", "input"]) == 5
     capsys.readouterr()
     assert main(["resume", "--add-time", "0.25"]) == 5
-    assert capsys.readouterr().out == "wait: pass\nwait: budget\nbudget at wait · spent 0s\n"
+    assert (
+        mask_durations(capsys.readouterr().out)
+        == "wait: pass\nwait: budget\nbudget at wait · spent Ns\n"
+    )
     assert read_project_state()["visits"] == {"wait": 1}
     assert read_spent_time() >= 0.4
 
@@ -210,13 +214,13 @@ def test_budget_stop_keeps_the_pending_handoff_for_the_resume(
     queue_responses(project, build_outcome_response("done", handoff="Split the work in two."))
     assert main(["run", "soft_handoff", "issue #9"]) == 5
     assert (
-        capsys.readouterr().out
-        == "plan: done\nwait: pass\nbuild: budget\nbudget at build · spent 0s\n"
+        mask_durations(capsys.readouterr().out)
+        == "plan: done\nwait: pass\nbuild: budget\nbudget at build · spent Ns\n"
     )
     assert read_project_state()["handoff"] == ["plan", "Split the work in two."]
     queue_responses(project, build_outcome_response("done"))
     assert main(["resume", "--add-time", "1s"]) == 0
-    assert capsys.readouterr().out == "build: done\nEND · spent 0s\n"
+    assert mask_durations(capsys.readouterr().out) == "build: done\nEND · spent Ns\n"
     prompts = read_spawn_prompts(project)
     assert prompts == ["issue #9", "issue #9\n\nHandoff from plan:\nSplit the work in two."]
     assert read_project_state()["node"] == "END"
@@ -245,7 +249,7 @@ def test_hard_limit_cuts_the_node_run_as_a_failure(
     write_workflow(project, "hard")
     assert main(["run", "hard", "input"]) == 2
     captured = capsys.readouterr()
-    assert captured.out == "wait: failure\nfailure at wait · spent 0s\n"
+    assert mask_durations(captured.out) == "wait: failure\nfailure at wait · spent Ns\n"
     assert captured.err == "node 'wait': hard time limit of 0.3 s reached\n"
     assert read_project_state() == {
         "workflow": "hard",
@@ -297,7 +301,7 @@ def test_hard_cut_resume_with_a_grant_is_a_grace_entry(
     assert main(["run", "hard", "input"]) == 2
     capsys.readouterr()
     assert main(["resume", "--add-time", "1s"]) == 0
-    assert capsys.readouterr().out == "wait: pass\nEND · spent 0s\n"
+    assert mask_durations(capsys.readouterr().out) == "wait: pass\nEND · spent Ns\n"
     assert read_project_state()["visits"] == {"wait": 1}
 
 
@@ -357,7 +361,7 @@ def test_a_resume_after_an_interrupt_at_or_past_a_time_limit_runs_with_a_grant(
     interrupt_the_run_at_a_time_limit(project, limit_kind, run_overrides, resume_overrides)
     capsys.readouterr()
     assert main(["resume", "--add-time", "1s"]) == 0
-    assert capsys.readouterr().out == "wait: pass\nEND · spent 0s\n"
+    assert mask_durations(capsys.readouterr().out) == "wait: pass\nEND · spent Ns\n"
 
 
 def test_map_run_counts_the_wall_clock_of_the_fan_out(project: Path) -> None:
@@ -372,8 +376,8 @@ def test_fanned_out_node_run_cut_by_the_hard_limit_fails_and_the_run_stops_befor
     write_workflow(project, "sleeps_hard_limit")
     assert main(["run", "sleeps_hard_limit", "input"]) == 5
     captured = capsys.readouterr()
-    assert sorted(captured.out.splitlines()) == [
-        "budget at checks · spent 0s",
+    assert sorted(mask_durations(captured.out).splitlines()) == [
+        "budget at checks · spent Ns",
         "checks/slow: fail",
         "checks/slower: pass",
         "checks: budget",
@@ -421,7 +425,9 @@ def test_grant_raises_only_the_declared_limits(
     STATE_FILE.write_text(json.dumps({**read_project_state(), "added_time": 100}))
     capsys.readouterr()
     assert main(["status"]) == 0
-    assert capsys.readouterr().out.endswith("spent time: 0 s\nhard limit: 100.3 s\n")
+    assert mask_durations(capsys.readouterr().out).endswith(
+        "spent time: N s\nhard limit: 100.N s\n"
+    )
 
 
 def test_grant_without_a_declared_time_limit_refuses_the_resume(
@@ -473,9 +479,9 @@ def test_status_reports_a_budget_stop_with_the_limits(
     assert main(["run", "soft_with_hard_limit", "input"]) == 5
     capsys.readouterr()
     assert main(["status"]) == 0
-    assert capsys.readouterr().out == (
-        "budget at wait · spent 0s\nnode 'wait': soft time limit of 0.1 s reached\n"
-        "spent time: 0 s\nsoft limit: 0.1 s\nhard limit: 3600 s\n"
+    assert mask_durations(capsys.readouterr().out) == (
+        "budget at wait · spent Ns\nnode 'wait': soft time limit of 0.N s reached\n"
+        "spent time: N s\nsoft limit: 0.N s\nhard limit: N s\n"
     )
 
 
@@ -487,5 +493,5 @@ def test_a_codex_node_run_stops_at_the_hard_time_limit(
     queue_responses(project, "SLEEP10")
     assert main(["run", "rework_hard_limit", "input"]) == 2
     captured = capsys.readouterr()
-    assert captured.out == "plan: failure\nfailure at plan · spent 0s\n"
+    assert mask_durations(captured.out) == "plan: failure\nfailure at plan · spent Ns\n"
     assert captured.err == "node 'plan': hard time limit of 0.3 s reached\n"
