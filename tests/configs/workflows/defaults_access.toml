@@ -1,0 +1,12 @@
+start = "check"
+
+[defaults]
+access = ["cache"]
+
+[nodes.check]
+command = "true"
+access = []
+
+[nodes.check.transitions]
+pass = "END"
+fail = "END"

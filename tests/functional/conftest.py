@@ -3,6 +3,7 @@
 import contextlib
 import fcntl
 import os
+import pwd
 import time
 from collections import deque
 from collections.abc import Callable, Iterator
@@ -61,6 +62,18 @@ def hold_run_lock() -> Iterator[RunLockHolder]:
             return lock_file.close
 
         yield hold
+
+
+@pytest.fixture
+def podman_image_store(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Point rootless podman at the image store of the real user, which the fake HOME lacks."""
+    real_home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+    for variable_name, store_directory in (
+        ("XDG_DATA_HOME", ".local/share"),
+        ("XDG_CONFIG_HOME", ".config"),
+    ):
+        if variable_name not in os.environ:
+            monkeypatch.setenv(variable_name, str(real_home / store_directory))
 
 
 def install_fake_executable(

@@ -16,6 +16,7 @@ RunLockHolder = Callable[[Path], Callable[[], None]]
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
 WORKFLOW_CONFIGS_DIR = Path(__file__).parent / "configs" / "workflows"
+USER_CONFIGURATION_CONFIGS_DIR = Path(__file__).parent / "configs" / "user_configurations"
 # The paths of the fake executables and their records, which `reset-tree` must keep.
 BUNDLED_PROJECT_GITIGNORE = "/bin/\n/responses*\n/uv-exits\n/*-calls.txt\n/gh-api/\n"
 # What a command prints on stderr for an empty state file in the working directory.
@@ -81,7 +82,10 @@ FROZEN_NOW = datetime(2026, 8, 31, 10, 2, 0, tzinfo=UTC)
 
 
 def write_workflow_text(base_directory: Path, workflow_name: str, workflow_toml: str) -> None:
-    """Write a workflow file into .workgraph/workflows under the base directory."""
+    """Write a workflow file into .workgraph/workflows under the base directory.
+
+    Only a test of a file that does not parse as TOML writes the text itself.
+    """
     directory = base_directory / ".workgraph" / "workflows"
     directory.mkdir(parents=True, exist_ok=True)
     (directory / f"{workflow_name}.toml").write_text(workflow_toml)
@@ -104,8 +108,11 @@ def write_script(base_directory: Path, script_name: str, script_text: str) -> No
     (directory / f"{script_name}.py").write_text(script_text)
 
 
-def write_user_configuration(home: Path, configuration: str | bytes) -> Path:
-    """Write the user configuration file under the home directory and return its path."""
+def write_user_configuration_text(home: Path, configuration: str | bytes) -> Path:
+    """Write the user configuration file under the home directory and return its path.
+
+    Only a test of a file that does not parse as TOML writes the text itself.
+    """
     path = home / ".workgraph" / "config.toml"
     path.parent.mkdir(parents=True, exist_ok=True)
     if isinstance(configuration, str):
@@ -113,6 +120,23 @@ def write_user_configuration(home: Path, configuration: str | bytes) -> Path:
     else:
         path.write_bytes(configuration)
     return path
+
+
+def write_user_configuration(
+    home: Path, name: str, overrides: dict[str, object] | None = None
+) -> Path:
+    """Write the user configuration file of tests/configs with the overrides and return its path.
+
+    The overrides follow the rules of write_workflow.
+    """
+    configuration_document = tomlkit.parse(
+        (USER_CONFIGURATION_CONFIGS_DIR / f"{name}.toml").read_text()
+    )
+    _apply_overrides(configuration_document, overrides or {})
+    return write_user_configuration_text(home, configuration_document.as_string())
+
+
+PODMAN_IMAGE = "docker.io/library/debian:bookworm-slim"
 
 
 def remove_agent(base_directory: Path, agent_name: str) -> None:
@@ -128,6 +152,23 @@ def build_missing_agent_definition_message(node_name: str, agent_name: str) -> s
     )
 
 
+def _apply_overrides(document: tomlkit.TOMLDocument, overrides: dict[str, object]) -> None:
+    """Set each dotted key path to its value; the key must exist, and a None value deletes it."""
+    for key_path, value in overrides.items():
+        *table_keys, last_key = key_path.split(".")
+        table: Any = document
+        for key in table_keys:
+            if key not in table:
+                raise KeyError(key_path)
+            table = table[key]
+        if last_key not in table:
+            raise KeyError(key_path)
+        if value is None:
+            del table[last_key]
+        else:
+            table[last_key] = value
+
+
 def write_workflow(
     base_directory: Path,
     name: str,
@@ -139,22 +180,12 @@ def write_workflow(
     Each override key is a dotted key path that must exist; a None value deletes the key.
     """
     workflow_document = tomlkit.parse((WORKFLOW_CONFIGS_DIR / f"{name}.toml").read_text())
-    for key_path, value in (overrides or {}).items():
-        *table_keys, last_key = key_path.split(".")
-        table: Any = workflow_document
-        for key in table_keys:
-            if key not in table:
-                raise KeyError(key_path)
-            table = table[key]
-        if last_key not in table:
-            raise KeyError(key_path)
-        if value is None:
-            del table[last_key]
-        else:
-            table[last_key] = value
+    _apply_overrides(workflow_document, overrides or {})
     write_workflow_text(base_directory, workflow_name or name, workflow_document.as_string())
-    for node_definition in workflow_document["nodes"].values():
-        agent_name = node_definition.get("agent")
+    nodes = workflow_document["nodes"]
+    # A scenario of an invalid workflow may override the nodes or a node with a scalar.
+    for node_definition in nodes.values() if isinstance(nodes, dict) else ():
+        agent_name = node_definition.get("agent") if isinstance(node_definition, dict) else None
         agents_directory = base_directory / ".workgraph" / "agents"
         if agent_name and not (agents_directory / f"{agent_name}.md").exists():
             write_agent(base_directory, agent_name, f"You are the {agent_name}.")

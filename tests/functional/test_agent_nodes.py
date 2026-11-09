@@ -18,6 +18,7 @@ from tests.helpers import (
     build_pi_tool_event,
     find_flag_value,
     init_repository,
+    mask_durations,
     queue_responses,
     read_project_journal,
     read_project_output,
@@ -45,7 +46,7 @@ def test_spawn_flags_follow_the_decisions(
     write_agent(project, "planner", PLANNER_DEFINITION)
     queue_responses(project, build_outcome_response("done"))
     assert main(["run", "claude_settings", "issue #9"]) == 0
-    assert capsys.readouterr().out == "plan: done\nEND · spent 0s\n"
+    assert mask_durations(capsys.readouterr().out) == "plan: done\nEND · spent Ns\n"
     [argv] = read_spawn_argv(project)
     [prompt] = read_spawn_prompts(project)
     assert "--bare" not in argv
@@ -88,7 +89,7 @@ def test_agent_prompts_over_128_kib_reach_the_harness_on_stdin(
     write_agent(project, "planner", PLANNER_DEFINITION)
     queue_responses(project, response)
     assert main(["run", "agents", prompt]) == 0
-    assert capsys.readouterr().out == "plan: done\nEND · spent 0s\n"
+    assert mask_durations(capsys.readouterr().out) == "plan: done\nEND · spent Ns\n"
     assert read_spawn_prompts(project, harness) == [prompt]
     assert read_project_output("plan#1", "prompt") == prompt
 
@@ -107,7 +108,7 @@ def test_a_prompt_that_starts_with_a_hyphen_reaches_the_harness_on_stdin(
     write_agent(project, "planner", PLANNER_DEFINITION)
     queue_responses(project, response)
     assert main(["run", "agents", "--", "-input"]) == 0
-    assert capsys.readouterr().out == "plan: done\nEND · spent 0s\n"
+    assert mask_durations(capsys.readouterr().out) == "plan: done\nEND · spent Ns\n"
     assert read_spawn_prompts(project, harness) == ["-input"]
     [argv] = read_spawn_argv(project, harness)
     assert "-input" not in argv
@@ -168,7 +169,7 @@ def test_each_agent_failure_kind_stops_the_run(
     queue_responses(project, response)
     assert main(["run", "agents", "input"]) == 2
     captured = capsys.readouterr()
-    assert captured.out == "plan: failure\nfailure at plan · spent 0s\n"
+    assert mask_durations(captured.out) == "plan: failure\nfailure at plan · spent Ns\n"
     assert "node 'plan'" in captured.err
     assert message in captured.err
     assert read_project_state()["visits"] == {"plan": 1}
@@ -243,7 +244,10 @@ def test_an_agent_definition_removed_after_the_load_fails_the_agent_node(
     queue_responses(project, build_outcome_response("done"))
     assert main(["run", "sandwich", "input"]) == 2
     captured = capsys.readouterr()
-    assert captured.out == "plan: done\ntest: pass\nbuild: failure\nfailure at build · spent 0s\n"
+    assert (
+        mask_durations(captured.out)
+        == "plan: done\ntest: pass\nbuild: failure\nfailure at build · spent Ns\n"
+    )
     assert captured.err == f"{build_missing_agent_definition_message('build', 'builder')}\n"
     state = read_project_state()
     assert state["stopped"] == "failure"
@@ -302,7 +306,7 @@ def test_unspawnable_harness_stops_the_run(
     monkeypatch.setenv("PATH", str(empty_bin_dir))
     assert main(["run", "agents", "input"]) == 2
     captured = capsys.readouterr()
-    assert captured.out == "plan: failure\nfailure at plan · spent 0s\n"
+    assert mask_durations(captured.out) == "plan: failure\nfailure at plan · spent Ns\n"
     assert "node 'plan': spawn failure" in captured.err
 
 
@@ -315,7 +319,10 @@ def test_a_prompt_file_that_cannot_be_written_is_a_spawn_failure(
     queue_responses(project, build_outcome_response("done"))
     assert main(["run", "sandwich", "input"]) == 2
     captured = capsys.readouterr()
-    assert captured.out == "plan: done\ntest: pass\nbuild: failure\nfailure at build · spent 0s\n"
+    assert (
+        mask_durations(captured.out)
+        == "plan: done\ntest: pass\nbuild: failure\nfailure at build · spent Ns\n"
+    )
     assert captured.err == (
         "node 'build': spawn failure: [Errno 21] Is a directory: '.workgraph/run/build#1.prompt'\n"
     )
@@ -338,7 +345,10 @@ def test_a_codex_schema_file_that_cannot_be_written_is_a_spawn_failure(
     queue_responses(project, build_codex_response("done"))
     assert main(["run", "sandwich", "input"]) == 2
     captured = capsys.readouterr()
-    assert captured.out == "plan: done\ntest: pass\nbuild: failure\nfailure at build · spent 0s\n"
+    assert (
+        mask_durations(captured.out)
+        == "plan: done\ntest: pass\nbuild: failure\nfailure at build · spent Ns\n"
+    )
     schema_path = project / ".workgraph" / "run" / "build#1.schema.json"
     assert (
         captured.err == f"node 'build': spawn failure: [Errno 21] Is a directory: '{schema_path}'\n"
@@ -358,7 +368,7 @@ def test_a_run_input_that_utf8_cannot_encode_is_a_spawn_failure(
     queue_responses(project, build_outcome_response("done"))
     assert main(["run", "agents", "\udcff"]) == 2
     captured = capsys.readouterr()
-    assert captured.out == "plan: failure\nfailure at plan · spent 0s\n"
+    assert mask_durations(captured.out) == "plan: failure\nfailure at plan · spent Ns\n"
     assert captured.err == (
         "node 'plan': spawn failure: "
         "'utf-8' codec can't encode character '\\udcff' in position 0: surrogates not allowed\n"
@@ -376,7 +386,7 @@ def test_codex_argv_carries_the_definition_model_effort_and_schema(
     write_agent(project, "planner", PLANNER_DEFINITION)
     queue_responses(project, build_codex_response("done"))
     assert main(["run", "agents", "issue #9"]) == 0
-    assert capsys.readouterr().out == "plan: done\nEND · spent 0s\n"
+    assert mask_durations(capsys.readouterr().out) == "plan: done\nEND · spent Ns\n"
     # read_spawn_argv drops the executable name; codex-calls.txt names it.
     [argv] = read_spawn_argv(project, "codex")
     assert argv[:2] == ["exec", "--json"]
@@ -419,7 +429,7 @@ def test_a_claude_or_pi_node_run_writes_no_schema_file(
     write_agent(project, "planner", PLANNER_DEFINITION)
     queue_responses(project, response)
     assert main(["run", "agents", "issue #9"]) == 0
-    assert capsys.readouterr().out == "plan: done\nEND · spent 0s\n"
+    assert mask_durations(capsys.readouterr().out) == "plan: done\nEND · spent Ns\n"
     assert read_project_output("plan#1", "prompt") == "issue #9"
     assert list((project / ".workgraph" / "run").glob("*.schema.json")) == []
 
@@ -572,7 +582,7 @@ def test_each_codex_failure_kind_stops_the_run(
     queue_responses(project, response)
     assert main(["run", "agents", "input"]) == 2
     captured = capsys.readouterr()
-    assert captured.out == "plan: failure\nfailure at plan · spent 0s\n"
+    assert mask_durations(captured.out) == "plan: failure\nfailure at plan · spent Ns\n"
     assert "node 'plan'" in captured.err
     assert message in captured.err
     assert read_project_state()["visits"] == {"plan": 1}
@@ -597,7 +607,7 @@ def test_pi_argv_carries_the_definition_body_model_effort_and_outcome_instructio
     write_agent(project, "planner", PLANNER_DEFINITION)
     queue_responses(project, build_pi_response("done"))
     assert main(["run", "agents", "issue #9"]) == 0
-    assert capsys.readouterr().out == "plan: done\nEND · spent 0s\n"
+    assert mask_durations(capsys.readouterr().out) == "plan: done\nEND · spent Ns\n"
     [argv] = read_spawn_argv(project, "pi")
     assert argv[:-2] == [
         "--mode",
@@ -691,7 +701,7 @@ def test_each_pi_failure_kind_stops_the_run(
     queue_responses(project, response)
     assert main(["run", "agents", "input"]) == 2
     captured = capsys.readouterr()
-    assert captured.out == "plan: failure\nfailure at plan · spent 0s\n"
+    assert mask_durations(captured.out) == "plan: failure\nfailure at plan · spent Ns\n"
     assert "node 'plan'" in captured.err
     assert message in captured.err
     assert read_project_state()["visits"] == {"plan": 1}

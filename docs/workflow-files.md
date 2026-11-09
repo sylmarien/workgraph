@@ -142,6 +142,37 @@ apply. Under `--permission-mode dontAsk`, Claude denies a tool those
 settings do not pre-approve. Without `web_search`, Codex applies its own
 configuration.
 
+## Access
+
+A node declares `access = ["<name>", ...]` to list the catalog names that its
+node runs receive. The `[mounts.<name>]` tables of the
+[user configuration file](user-configuration.md#mounts) define the catalog.
+
+```toml
+[defaults]
+access = ["notes"]
+
+[nodes.test]
+command = "uv run pytest"
+access = ["notes", "cache"]  # replaces the [defaults] value
+```
+
+- Each name is a non-empty string of ASCII letters, digits, `_`, and `-`. The
+  list may be empty, and it may list a name twice.
+- `access` may sit in `[defaults]`. A node's `access` replaces the
+  `[defaults]` value. A node with neither has no access.
+- A map node and a gate node cannot declare `access`. They ignore the
+  `[defaults]` value.
+- Every command that loads a workflow checks `access`, in both sandboxing
+  modes.
+
+The loader refuses the workflow with one of these messages:
+
+- `<workflow>: node '<node>': 'access' must be a list of non-empty strings of ASCII letters, digits, '_', and '-'`
+- `<workflow>: [defaults]: 'access' must be a list of non-empty strings of ASCII letters, digits, '_', and '-'`
+- `<workflow>: node '<node>': a map node cannot declare 'access'`, and the
+  same message for a gate node.
+
 ## Agent sessions
 
 Every path back into an agent node resumes the agent session of the node's
@@ -428,9 +459,9 @@ Rules, all validated at load time:
 - Each table accepts a closed set of keys. The loader refuses an unknown key:
   - top level: `description`, `start`, `defaults`, `nodes`, `budget`;
   - `[defaults]`: `harness`, `model`, `effort`, `allowed_tools`, `sandbox`,
-    `web_search`, `tools`;
+    `web_search`, `tools`, `access`;
   - a node: `agent`, `command`, `script`, `map`, `gate`, `outcomes`, `store`, `read`,
-    `transitions`, `limits`, `resolve`, and the seven keys of `[defaults]`;
+    `transitions`, `limits`, `resolve`, and the eight keys of `[defaults]`;
   - `limits`: `visits`, `reset`;
   - `[budget]`: `time_soft`, `time_hard`, `cost`.
 
@@ -446,6 +477,7 @@ Rules, all validated at load time:
   | `outcomes`, `map` | non-empty list of distinct non-empty strings |
   | `store` | non-empty string of ASCII letters, digits, `_`, and `-` |
   | `read` | non-empty list of distinct non-empty strings of ASCII letters, digits, `_`, and `-` |
+  | `access` | list of non-empty strings of ASCII letters, digits, `_`, and `-` |
   | `transitions.<key>` | string |
   | `limits.visits` | integer of at least 1, not a boolean |
   | `web_search` | any TOML value, forwarded unchanged |
@@ -463,8 +495,8 @@ Rules, all validated at load time:
   `outcomes`, no `store`, and no agent settings.
 - A map node also has the fixed outcomes `pass` and `fail`, resolved with
   `resolve` over the fanned-out nodes' outcomes. It declares no `outcomes`,
-  no `store`, no `read`, and no agent settings. One fan-out counts as one
-  visit to the map node.
+  no `store`, no `read`, no `access`, and no agent settings. One fan-out
+  counts as one visit to the map node.
 - A fanned-out node must have `pass` among its outcomes and declares no
   `limits`. It may declare `transitions` whose every target is `ESCALATE`.
   The table need not cover every outcome. It cannot be the start node, a
@@ -480,9 +512,9 @@ Rules, all validated at load time:
   fanned-out node. A fanned-out agent node run and a fanned-out command node
   run receive the instruction as any other node run does.
 - A gate node has the fixed outcomes `accept` and `reject`. `gate` is a
-  non-empty question. It declares no `outcomes`, `store`, `read`, `limits`, or
-  agent settings, and cannot be fanned out. It may be a `LIMIT` transition
-  target.
+  non-empty question. It declares no `outcomes`, `store`, `read`, `access`,
+  `limits`, or agent settings, and cannot be fanned out. It may be a `LIMIT`
+  transition target.
 - Reaching a gate parks the run (exit 4) with the pending handoff as the
   review material. `accept` forwards that handoff to the target unchanged.
   `reject` delivers a handoff from the gate whose text is JSON:

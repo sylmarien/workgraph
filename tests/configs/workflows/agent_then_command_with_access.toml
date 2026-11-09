@@ -1,0 +1,22 @@
+start = "plan"
+
+[defaults]
+harness = "claude"
+model = "opus"
+effort = "high"
+
+[nodes.plan]
+agent = "planner"
+outcomes = ["done"]
+access = ["unknown"]
+
+[nodes.plan.transitions]
+done = "check"
+
+[nodes.check]
+command = "true"
+access = ["cache"]
+
+[nodes.check.transitions]
+pass = "END"
+fail = "END"

@@ -32,6 +32,10 @@ A private helper that is worth a test of its own loses its leading underscore an
 - A test does not compute an expected value with the code under test.
 - A test does not assert an upper bound on a real duration.
 
+## Configuration files
+
+A test reads each workflow file and user configuration file from `tests/configs/`. Overrides change the keys that the scenario needs. A test of a file that does not parse as TOML writes the file text itself.
+
 ## Coverage
 
 The full suite enforces 100% line and branch coverage. A single suite does not enforce it.

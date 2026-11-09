@@ -16,6 +16,7 @@ from tests.helpers import (
     find_event,
     find_flag_value,
     install_script,
+    mask_durations,
     queue_agent_responses,
     queue_responses,
     read_project_journal,
@@ -34,9 +35,9 @@ def test_map_all_passes_when_every_fanned_out_node_passes(
 ) -> None:
     write_workflow(project, "fan")
     assert main(["run", "fan", "input"]) == 0
-    lines = capsys.readouterr().out.splitlines()
+    lines = mask_durations(capsys.readouterr().out).splitlines()
     assert sorted(lines[:2]) == ["checks/lint: pass", "checks/typecheck: pass"]
-    assert lines[2:] == ["checks: pass", "END · spent 0s"]
+    assert lines[2:] == ["checks: pass", "END · spent Ns"]
     assert read_project_state() == {
         "workflow": "fan",
         "input": "input",
@@ -53,9 +54,9 @@ def test_map_all_fails_when_one_fanned_out_node_fails(
 ) -> None:
     write_workflow(project, "fan", {"nodes.typecheck.command": "false"})
     assert main(["run", "fan", "input"]) == 0
-    lines = capsys.readouterr().out.splitlines()
+    lines = mask_durations(capsys.readouterr().out).splitlines()
     assert sorted(lines[:2]) == ["checks/lint: pass", "checks/typecheck: fail"]
-    assert lines[2:] == ["checks: fail", "END · spent 0s"]
+    assert lines[2:] == ["checks: fail", "END · spent Ns"]
 
 
 def test_map_any_passes_when_one_fanned_out_node_passes(
@@ -65,10 +66,10 @@ def test_map_any_passes_when_one_fanned_out_node_passes(
         project, "fan", {"nodes.checks.resolve": "any", "nodes.typecheck.command": "false"}
     )
     assert main(["run", "fan", "input"]) == 0
-    lines = capsys.readouterr().out.splitlines()
+    lines = mask_durations(capsys.readouterr().out).splitlines()
     # No short-circuit: the failing node still runs and prints before the map resolves.
     assert sorted(lines[:2]) == ["checks/lint: pass", "checks/typecheck: fail"]
-    assert lines[2:] == ["checks: pass", "END · spent 0s"]
+    assert lines[2:] == ["checks: pass", "END · spent Ns"]
 
 
 def test_map_any_fails_when_no_fanned_out_node_passes(
@@ -84,7 +85,10 @@ def test_map_any_fails_when_no_fanned_out_node_passes(
         },
     )
     assert main(["run", "fan", "input"]) == 0
-    assert capsys.readouterr().out.splitlines()[2:] == ["checks: fail", "END · spent 0s"]
+    assert mask_durations(capsys.readouterr().out).splitlines()[2:] == [
+        "checks: fail",
+        "END · spent Ns",
+    ]
 
 
 def test_map_fanned_out_nodes_run_in_parallel(
@@ -94,7 +98,10 @@ def test_map_fanned_out_nodes_run_in_parallel(
     write_workflow(project, "rendezvous")
     install_script(FIXTURES_DIR / "scripts" / "await.sh", project / "await")
     assert main(["run", "rendezvous", "input"]) == 0
-    assert capsys.readouterr().out.splitlines()[2:] == ["checks: pass", "END · spent 0s"]
+    assert mask_durations(capsys.readouterr().out).splitlines()[2:] == [
+        "checks: pass",
+        "END · spent Ns",
+    ]
 
 
 def test_map_fanned_out_failure_counts_as_fail_and_never_stops_the_run(
@@ -106,9 +113,9 @@ def test_map_fanned_out_failure_counts_as_fail_and_never_stops_the_run(
         {"nodes.checks.resolve": "any", "nodes.typecheck.command": "workgraph-no-such-cmd"},
     )
     assert main(["run", "fan", "input"]) == 0
-    lines = capsys.readouterr().out.splitlines()
+    lines = mask_durations(capsys.readouterr().out).splitlines()
     assert sorted(lines[:2]) == ["checks/lint: pass", "checks/typecheck: fail"]
-    assert lines[2:] == ["checks: pass", "END · spent 0s"]
+    assert lines[2:] == ["checks: pass", "END · spent Ns"]
     assert read_project_state()["node"] == "END"
 
 
@@ -132,9 +139,9 @@ def test_resume_reruns_the_entire_fan_out(
     capsys.readouterr()
     assert main(["resume"]) == 3
     captured = capsys.readouterr()
-    lines = captured.out.splitlines()
+    lines = mask_durations(captured.out).splitlines()
     assert sorted(lines[:2]) == ["checks/lint: pass", "checks/typecheck: pass"]
-    assert lines[2:] == ["checks: pass", "escalation at checks · spent 0s"]
+    assert lines[2:] == ["checks: pass", "escalation at checks · spent Ns"]
     assert "node 'checks' reached its visit limit of 2" in captured.err
     assert read_project_state()["visits"] == {"checks": 2}
 
@@ -178,10 +185,10 @@ def test_map_handoffs_concatenate_in_declaration_order(
     queue_agent_responses(project, "reviewer", build_outcome_response("pass", handoff="Two nits."))
     queue_agent_responses(project, "summarizer", build_outcome_response("done"))
     assert main(["run", "fan_agents", "issue #9"]) == 0
-    assert capsys.readouterr().out.splitlines()[3:] == [
+    assert mask_durations(capsys.readouterr().out).splitlines()[3:] == [
         "checks: pass",
         "summarize: done",
-        "END · spent 0s",
+        "END · spent Ns",
     ]
     [summarize_prompt] = [
         prompt
@@ -223,9 +230,9 @@ def test_a_failed_fanned_out_command_fills_its_block_with_its_handoff(
 ) -> None:
     write_workflow(project, "fan", {"nodes.typecheck.command": "false"})
     assert main(["run", "fan", "input"]) == 0
-    lines = capsys.readouterr().out.splitlines()
+    lines = mask_durations(capsys.readouterr().out).splitlines()
     assert sorted(lines[:2]) == ["checks/lint: pass", "checks/typecheck: fail"]
-    assert lines[2:] == ["checks: fail", "END · spent 0s"]
+    assert lines[2:] == ["checks: fail", "END · spent Ns"]
     assert find_event(project, "checks#1", "end")["handoff"] == (
         "lint: pass\n\n"
         "typecheck: fail\n"

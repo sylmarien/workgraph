@@ -1,0 +1,16 @@
+editor = "vim"
+sandboxing = "none"
+
+[harnesses]
+claude = "claude"
+codex = "codex"
+pi = "pi"
+
+[podman]
+image = "docker.io/library/debian:bookworm-slim"
+selinux = "confined"
+
+[mounts.cache]
+source = "/srv/x"
+mode = "ro"
+destination = "/srv/x"

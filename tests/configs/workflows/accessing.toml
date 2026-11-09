@@ -1,0 +1,38 @@
+start = "plan"
+
+[defaults]
+harness = "claude"
+model = "opus"
+effort = "high"
+access = ["cache", "cache", "data"]
+
+[nodes.plan]
+agent = "planner"
+outcomes = ["done"]
+access = ["source", "scratch"]
+
+[nodes.plan.transitions]
+done = "empty_access"
+
+[nodes.empty_access]
+command = "true"
+access = []
+
+[nodes.empty_access.transitions]
+pass = "repeated_access"
+fail = "END"
+
+[nodes.repeated_access]
+command = "true"
+access = ["source", "source"]
+
+[nodes.repeated_access.transitions]
+pass = "no_access"
+fail = "END"
+
+[nodes.no_access]
+command = "true"
+
+[nodes.no_access.transitions]
+pass = "END"
+fail = "END"

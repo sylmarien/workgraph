@@ -27,6 +27,7 @@ from tests.helpers import (
     build_outcome_response,
     find_event,
     find_flag_value,
+    mask_durations,
     queue_responses,
     read_project_journal,
     read_project_output,
@@ -54,7 +55,7 @@ def test_loop_of_shell_commands_runs_to_end(
 ) -> None:
     write_workflow(project, "loop")
     assert main(["run", "loop", "issue #5"]) == 0
-    assert capsys.readouterr().out == "check: fail\ncheck: pass\nEND · spent 0s\n"
+    assert mask_durations(capsys.readouterr().out) == "check: fail\ncheck: pass\nEND · spent Ns\n"
     assert read_project_state() == {
         "workflow": "loop",
         "input": "issue #5",
@@ -74,7 +75,7 @@ def test_non_spawnable_command_stops_the_run(
     write_workflow(project, "broken", {"nodes.check.command": command})
     assert main(["run", "broken", "input"]) == 2
     captured = capsys.readouterr()
-    assert captured.out == "check: failure\nfailure at check · spent 0s\n"
+    assert mask_durations(captured.out) == "check: failure\nfailure at check · spent Ns\n"
     assert "node 'check': spawn failure" in captured.err
     assert read_project_state()["visits"] == {"check": 1}
     assert read_project_state()["stopped"] == "failure"
@@ -236,8 +237,8 @@ def test_two_agent_loop_runs_to_end(
     )
     assert main(["run", "pair", "issue #9"]) == 0
     assert (
-        capsys.readouterr().out
-        == "plan: done\nbuild: rework\nplan: done\nbuild: done\nEND · spent 0s\n"
+        mask_durations(capsys.readouterr().out)
+        == "plan: done\nbuild: rework\nplan: done\nbuild: done\nEND · spent Ns\n"
     )
     assert read_project_state() == {
         "workflow": "pair",
@@ -290,7 +291,9 @@ def test_command_before_end_discards_the_handoff(
     write_workflow(project, "agent_then_command")
     queue_responses(project, build_outcome_response("done", handoff="Ship it."))
     assert main(["run", "agent_then_command", "issue #9"]) == 0
-    assert capsys.readouterr().out == "review: done\nsnapshot: pass\nEND · spent 0s\n"
+    assert (
+        mask_durations(capsys.readouterr().out) == "review: done\nsnapshot: pass\nEND · spent Ns\n"
+    )
     snapshot = json.loads((project / "snapshot.json").read_text())
     assert snapshot["handoff"] == ["review", "Ship it."]
     assert "handoff" not in read_project_state()
@@ -457,8 +460,8 @@ def test_resume_after_a_failure_completes_the_run(
     fixit.write_text("#!/bin/sh\nexit 0\n")
     fixit.chmod(0o755)
     assert main(["resume"]) == 0
-    assert capsys.readouterr().out == (
-        "check: failure\nfailure at check · spent 0s\ncheck: pass\nEND · spent 0s\n"
+    assert mask_durations(capsys.readouterr().out) == (
+        "check: failure\nfailure at check · spent Ns\ncheck: pass\nEND · spent Ns\n"
     )
     assert read_project_state() == {
         "workflow": "broken",
@@ -525,7 +528,7 @@ def test_directory_executes_and_stores_state_in_the_target(
         {"nodes.check.command": "sh -c 'test -f flag && touch marker || { touch flag; exit 1; }'"},
     )
     assert main(["--directory", str(target_directory), "run", "loop", "input"]) == 0
-    assert capsys.readouterr().out == "check: fail\ncheck: pass\nEND · spent 0s\n"
+    assert mask_durations(capsys.readouterr().out) == "check: fail\ncheck: pass\nEND · spent Ns\n"
     assert (target_directory / "marker").exists()
     assert not (project / "marker").exists()
     assert read_project_state(target_directory)["node"] == "END"
@@ -554,7 +557,7 @@ def test_directory_resume_reads_target_state_and_invocation_workflow(
     fixit.chmod(0o755)
     capsys.readouterr()
     assert main(["--directory", str(target_directory), "resume"]) == 0
-    assert capsys.readouterr().out == "check: pass\nEND · spent 0s\n"
+    assert mask_durations(capsys.readouterr().out) == "check: pass\nEND · spent Ns\n"
     assert read_project_state(target_directory)["node"] == "END"
 
 
@@ -663,7 +666,7 @@ def test_status_reports_a_run_that_reached_end(
     assert main(["run", "loop", "input"]) == 0
     capsys.readouterr()
     assert main(["status"]) == 0
-    assert capsys.readouterr().out == "END · spent 0s\n"
+    assert mask_durations(capsys.readouterr().out) == "END · spent Ns\n"
 
 
 @pytest.mark.parametrize(
@@ -672,19 +675,19 @@ def test_status_reports_a_run_that_reached_end(
         (
             "broken",
             None,
-            "failure at check · spent 0s\nnode 'check': spawn failure:"
-            " [Errno 2] No such file or directory: 'workgraph-no-such-cmd'\nspent time: 0 s\n",
+            "failure at check · spent Ns\nnode 'check': spawn failure:"
+            " [Errno 2] No such file or directory: 'workgraph-no-such-cmd'\nspent time: N s\n",
         ),
         (
             "spin",
             {"nodes.spin.transitions.LIMIT": None},
-            "escalation at spin · spent 0s\nnode 'spin' reached its visit limit of 2"
-            " and has no LIMIT transition\nspent time: 0 s\n",
+            "escalation at spin · spent Ns\nnode 'spin' reached its visit limit of 2"
+            " and has no LIMIT transition\nspent time: N s\n",
         ),
         (
             "gated",
             None,
-            "parked at approve: Ship it? · spent 0s\nNo review material.\nspent time: 0 s\n",
+            "parked at approve: Ship it? · spent Ns\nNo review material.\nspent time: N s\n",
         ),
     ],
 )
@@ -699,7 +702,7 @@ def test_status_reports_the_stop_reason(
     main(["run", name, "input"])
     capsys.readouterr()
     assert main(["status"]) == 0
-    assert capsys.readouterr().out == expected_line
+    assert mask_durations(capsys.readouterr().out) == expected_line
 
 
 def test_status_shows_the_review_material_of_a_parked_run(
@@ -711,9 +714,9 @@ def test_status_shows_the_review_material_of_a_parked_run(
     assert main(["run", "gated_agents", "issue #9"]) == 4
     capsys.readouterr()
     assert main(["status"]) == 0
-    assert capsys.readouterr().out == (
-        "parked at approve: Ship the plan? · spent 0s\n"
-        "Review material from plan:\nSplit the work in two.\nspent time: 0 s\n"
+    assert mask_durations(capsys.readouterr().out) == (
+        "parked at approve: Ship the plan? · spent Ns\n"
+        "Review material from plan:\nSplit the work in two.\nspent time: N s\n"
     )
 
 
@@ -759,7 +762,7 @@ def test_interrupt_ends_on_the_interrupted_line(
 ) -> None:
     write_workflow(project, "minimal", {"nodes.check.command": "sh -c 'kill -INT $PPID; sleep 10'"})
     assert main(["run", "minimal", "input"]) == 130
-    assert capsys.readouterr().out == "interrupted at check · spent 0s\n"
+    assert mask_durations(capsys.readouterr().out) == "interrupted at check · spent Ns\n"
     assert not is_in_progress(project)
 
 
@@ -770,7 +773,7 @@ def test_sigterm_interrupts_the_run_and_releases_the_lock(
         project, "minimal", {"nodes.check.command": "sh -c 'kill -TERM $PPID; sleep 10'"}
     )
     assert main(["run", "minimal", "input"]) == 130
-    assert capsys.readouterr().out == "interrupted at check · spent 0s\n"
+    assert mask_durations(capsys.readouterr().out) == "interrupted at check · spent Ns\n"
     assert not is_in_progress(project)
 
 
@@ -856,8 +859,7 @@ def test_status_reports_the_first_node_run_of_a_run_in_progress(
     write_workflow(project, "minimal", {"nodes.check.command": "workgraph status"})
     assert main(["run", "minimal", "input"]) == 0
     stdout = read_project_output("check#1", "stdout")
-    # Journal times hold whole seconds, so the elapsed time reads 0s or 1s.
-    assert re.fullmatch("running check#1 [01]s… · spent 0s\n", stdout)
+    assert mask_durations(stdout) == "running check#1 Ns… · spent Ns\n"
 
 
 def test_status_reports_a_run_in_progress_before_its_first_node_run(
@@ -869,7 +871,7 @@ def test_status_reports_a_run_in_progress_before_its_first_node_run(
     JOURNAL_FILE.write_text(json.dumps({"event": "run", "time": started, "start": "check"}) + "\n")
     hold_run_lock(project)
     assert main(["status"]) == 0
-    assert capsys.readouterr().out == "running check 3s… · spent 0s\n"
+    assert mask_durations(capsys.readouterr().out) == "running check Ns… · spent Ns\n"
 
 
 def test_status_after_a_resume_drops_the_previous_stop(project: Path) -> None:
@@ -877,7 +879,7 @@ def test_status_after_a_resume_drops_the_previous_stop(project: Path) -> None:
     assert main(["run", "gated_probe", "input"]) == 4
     assert main(["resume", "--decision", "reject", "--feedback", "no"]) == 0
     stdout = read_project_output("probe#1", "stdout")
-    assert re.fullmatch("running probe#1 [01]s… · spent 0s\n", stdout)
+    assert mask_durations(stdout) == "running probe#1 Ns… · spent Ns\n"
 
 
 def test_status_reads_the_stop_from_the_journal(
@@ -903,7 +905,7 @@ def test_status_needs_no_workflow_for_a_run_at_end(
     (project / ".workgraph" / "workflows" / "loop.toml").unlink()
     capsys.readouterr()
     assert main(["status"]) == 0
-    assert capsys.readouterr().out == "END · spent 0s\n"
+    assert mask_durations(capsys.readouterr().out) == "END · spent Ns\n"
 
 
 def test_status_honors_the_directory_flag(
@@ -941,27 +943,27 @@ def test_no_color_prints_the_stop_line_plain_on_a_terminal(
     monkeypatch.setenv("FORCE_COLOR", "1")
     monkeypatch.setenv("NO_COLOR", "1")
     assert main(["status"]) == 0
-    assert capsys.readouterr().out == "END · spent 0s\n"
+    assert mask_durations(capsys.readouterr().out) == "END · spent Ns\n"
 
 
 @pytest.mark.parametrize(
     ("name", "overrides", "exit_code", "expected_output"),
     [
-        ("broken", None, 2, "check: failure\nfailure at check · spent 0s\n"),
+        ("broken", None, 2, "check: failure\nfailure at check · spent Ns\n"),
         (
             "spin",
             {"nodes.spin.transitions.LIMIT": None},
             3,
-            "spin: pass\nspin: pass\nescalation at spin · spent 0s\n",
+            "spin: pass\nspin: pass\nescalation at spin · spent Ns\n",
         ),
         (
             "gated",
             None,
             4,
-            "check: pass\napprove: parked\nparked at approve: Ship it? · spent 0s\n"
+            "check: pass\napprove: parked\nparked at approve: Ship it? · spent Ns\n"
             "No review material.\n",
         ),
-        ("soft", None, 5, "wait: pass\nwait: budget\nbudget at wait · spent 0s\n"),
+        ("soft", None, 5, "wait: pass\nwait: budget\nbudget at wait · spent Ns\n"),
     ],
 )
 def test_every_stop_ends_on_the_stop_line(
@@ -974,7 +976,7 @@ def test_every_stop_ends_on_the_stop_line(
 ) -> None:
     write_workflow(project, name, overrides)
     assert main(["run", name, "input"]) == exit_code
-    assert capsys.readouterr().out == expected_output
+    assert mask_durations(capsys.readouterr().out) == expected_output
 
 
 def test_codex_run_delivers_the_input_and_the_handoff(
@@ -991,8 +993,8 @@ def test_codex_run_delivers_the_input_and_the_handoff(
     )
     assert main(["run", "pair", "issue #9"]) == 0
     assert (
-        capsys.readouterr().out
-        == "plan: done\nbuild: rework\nplan: done\nbuild: done\nEND · spent 0s\n"
+        mask_durations(capsys.readouterr().out)
+        == "plan: done\nbuild: rework\nplan: done\nbuild: done\nEND · spent Ns\n"
     )
     assert read_spawn_prompts(project, "codex") == [
         "issue #9",

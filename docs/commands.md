@@ -9,6 +9,8 @@
   refuse the same way, with the `malformed run state at <path>: <reason>` line.
   `--discard` wipes that record and starts a new run. `run` reads the
   [user configuration file](user-configuration.md) before it takes the lock.
+  With sandboxing `"podman"`, `run` applies the podman check before the lock
+  and the start check inside the lock; see [Sandboxing](sandboxing.md#start-check).
 - `workgraph resume` — resume the stopped run in the current directory at the
   node where it stopped. `--decision accept|reject` delivers a decision to a
   parked run. `reject` requires `--feedback "<text>"`; `accept` does not
@@ -23,6 +25,9 @@
   `the <decision> transition of gate '<gate>' targets END; drop --instruction`
   on stderr, exits 1, and changes nothing. `resume` reads the
   [user configuration file](user-configuration.md) before it takes the lock.
+  With sandboxing `"podman"`, `resume` applies the podman check before the
+  lock and the start check inside the lock; see
+  [Sandboxing](sandboxing.md#start-check).
 - `workgraph status` — report the run in the current directory. Without a
   run: `no run in <dir>` on stderr, exit 1. With a malformed run state:
   `malformed run state at <path>: <reason>` on stderr, exit 1. The first

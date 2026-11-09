@@ -12,6 +12,7 @@ from tests.helpers import (
     FIXTURES_DIR,
     build_outcome_response,
     find_event,
+    mask_durations,
     queue_agent_responses,
     write_script,
     write_workflow,
@@ -22,7 +23,7 @@ from workgraph.run import RUN_DIR
 RECORD_SCRIPT_TEXT = (FIXTURES_DIR / "scripts" / "record_script_run.py").read_text()
 
 
-LOOP_OUTPUT = ["check: fail", "check: pass", "END · spent 0s"]
+LOOP_OUTPUT = ["check: fail", "check: pass", "END · spent Ns"]
 
 
 def set_up_script_loop(project: Path) -> Path:
@@ -69,7 +70,7 @@ def test_a_script_node_runs_the_resolved_file_with_the_interpreter_of_workgraph(
 ) -> None:
     script_path = set_up_script_loop(project)
     assert main(["run", "loop", "input"]) == 0
-    assert capsys.readouterr().out.splitlines() == LOOP_OUTPUT
+    assert mask_durations(capsys.readouterr().out).splitlines() == LOOP_OUTPUT
     script_run = read_script_run(project)
     assert script_run["argv"] == [str(script_path)]
     assert Path(script_run["executable"]).samefile(sys.executable)
@@ -81,7 +82,7 @@ def test_a_script_resolves_from_the_invocation_directory_and_runs_in_the_target_
     script_path = set_up_script_loop(project)
     (project / "target").mkdir()
     assert main(["--directory", "target", "run", "loop", "input"]) == 0
-    assert capsys.readouterr().out.splitlines() == LOOP_OUTPUT
+    assert mask_durations(capsys.readouterr().out).splitlines() == LOOP_OUTPUT
     assert not (project / "script-run.json").exists()
     assert read_script_run(project / "target")["argv"] == [str(script_path)]
 
@@ -105,12 +106,12 @@ def test_a_script_node_finds_the_slots_and_the_handoff_in_files(
     queue_agent_responses(project, "planner", build_outcome_response("done"))
     queue_agent_responses(project, "builder", build_outcome_response("done", "Built."))
     assert main(["run", "store", "issue #9"]) == 0
-    assert capsys.readouterr().out.splitlines() == [
+    assert mask_durations(capsys.readouterr().out).splitlines() == [
         "design: done",
         "plan: done",
         "build: done",
         "check: fail",
-        "END · spent 0s",
+        "END · spent Ns",
     ]
     script_run = read_script_run(project)
     assert script_run["store"] == {"brief": "Brief."}
@@ -122,7 +123,7 @@ def test_a_failed_script_delivers_the_command_handoff_to_its_fail_target(
 ) -> None:
     script_path = set_up_script_loop(project)
     assert main(["run", "loop", "input"]) == 0
-    assert capsys.readouterr().out.splitlines() == LOOP_OUTPUT
+    assert mask_durations(capsys.readouterr().out).splitlines() == LOOP_OUTPUT
     assert find_event(project, "check#2", "start")["handoff"] == {
         "source": "check",
         "text": (
@@ -148,7 +149,11 @@ def test_a_script_deleted_after_the_load_fails_the_node_run(
         "from pathlib import Path\n\nPath(__file__).unlink()\n",
     )
     assert main(["run", "loop", "input"]) == 0
-    assert capsys.readouterr().out.splitlines() == ["check: pass", "check: fail", "END · spent 0s"]
+    assert mask_durations(capsys.readouterr().out).splitlines() == [
+        "check: pass",
+        "check: fail",
+        "END · spent Ns",
+    ]
 
 
 def test_the_start_event_of_a_script_node_run_records_the_script(
@@ -156,7 +161,7 @@ def test_the_start_event_of_a_script_node_run_records_the_script(
 ) -> None:
     script_path = set_up_script_loop(project)
     assert main(["run", "loop", "input"]) == 0
-    assert capsys.readouterr().out.splitlines() == LOOP_OUTPUT
+    assert mask_durations(capsys.readouterr().out).splitlines() == LOOP_OUTPUT
     start_event = find_event(project, "check#1", "start")
     del start_event["time"]
     assert start_event == {

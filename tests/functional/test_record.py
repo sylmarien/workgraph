@@ -16,6 +16,7 @@ from tests.helpers import (
     build_outcome_response,
     find_flag_value,
     install_script,
+    mask_durations,
     queue_agent_responses,
     queue_responses,
     read_project_journal,
@@ -77,7 +78,7 @@ def test_run_journals_every_node_run_and_the_stop(
 ) -> None:
     write_workflow(project, "loop")
     assert main(["run", "loop", "issue #5"]) == 0
-    assert capsys.readouterr().out == "check: fail\ncheck: pass\nEND · spent 0s\n"
+    assert mask_durations(capsys.readouterr().out) == "check: fail\ncheck: pass\nEND · spent Ns\n"
     handoff_text = (
         "sh -c 'test -f flag || { touch flag; exit 1; }'\n"
         "exit 1\n"
@@ -151,7 +152,8 @@ def test_command_node_runs_leave_both_output_files(
 ) -> None:
     write_workflow(project, "minimal", {"nodes.check.command": "sh -c 'echo out; echo err >&2'"})
     assert main(["run", "minimal", "input"]) == 0
-    assert capfd.readouterr() == ("check: pass\nEND · spent 0s\n", "")
+    captured = capfd.readouterr()
+    assert (mask_durations(captured.out), captured.err) == ("check: pass\nEND · spent Ns\n", "")
     assert read_project_output("check#1", "stdout") == "out\n"
     assert read_project_output("check#1", "stderr") == "err\n"
 
@@ -173,7 +175,11 @@ def test_agent_node_runs_keep_the_raw_stream_json(
         f"#!/bin/sh\nprintf '%s\\0' \"$@\" '===' >> claude-calls.txt\n{script}"
     )
     assert main(["run", "agents", "issue #9"]) == 0
-    assert capfd.readouterr() == ("plan: done\nEND · spent 0s · $0.50\n", "")
+    captured = capfd.readouterr()
+    assert (mask_durations(captured.out), captured.err) == (
+        "plan: done\nEND · spent Ns · $0.50\n",
+        "",
+    )
     assert read_project_output("plan#1", "stdout") == "\n".join(lines) + "\n"
     assert read_project_output("plan#1", "stderr") == "warning\n"
     [argv] = read_spawn_argv(project)
@@ -483,10 +489,10 @@ def test_a_run_wipes_the_codex_schema_file_of_a_run_that_reached_end(
     write_workflow(project, "minimal")
     queue_responses(project, build_codex_response("done"))
     assert main(["run", "agents", "issue #9"]) == 0
-    assert capsys.readouterr().out == "plan: done\nEND · spent 0s\n"
+    assert mask_durations(capsys.readouterr().out) == "plan: done\nEND · spent Ns\n"
     assert schema_file.exists()
     assert main(["run", "minimal", "input"]) == 0
-    assert capsys.readouterr().out == "check: pass\nEND · spent 0s\n"
+    assert mask_durations(capsys.readouterr().out) == "check: pass\nEND · spent Ns\n"
     assert not schema_file.exists()
 
 
