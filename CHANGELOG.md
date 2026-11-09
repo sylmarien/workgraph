@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.6.2 (2026-11-09)
+
+### Bug Fixes
+
+- Make the bundled agent instructions work with a read-only run git directory
+  ([`104664e`](https://github.com/sylmarien/workgraph/commit/104664e6f5c57a02367592d2dc877de8c681cd87))
+
+
 ## v0.6.1 (2026-11-09)
 
 ### Bug Fixes
