@@ -10,7 +10,6 @@ prev=
 for arg in "$@"; do
   case "$prev" in
     --agent | resume) key="$arg" ;;
-    --output-schema) cp "$arg" output-schema.json ;;
     --system-prompt) key="${arg%%[[:space:]]*}" ;;
     --session) session="$arg" ;;
   esac

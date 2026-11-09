@@ -474,6 +474,22 @@ def test_a_run_wipes_the_record_of_a_run_that_reached_end(project: Path) -> None
     }
 
 
+def test_a_run_wipes_the_codex_schema_file_of_a_run_that_reached_end(
+    project: Path, fake_codex: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    schema_file = RUN_DIR / "plan#1.schema.json"
+    write_workflow(project, "agents", {"defaults.harness": "codex"})
+    write_agent(project, "planner", PLANNER_DEFINITION)
+    write_workflow(project, "minimal")
+    queue_responses(project, build_codex_response("done"))
+    assert main(["run", "agents", "issue #9"]) == 0
+    assert capsys.readouterr().out == "plan: done\nEND · spent 0s\n"
+    assert schema_file.exists()
+    assert main(["run", "minimal", "input"]) == 0
+    assert capsys.readouterr().out == "check: pass\nEND · spent 0s\n"
+    assert not schema_file.exists()
+
+
 def test_show_node_reads_the_stopped_node_of_a_failed_run(
     project: Path, fake_claude: None, capsys: pytest.CaptureFixture[str]
 ) -> None:

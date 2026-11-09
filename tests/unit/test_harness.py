@@ -38,6 +38,7 @@ def build_invocation(**fields: Any) -> AgentInvocation:
         "model": "opus",
         "effort": "high",
         "outcomes": ["done"],
+        "outcome_schema_path": Path("plan#1.schema.json"),
         "allowed_tools": "Read, Grep",
     }
     return AgentInvocation(**{**defaults, **fields})
@@ -46,7 +47,7 @@ def build_invocation(**fields: Any) -> AgentInvocation:
 @pytest.mark.parametrize("harness_module", [claude, codex, pi], ids=["claude", "codex", "pi"])
 @pytest.mark.parametrize("session", [None, "sess-1"], ids=["fresh", "resumed"])
 def test_no_harness_argv_holds_the_prompt_or_a_separator(
-    harness_module: ModuleType, session: str | None
+    project: Path, harness_module: ModuleType, session: str | None
 ) -> None:
     invocation = build_invocation(prompt="issue #9", session=session)
     with harness_module.build_argv(invocation) as argv:
@@ -55,10 +56,32 @@ def test_no_harness_argv_holds_the_prompt_or_a_separator(
     assert "--" not in argv
 
 
-def test_a_codex_argv_ends_with_the_stdin_prompt_argument() -> None:
+def test_a_codex_argv_ends_with_the_stdin_prompt_argument(project: Path) -> None:
     with codex.build_argv(build_invocation()) as argv:
         pass
     assert argv[-1] == "-"
+
+
+def test_codex_writes_the_strict_schema_to_the_invocation_path_and_leaves_it(
+    tmp_path: Path,
+) -> None:
+    schema_path = tmp_path / "plan#1.schema.json"
+    schema_path.write_text("stale")
+    with codex.build_argv(build_invocation(outcome_schema_path=schema_path)) as argv:
+        assert find_flag_value(argv, "--output-schema") == str(schema_path)
+    schema = json.loads(schema_path.read_text())
+    assert schema["required"] == ["outcome", "handoff"]
+    assert schema["additionalProperties"] is False
+
+
+def test_a_codex_schema_path_in_a_missing_directory_is_a_spawn_failure(tmp_path: Path) -> None:
+    schema_path = tmp_path / "missing" / "plan#1.schema.json"
+    invocation = build_invocation(outcome_schema_path=schema_path)
+    with pytest.raises(NodeFailure) as failure, codex.build_argv(invocation):
+        pass
+    assert str(failure.value) == (
+        f"node 'plan': spawn failure: [Errno 2] No such file or directory: '{schema_path}'"
+    )
 
 
 def test_a_resumed_claude_argv_names_the_session_and_keeps_every_fresh_flag() -> None:
@@ -77,10 +100,11 @@ def test_a_resumed_claude_argv_names_the_session_and_keeps_every_fresh_flag() ->
     assert resumed_argv[1:3] == ["-p", "--output-format"]
 
 
-def test_a_resumed_codex_argv_names_the_session_and_overrides_the_sandbox() -> None:
+def test_a_resumed_codex_argv_names_the_session_and_overrides_the_sandbox(project: Path) -> None:
     invocation = build_invocation(session="session-1", sandbox="read-only", web_search=True)
     with codex.build_argv(invocation) as argv:
-        schema = json.loads(Path(find_flag_value(argv, "--output-schema")).read_text())
+        pass
+    schema = json.loads((project / "plan#1.schema.json").read_text())
     assert argv[:5] == ["codex", "exec", "resume", "session-1", "--json"]
     assert "--skip-git-repo-check" in argv
     assert "--sandbox" not in argv

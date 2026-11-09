@@ -489,6 +489,10 @@ def test_a_failed_codex_resume_falls_back_to_a_fresh_session(
     argvs = read_spawn_argv(project, "codex")
     assert argvs[1][:3] == ["exec", "resume", "plan-1"]
     assert argvs[2][:2] == ["exec", "--json"]
+    schema_file = project / ".workgraph" / "run" / "plan#2.schema.json"
+    assert find_flag_value(argvs[1], "--output-schema") == str(schema_file)
+    assert find_flag_value(argvs[2], "--output-schema") == str(schema_file)
+    assert schema_file.is_file()
     assert read_project_state()["sessions"] == {"plan": "plan-2"}
     assert read_project_state()["session_costs"] == {"plan": 0.0}
 

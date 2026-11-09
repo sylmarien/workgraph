@@ -6,6 +6,7 @@ import textwrap
 from collections.abc import Iterable, Iterator, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Protocol
 
 from rich.text import Text
@@ -36,6 +37,8 @@ class AgentInvocation:
     model: str
     effort: str
     outcomes: list[str]
+    # The absolute path of the run record file that holds the node run's outcome schema.
+    outcome_schema_path: Path
     allowed_tools: str | None = None
     sandbox: str = "workspace-write"
     web_search: Any = None

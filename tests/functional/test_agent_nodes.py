@@ -318,6 +318,32 @@ def test_a_prompt_file_that_cannot_be_written_is_a_spawn_failure(
     assert state["visits"] == {"plan": 1, "test": 1, "build": 1}
 
 
+def test_a_codex_schema_file_that_cannot_be_written_is_a_spawn_failure(
+    project: Path, fake_codex: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(
+        project,
+        "sandwich",
+        {
+            "defaults.harness": "codex",
+            "nodes.test.command": "mkdir .workgraph/run/build#1.schema.json",
+        },
+    )
+    queue_responses(project, build_codex_response("done"))
+    assert main(["run", "sandwich", "input"]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == "plan: done\ntest: pass\nbuild: failure\nfailure at build · spent 0s\n"
+    schema_path = project / ".workgraph" / "run" / "build#1.schema.json"
+    assert (
+        captured.err == f"node 'build': spawn failure: [Errno 21] Is a directory: '{schema_path}'\n"
+    )
+    state = read_project_state()
+    assert state["stopped"] == "failure"
+    assert state["visits"] == {"plan": 1, "test": 1, "build": 1}
+    # Only the spawn of plan started a process; the failed write stopped build before its spawn.
+    assert len(read_spawn_argv(project, "codex")) == 1
+
+
 def test_a_run_input_that_utf8_cannot_encode_is_a_spawn_failure(
     project: Path, fake_claude: None, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -361,13 +387,35 @@ def test_codex_argv_carries_the_definition_model_effort_and_schema(
     assert "Read, Grep" not in argv
     # The response holds no usage event, so the node run adds nothing to the spent cost.
     assert read_project_state()["spent_cost"] == 0
+    schema_path = project / ".workgraph" / "run" / "plan#1.schema.json"
+    assert find_flag_value(argv, "--output-schema") == str(schema_path)
     # Codex structured output is OpenAI strict mode.
-    schema = json.loads((project / "output-schema.json").read_text())
+    schema = json.loads(schema_path.read_text())
     assert schema["properties"]["outcome"] == {"enum": ["done"]}
     assert schema["properties"]["handoff"]["type"] == ["string", "null"]
     assert schema["required"] == ["outcome", "handoff"]
     assert schema["additionalProperties"] is False
-    assert not Path(find_flag_value(argv, "--output-schema")).exists()
+
+
+@pytest.mark.parametrize(
+    ("harness", "response"),
+    [entry for entry in HARNESS_DONE_RESPONSES if entry.values[0] != "codex"],
+)
+def test_a_claude_or_pi_node_run_writes_no_schema_file(
+    project: Path,
+    fake_claude: None,
+    fake_pi: None,
+    capsys: pytest.CaptureFixture[str],
+    harness: str,
+    response: str,
+) -> None:
+    write_workflow(project, "agents", {"defaults.harness": harness})
+    write_agent(project, "planner", PLANNER_DEFINITION)
+    queue_responses(project, response)
+    assert main(["run", "agents", "issue #9"]) == 0
+    assert capsys.readouterr().out == "plan: done\nEND · spent 0s\n"
+    assert read_project_output("plan#1", "prompt") == "issue #9"
+    assert list((project / ".workgraph" / "run").glob("*.schema.json")) == []
 
 
 @pytest.mark.parametrize("sandbox", ["read-only", "", "future-sandbox"])
