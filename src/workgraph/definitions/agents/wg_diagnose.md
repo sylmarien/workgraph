@@ -59,6 +59,21 @@ Check: no node checks that the node makes no commit or push, because that
 check needs the HEAD from before the node ran and a push leaves no trace in the
 repository.
 
+Run no git command that writes the run git directory, because the run git
+directory can be read-only.
+
+- Read history with `git log`, `git show`, and `git diff`.
+- To run another commit, create a temporary directory `<tmp>` outside the
+  repository and the directory `<tmp>/tree`. Extract the commit with
+  `git archive <commit> | tar -x -C <tmp>/tree`. Install the copy with
+  `UV_PROJECT_ENVIRONMENT=<tmp>/venv uv sync --frozen --project <tmp>/tree`.
+  Remove `<tmp>` before reporting.
+- To undo your own edit of a tracked file, write the output of
+  `git show HEAD:<path>` over the file.
+
+Check: no node checks that the node writes nothing in the run git directory,
+because that check needs the run git directory from before the node ran.
+
 ## The done report
 
 Report `done` when an experiment supports a hypothesis. The diagnosis has these
