@@ -1534,6 +1534,7 @@ def _build_agent_invocation(
     handoff: tuple[str, str] | None,
     state: dict[str, Any],
     resumed_session: str | None,
+    outcome_schema_path: Path,
 ) -> AgentInvocation:
     """Build the invocation of an agent node run, with the cost its resumed session already holds."""
     return AgentInvocation(
@@ -1551,6 +1552,7 @@ def _build_agent_invocation(
         model=settings["model"],
         effort=settings["effort"],
         outcomes=node_definition["outcomes"],
+        outcome_schema_path=outcome_schema_path,
         allowed_tools=settings.get("allowed_tools"),
         sandbox=settings.get("sandbox", "workspace-write"),
         web_search=settings.get("web_search"),
@@ -1700,6 +1702,7 @@ def _run_agent(
         handoff,
         run_context.state,
         resumed_session,
+        build_node_run_file_path(run_context.directory, node_run_name, "schema.json").absolute(),
     )
     resumed_cost = 0.0
     started_monotonic = time.monotonic()

@@ -1,7 +1,6 @@
 """The Codex harness: argv, result reading, and transcript rendering."""
 
 import json
-import tempfile
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
@@ -102,30 +101,34 @@ def _build_web_search_argv(invocation: AgentInvocation) -> list[str]:
 def build_argv(invocation: AgentInvocation) -> Iterator[list[str]]:
     """Yield the argv that runs the agent through the Codex CLI.
 
-    The outcome schema lives in a temporary file for the duration of the with block.
+    The outcome schema lives in the run record file that the invocation names,
+    and the file stays after the with block.
     """
     session = invocation.session
-    with tempfile.NamedTemporaryFile("w", suffix=".json") as schema_file:
-        schema_file.write(json.dumps(_build_strict_schema(invocation.outcome_schema)))
-        schema_file.flush()
-        argv = [
-            "codex",
-            "exec",
-            *([] if session is None else ["resume", session]),
-            "--json",
-            # The target directory of a run is any directory; codex exec refuses a non-git one.
-            "--skip-git-repo-check",
-            "--model",
-            invocation.model,
-            "-c",
-            f"model_reasoning_effort={_format_toml_string(invocation.effort)}",
-            *_build_session_dependent_argv(invocation),
-            "--output-schema",
-            schema_file.name,
-            *_build_web_search_argv(invocation),
-        ]
-        # The prompt `-` makes Codex read the prompt from stdin.
-        yield [*argv, "-"]
+    try:
+        invocation.outcome_schema_path.write_text(
+            json.dumps(_build_strict_schema(invocation.outcome_schema))
+        )
+    except OSError as error:
+        raise NodeFailure(f"node '{invocation.agent_node_name}': spawn failure: {error}") from error
+    argv = [
+        "codex",
+        "exec",
+        *([] if session is None else ["resume", session]),
+        "--json",
+        # The target directory of a run is any directory; codex exec refuses a non-git one.
+        "--skip-git-repo-check",
+        "--model",
+        invocation.model,
+        "-c",
+        f"model_reasoning_effort={_format_toml_string(invocation.effort)}",
+        *_build_session_dependent_argv(invocation),
+        "--output-schema",
+        str(invocation.outcome_schema_path),
+        *_build_web_search_argv(invocation),
+    ]
+    # The prompt `-` makes Codex read the prompt from stdin.
+    yield [*argv, "-"]
 
 
 def _read_auth_mode() -> str:

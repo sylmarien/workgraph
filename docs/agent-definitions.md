@@ -48,9 +48,10 @@ The run input names a GitHub issue. Read it, implement it, write tests.
   unknown tool name. Pi exits 1 on an unknown provider.
 - workgraph requires the agent to report an outcome from the node's
   `outcomes` via an injected JSON schema. The schema goes to Claude as
-  `--json-schema`, to Codex as `--output-schema`, and to Pi in the
-  instruction of `--append-system-prompt`; the final Codex agent message and
-  the final Pi assistant message carry the JSON. A malformed outcome report
+  `--json-schema`, to Codex as `--output-schema` with the run record file
+  `.workgraph/run/<node run>.schema.json`, and to Pi in the instruction of
+  `--append-system-prompt`; the final Codex agent message and the final Pi
+  assistant message carry the JSON. A malformed outcome report
   is a failure, not a misroute.
 
 ## The /workflow skill
