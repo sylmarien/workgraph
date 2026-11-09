@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.6.1 (2026-11-09)
+
+### Bug Fixes
+
+- Write the Codex outcome schema into the run record
+  ([`d84b0b9`](https://github.com/sylmarien/workgraph/commit/d84b0b954473c26c7c969da78462837cc2bb44df))
+
+
 ## v0.6.0 (2026-11-08)
 
 ### Features
