@@ -72,8 +72,8 @@ The `stale` outcome stops the run through `ESCALATE`.
 
 ## The review
 
-On every entry, run `git fetch origin main` and compute
-`git diff origin/main...HEAD`. Reassess every item of the previous report of
+On every entry, compute `git diff origin/main...HEAD` with the `origin/main` ref
+as the run git directory holds it. Reassess every item of the previous report of
 the agent session against the current HEAD.
 
 Check: no node checks it, because it happens inside the node run.
@@ -159,12 +159,21 @@ documented repository test rule that contradicts a row wins.
 
 Check: no node checks it, because a script cannot judge a document.
 
-Prove a `vacuous` or `unasserted` claim by a mutation in a temporary
-`git worktree` outside the repository, then remove the worktree with
-`git worktree remove`. Never mutate the shared working tree. The finding line
-carries the mutation and the command that still passes. A tautology needs no
-mutation. A claim that depends on behavior and carries no proof is a
-suggestion.
+Prove a `vacuous` or `unasserted` claim by a mutation in a copy of HEAD:
+
+1. Create a temporary directory `<tmp>` outside the repository and the
+   directory `<tmp>/tree`.
+2. Extract HEAD with `git archive HEAD | tar -x -C <tmp>/tree`.
+3. Install the copy with
+   `UV_PROJECT_ENVIRONMENT=<tmp>/venv uv sync --frozen --project <tmp>/tree`,
+   as `acceptance` installs the project.
+4. Apply the mutation in `<tmp>/tree` only, and run the targeted test command
+   from `<tmp>/tree` with `UV_PROJECT_ENVIRONMENT=<tmp>/venv`.
+5. Remove `<tmp>` before reporting.
+
+Never mutate the shared working tree. The finding line carries the mutation and
+the command that still passes. A tautology needs no mutation. A claim that
+depends on behavior and carries no proof is a suggestion.
 
 Check: no node checks it, because it happens inside the node run.
 

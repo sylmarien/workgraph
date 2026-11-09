@@ -72,8 +72,8 @@ The `stale` outcome stops the run through `ESCALATE`.
 
 ## The review
 
-On every entry, run `git fetch origin main` and compute
-`git diff origin/main...HEAD`. Reassess every item of the previous report of
+On every entry, compute `git diff origin/main...HEAD` with the `origin/main` ref
+as the run git directory holds it. Reassess every item of the previous report of
 the agent session against the current HEAD.
 
 Check: no node checks it, because it happens inside the node run.
