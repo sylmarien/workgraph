@@ -32,6 +32,20 @@ def test_codex_rates_cover_pro_cached_input() -> None:
 
 
 @pytest.mark.parametrize(
+    ("model", "cost"),
+    [("gpt-6.1-sol", 16.60), ("gpt-6.1-terra", 8.30)],
+)
+def test_codex_gpt_6_1_models_have_rates(model: str, cost: float) -> None:
+    usage = {
+        "input_tokens": 4_000_000,
+        "cached_input_tokens": 1_000_000,
+        "cache_write_input_tokens": 1_000_000,
+        "output_tokens": 1_000_000,
+    }
+    assert codex.estimate_cost_usd(model, usage) == pytest.approx(cost)
+
+
+@pytest.mark.parametrize(
     ("alias", "model"),
     [
         ("gpt-5.6", "gpt-5.6-sol"),
