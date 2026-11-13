@@ -47,6 +47,8 @@ def build_argv(invocation: AgentInvocation) -> Iterator[list[str]]:
         invocation.agent_name,
         "--permission-mode",
         "dontAsk",
+        "--disallowedTools",
+        "ScheduleWakeup",
         "--model",
         invocation.model,
         "--effort",

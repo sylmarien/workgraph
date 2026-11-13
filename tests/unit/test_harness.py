@@ -100,6 +100,20 @@ def test_a_resumed_claude_argv_names_the_session_and_keeps_every_fresh_flag() ->
     assert resumed_argv[1:3] == ["-p", "--output-format"]
 
 
+@pytest.mark.parametrize("session", [None, "sess-1"], ids=["fresh", "resumed"])
+@pytest.mark.parametrize(
+    "allowed_tools", ["Read, Grep", None], ids=["with-allowed-tools", "without-allowed-tools"]
+)
+def test_every_claude_argv_disallows_schedule_wakeup(
+    session: str | None, allowed_tools: str | None
+) -> None:
+    with claude.build_argv(build_invocation(session=session, allowed_tools=allowed_tools)) as argv:
+        pass
+    assert argv.count("--disallowedTools") == 1
+    assert find_flag_value(argv, "--disallowedTools") == "ScheduleWakeup"
+    assert argv[argv.index("--permission-mode") + 2] == "--disallowedTools"
+
+
 def test_a_resumed_codex_argv_names_the_session_and_overrides_the_sandbox(project: Path) -> None:
     invocation = build_invocation(session="session-1", sandbox="read-only", web_search=True)
     with codex.build_argv(invocation) as argv:
