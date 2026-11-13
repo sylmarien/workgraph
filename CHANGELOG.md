@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.6.3 (2026-11-13)
+
+### Bug Fixes
+
+- Add the GPT-6.1 Sol and GPT-6.1 Terra rates to the Codex price table
+  ([`e7af95c`](https://github.com/sylmarien/workgraph/commit/e7af95c1a30391036ee3476ee177ee0651dde469))
+
+
 ## v0.6.2 (2026-11-09)
 
 ### Bug Fixes
