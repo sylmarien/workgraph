@@ -310,6 +310,7 @@ SHARED_CLAUDE_FLAGS = (
     "--model",
     "--effort",
     "--allowedTools",
+    "--settings",
 )
 
 
