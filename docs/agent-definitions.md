@@ -31,6 +31,9 @@ The run input names a GitHub issue. Read it, implement it, write tests.
   `allowed_tools`. Without either setting, workgraph passes no
   `--allowedTools`. Claude agents run with `--permission-mode dontAsk`;
   Claude denies tools its permission settings do not pre-approve.
+  Every Claude agent node runs with `--disallowedTools ScheduleWakeup`.
+  A scheduled wakeup keeps the spawn running after the outcome, and the
+  spawn then ends with a `result` event that holds no outcome.
 - Claude agent nodes run with background tasks off. On a fresh and on a
   resumed spawn, workgraph passes `--settings` with
   `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS` set to `1` under its `env` key.

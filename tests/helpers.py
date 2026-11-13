@@ -307,6 +307,7 @@ SHARED_CLAUDE_FLAGS = (
     "--agents",
     "--agent",
     "--permission-mode",
+    "--disallowedTools",
     "--model",
     "--effort",
     "--allowedTools",
