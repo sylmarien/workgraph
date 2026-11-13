@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.6.6 (2026-11-13)
+
+### Bug Fixes
+
+- Disallow ScheduleWakeup on every Claude spawn
+  ([`2b7bf87`](https://github.com/sylmarien/workgraph/commit/2b7bf87492623162e93e903bae0e5dc7cd28b35e))
+
+
 ## v0.6.5 (2026-11-13)
 
 ### Bug Fixes
