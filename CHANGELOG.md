@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.6.4 (2026-11-13)
+
+### Bug Fixes
+
+- Remove the Claude Code timeout handling from the workflow skill
+  ([`81c66d8`](https://github.com/sylmarien/workgraph/commit/81c66d853ac79079baff369634fc397ed4df033c))
+
+
 ## v0.6.3 (2026-11-13)
 
 ### Bug Fixes
