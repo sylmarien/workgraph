@@ -14,8 +14,6 @@ passed verbatim as one argument.
 1. Launch the run in the background:
    `workgraph run <workflow> "<input>"`, with
    `--directory <directory>` before `run` when a directory was given.
-   In Claude Code, set the Bash tool's `timeout` to its maximum,
-   `7200000`. Claude Code stops a background command at its `timeout`.
    In Codex, request that the shell tool run outside the sandbox so nested
    agent harnesses can write to their homes. Do this for every resume too.
    Keep the shell tool's session ID and poll it for output and the exit code
@@ -74,16 +72,11 @@ passed verbatim as one argument.
      that names the limit; offer to run `workgraph resume` with a grant,
      `--add-time <duration>` or `--add-cost <usd>`, and the same
      `--directory`.
-   - 130 (interrupted): when Claude Code reports that it stopped the
-     command at its background time limit, run `workgraph resume` with the
-     same `--directory` without asking, as step 4 states. The resume
-     continues the run, so the notice's advice against a restart does not
-     apply. Otherwise, report the interrupted node and offer to run
+   - 130 (interrupted): report the interrupted node and offer to run
      `workgraph resume` with the same `--directory`.
    - 1: the error line. A resume can exit 1 with the error line
      `the run is at or past its <soft|hard> time limit of <n> s; pass
-     --add-time to resume`, including the automatic resume after a
-     background time limit. Report the error line and offer to run
+     --add-time to resume`. Report the error line and offer to run
      `workgraph resume --add-time <duration>` with the same `--directory`.
      When the error line is `a run is stopped at <node>; resume it, or pass
      --discard to start a new run`, relay it. Offer
@@ -100,8 +93,7 @@ passed verbatim as one argument.
    When the user gives an instruction, draft the text, show the draft, and
    wait for the user's confirmation. Then add `--instruction "<text>"` to
    the resume command, `--decision accept` and
-   `--decision reject --feedback "<text>"` included. The automatic resume
-   after a background time limit carries no instruction. When the user gives
+   `--decision reject --feedback "<text>"` included. When the user gives
    no instruction, run the resume command as the exit code states.
 4. Run every resume like the run: launch it in the background, poll the
    shell session in Codex, relay no progress lines, and report its stop by
