@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.6.5 (2026-11-13)
+
+### Bug Fixes
+
+- Run every Claude agent node with background tasks off
+  ([`8f347e9`](https://github.com/sylmarien/workgraph/commit/8f347e98795f93636b8956314e3ac4b959cdb969))
+
+
 ## v0.6.4 (2026-11-13)
 
 ### Bug Fixes
