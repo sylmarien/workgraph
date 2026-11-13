@@ -51,6 +51,9 @@ def build_argv(invocation: AgentInvocation) -> Iterator[list[str]]:
         invocation.model,
         "--effort",
         invocation.effort,
+        # Background tasks off: every Agent and Bash call runs in the foreground.
+        "--settings",
+        json.dumps({"env": {"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1"}}),
     ]
     allowed_tools = agent_definition.get("tools", invocation.allowed_tools)
     if allowed_tools is not None:

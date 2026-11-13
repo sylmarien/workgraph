@@ -31,6 +31,11 @@ The run input names a GitHub issue. Read it, implement it, write tests.
   `allowed_tools`. Without either setting, workgraph passes no
   `--allowedTools`. Claude agents run with `--permission-mode dontAsk`;
   Claude denies tools its permission settings do not pre-approve.
+- Claude agent nodes run with background tasks off. On a fresh and on a
+  resumed spawn, workgraph passes `--settings` with
+  `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS` set to `1` under its `env` key.
+  Claude Code then runs every `Agent` and `Bash` call in the foreground,
+  also a call that passes `run_in_background: true`.
 - Codex takes its restrictions from the workflow's `sandbox` and
   `web_search` harness settings. Without `sandbox`, workgraph passes
   `--sandbox workspace-write`. Without `web_search`, Codex applies its

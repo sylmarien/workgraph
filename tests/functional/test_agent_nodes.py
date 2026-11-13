@@ -64,6 +64,10 @@ def test_spawn_flags_follow_the_decisions(
     assert find_flag_value(argv, "--allowedTools") == "Read, Grep"
     assert find_flag_value(argv, "--model") == "haiku"
     assert find_flag_value(argv, "--effort") == "high"
+    assert argv.count("--settings") == 1
+    assert json.loads(find_flag_value(argv, "--settings")) == {
+        "env": {"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1"}
+    }
     assert "sonnet" not in " ".join(argv)
 
 
