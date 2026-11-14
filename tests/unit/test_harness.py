@@ -133,6 +133,44 @@ def test_a_resumed_codex_argv_names_the_session_and_overrides_the_sandbox(projec
     assert schema["additionalProperties"] is False
 
 
+@pytest.mark.parametrize("session", [None, "sess-1"], ids=["fresh", "resumed"])
+def test_a_codex_argv_under_workspace_write_makes_the_run_git_directory_writable(
+    project: Path, session: str | None
+) -> None:
+    invocation = build_invocation(run_git_directory=Path("/repo/.git"), session=session)
+    with codex.build_argv(invocation) as argv:
+        pass
+    schema_index = argv.index("--output-schema")
+    assert argv[schema_index - 2 : schema_index] == [
+        "-c",
+        'sandbox_workspace_write.writable_roots=["/repo/.git"]',
+    ]
+    assert [arg for arg in argv if arg.startswith("sandbox_workspace_write.")] == [
+        'sandbox_workspace_write.writable_roots=["/repo/.git"]'
+    ]
+
+
+@pytest.mark.parametrize("session", [None, "sess-1"], ids=["fresh", "resumed"])
+@pytest.mark.parametrize(
+    ("sandbox", "run_git_directory"),
+    [
+        ("read-only", Path("/repo/.git")),
+        ("danger-full-access", Path("/repo/.git")),
+        ("workspace-write", None),
+    ],
+    ids=["read-only", "danger-full-access", "outside-a-repository"],
+)
+def test_a_codex_argv_holds_no_writable_root_under_another_sandbox_or_outside_a_repository(
+    project: Path, sandbox: str, run_git_directory: Path | None, session: str | None
+) -> None:
+    invocation = build_invocation(
+        sandbox=sandbox, run_git_directory=run_git_directory, session=session
+    )
+    with codex.build_argv(invocation) as argv:
+        pass
+    assert [arg for arg in argv if "sandbox_workspace_write" in arg] == []
+
+
 CLAUDE_SESSION_EVENT = build_claude_session_event("sess-1")
 CODEX_SESSION_EVENT = build_codex_thread_event("thread-1")
 MALFORMED_SESSIONS: dict[str, Any] = {"null": None, "number": 7, "empty": ""}

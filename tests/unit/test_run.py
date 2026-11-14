@@ -28,6 +28,7 @@ from workgraph.run import (
     compute_time_limits,
     read_head,
     read_journal,
+    read_run_git_directory,
     read_state,
     read_stdout_lines,
     run_workflow,
@@ -120,6 +121,43 @@ def test_read_head_returns_none_without_a_commit_or_git(
     set_up(tmp_path, monkeypatch)
 
     assert read_head(tmp_path) is None
+    assert capfd.readouterr() == ("", "")
+
+
+@pytest.mark.parametrize(
+    "case_directory_name",
+    ["repo", "repo/sub", "linked"],
+    ids=["top-level", "subdirectory", "linked-worktree"],
+)
+def test_read_run_git_directory_returns_the_common_git_directory(
+    tmp_path: Path, case_directory_name: str
+) -> None:
+    repository = tmp_path / "repo"
+    repository.mkdir()
+    init_repository(repository)
+    commit_index(repository, "init")
+    (repository / "sub").mkdir()
+    subprocess.run(
+        ["git", "worktree", "add", "-q", str(tmp_path / "linked")], check=True, cwd=repository
+    )
+
+    assert read_run_git_directory(tmp_path / case_directory_name) == repository / ".git"
+
+
+@pytest.mark.parametrize(
+    "set_up",
+    [set_up_no_repository, set_up_no_git],
+    ids=lambda set_up_function: set_up_function.__name__,
+)
+def test_read_run_git_directory_returns_none_outside_a_repository_or_without_git(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
+    set_up: Callable[[Path, pytest.MonkeyPatch], None],
+) -> None:
+    set_up(tmp_path, monkeypatch)
+
+    assert read_run_git_directory(tmp_path) is None
     assert capfd.readouterr() == ("", "")
 
 

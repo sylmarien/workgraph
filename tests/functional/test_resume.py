@@ -18,6 +18,7 @@ from tests.helpers import (
     build_pi_response,
     build_pi_session_event,
     find_flag_value,
+    init_repository,
     queue_agent_responses,
     queue_responses,
     read_project_journal,
@@ -495,6 +496,35 @@ def test_a_failed_codex_resume_falls_back_to_a_fresh_session(
     assert schema_file.is_file()
     assert read_project_state()["sessions"] == {"plan": "plan-2"}
     assert read_project_state()["session_costs"] == {"plan": 0.0}
+
+
+def test_every_codex_spawn_in_a_git_repository_makes_the_run_git_directory_writable(
+    project: Path, fake_codex: None
+) -> None:
+    init_repository(project)
+    write_workflow(project, "rework", {"defaults.harness": "codex"})
+    write_agent(project, "planner", PLANNER_DEFINITION)
+    queue_responses(
+        project,
+        build_codex_thread_event("plan-1")
+        + "\t"
+        + build_codex_response("rework", handoff="Again."),
+        "EXIT1",
+        build_codex_thread_event("plan-2") + "\t" + build_codex_response("done"),
+    )
+    assert main(["run", "rework", "issue #9"]) == 0
+    argvs = read_spawn_argv(project, "codex")
+    assert [argv[:2] for argv in argvs] == [
+        ["exec", "--json"],
+        ["exec", "resume"],
+        ["exec", "--json"],
+    ]
+    for argv in argvs:
+        assert argv[argv.index("--output-schema") - 2 : argv.index("--output-schema")] == [
+            "-c",
+            f'sandbox_workspace_write.writable_roots=["{project}/.git"]',
+        ]
+        assert len([arg for arg in argv if arg.startswith("sandbox_workspace_write.")]) == 1
 
 
 def test_fanned_out_agent_nodes_resume_their_own_sessions(project: Path, fake_claude: None) -> None:

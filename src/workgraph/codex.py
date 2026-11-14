@@ -90,6 +90,14 @@ def _build_session_dependent_argv(invocation: AgentInvocation) -> list[str]:
     return ["-c", f"sandbox_mode={_format_toml_string(invocation.sandbox)}"]
 
 
+def _build_writable_roots_argv(invocation: AgentInvocation) -> list[str]:
+    """Return the `-c` override that makes the run git directory writable, or nothing."""
+    if invocation.sandbox != "workspace-write" or invocation.run_git_directory is None:
+        return []
+    writable_root = _format_toml_string(str(invocation.run_git_directory))
+    return ["-c", f"sandbox_workspace_write.writable_roots=[{writable_root}]"]
+
+
 def _build_web_search_argv(invocation: AgentInvocation) -> list[str]:
     """Return the `-c` override of `tools.web_search`, or nothing without a web search setting."""
     if invocation.web_search is None:
@@ -125,6 +133,7 @@ def build_argv(invocation: AgentInvocation) -> Iterator[list[str]]:
         "-c",
         f"model_reasoning_effort={_format_toml_string(invocation.effort)}",
         *_build_session_dependent_argv(invocation),
+        *_build_writable_roots_argv(invocation),
         "--output-schema",
         str(invocation.outcome_schema_path),
         *_build_web_search_argv(invocation),
