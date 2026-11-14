@@ -228,6 +228,11 @@ def build_codex_response(outcome: str, handoff: str | None = None) -> str:
     return build_codex_event("agent_message", text=json.dumps(structured_output))
 
 
+def build_codex_usage(**usage: object) -> str:
+    """Build a fake codex turn.completed event carrying the usage."""
+    return json.dumps({"type": "turn.completed", "usage": usage})
+
+
 def build_pi_session_event(session_id: object) -> str:
     """Build a fake Pi session header naming the session."""
     return json.dumps({"type": "session", "id": session_id})
