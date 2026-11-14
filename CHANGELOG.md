@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.8.0 (2026-11-14)
+
+### Features
+
+- Mount the run working tree and the run git directory, and skip optional mounts
+  ([`088e967`](https://github.com/sylmarien/workgraph/commit/088e967ea75740e8cd09d0dec6420a74b41ddbb9))
+
+
 ## v0.7.0 (2026-11-14)
 
 ### Features
