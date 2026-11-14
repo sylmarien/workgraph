@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.6.7 (2026-11-14)
+
+### Bug Fixes
+
+- Install the Claude Code plugin with one shell command
+  ([`6b617e9`](https://github.com/sylmarien/workgraph/commit/6b617e904888211a24422b5b2d9718051ed8c820))
+
+
 ## v0.6.6 (2026-11-13)
 
 ### Bug Fixes
