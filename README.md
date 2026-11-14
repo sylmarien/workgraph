@@ -73,6 +73,9 @@ focus on the agent and stays open through resumes and after END.
 The plugin's `install` skill installs the CLI with `uv`, and its `update`
 skill upgrades it. Both check that `uv` is on `PATH` and install nothing else.
 
+In a sandboxed Claude Code session, the workflow skill runs `workgraph` outside
+the sandbox.
+
 The CLI bundles workflow and agent definitions. A user's own definitions
 shadow them; see [Workflow files](docs/workflow-files.md) for the bundled
 definitions and the resolution order.
