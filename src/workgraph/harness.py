@@ -46,6 +46,8 @@ class AgentInvocation:
     # The agent session to resume; None spawns a fresh session.
     session: str | None = None
     previous_cost: float = 0.0
+    # The absolute path of the run git directory, or None outside a git repository.
+    run_git_directory: Path | None = None
 
     def get_previous_cost(self, spawn_session: str | None) -> float:
         """Return the cost the session held before the spawn; 0 when the spawn did not resume it."""

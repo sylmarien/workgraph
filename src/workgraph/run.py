@@ -1061,11 +1061,11 @@ def _end_node_run(
     )
 
 
-def read_head(directory: Path) -> str | None:
-    """Return the SHA of HEAD in the directory's work tree, or None without a commit or git."""
+def _read_git_output(directory: Path, *git_arguments: str) -> str | None:
+    """Return the stdout of a git command run in the directory, or None on failure or without git."""
     try:
         completed_process = subprocess.run(
-            ["git", "rev-parse", "HEAD"],
+            ["git", *git_arguments],
             check=False,
             cwd=directory,
             stdin=subprocess.DEVNULL,
@@ -1075,7 +1075,21 @@ def read_head(directory: Path) -> str | None:
         )
     except OSError:
         return None
-    return completed_process.stdout.strip() if completed_process.returncode == 0 else None
+    return completed_process.stdout if completed_process.returncode == 0 else None
+
+
+def read_head(directory: Path) -> str | None:
+    """Return the SHA of HEAD in the directory's work tree, or None without a commit or git."""
+    head_output = _read_git_output(directory, "rev-parse", "HEAD")
+    return None if head_output is None else head_output.strip()
+
+
+def read_run_git_directory(directory: Path) -> Path | None:
+    """Return the common git directory of the directory's work tree, or None on failure."""
+    git_directory_output = _read_git_output(
+        directory, "rev-parse", "--path-format=absolute", "--git-common-dir"
+    )
+    return None if git_directory_output is None else Path(git_directory_output.removesuffix("\n"))
 
 
 def _collect_descendant_pidfds(spawn_pid: int, descendant_pidfds: list[int]) -> None:
@@ -1535,6 +1549,7 @@ def _build_agent_invocation(
     state: dict[str, Any],
     resumed_session: str | None,
     outcome_schema_path: Path,
+    run_git_directory: Path | None,
 ) -> AgentInvocation:
     """Build the invocation of an agent node run, with the cost its resumed session already holds."""
     return AgentInvocation(
@@ -1563,6 +1578,7 @@ def _build_agent_invocation(
             if resumed_session is not None
             else 0.0
         ),
+        run_git_directory=run_git_directory,
     )
 
 
@@ -1704,6 +1720,7 @@ def _run_agent(
         run_context.state,
         resumed_session,
         build_node_run_file_path(run_context.directory, node_run_name, "schema.json").absolute(),
+        read_run_git_directory(run_context.directory),
     )
     resumed_cost = 0.0
     started_monotonic = time.monotonic()

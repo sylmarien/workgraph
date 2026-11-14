@@ -107,14 +107,20 @@ An agent node can declare these settings or inherit them from `[defaults]`:
 | Setting | Harness | Argument | When unset |
 | --- | --- | --- | --- |
 | `allowed_tools` | Claude | `--allowedTools <string>` | No flag |
-| `sandbox` | Codex | `--sandbox <string>` | `--sandbox workspace-write` |
+| `sandbox` | Codex | `--sandbox <string>`; under `workspace-write` also `-c sandbox_workspace_write.writable_roots=[<run git directory>]` | `--sandbox workspace-write` and the `writable_roots` override |
 | `web_search` | Codex | `-c tools.web_search=<TOML value>` | No override |
 | `tools` | Pi | `--tools <string>` | `--no-tools` |
 
 The node's value overrides `[defaults]`. The agent definition's `tools`
 overrides `allowed_tools`; it does not apply to Pi. workgraph passes strings
 unchanged and serializes `web_search` as TOML. The harness validates the
-values.
+values. Under `workspace-write`, when the target directory is in a git
+repository, workgraph passes
+`-c sandbox_workspace_write.writable_roots=[<run git directory>]` on a fresh
+and on a resumed spawn. The run git directory is the common git directory of
+the repository, `<repository>/.git`, also for a linked worktree. A Codex
+agent node under `workspace-write` can write the run git directory, its hooks
+and its `config` included.
 
 A node can declare only settings owned by its resolved harness. A setting
 in `[defaults]` applies only to nodes of its owning harness. A workflow can
@@ -159,8 +165,10 @@ node run's session is resumed too.
   its first spawn, so an edited definition takes effect in a fresh session
   only. Codex runs
   `codex exec resume <session>`, passes the sandbox as
-  `-c sandbox_mode=<value>` because that form has no `--sandbox` flag, and
-  passes no `developer_instructions`; the session holds them. Pi resumes with
+  `-c sandbox_mode=<value>` because that form has no `--sandbox` flag, passes
+  `-c sandbox_workspace_write.writable_roots=[<run git directory>]` after it
+  under `workspace-write`, and passes no `developer_instructions`; the session
+  holds them. Pi resumes with
   `--session <session>` and passes every flag of a fresh spawn again,
   `--system-prompt` included.
 - The first node run of a node starts fresh. A new `run` wipes the run record,

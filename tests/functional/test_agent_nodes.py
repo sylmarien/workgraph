@@ -17,6 +17,7 @@ from tests.helpers import (
     build_pi_session_event,
     build_pi_tool_event,
     find_flag_value,
+    init_repository,
     queue_responses,
     read_project_journal,
     read_project_output,
@@ -439,6 +440,30 @@ def test_codex_sandbox_passes_through(
     [argv] = read_spawn_argv(project, "codex")
     assert argv.count("--sandbox") == 1
     assert find_flag_value(argv, "--sandbox") == sandbox
+
+
+@pytest.mark.parametrize(
+    ("overrides", "in_repository"),
+    [
+        pytest.param({"nodes.plan.sandbox": "read-only"}, True, id="read-only-in-repository"),
+        pytest.param(
+            {"defaults.sandbox": None, "nodes.plan.sandbox": None},
+            False,
+            id="default-outside-repository",
+        ),
+    ],
+)
+def test_a_codex_spawn_holds_no_writable_root_under_read_only_or_outside_a_repository(
+    project: Path, fake_codex: None, overrides: dict[str, object], in_repository: bool
+) -> None:
+    if in_repository:
+        init_repository(project)
+    write_workflow(project, "codex_settings", overrides)
+    write_agent(project, "planner", PLANNER_DEFINITION)
+    queue_responses(project, build_codex_response("done"))
+    assert main(["run", "codex_settings", "input"]) == 0
+    [argv] = read_spawn_argv(project, "codex")
+    assert [argument for argument in argv if "sandbox_workspace_write" in argument] == []
 
 
 @pytest.mark.parametrize("on_node", [False, True])

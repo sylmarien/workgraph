@@ -43,6 +43,13 @@ The run input names a GitHub issue. Read it, implement it, write tests.
   `web_search` harness settings. Without `sandbox`, workgraph passes
   `--sandbox workspace-write`. Without `web_search`, Codex applies its
   own web search configuration.
+- Under `workspace-write`, when the target directory is in a git repository,
+  workgraph passes
+  `-c sandbox_workspace_write.writable_roots=[<run git directory>]` on a
+  fresh and on a resumed spawn. The run git directory is the common git
+  directory of the repository, `<repository>/.git`, also for a linked
+  worktree. A Codex agent node under `workspace-write` can write the run git
+  directory, its hooks and its `config` included.
 - Pi ignores the frontmatter `tools` and `description`. The workflow's
   `tools` harness setting becomes `--tools`. Without it, workgraph passes
   `--no-tools`. Pi tools run with the caller's permissions. Isolation is a
