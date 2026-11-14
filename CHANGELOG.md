@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.6.9 (2026-11-14)
+
+### Bug Fixes
+
+- Ask Claude Code to run workgraph outside the sandbox
+  ([`5a742b3`](https://github.com/sylmarien/workgraph/commit/5a742b3484138d5e26825cad415fa911a94a33a7))
+
+
 ## v0.6.8 (2026-11-14)
 
 ### Bug Fixes
