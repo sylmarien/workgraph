@@ -80,8 +80,7 @@ def read_result(invocation: AgentInvocation, stdout_lines: Sequence[str]) -> tup
         cost = zero_invalid_cost(float(result_event.get("total_cost_usd") or 0))
     except (TypeError, ValueError, OverflowError):
         cost = 0.0
-    if invocation.session is not None and read_session(stdout_lines) == invocation.session:
-        cost = max(0.0, cost - invocation.previous_cost)
+    cost = max(0.0, cost - invocation.get_previous_cost(read_session(stdout_lines)))
     if result_event.get("is_error"):
         raise NodeFailure(f"node '{agent_node_name}': agent reported an error", cost)
     return result_event.get("structured_output"), cost

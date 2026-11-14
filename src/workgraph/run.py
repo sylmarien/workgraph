@@ -1576,8 +1576,9 @@ def _store_spawn_session_cost(
     state: dict[str, Any], invocation: AgentInvocation, session: str, spawn_cost: float
 ) -> None:
     """Store the spawn's cost plus the cost its session held, when it resumed that session."""
-    previous_cost = invocation.previous_cost if session == invocation.session else 0.0
-    _store_session_cost(state, invocation.agent_node_name, previous_cost + spawn_cost)
+    _store_session_cost(
+        state, invocation.agent_node_name, invocation.get_previous_cost(session) + spawn_cost
+    )
 
 
 def _add_cost_and_session_to_failure(
