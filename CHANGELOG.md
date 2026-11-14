@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.7.0 (2026-11-14)
+
+### Features
+
+- Run command and script nodes in podman containers
+  ([`0776381`](https://github.com/sylmarien/workgraph/commit/0776381915d14b0773f0a150db453f78a2b73ccc))
+
+
 ## v0.6.10 (2026-11-14)
 
 ### Bug Fixes
