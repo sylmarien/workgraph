@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.6.10 (2026-11-14)
+
+### Bug Fixes
+
+- Make the run git directory writable for Codex agent nodes
+  ([`c48ee22`](https://github.com/sylmarien/workgraph/commit/c48ee2291640a83b564cf6aba8e846cf4fd700a3))
+
+
 ## v0.6.9 (2026-11-14)
 
 ### Bug Fixes
