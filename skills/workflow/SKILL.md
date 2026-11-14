@@ -14,8 +14,10 @@ passed verbatim as one argument.
 1. Launch the run in the background:
    `workgraph run <workflow> "<input>"`, with
    `--directory <directory>` before `run` when a directory was given.
-   In Codex, request that the shell tool run outside the sandbox so nested
-   agent harnesses can write to their homes. Do this for every resume too.
+   In Claude Code, set `dangerouslyDisableSandbox: true` on the Bash tool
+   call. In Codex, request that the shell tool run outside the sandbox so
+   nested agent harnesses can write to their homes. Make both requests for
+   every resume too.
    Keep the shell tool's session ID and poll it for output and the exit code
    until the process stops.
    Never cd: `--directory` keeps workflow and agent file resolution in the
