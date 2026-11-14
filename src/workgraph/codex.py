@@ -177,6 +177,7 @@ def estimate_cost_usd(model: str, usage: Any) -> float:
 def read_result(invocation: AgentInvocation, stdout_lines: Sequence[str]) -> tuple[Any, float]:
     """Return the structured output of the last agent message and the estimated cost.
 
+    The cost of a resumed spawn excludes the cost its agent session already holds.
     Every NodeFailure it raises carries the estimated cost too.
     """
     agent_node_name = invocation.agent_node_name
@@ -201,7 +202,11 @@ def read_result(invocation: AgentInvocation, stdout_lines: Sequence[str]) -> tup
             last_agent_message = item["text"]
         if event_type == "turn.completed":
             usage = event.get("usage")
-    cost = estimate_cost_usd(invocation.model, usage)
+    cost = max(
+        0.0,
+        estimate_cost_usd(invocation.model, usage)
+        - invocation.get_previous_cost(read_session(stdout_lines)),
+    )
     if error_messages:
         raise NodeFailure(
             f"node '{agent_node_name}': agent reported an error: {error_messages[0]}", cost

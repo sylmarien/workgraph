@@ -47,6 +47,12 @@ class AgentInvocation:
     session: str | None = None
     previous_cost: float = 0.0
 
+    def get_previous_cost(self, spawn_session: str | None) -> float:
+        """Return the cost the session held before the spawn; 0 when the spawn did not resume it."""
+        if spawn_session is not None and spawn_session == self.session:
+            return self.previous_cost
+        return 0.0
+
     @property
     def outcome_schema(self) -> dict[str, Any]:
         """The JSON schema of the structured output the agent reports."""

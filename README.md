@@ -59,11 +59,10 @@ flowchart TD
 
 ## Install
 
-As a Claude Code plugin:
+As a Claude Code plugin, with Claude Code 2.1.292 or later:
 
-```
-/plugin marketplace add sylmarien/workgraph
-/plugin install workgraph@workgraph
+```sh
+claude plugin install workgraph --marketplace sylmarien/workgraph
 ```
 
 Installing the plugin adds `/workflow`, `/workflow-orca`, and

@@ -2,6 +2,27 @@
 
 <!-- version list -->
 
+## v0.6.8 (2026-11-14)
+
+### Bug Fixes
+
+- Count only the new cost of a resumed Codex spawn
+  ([`21b2d32`](https://github.com/sylmarien/workgraph/commit/21b2d3276cdc3a1f67d4345176ba30aa185b1513))
+
+### Refactoring
+
+- Share the resumed-session cost rule through AgentInvocation
+  ([`3d27188`](https://github.com/sylmarien/workgraph/commit/3d27188817e91375a0925094f3fec15d13a6202e))
+
+
+## v0.6.7 (2026-11-14)
+
+### Bug Fixes
+
+- Install the Claude Code plugin with one shell command
+  ([`6b617e9`](https://github.com/sylmarien/workgraph/commit/6b617e904888211a24422b5b2d9718051ed8c820))
+
+
 ## v0.6.6 (2026-11-13)
 
 ### Bug Fixes
