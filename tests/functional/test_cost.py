@@ -12,6 +12,7 @@ from tests.helpers import (
     build_codex_event,
     build_codex_response,
     build_codex_thread_event,
+    build_codex_usage,
     build_outcome_response,
     build_pi_compaction_event,
     build_pi_message_end,
@@ -31,11 +32,6 @@ from workgraph.run import (
     STATE_FILE,
     is_in_progress,
 )
-
-
-def build_codex_usage(**usage: object) -> str:
-    return json.dumps({"type": "turn.completed", "usage": usage})
-
 
 # At gpt-5.4 rates this usage costs about 0.22 USD.
 CODEX_USAGE_EVENT = build_codex_usage(
@@ -277,7 +273,7 @@ def test_a_codex_node_run_estimates_its_cost_from_its_usage(
 def test_two_codex_node_runs_in_one_agent_session_store_the_sum_of_their_estimated_costs(
     project: Path, fake_codex: None, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """The second node run resumes the first one's agent session, so the stored cost is the sum."""
+    """The resumed spawn reports the cumulative usage of the agent session, twice the first spawn's."""
     write_workflow(project, "rework", {"defaults.harness": "codex", "defaults.model": "gpt-5.4"})
     write_agent(project, "planner", PLANNER_DEFINITION)
     first_response = "\t".join(
@@ -287,8 +283,14 @@ def test_two_codex_node_runs_in_one_agent_session_store_the_sum_of_their_estimat
             CODEX_USAGE_EVENT,
         ]
     )
+    cumulative_usage_event = build_codex_usage(
+        input_tokens=200_000,
+        cached_input_tokens=160_000,
+        output_tokens=20_000,
+        reasoning_output_tokens=8_000,
+    )
     second_response = "\t".join(
-        [build_codex_thread_event("plan-1"), build_codex_response("done"), CODEX_USAGE_EVENT]
+        [build_codex_thread_event("plan-1"), build_codex_response("done"), cumulative_usage_event]
     )
     queue_responses(project, first_response, second_response)
     assert main(["run", "rework", "issue #9"]) == 0
@@ -300,14 +302,14 @@ def test_two_codex_node_runs_in_one_agent_session_store_the_sum_of_their_estimat
 
 
 @pytest.mark.parametrize(
-    ("response", "failure_message"),
+    ("response", "expected_error"),
     [
-        (CODEX_USAGE_EVENT, "agent output holds no agent message"),
+        (CODEX_USAGE_EVENT, "node 'plan': agent output holds no agent message\n"),
         (
             f"{build_codex_event('agent_message', text='not json')}\t{CODEX_USAGE_EVENT}",
-            "agent reported no outcome",
+            "node 'plan': agent reported no outcome from ['done']\n",
         ),
-        (f"{CODEX_USAGE_EVENT}\tEXIT1", "agent exited with code 1"),
+        (f"{CODEX_USAGE_EVENT}\tEXIT1", "node 'plan': agent exited with code 1\n"),
     ],
 )
 def test_a_failed_codex_node_run_counts_its_estimated_cost(
@@ -315,13 +317,13 @@ def test_a_failed_codex_node_run_counts_its_estimated_cost(
     fake_codex: None,
     capsys: pytest.CaptureFixture[str],
     response: str,
-    failure_message: str,
+    expected_error: str,
 ) -> None:
     write_workflow(project, "agents", {"defaults.harness": "codex", "defaults.model": "gpt-5.4"})
     write_agent(project, "planner", PLANNER_DEFINITION)
     queue_responses(project, response)
     assert main(["run", "agents", "issue #9"]) == 2
-    assert failure_message in capsys.readouterr().err
+    assert capsys.readouterr().err == expected_error
     assert read_project_state()["spent_cost"] == pytest.approx(0.22)
     [end_event] = [event for event in read_project_journal() if event["event"] == "end"]
     assert end_event["cost"] == pytest.approx(0.22)

@@ -13,6 +13,7 @@ from tests.helpers import (
     build_claude_session_event,
     build_codex_response,
     build_codex_thread_event,
+    build_codex_usage,
     build_outcome_response,
     build_pi_message_end,
     build_pi_response,
@@ -40,6 +41,30 @@ from workgraph.run import (
 def write_pair_project(project: Path) -> None:
     """Write the two-agent workflow and its two agent definitions."""
     write_workflow(project, "pair")
+    write_agent(project, "planner", PLANNER_DEFINITION)
+
+
+# At gpt-6-luna rates this usage costs 0.00152216 USD.
+FRESH_CODEX_USAGE = {"input_tokens": 26627, "cached_input_tokens": 13056, "output_tokens": 69}
+# Codex CLI 0.166.0 reports the cumulative usage of the agent session on a resumed spawn.
+# At gpt-6-luna rates this usage costs 0.00287036 USD.
+RESUMED_CODEX_USAGE = {"input_tokens": 40004, "cached_input_tokens": 13056, "output_tokens": 90}
+
+
+def build_codex_spawn_response(thread_id: str, outcome: str, usage: dict[str, int]) -> str:
+    """Build the fake codex stream of one spawn that names the thread and reports the usage."""
+    return "\t".join(
+        [
+            build_codex_thread_event(thread_id),
+            build_codex_response(outcome),
+            build_codex_usage(**usage),
+        ]
+    )
+
+
+def write_codex_rework_project(project: Path) -> None:
+    """Write the rework workflow with its agent node on codex."""
+    write_workflow(project, "rework", {"defaults.harness": "codex", "defaults.model": "gpt-6-luna"})
     write_agent(project, "planner", PLANNER_DEFINITION)
 
 
@@ -78,6 +103,112 @@ def test_a_resumed_claude_session_counts_only_its_new_cost(
     state = read_project_state()
     assert state["spent_cost"] == spent_cost
     assert state["session_costs"] == {"plan": 0.75}
+
+
+@pytest.mark.parametrize(
+    ("second_thread", "spent_cost"), [("thread-1", 0.00287036), ("thread-2", 0.00439252)]
+)
+def test_a_resumed_codex_session_counts_only_its_new_cost(
+    project: Path,
+    fake_codex: None,
+    capsys: pytest.CaptureFixture[str],
+    second_thread: str,
+    spent_cost: float,
+) -> None:
+    write_codex_rework_project(project)
+    queue_responses(
+        project,
+        build_codex_spawn_response("thread-1", "rework", FRESH_CODEX_USAGE),
+        build_codex_spawn_response(second_thread, "done", RESUMED_CODEX_USAGE),
+    )
+    assert main(["run", "rework", "issue #9"]) == 0
+    assert capsys.readouterr().out == "plan: rework\nplan: done\nEND · spent 0s\n"
+    state = read_project_state()
+    assert state["spent_cost"] == pytest.approx(spent_cost)
+    assert state["session_costs"] == {"plan": pytest.approx(0.00287036)}
+    assert state["sessions"] == {"plan": second_thread}
+
+
+def test_three_codex_spawns_of_one_agent_session_count_the_last_cumulative_usage(
+    project: Path, fake_codex: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_codex_rework_project(project)
+    queue_responses(
+        project,
+        build_codex_spawn_response("thread-1", "rework", FRESH_CODEX_USAGE),
+        build_codex_spawn_response("thread-1", "rework", RESUMED_CODEX_USAGE),
+        build_codex_spawn_response(
+            "thread-1",
+            "done",
+            {"input_tokens": 53408, "cached_input_tokens": 26240, "output_tokens": 111},
+        ),
+    )
+    assert main(["run", "rework", "issue #9"]) == 0
+    assert capsys.readouterr().out == "plan: rework\nplan: rework\nplan: done\nEND · spent 0s\n"
+    state = read_project_state()
+    assert state["spent_cost"] == pytest.approx(0.0030347)
+    assert state["session_costs"] == {"plan": pytest.approx(0.0030347)}
+
+
+def test_a_resumed_codex_spawn_below_the_session_cost_adds_no_cost(
+    project: Path, fake_codex: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_codex_rework_project(project)
+    queue_responses(
+        project,
+        build_codex_spawn_response("thread-1", "rework", FRESH_CODEX_USAGE),
+        build_codex_spawn_response("thread-1", "done", {"input_tokens": 100, "output_tokens": 1}),
+    )
+    assert main(["run", "rework", "issue #9"]) == 0
+    assert capsys.readouterr().out == "plan: rework\nplan: done\nEND · spent 0s\n"
+    state = read_project_state()
+    assert state["spent_cost"] == pytest.approx(0.00152216)
+    assert state["session_costs"] == {"plan": pytest.approx(0.00152216)}
+    assert state["sessions"] == {"plan": "thread-1"}
+
+
+def test_a_failed_resumed_codex_spawn_carries_its_new_cost(
+    project: Path, fake_codex: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_codex_rework_project(project)
+    queue_responses(
+        project,
+        build_codex_spawn_response("thread-1", "rework", FRESH_CODEX_USAGE),
+        build_codex_spawn_response("thread-1", "done", RESUMED_CODEX_USAGE)
+        + "\t"
+        + json.dumps({"type": "error", "message": "boom"}),
+    )
+    assert main(["run", "rework", "issue #9"]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == "plan: rework\nplan: failure\nfailure at plan · spent 0s\n"
+    assert captured.err == "node 'plan': agent reported an error: boom\n"
+    state = read_project_state()
+    assert state["spent_cost"] == pytest.approx(0.00287036)
+    assert state["session_costs"] == {"plan": pytest.approx(0.00287036)}
+
+
+def test_a_codex_fallback_counts_the_new_cost_of_the_resumed_spawn(
+    project: Path, fake_codex: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_codex_rework_project(project)
+    queue_responses(
+        project,
+        build_codex_spawn_response("thread-1", "rework", FRESH_CODEX_USAGE),
+        build_codex_spawn_response("thread-1", "done", RESUMED_CODEX_USAGE) + "\tEXIT1",
+        build_codex_spawn_response("thread-2", "done", FRESH_CODEX_USAGE),
+    )
+    assert main(["run", "rework", "issue #9"]) == 0
+    assert capsys.readouterr().out == "plan: rework\nplan: done\nEND · spent 0s\n"
+    [end_event] = [
+        event
+        for event in read_project_journal()
+        if event["event"] == "end" and event["node"] == "plan#2"
+    ]
+    assert end_event["cost"] == pytest.approx(0.00287036)
+    state = read_project_state()
+    assert state["spent_cost"] == pytest.approx(0.00439252)
+    assert state["session_costs"] == {"plan": pytest.approx(0.00152216)}
+    assert state["sessions"] == {"plan": "thread-2"}
 
 
 def test_a_fresh_and_a_resumed_claude_spawn_forward_the_sub_agent_text(
