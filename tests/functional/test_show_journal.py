@@ -50,6 +50,24 @@ def test_lists_every_event_with_its_local_time(
     assert capsys.readouterr().out == JOURNAL_ENDED_OUTPUT
 
 
+def test_a_skipped_mount_renders_its_name_and_its_source(
+    dev_project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run_event, *later_events = ENDED_EVENTS
+    write_record(
+        dev_project,
+        [run_event, build_event("mount_skipped", 0, mount="tree", source="@tree"), *later_events],
+        {"checks"},
+    )
+    run_line, *later_lines = JOURNAL_ENDED_OUTPUT.splitlines(keepends=True)
+    assert main(["show-journal"]) == 0
+    assert capsys.readouterr().out == (
+        run_line
+        + "2026-08-31T12:00:00+02:00  mount 'tree' skipped: @tree is missing\n"
+        + "".join(later_lines)
+    )
+
+
 def test_an_outcome_named_failure_renders_as_an_outcome_and_an_execution_failure_as_a_failure(
     dev_project: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -509,6 +527,25 @@ def test_with_nodes_shows_the_head_range_on_the_end_row(
     assert (
         "[workgraph#] 2026-08-31T12:00:03+02:00  check#1: pass → END  2s  aaaaaaa..bbbbbbb\n"
         in capsys.readouterr().out
+    )
+
+
+def test_with_nodes_prints_a_skipped_mount_as_a_workgraph_line(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run_event, *later_events = COMMITTING_CHECK_EVENTS
+    write_record(
+        project,
+        [run_event, build_event("mount_skipped", 0, mount="tree", source="@tree"), *later_events],
+        set(),
+    )
+    assert main(["show-journal", "--with-nodes"]) == 0
+    assert capsys.readouterr().out == (
+        '[workgraph#] 2026-08-31T12:00:00+02:00  run: loop "issue #5"\n'
+        "[workgraph#] 2026-08-31T12:00:00+02:00  mount 'tree' skipped: @tree is missing\n"
+        "[workgraph#] 2026-08-31T12:00:01+02:00  check#1: started\n"
+        "[workgraph#] 2026-08-31T12:00:03+02:00  check#1: pass → END  2s  aaaaaaa..bbbbbbb\n"
+        "[workgraph#] 2026-08-31T12:00:03+02:00  END · spent 2s\n"
     )
 
 

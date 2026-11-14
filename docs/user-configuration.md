@@ -124,12 +124,20 @@ destination = "~/.cache/tools"
 
 A mount holds these keys:
 
-- `source` is required. It is an absolute path, `~`, or a path that starts
-  with `~/`. The source is a directory or a file.
+- `source` is required. It is an absolute path, `~`, a path that starts with
+  `~/`, `"@tree"`, or `"@git"`. A path source is a directory or a file.
+  `"@tree"` is the run working tree, the git working tree of the target
+  directory. `"@git"` is the run git directory, the common git directory of
+  the target directory.
 - `mode` is required. It is `"ro"` for a read-only mount or `"rw"` for a
   read-write mount.
-- `destination` is optional and has the same shape as `source`. It is the path
-  of the mount in the container. It defaults to the source.
+- `destination` is optional. It is an absolute path, `~`, or a path that
+  starts with `~/`. It is the path of the mount in the container. It defaults
+  to the source. A mount with `source = "@tree"` or `source = "@git"` takes no
+  `destination`. Its destination is the resolved source.
+- `optional` is optional. It is `true` or `false` and defaults to `false`. With
+  sandboxing `"podman"`, a missing source of a mount with `optional = true`
+  skips the mount; see [Sandboxing](sandboxing.md#access-check).
 
 workgraph expands `~` to the home directory in `source` and `destination`. It
 normalizes `destination` lexically, so a trailing `/` has no effect.
@@ -169,14 +177,21 @@ with code 1. No node runs. The run record and the lock file stay unchanged.
 - `<path>: 'mounts.<name>' must be a table` for a mount value that is not a
   table.
 - `<path>: unknown key 'mounts.<name>.<key>'` for a key of a mount other than
-  `source`, `mode`, and `destination`.
+  `source`, `mode`, `destination`, and `optional`.
 - `<path>: 'mounts.<name>.source' is required` for a mount without `source`.
   The same message form covers `mode`.
-- `<path>: 'mounts.<name>.source' must be an absolute path, ~, or a path that starts with ~/`
-  for a `source` value of another shape. The same message form covers
-  `destination`.
+- `<path>: 'mounts.<name>.source' must be an absolute path, ~, a path that starts with ~/, "@tree", or "@git"`
+  for a `source` value of another shape.
+- `<path>: 'mounts.<name>.destination' must be an absolute path, ~, or a path that starts with ~/`
+  for a `destination` value of another shape.
+- `<path>: 'mounts.<name>.destination' is not allowed when 'mounts.<name>.source' is "@tree"`
+  for a mount with `source = "@tree"` and a `destination`. The same message
+  form covers `"@git"`. workgraph reports this message after the shape
+  messages and the required-key messages of the same mount.
 - `<path>: 'mounts.<name>.mode' must be "ro" or "rw"` for a `mode` value that
   is neither.
+- `<path>: 'mounts.<name>.optional' must be a boolean` for an `optional` value
+  that is neither `true` nor `false`.
 - `<path>: 'podman.image' is required when 'sandboxing' is "podman"` for
   sandboxing `"podman"` without `image`. workgraph reports this message only
   after every other message.

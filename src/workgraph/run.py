@@ -23,6 +23,7 @@ from typing import Any, NamedTuple, NoReturn, cast
 from rich.console import Console
 from rich.text import Text
 
+from workgraph.git import read_head, read_run_git_directory
 from workgraph.harness import (
     AgentInvocation,
     Harness,
@@ -40,7 +41,7 @@ from workgraph.sandboxing import (
     remove_container,
     run_start_check,
 )
-from workgraph.user_configuration import UserConfiguration, load_user_configuration
+from workgraph.user_configuration import Mount, UserConfiguration, load_user_configuration
 from workgraph.workflow import (
     END,
     ESCALATE,
@@ -179,12 +180,15 @@ def run_workflow(
                 f"a run is stopped at {previous_state['node']};"
                 " resume it, or pass --discard to start a new run"
             )
-        _check_start_when_sandboxed(workflow_name, workflow, user_configuration, directory)
+        user_configuration, skipped_mounts = _check_start_when_sandboxed(
+            workflow_name, workflow, user_configuration, directory
+        )
         shutil.rmtree(directory / RUN_DIR, ignore_errors=True)
         (directory / RUN_DIR).mkdir()
         _append_journal_event(
             directory, "run", workflow=workflow_name, input=run_input, start=workflow["start"]
         )
+        _append_mount_skipped_events(directory, skipped_mounts)
         _run_nodes(
             workflow,
             state,
@@ -208,12 +212,31 @@ def _check_start_when_sandboxed(
     workflow: WorkflowDefinition,
     user_configuration: UserConfiguration,
     directory: Path,
-) -> None:
-    """Run the start check of the sandboxing when the user configuration selects podman."""
-    if user_configuration.sandboxing == "podman":
-        run_start_check(
-            workflow_name, workflow, user_configuration, os.path.abspath(directory / RUN_DIR)
-        )
+) -> tuple[UserConfiguration, dict[str, Mount]]:
+    """Run the start check when the user configuration selects podman.
+
+    It returns the user configuration with the resolved mounts of the start check and the skipped
+    mounts. With sandboxing "none", it returns the user configuration as given and no skipped mount.
+    """
+    if user_configuration.sandboxing != "podman":
+        return user_configuration, {}
+    start_check_mounts = run_start_check(
+        workflow_name,
+        workflow,
+        user_configuration,
+        os.path.realpath(directory),
+        os.path.abspath(directory / RUN_DIR),
+    )
+    return (
+        replace(user_configuration, mounts=start_check_mounts.resolved_mounts),
+        start_check_mounts.skipped_mounts,
+    )
+
+
+def _append_mount_skipped_events(directory: Path, skipped_mounts: dict[str, Mount]) -> None:
+    """Append one mount_skipped event per skipped mount to the journal."""
+    for mount_name, mount in skipped_mounts.items():
+        _append_journal_event(directory, "mount_skipped", mount=mount_name, source=mount.source)
 
 
 def read_state(directory: Path) -> dict[str, Any] | None:
@@ -388,7 +411,9 @@ def resume_run(
         stop_reason = state.get("stopped")
         _check_decision(current_node, stop_reason == "gate", decision, feedback)
         _check_instruction(workflow, current_node, decision, instruction)
-        _check_start_when_sandboxed(state["workflow"], workflow, user_configuration, directory)
+        user_configuration, skipped_mounts = _check_start_when_sandboxed(
+            state["workflow"], workflow, user_configuration, directory
+        )
         resume_event: dict[str, Any] = {
             **_grant_time(workflow, state, add_time),
             **_grant_cost(workflow, state, add_cost),
@@ -400,6 +425,7 @@ def resume_run(
         # The resume drops the stop it resumes from.
         state.update(stopped=None, reason=None)
         _record_event(directory, current_node, decision, "resume", **resume_event)
+        _append_mount_skipped_events(directory, skipped_mounts)
         _run_nodes(
             workflow, state, directory, user_configuration, grace_entry=True, stop_node=current_node
         )
@@ -1105,37 +1131,6 @@ def _end_node_run(
         **spent_amounts,
         **_build_head_field(run_context.directory, node_definition),
     )
-
-
-def _read_git_output(directory: Path, *git_arguments: str) -> str | None:
-    """Return the stdout of a git command run in the directory, or None on failure or without git."""
-    try:
-        completed_process = subprocess.run(
-            ["git", *git_arguments],
-            check=False,
-            cwd=directory,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            text=True,
-        )
-    except OSError:
-        return None
-    return completed_process.stdout if completed_process.returncode == 0 else None
-
-
-def read_head(directory: Path) -> str | None:
-    """Return the SHA of HEAD in the directory's work tree, or None without a commit or git."""
-    head_output = _read_git_output(directory, "rev-parse", "HEAD")
-    return None if head_output is None else head_output.strip()
-
-
-def read_run_git_directory(directory: Path) -> Path | None:
-    """Return the common git directory of the directory's work tree, or None on failure."""
-    git_directory_output = _read_git_output(
-        directory, "rev-parse", "--path-format=absolute", "--git-common-dir"
-    )
-    return None if git_directory_output is None else Path(git_directory_output.removesuffix("\n"))
 
 
 def _collect_descendant_pidfds(spawn_pid: int, descendant_pidfds: list[int]) -> None:

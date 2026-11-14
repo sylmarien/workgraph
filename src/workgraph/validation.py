@@ -15,6 +15,8 @@ SANDBOXING_SHAPE = '"podman" or "none"'
 SELINUX_SHAPE = '"confined" or "disabled"'
 MOUNT_MODE_SHAPE = '"ro" or "rw"'
 MOUNT_PATH_SHAPE = "an absolute path, ~, or a path that starts with ~/"
+RUN_MOUNT_SOURCES = ("@tree", "@git")
+MOUNT_SOURCE_SHAPE = 'an absolute path, ~, a path that starts with ~/, "@tree", or "@git"'
 
 
 def _is_non_empty_string(value: object) -> bool:
@@ -68,6 +70,8 @@ SHAPE_CHECKS: dict[str, Callable[[object], bool]] = {
     SELINUX_SHAPE: lambda value: value in ("confined", "disabled"),
     MOUNT_MODE_SHAPE: lambda value: value in ("ro", "rw"),
     MOUNT_PATH_SHAPE: _is_mount_path,
+    MOUNT_SOURCE_SHAPE: lambda value: _is_mount_path(value) or value in RUN_MOUNT_SOURCES,
+    "a boolean": lambda value: isinstance(value, bool),
     "an integer of at least 1": _is_positive_integer,
     "any value": lambda value: True,
 }

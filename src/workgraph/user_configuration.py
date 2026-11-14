@@ -12,6 +12,8 @@ from workgraph.validation import (
     HARNESS_COMMAND_SHAPE,
     MOUNT_MODE_SHAPE,
     MOUNT_PATH_SHAPE,
+    MOUNT_SOURCE_SHAPE,
+    RUN_MOUNT_SOURCES,
     SANDBOXING_SHAPE,
     SELINUX_SHAPE,
     is_ascii_name,
@@ -21,9 +23,10 @@ from workgraph.validation import (
 TOP_LEVEL_KEYS = ("harnesses", "sandboxing", "podman", "mounts")
 PODMAN_SHAPES = {"image": "a non-empty string", "selinux": SELINUX_SHAPE}
 MOUNT_SHAPES = {
-    "source": MOUNT_PATH_SHAPE,
+    "source": MOUNT_SOURCE_SHAPE,
     "mode": MOUNT_MODE_SHAPE,
     "destination": MOUNT_PATH_SHAPE,
+    "optional": "a boolean",
 }
 
 
@@ -38,6 +41,7 @@ class Mount:
     source: str
     destination: str
     read_only: bool
+    optional: bool = False
 
 
 @dataclass(frozen=True)
@@ -71,6 +75,12 @@ def _validate_mount(message_prefix: str, name: str, configured_mount: dict[str, 
             raise UserConfigurationError(
                 f"{message_prefix}'mounts.{name}.{required_key}' is required"
             )
+    source = configured_mount["source"]
+    if source in RUN_MOUNT_SOURCES and "destination" in configured_mount:
+        raise UserConfigurationError(
+            f"{message_prefix}'mounts.{name}.destination' is not allowed"
+            f" when 'mounts.{name}.source' is \"{source}\""
+        )
 
 
 def load_user_configuration() -> UserConfiguration:
@@ -133,6 +143,7 @@ def load_user_configuration() -> UserConfiguration:
             source=source,
             destination=os.path.normpath(destination),
             read_only=configured_mount["mode"] == "ro",
+            optional=configured_mount.get("optional", False),
         )
     sandboxing = configuration.get("sandboxing", "none")
     if sandboxing == "podman" and "image" not in configured_podman:

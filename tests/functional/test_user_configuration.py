@@ -383,6 +383,7 @@ def test_an_invalid_user_configuration_file_refuses_the_resume(
 VALID_MOUNT = {"source": "/srv/x", "mode": "ro"}
 CATALOG_NAME_SHAPE = "a non-empty string of ASCII letters, digits, '_', and '-'"
 PATH_SHAPE = "an absolute path, ~, or a path that starts with ~/"
+SOURCE_SHAPE = 'an absolute path, ~, a path that starts with ~/, "@tree", or "@git"'
 SANDBOXING_SHAPE = '"podman" or "none"'
 SELINUX_SHAPE = '"confined" or "disabled"'
 MODE_SHAPE = '"ro" or "rw"'
@@ -433,19 +434,23 @@ INVALID_SANDBOXING_KEY_CASES: dict[str, tuple[dict[str, object], str]] = {
     "mount-without-source-and-mode": ({"mounts.cache": {}}, "'mounts.cache.source' is required"),
     "mount-source-relative": (
         {"mounts.cache.source": "relative/dir"},
-        f"'mounts.cache.source' must be {PATH_SHAPE}",
+        f"'mounts.cache.source' must be {SOURCE_SHAPE}",
     ),
     "mount-source-of-another-user": (
         {"mounts.cache.source": "~other/x"},
-        f"'mounts.cache.source' must be {PATH_SHAPE}",
+        f"'mounts.cache.source' must be {SOURCE_SHAPE}",
     ),
     "mount-source-empty": (
         {"mounts.cache.source": ""},
-        f"'mounts.cache.source' must be {PATH_SHAPE}",
+        f"'mounts.cache.source' must be {SOURCE_SHAPE}",
     ),
     "mount-source-integer": (
         {"mounts.cache.source": 3},
-        f"'mounts.cache.source' must be {PATH_SHAPE}",
+        f"'mounts.cache.source' must be {SOURCE_SHAPE}",
+    ),
+    "mount-source-unknown-at-name": (
+        {"mounts.cache.source": "@work"},
+        f"'mounts.cache.source' must be {SOURCE_SHAPE}",
     ),
     "mount-destination-relative": (
         {"mounts.cache.destination": "relative/dir"},
@@ -454,6 +459,30 @@ INVALID_SANDBOXING_KEY_CASES: dict[str, tuple[dict[str, object], str]] = {
     "mount-destination-of-another-user": (
         {"mounts.cache.destination": "~other/x"},
         f"'mounts.cache.destination' must be {PATH_SHAPE}",
+    ),
+    "mount-destination-on-tree": (
+        {"mounts.cache.source": "@tree"},
+        "'mounts.cache.destination' is not allowed when 'mounts.cache.source' is \"@tree\"",
+    ),
+    "mount-destination-on-git": (
+        {"mounts.cache.source": "@git"},
+        "'mounts.cache.destination' is not allowed when 'mounts.cache.source' is \"@git\"",
+    ),
+    "mount-optional-string": (
+        {"mounts.cache": {**VALID_MOUNT, "optional": "yes"}},
+        "'mounts.cache.optional' must be a boolean",
+    ),
+    "mount-optional-integer": (
+        {"mounts.cache": {**VALID_MOUNT, "optional": 1}},
+        "'mounts.cache.optional' must be a boolean",
+    ),
+    "mount-destination-shape-before-run-source-refusal": (
+        {"mounts.cache.source": "@tree", "mounts.cache.destination": "relative/dir"},
+        f"'mounts.cache.destination' must be {PATH_SHAPE}",
+    ),
+    "mount-required-key-before-run-source-refusal": (
+        {"mounts.cache.source": "@tree", "mounts.cache.mode": None},
+        "'mounts.cache.mode' is required",
     ),
     "mount-mode-unknown-value": (
         {"mounts.cache.mode": "rx"},

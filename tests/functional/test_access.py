@@ -1,10 +1,16 @@
 """Tests of the access node setting: the workflow check and its effect with sandboxing off."""
 
+import os
 from pathlib import Path
 
 import pytest
 
-from tests.helpers import mask_durations, write_user_configuration, write_workflow
+from tests.helpers import (
+    mask_durations,
+    read_project_journal,
+    write_user_configuration,
+    write_workflow,
+)
 from workgraph.cli import main
 from workgraph.run import RUN_DIR
 
@@ -73,15 +79,27 @@ def test_access_has_no_effect_with_sandboxing_none(
     home: Path,
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", os.path.realpath(tmp_path))
     missing_source = home / "no-such-cache"
+    missing_optional_source = home / "no-such-optional-cache"
     write_user_configuration(
         home,
         "podman",
         {
             "sandboxing": "none",
             "podman.image": "localhost/workgraph-no-such-image",
-            "mounts": {"cache": {"source": str(missing_source), "mode": "rw"}},
+            "mounts": {
+                "cache": {"source": str(missing_source), "mode": "rw"},
+                "tree": {"source": "@tree", "mode": "rw"},
+                "git": {"source": "@git", "mode": "rw"},
+                "optional-cache": {
+                    "source": str(missing_optional_source),
+                    "mode": "rw",
+                    "optional": True,
+                },
+            },
         },
     )
     # The command passes only on the host: no container marker file, the test's variable, a write.
@@ -92,7 +110,7 @@ def test_access_has_no_effect_with_sandboxing_none(
             "nodes.check.command": (
                 "sh -c 'test ! -e /run/.containerenv && test \"$WG_PROBE\" = secret && touch on-host'"
             ),
-            "nodes.check.access": ["cache"],
+            "nodes.check.access": ["cache", "tree", "git", "optional-cache"],
         },
         WORKFLOW_NAME,
     )
@@ -103,3 +121,5 @@ def test_access_has_no_effect_with_sandboxing_none(
     assert captured.err == ""
     assert (project / "on-host").exists()
     assert not missing_source.exists()
+    assert not missing_optional_source.exists()
+    assert "mount_skipped" not in [event["event"] for event in read_project_journal(project)]
