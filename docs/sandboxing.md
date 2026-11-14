@@ -62,7 +62,11 @@ command node run or script node run runs in its own container.
 
 The container receives these mounts, each at its destination, in this order:
 
-1. Each mount of the access, in the order of the access and in its mode.
+1. Each mount of the access, in the order of the access and in its mode. A
+   mount whose destination lies inside the destination of another mount of the
+   container mounts after that mount, whatever the order of the access.
+   workgraph passes the `--mount` options in the order above, and podman mounts
+   a destination after every destination that contains it.
 2. The home directory of the node run, read-write, at the host home path. A
    mount of the access with the host home path as destination replaces it.
 3. The store directory, the handoff file, and the instruction file of the node
@@ -168,13 +172,34 @@ nodes. It skips agent nodes, map nodes, and gate nodes.
 
 The check visits the nodes in file order and the names of each access in list
 order. A name listed twice counts once. Each message starts with
-`<workflow>: node '<node>': `. The rules and messages are:
+`<workflow>: node '<node>': `.
+
+A mount with the source `@tree` or `@git` resolves before the rules apply. The
+check runs two git commands in the real path of the target directory, once per
+`run` or `resume`:
+
+- `@tree`, the run working tree, is the output of `git rev-parse --show-toplevel`.
+- `@git`, the run git directory, is the output of
+  `git rev-parse --path-format=absolute --git-common-dir`.
+
+The source and the destination of the mount are the resolved path after
+`os.path.normpath`, and every container of the `run` or `resume` receives them.
+A failed git command, including a target directory outside a git working tree
+and a host without git, makes the source missing.
+
+The rules and messages are:
 
 - A name that no `[mounts.<name>]` table defines fails with
   `access name '<name>' is not in the catalog`.
-- A source that does not exist after `~` expansion fails with
+- A path source that does not exist after `~` expansion fails with
   `mount '<name>': source <path> is missing`. A symbolic link to a missing
   target counts as missing.
+- A missing source `@tree` fails with
+  `mount '<name>': source @tree: <real path of the target directory> is in no git working tree`.
+  A missing source `@git` fails with the same message and `source @git`.
+- A missing source of a mount with `optional = true` skips the mount instead of
+  failing. No container of the `run` or `resume` receives a skipped mount, and
+  the rules below ignore it. A skipped mount counts once across all nodes.
 - Two mounts with one destination fail with
   `mounts '<a>' and '<b>' have the same destination <path>`. `<a>` comes first
   in the access. The check compares the destinations after `~` expansion and
@@ -187,7 +212,33 @@ order. A name listed twice counts once. Each message starts with
   too. A destination equal to the host home path or to the target directory
   passes.
 
-For each name, the check applies the rules in the order above.
+For each name, the check applies these rules in this order: the name is in the
+catalog, the source exists or the mount is skipped, no other mount has the same
+destination, and workgraph does not provide the destination.
+
+After the rules of the names of a node, the check applies the mount point rule
+to the node. It covers the mounts of the access that the check keeps, in access
+order, and leaves out the skipped mounts. For each mount `<a>` and each mount
+`<b>` whose destination contains the destination of `<a>`, it tests the host
+path `<source of b>/<destination of a relative to the destination of b>` with
+`os.path.exists`. The check compares the destinations after `~` expansion and
+`os.path.normpath`, and it follows no symbolic link. A missing path fails with
+one of these messages:
+
+- `mount '<a>': mount point <host path> does not exist inside read-write mount '<b>'`
+  when `<b>` is read-write.
+- `mount '<a>': mount point <host path> does not exist inside read-only mount '<b>'`
+  when `<b>` is read-only.
+
+The first missing path in access order of `<a>`, then of `<b>`, names the
+message. The rule checks the mounts of the access only, not the mounts that
+workgraph provides.
+
+`run` appends one `mount_skipped` event to the journal for each skipped mount,
+after the `run` event. `resume` appends them after the `resume` event. The
+event holds `mount`, the name of the mount, and `source`, the source of the
+mount. `show-journal` renders it. The event prints no progress line. With
+sandboxing `"none"`, workgraph runs no start check and writes no event.
 
 ### Place of the checks
 

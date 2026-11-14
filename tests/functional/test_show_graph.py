@@ -76,6 +76,19 @@ def test_ended_run_draws_the_chain_with_costs_and_the_header(
     assert "\x1b" not in output
 
 
+def test_the_graph_draws_no_row_for_a_skipped_mount(
+    dev_project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run_event, *later_events = ENDED_EVENTS
+    write_record(
+        dev_project,
+        [run_event, build_event("mount_skipped", 0, mount="tree", source="@tree"), *later_events],
+        {"checks"},
+    )
+    assert main(["show-journal", "--graph"]) == 0
+    assert capsys.readouterr() == (GRAPH_ENDED_OUTPUT, "")
+
+
 def test_show_graph_waits_for_the_journal_of_a_starting_run(
     dev_project: Path,
     capsys: pytest.CaptureFixture[str],

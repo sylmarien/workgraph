@@ -1,11 +1,13 @@
 """Tests of the start check of a podman run: the access of the command nodes and the script nodes."""
 
+import os
 from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 
 from tests.helpers import (
+    init_repository,
     mask_durations,
     read_record_bytes,
     write_user_configuration,
@@ -18,9 +20,21 @@ pytestmark = pytest.mark.usefixtures("podman_image_store")
 
 WORKFLOW_NAME = "command_with_access"
 MountsBuilder = Callable[[Path, Path], dict[str, object]]
+
+
+def build_mounts_with_missing_mount_point(outer_mode: str) -> MountsBuilder:
+    """Return the builder of an `inner` mount at `<sources>/missing` and an `outer` mount of `<sources>`."""
+    return lambda sources, run_record: {
+        # The source of `inner` is an existing directory other than `sources`.
+        "inner": {"source": str(sources.parent), "mode": "ro", "destination": f"{sources}/missing"},
+        "outer": {"source": str(sources), "mode": outer_mode},
+    }
+
+
 # The pytest id of each case maps to the access list, the builder of the `[mounts]` table from an
 # existing directory and the run record directory, and the message after `<workflow>: node 'check': `.
-# In the message, `{sources}` is the existing directory and `{run_record}` the run record directory.
+# In the message, `{sources}` is the existing directory, `{run_record}` the run record directory,
+# and `{target}` the real path of the project.
 START_CHECK_CASES: dict[str, tuple[list[str], MountsBuilder, str]] = {
     "name-not-in-the-catalog": (
         ["ghost"],
@@ -30,6 +44,13 @@ START_CHECK_CASES: dict[str, tuple[list[str], MountsBuilder, str]] = {
     "source-is-missing": (
         ["cache"],
         lambda sources, run_record: {"cache": {"source": f"{sources}/missing", "mode": "ro"}},
+        "mount 'cache': source {sources}/missing is missing",
+    ),
+    "source-is-missing-with-optional-false": (
+        ["cache"],
+        lambda sources, run_record: {
+            "cache": {"source": f"{sources}/missing", "mode": "ro", "optional": False}
+        },
         "mount 'cache': source {sources}/missing is missing",
     ),
     "same-destination": (
@@ -51,6 +72,31 @@ START_CHECK_CASES: dict[str, tuple[list[str], MountsBuilder, str]] = {
         },
         "mount 'cache': destination {run_record}/probe.store is provided by workgraph",
     ),
+    "tree-outside-a-git-working-tree": (
+        ["cache"],
+        lambda sources, run_record: {"cache": {"source": "@tree", "mode": "ro"}},
+        "mount 'cache': source @tree: {target} is in no git working tree",
+    ),
+    "git-outside-a-git-working-tree": (
+        ["cache"],
+        lambda sources, run_record: {"cache": {"source": "@git", "mode": "ro"}},
+        "mount 'cache': source @git: {target} is in no git working tree",
+    ),
+    "mount-point-missing-inside-read-write-mount": (
+        ["inner", "outer"],
+        build_mounts_with_missing_mount_point("rw"),
+        "mount 'inner': mount point {sources}/missing does not exist inside read-write mount 'outer'",
+    ),
+    "mount-point-missing-inside-read-write-mount-listed-first": (
+        ["outer", "inner"],
+        build_mounts_with_missing_mount_point("rw"),
+        "mount 'inner': mount point {sources}/missing does not exist inside read-write mount 'outer'",
+    ),
+    "mount-point-missing-inside-read-only-mount": (
+        ["inner", "outer"],
+        build_mounts_with_missing_mount_point("ro"),
+        "mount 'inner': mount point {sources}/missing does not exist inside read-only mount 'outer'",
+    ),
 }
 
 
@@ -63,6 +109,7 @@ def test_a_start_check_message_refuses_the_run_and_keeps_the_ended_run_record(
     project: Path,
     home: Path,
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     access: list[str],
     build_mounts: MountsBuilder,
@@ -70,19 +117,25 @@ def test_a_start_check_message_refuses_the_run_and_keeps_the_ended_run_record(
 ) -> None:
     sources = tmp_path / "sources"
     sources.mkdir()
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", os.path.realpath(tmp_path))
     write_workflow(project, WORKFLOW_NAME, {"nodes.check.access": access})
     assert main(["run", WORKFLOW_NAME, "input"]) == 0
     captured = capsys.readouterr()
     assert mask_durations(captured.out) == "check: pass\nEND · spent Ns\n"
     assert captured.err == ""
     record_bytes = read_record_bytes()
-    path_values = {"sources": sources, "run_record": project / RUN_DIR}
+    path_values = {
+        "sources": sources,
+        "run_record": project / RUN_DIR,
+        "target": os.path.realpath(project),
+    }
     write_user_configuration(home, "podman", {"mounts": build_mounts(sources, project / RUN_DIR)})
     assert main(["run", WORKFLOW_NAME, "input"]) == 1
     captured = capsys.readouterr()
     assert captured.out == ""
     assert captured.err == f"{WORKFLOW_NAME}: node 'check': {message.format(**path_values)}\n"
     assert read_record_bytes() == record_bytes
+    assert not (sources / "missing").exists()
 
 
 MISSING_COMMAND = "workgraph-no-such-cmd"
@@ -97,6 +150,7 @@ def test_a_start_check_message_refuses_the_resume_and_keeps_the_stopped_run(
     project: Path,
     home: Path,
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     access: list[str],
     build_mounts: MountsBuilder,
@@ -104,6 +158,7 @@ def test_a_start_check_message_refuses_the_resume_and_keeps_the_stopped_run(
 ) -> None:
     sources = tmp_path / "sources"
     sources.mkdir()
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", os.path.realpath(tmp_path))
     write_workflow(
         project,
         WORKFLOW_NAME,
@@ -116,13 +171,42 @@ def test_a_start_check_message_refuses_the_resume_and_keeps_the_stopped_run(
         f"node 'check': spawn failure: [Errno 2] No such file or directory: '{MISSING_COMMAND}'\n"
     )
     record_bytes = read_record_bytes()
-    path_values = {"sources": sources, "run_record": project / RUN_DIR}
+    path_values = {
+        "sources": sources,
+        "run_record": project / RUN_DIR,
+        "target": os.path.realpath(project),
+    }
     write_user_configuration(home, "podman", {"mounts": build_mounts(sources, project / RUN_DIR)})
     assert main(["resume"]) == 1
     captured = capsys.readouterr()
     assert captured.out == ""
     assert captured.err == f"{WORKFLOW_NAME}: node 'check': {message.format(**path_values)}\n"
     assert read_record_bytes() == record_bytes
+    assert not (sources / "missing").exists()
+
+
+def test_a_run_working_tree_mount_and_a_mount_of_its_real_path_have_the_same_destination(
+    project: Path, home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    init_repository(project)
+    write_workflow(project, WORKFLOW_NAME, {"nodes.check.access": ["tree", "checkout"]})
+    write_user_configuration(
+        home,
+        "podman",
+        {
+            "mounts": {
+                "tree": {"source": "@tree", "mode": "ro"},
+                "checkout": {"source": os.path.realpath(project), "mode": "ro"},
+            }
+        },
+    )
+    assert main(["run", WORKFLOW_NAME, "input"]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == (
+        f"{WORKFLOW_NAME}: node 'check': mounts 'tree' and 'checkout' have the same destination "
+        f"{os.path.realpath(project)}\n"
+    )
 
 
 MISSING_IMAGE = "localhost/workgraph-no-such-image"

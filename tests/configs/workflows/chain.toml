@@ -2,6 +2,7 @@ start = "first"
 
 [nodes.first]
 command = "true"
+access = []
 
 [nodes.first.transitions]
 pass = "second"
@@ -9,6 +10,7 @@ fail = "second"
 
 [nodes.second]
 command = "cp .workgraph/run/state.json snapshot.json"
+access = []
 
 [nodes.second.transitions]
 pass = "END"

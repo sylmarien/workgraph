@@ -1,14 +1,20 @@
 """Tests for the start check of a podman run, called through `check_node_access` without a run."""
 
-import re
+import os
+import subprocess
 import sys
 from collections.abc import Callable
-from contextlib import AbstractContextManager, nullcontext
 from pathlib import Path
 
 import pytest
 
-from tests.helpers import write_script, write_user_configuration, write_workflow
+from tests.helpers import (
+    commit_index,
+    init_repository,
+    write_script,
+    write_user_configuration,
+    write_workflow,
+)
 from workgraph.sandboxing import SandboxingError, check_node_access
 from workgraph.user_configuration import Mount, UserConfiguration, load_user_configuration
 from workgraph.workflow import WorkflowDefinition, load_workflow
@@ -50,7 +56,11 @@ def test_a_symbolic_link_to_a_missing_target_is_a_missing_source(
     user_configuration = build_user_configuration({"cache": build_mount(dangling_link)})
     with pytest.raises(SandboxingError) as error:
         check_node_access(
-            WORKFLOW_NAME, workflow, user_configuration, str(project / ".workgraph" / "run")
+            WORKFLOW_NAME,
+            workflow,
+            user_configuration,
+            os.path.realpath(project),
+            str(project / ".workgraph" / "run"),
         )
     assert str(error.value) == (
         f"{WORKFLOW_NAME}: node 'check': mount 'cache': source {dangling_link} is missing"
@@ -89,7 +99,11 @@ def test_destinations_with_one_normalized_path_clash_and_the_message_names_the_f
     )
     with pytest.raises(SandboxingError) as error:
         check_node_access(
-            WORKFLOW_NAME, workflow, user_configuration, str(project / ".workgraph" / "run")
+            WORKFLOW_NAME,
+            workflow,
+            user_configuration,
+            os.path.realpath(project),
+            str(project / ".workgraph" / "run"),
         )
     assert str(error.value) == (
         f"{WORKFLOW_NAME}: node 'check': mounts 'beta' and 'alpha' "
@@ -114,7 +128,13 @@ def test_a_destination_at_or_inside_the_run_record_directory_is_provided_by_work
     )
     workflow = write_then_load_workflow(project, "command_with_access", CACHE_ACCESS)
     with pytest.raises(SandboxingError) as error:
-        check_node_access(WORKFLOW_NAME, workflow, user_configuration, str(run_record_directory))
+        check_node_access(
+            WORKFLOW_NAME,
+            workflow,
+            user_configuration,
+            os.path.realpath(project),
+            str(run_record_directory),
+        )
     assert str(error.value) == (
         f"{WORKFLOW_NAME}: node 'check': mount 'cache': "
         f"destination {destination} is provided by workgraph"
@@ -144,7 +164,11 @@ def test_the_interpreter_and_script_paths_are_provided_by_workgraph_for_a_script
     workflow = write_then_load_workflow(project, "script_with_access")
     with pytest.raises(SandboxingError) as error:
         check_node_access(
-            WORKFLOW_NAME, workflow, user_configuration, str(project / ".workgraph" / "run")
+            WORKFLOW_NAME,
+            workflow,
+            user_configuration,
+            os.path.realpath(project),
+            str(project / ".workgraph" / "run"),
         )
     assert str(error.value) == (
         f"{WORKFLOW_NAME}: node 'check': mount 'cache': "
@@ -164,9 +188,17 @@ def test_the_interpreter_paths_pass_for_a_command_node(
         {"cache": build_mount(cache_source, destination=interpreter_path)}
     )
     workflow = write_then_load_workflow(project, "command_with_access", CACHE_ACCESS)
-    check_node_access(
-        WORKFLOW_NAME, workflow, user_configuration, str(project / ".workgraph" / "run")
+    start_check_mounts = check_node_access(
+        WORKFLOW_NAME,
+        workflow,
+        user_configuration,
+        os.path.realpath(project),
+        str(project / ".workgraph" / "run"),
     )
+    assert start_check_mounts.resolved_mounts == {
+        "cache": Mount(str(cache_source), interpreter_path, read_only=True)
+    }
+    assert start_check_mounts.skipped_mounts == {}
 
 
 @pytest.mark.parametrize(
@@ -179,13 +211,22 @@ def test_the_home_path_and_the_target_directory_pass(
 ) -> None:
     cache_source = tmp_path / "cache-source"
     cache_source.mkdir()
+    destination = str(build_destination(project, home))
     user_configuration = build_user_configuration(
-        {"cache": build_mount(cache_source, destination=str(build_destination(project, home)))}
+        {"cache": build_mount(cache_source, destination=destination)}
     )
     workflow = write_then_load_workflow(project, "command_with_access", CACHE_ACCESS)
-    check_node_access(
-        WORKFLOW_NAME, workflow, user_configuration, str(project / ".workgraph" / "run")
+    start_check_mounts = check_node_access(
+        WORKFLOW_NAME,
+        workflow,
+        user_configuration,
+        os.path.realpath(project),
+        str(project / ".workgraph" / "run"),
     )
+    assert start_check_mounts.resolved_mounts == {
+        "cache": Mount(str(cache_source), destination, read_only=True)
+    }
+    assert start_check_mounts.skipped_mounts == {}
 
 
 def test_a_name_listed_twice_counts_once(project: Path, tmp_path: Path) -> None:
@@ -195,9 +236,17 @@ def test_a_name_listed_twice_counts_once(project: Path, tmp_path: Path) -> None:
     workflow = write_then_load_workflow(
         project, "command_with_access", {"nodes.check.access": ["cache", "cache"]}
     )
-    check_node_access(
-        WORKFLOW_NAME, workflow, user_configuration, str(project / ".workgraph" / "run")
+    start_check_mounts = check_node_access(
+        WORKFLOW_NAME,
+        workflow,
+        user_configuration,
+        os.path.realpath(project),
+        str(project / ".workgraph" / "run"),
     )
+    assert start_check_mounts.resolved_mounts == {
+        "cache": Mount(str(cache_source), str(cache_source), read_only=True)
+    }
+    assert start_check_mounts.skipped_mounts == {}
 
 
 @pytest.mark.parametrize(
@@ -229,7 +278,11 @@ def test_the_first_node_in_file_order_fails_and_a_fanned_out_node_is_checked(
     workflow = write_then_load_workflow(project, workflow_file_name, overrides)
     with pytest.raises(SandboxingError) as error:
         check_node_access(
-            WORKFLOW_NAME, workflow, user_configuration, str(project / ".workgraph" / "run")
+            WORKFLOW_NAME,
+            workflow,
+            user_configuration,
+            os.path.realpath(project),
+            str(project / ".workgraph" / "run"),
         )
     failing_mount = f"{failing_node}-cache"
     assert str(error.value) == (
@@ -243,35 +296,307 @@ def test_the_access_of_an_agent_node_is_not_resolved(project: Path, tmp_path: Pa
     cache_source.mkdir()
     user_configuration = build_user_configuration({"cache": build_mount(cache_source)})
     workflow = write_then_load_workflow(project, "agent_then_command_with_access")
-    check_node_access(
-        WORKFLOW_NAME, workflow, user_configuration, str(project / ".workgraph" / "run")
+    start_check_mounts = check_node_access(
+        WORKFLOW_NAME,
+        workflow,
+        user_configuration,
+        os.path.realpath(project),
+        str(project / ".workgraph" / "run"),
+    )
+    assert start_check_mounts.resolved_mounts == {
+        "cache": Mount(str(cache_source), str(cache_source), read_only=True)
+    }
+    assert start_check_mounts.skipped_mounts == {}
+
+
+def test_a_node_without_access_takes_the_defaults_access(project: Path, tmp_path: Path) -> None:
+    missing_source = tmp_path / "cache-missing-source"
+    user_configuration = build_user_configuration({"cache": build_mount(missing_source)})
+    workflow = write_then_load_workflow(project, "defaults_access", {"nodes.check.access": None})
+    with pytest.raises(SandboxingError) as error:
+        check_node_access(
+            WORKFLOW_NAME,
+            workflow,
+            user_configuration,
+            os.path.realpath(project),
+            str(project / ".workgraph" / "run"),
+        )
+    assert str(error.value) == (
+        f"{WORKFLOW_NAME}: node 'check': mount 'cache': source {missing_source} is missing"
     )
 
 
-@pytest.mark.parametrize(
-    ("overrides", "build_expectation"),
-    [
-        (
-            {"nodes.check.access": None},
-            lambda message: pytest.raises(SandboxingError, match=rf"\A{re.escape(message)}\Z"),
-        ),
-        ({}, lambda message: nullcontext()),
-    ],
-    ids=["no-access-on-the-node", "an-empty-access-on-the-node"],
-)
-def test_a_node_without_access_takes_the_defaults_access(
-    project: Path,
-    tmp_path: Path,
-    overrides: dict[str, object],
-    build_expectation: Callable[[str], AbstractContextManager[object]],
+def test_a_node_with_an_empty_access_does_not_take_the_defaults_access(
+    project: Path, tmp_path: Path
 ) -> None:
     missing_source = tmp_path / "cache-missing-source"
     user_configuration = build_user_configuration({"cache": build_mount(missing_source)})
-    workflow = write_then_load_workflow(project, "defaults_access", overrides)
-    missing_source_message = (
-        f"{WORKFLOW_NAME}: node 'check': mount 'cache': source {missing_source} is missing"
+    workflow = write_then_load_workflow(project, "defaults_access")
+    start_check_mounts = check_node_access(
+        WORKFLOW_NAME,
+        workflow,
+        user_configuration,
+        os.path.realpath(project),
+        str(project / ".workgraph" / "run"),
     )
-    with build_expectation(missing_source_message):
+    assert start_check_mounts.resolved_mounts == {}
+    assert start_check_mounts.skipped_mounts == {}
+
+
+@pytest.mark.parametrize(
+    ("target_directory_name", "working_tree_name"),
+    [("project", "project"), ("project/sub", "project"), ("linked", "linked")],
+    ids=["top-level", "subdirectory", "linked-worktree"],
+)
+def test_the_run_git_sources_resolve_to_the_run_working_tree_and_the_run_git_directory(
+    project: Path, tmp_path: Path, target_directory_name: str, working_tree_name: str
+) -> None:
+    init_repository(project)
+    commit_index(project, "init")
+    (project / "sub").mkdir()
+    subprocess.run(
+        ["git", "worktree", "add", "-q", str(tmp_path / "linked")], check=True, cwd=project
+    )
+    user_configuration = build_user_configuration(
+        {
+            "tree": Mount("@tree", "@tree", read_only=True),
+            "git": Mount("@git", "@git", read_only=False),
+        }
+    )
+    workflow = write_then_load_workflow(
+        project, "command_with_access", {"nodes.check.access": ["tree", "git"]}
+    )
+
+    start_check_mounts = check_node_access(
+        WORKFLOW_NAME,
+        workflow,
+        user_configuration,
+        os.path.realpath(tmp_path / target_directory_name),
+        str(project / ".workgraph" / "run"),
+    )
+
+    run_working_tree = os.path.realpath(tmp_path / working_tree_name)
+    run_git_directory = os.path.realpath(project / ".git")
+    assert start_check_mounts.resolved_mounts == {
+        "tree": Mount(run_working_tree, run_working_tree, read_only=True),
+        "git": Mount(run_git_directory, run_git_directory, read_only=False),
+    }
+    assert start_check_mounts.skipped_mounts == {}
+
+
+def set_up_no_repository(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Return a directory that no git working tree contains, whatever lies above tmp_path."""
+    target_directory = tmp_path / "outside"
+    target_directory.mkdir()
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", os.path.realpath(tmp_path))
+    return target_directory
+
+
+def set_up_empty_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Return a repository and leave git out of PATH."""
+    target_directory = tmp_path / "repository"
+    target_directory.mkdir()
+    init_repository(target_directory)
+    empty_directory = tmp_path / "empty"
+    empty_directory.mkdir()
+    monkeypatch.setenv("PATH", str(empty_directory))
+    return target_directory
+
+
+@pytest.mark.parametrize("source", ["@tree", "@git"])
+@pytest.mark.parametrize(
+    "set_up",
+    [set_up_no_repository, set_up_empty_path],
+    ids=["no-repository", "empty-path"],
+)
+def test_a_run_git_source_outside_a_git_working_tree_or_without_git_is_missing(
+    project: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    source: str,
+    set_up: Callable[[Path, pytest.MonkeyPatch], Path],
+) -> None:
+    user_configuration = build_user_configuration(
+        {"run-source": Mount(source, source, read_only=True)}
+    )
+    workflow = write_then_load_workflow(
+        project, "command_with_access", {"nodes.check.access": ["run-source"]}
+    )
+    target_directory = set_up(tmp_path, monkeypatch)
+
+    with pytest.raises(SandboxingError) as error:
         check_node_access(
-            WORKFLOW_NAME, workflow, user_configuration, str(project / ".workgraph" / "run")
+            WORKFLOW_NAME,
+            workflow,
+            user_configuration,
+            os.path.realpath(target_directory),
+            str(project / ".workgraph" / "run"),
         )
+
+    assert str(error.value) == (
+        f"{WORKFLOW_NAME}: node 'check': mount 'run-source': source {source}: "
+        f"{os.path.realpath(target_directory)} is in no git working tree"
+    )
+
+
+def test_optional_mounts_with_a_missing_source_are_skipped_once_in_the_order_the_check_meets_them(
+    project: Path, tmp_path: Path
+) -> None:
+    data_source = tmp_path / "data-source"
+    data_source.mkdir()
+    data_mount = build_mount(data_source)
+    skipped_mounts = {
+        mount_name: Mount(
+            str(tmp_path / f"{mount_name}-missing"),
+            str(tmp_path / f"{mount_name}-missing"),
+            read_only=True,
+            optional=True,
+        )
+        for mount_name in ("alpha", "beta")
+    }
+    user_configuration = build_user_configuration({"data": data_mount, **skipped_mounts})
+    workflow = write_then_load_workflow(
+        project,
+        "chain",
+        {
+            "nodes.first.access": ["alpha", "data", "beta"],
+            "nodes.second.access": ["beta", "data", "alpha"],
+        },
+    )
+
+    start_check_mounts = check_node_access(
+        WORKFLOW_NAME,
+        workflow,
+        user_configuration,
+        os.path.realpath(project),
+        str(project / ".workgraph" / "run"),
+    )
+
+    assert list(start_check_mounts.skipped_mounts.items()) == list(skipped_mounts.items())
+    assert start_check_mounts.resolved_mounts == {"data": data_mount}
+
+
+def test_a_skipped_mount_is_ignored_by_the_same_destination_rule(
+    project: Path, tmp_path: Path
+) -> None:
+    data_source = tmp_path / "data-source"
+    data_source.mkdir()
+    data_mount = build_mount(data_source)
+    skipped_mount = Mount(
+        str(tmp_path / "optional-missing"), str(data_source), read_only=True, optional=True
+    )
+    user_configuration = build_user_configuration({"optional": skipped_mount, "data": data_mount})
+    workflow = write_then_load_workflow(
+        project, "command_with_access", {"nodes.check.access": ["optional", "data"]}
+    )
+
+    start_check_mounts = check_node_access(
+        WORKFLOW_NAME,
+        workflow,
+        user_configuration,
+        os.path.realpath(project),
+        str(project / ".workgraph" / "run"),
+    )
+
+    assert start_check_mounts.resolved_mounts == {"data": data_mount}
+    assert start_check_mounts.skipped_mounts == {"optional": skipped_mount}
+
+
+@pytest.mark.parametrize(
+    "access_names",
+    [["inner", "middle", "outer"], ["inner", "outer", "middle"]],
+    ids=["the-read-only-mount-is-first", "the-read-write-mount-is-first"],
+)
+def test_a_missing_mount_point_names_the_first_containing_mount_in_access_order(
+    project: Path, tmp_path: Path, access_names: list[str]
+) -> None:
+    outer_source = tmp_path / "outer-source"
+    (outer_source / "middle").mkdir(parents=True)
+    middle_source = tmp_path / "middle-source"
+    middle_source.mkdir()
+    inner_source = tmp_path / "inner-source"
+    inner_source.mkdir()
+    outer_destination = tmp_path / "outer-destination"
+    user_configuration = build_user_configuration(
+        {
+            "outer": Mount(str(outer_source), str(outer_destination), read_only=False),
+            "middle": Mount(str(middle_source), str(outer_destination / "middle"), read_only=True),
+            "inner": Mount(
+                str(inner_source), str(outer_destination / "middle" / "missing"), read_only=True
+            ),
+        }
+    )
+    workflow = write_then_load_workflow(
+        project, "command_with_access", {"nodes.check.access": access_names}
+    )
+    expected_missing_mount_points = {
+        "middle": f"{middle_source}/missing does not exist inside read-only mount 'middle'",
+        "outer": f"{outer_source}/middle/missing does not exist inside read-write mount 'outer'",
+    }
+
+    with pytest.raises(SandboxingError) as error:
+        check_node_access(
+            WORKFLOW_NAME,
+            workflow,
+            user_configuration,
+            os.path.realpath(project),
+            str(project / ".workgraph" / "run"),
+        )
+
+    assert str(error.value) == (
+        f"{WORKFLOW_NAME}: node 'check': mount 'inner': mount point "
+        f"{expected_missing_mount_points[access_names[1]]}"
+    )
+
+
+def test_the_mount_point_rule_ignores_a_skipped_mount(project: Path, tmp_path: Path) -> None:
+    inner_source = tmp_path / "inner-source"
+    inner_source.mkdir()
+    outer_destination = tmp_path / "outer-destination"
+    inner_mount = build_mount(inner_source, str(outer_destination / "missing"))
+    outer_mount = Mount(
+        str(tmp_path / "outer-missing"), str(outer_destination), read_only=False, optional=True
+    )
+    user_configuration = build_user_configuration({"inner": inner_mount, "outer": outer_mount})
+    workflow = write_then_load_workflow(
+        project, "command_with_access", {"nodes.check.access": ["inner", "outer"]}
+    )
+
+    start_check_mounts = check_node_access(
+        WORKFLOW_NAME,
+        workflow,
+        user_configuration,
+        os.path.realpath(project),
+        str(project / ".workgraph" / "run"),
+    )
+
+    assert start_check_mounts.resolved_mounts == {"inner": inner_mount}
+    assert start_check_mounts.skipped_mounts == {"outer": outer_mount}
+
+
+def test_the_mount_point_rule_follows_no_symbolic_link(project: Path, tmp_path: Path) -> None:
+    link_target = tmp_path / "real"
+    link_target.mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(link_target)
+    outer_source = tmp_path / "outer-source"
+    outer_source.mkdir()
+    inner_source = tmp_path / "inner-source"
+    inner_source.mkdir()
+    outer_mount = build_mount(outer_source, str(link))
+    inner_mount = build_mount(inner_source, str(link_target / "missing"))
+    user_configuration = build_user_configuration({"outer": outer_mount, "inner": inner_mount})
+    workflow = write_then_load_workflow(
+        project, "command_with_access", {"nodes.check.access": ["outer", "inner"]}
+    )
+
+    start_check_mounts = check_node_access(
+        WORKFLOW_NAME,
+        workflow,
+        user_configuration,
+        os.path.realpath(project),
+        str(project / ".workgraph" / "run"),
+    )
+
+    assert start_check_mounts.resolved_mounts == {"outer": outer_mount, "inner": inner_mount}
+    assert start_check_mounts.skipped_mounts == {}

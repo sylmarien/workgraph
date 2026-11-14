@@ -1,20 +1,27 @@
 """Tests of the container of a podman run: the mounts, the environment, and the files of a node run."""
 
 import os
+import re
+import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 
 from tests.helpers import (
     build_outcome_response,
+    commit_index,
     find_event,
+    init_repository,
     mask_durations,
     queue_agent_responses,
     queue_responses,
+    read_project_journal,
     read_project_output,
     read_project_state,
     read_spawn_argv,
+    stage_paths,
     write_script,
     write_user_configuration,
     write_workflow,
@@ -29,6 +36,13 @@ WORKFLOW_NAME = "contained"
 READ_ONLY_DESTINATION = "/workgraph-probe-ro"
 READ_WRITE_DESTINATION = "/workgraph-probe-rw"
 RUN_RECORD_DESTINATION = "/workgraph-run-record"
+MISSING_COMMAND = "workgraph-no-such-cmd"
+# The commit succeeds only where the git directory is writable, and the touch fails where the
+# working tree is read-only.
+RUN_GIT_COMMIT_AND_TOUCH_COMMAND = (
+    "sh -c 'git -c user.name=probe -c user.email=probe@example.com commit --allow-empty -m probe"
+    " && touch README'"
+)
 # The harness command runs `claude` only on the host (no `/run/.containerenv`) with the
 # environment of workgraph (`WG_PROBE`).
 HOST_ONLY_HARNESS_SCRIPT = (
@@ -117,6 +131,255 @@ def test_a_write_to_a_read_write_mount_reaches_the_source(
     assert end_event["handoff"] is None
     assert (source / "probe").is_file()
     assert os.stat(source / "probe").st_uid == os.getuid()
+
+
+def commit_readme(repository: Path) -> None:
+    """Commit a tracked `README` in the repository."""
+    (repository / "README").write_text("readme\n")
+    stage_paths(repository, "README")
+    commit_index(repository, "init")
+
+
+def set_up_linked_worktree(project: Path, tmp_path: Path) -> None:
+    """Make the project a linked worktree of a repository under tmp_path."""
+    repository = tmp_path / "repository"
+    repository.mkdir()
+    init_repository(repository)
+    commit_readme(repository)
+    subprocess.run(["git", "worktree", "add", "-q", str(project)], check=True, cwd=repository)
+
+
+def set_up_main_working_tree(project: Path, tmp_path: Path) -> None:
+    """Make the project the main working tree of a repository."""
+    init_repository(project)
+    commit_readme(project)
+
+
+@pytest.mark.parametrize(
+    ("set_up_repository", "access"),
+    [
+        (set_up_linked_worktree, ["usr", "tree", "git"]),
+        (set_up_main_working_tree, ["usr", "git", "tree"]),
+    ],
+    ids=["linked-worktree", "main-working-tree"],
+)
+def test_a_read_only_run_working_tree_and_a_read_write_run_git_directory_allow_a_commit_and_refuse_an_edit(
+    project: Path,
+    home: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    set_up_repository: Callable[[Path, Path], None],
+    access: list[str],
+) -> None:
+    set_up_repository(project, tmp_path)
+    readme_modification_time = os.stat(project / "README").st_mtime_ns
+    # The image has no git, so the read-only `/usr` of the host gives the container its git.
+    write_user_configuration(
+        home,
+        "podman",
+        {
+            "mounts": {
+                "usr": {"source": "/usr", "mode": "ro"},
+                "tree": {"source": "@tree", "mode": "ro"},
+                "git": {"source": "@git", "mode": "rw"},
+            }
+        },
+    )
+    write_command_workflow(project, RUN_GIT_COMMIT_AND_TOUCH_COMMAND, access)
+    assert main(["run", WORKFLOW_NAME, "input"]) == 0
+    captured = capsys.readouterr()
+    assert mask_durations(captured.out) == "check: fail\nEND · spent Ns\n"
+    assert captured.err == ""
+    # The commit prints its summary on stdout, and the touch fails on stderr.
+    stdout_text = read_project_output("check#1", "stdout").removesuffix("\n")
+    assert re.fullmatch(r"\[\S+ [0-9a-f]+\] probe", stdout_text)
+    stderr_text = read_project_output("check#1", "stderr").removesuffix("\n")
+    assert "Read-only file system" in stderr_text
+    end_event = find_event(project, "check#1", "end")
+    assert end_event["outcome"] == "fail"
+    assert end_event["handoff"] == (
+        f"{RUN_GIT_COMMIT_AND_TOUCH_COMMAND}\n"
+        "exit 1\n"
+        f"{project / RUN_DIR / 'check#1.stdout'}\n"
+        f"{project / RUN_DIR / 'check#1.stderr'}\n"
+        "\n"
+        "stdout:\n"
+        f"{stdout_text}\n"
+        "\n"
+        "stderr:\n"
+        f"{stderr_text}"
+    )
+    last_commit_summary = subprocess.run(
+        ["git", "log", "-1", "--format=%s"], check=True, cwd=project, capture_output=True, text=True
+    )
+    assert last_commit_summary.stdout == "probe\n"
+    assert os.stat(project / "README").st_mtime_ns == readme_modification_time
+
+
+def test_an_optional_run_working_tree_outside_a_git_working_tree_is_skipped_with_a_journal_event(
+    project: Path,
+    home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    frozen_clock: None,
+) -> None:
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", os.path.realpath(tmp_path))
+    write_user_configuration(
+        home,
+        "podman",
+        {"mounts": {"tree": {"source": "@tree", "mode": "rw", "optional": True}}},
+    )
+    write_command_workflow(project, "sh -c 'pwd; ls -A'", ["tree"])
+    assert main(["run", WORKFLOW_NAME, "input"]) == 0
+    captured = capsys.readouterr()
+    assert mask_durations(captured.out) == "check: pass\nEND · spent Ns\n"
+    assert captured.err == ""
+    # The container gets no run working tree, so it holds the empty tmpfs at the target directory.
+    assert read_project_output("check#1", "stdout") == f"{os.path.realpath(project)}\n"
+    assert read_project_output("check#1", "stderr") == ""
+    end_event = find_event(project, "check#1", "end")
+    assert end_event["outcome"] == "pass"
+    assert end_event["handoff"] is None
+    journal = read_project_journal(project)
+    assert [event["event"] for event in journal[:3]] == ["run", "mount_skipped", "start"]
+    assert [event["event"] for event in journal].count("mount_skipped") == 1
+    skipped_event = journal[1]
+    assert set(skipped_event) == {"event", "time", "mount", "source"}
+    assert skipped_event["mount"] == "tree"
+    assert skipped_event["source"] == "@tree"
+    assert main(["show-journal"]) == 0
+    assert mask_durations(capsys.readouterr().out) == (
+        '2026-08-31T12:02:00+02:00  run: contained "input"\n'
+        "2026-08-31T12:02:00+02:00  mount 'tree' skipped: @tree is missing\n"
+        "2026-08-31T12:02:00+02:00  check#1: started\n"
+        "2026-08-31T12:02:00+02:00  check#1: pass → END  Ns\n"
+        "2026-08-31T12:02:00+02:00  END · spent Ns\n"
+    )
+
+
+def test_an_optional_mount_with_a_missing_source_is_skipped_once_for_two_command_nodes(
+    project: Path,
+    home: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    frozen_clock: None,
+) -> None:
+    missing_source = tmp_path / "missing"
+    write_user_configuration(
+        home,
+        "podman",
+        {
+            "mounts": {
+                "absent": {
+                    **build_mount(missing_source, "ro", READ_ONLY_DESTINATION),
+                    "optional": True,
+                }
+            }
+        },
+    )
+    write_workflow(
+        project,
+        "chain",
+        {
+            "nodes.first.command": "true",
+            "nodes.first.access": ["absent"],
+            "nodes.second.command": "true",
+            "nodes.second.access": ["absent"],
+        },
+        WORKFLOW_NAME,
+    )
+    assert main(["run", WORKFLOW_NAME, "input"]) == 0
+    captured = capsys.readouterr()
+    assert mask_durations(captured.out) == "first: pass\nsecond: pass\nEND · spent Ns\n"
+    assert captured.err == ""
+    assert find_event(project, "first#1", "end")["outcome"] == "pass"
+    assert find_event(project, "second#1", "end")["outcome"] == "pass"
+    skipped_events = [
+        event for event in read_project_journal(project) if event["event"] == "mount_skipped"
+    ]
+    assert len(skipped_events) == 1
+    assert set(skipped_events[0]) == {"event", "time", "mount", "source"}
+    assert skipped_events[0]["mount"] == "absent"
+    assert skipped_events[0]["source"] == str(missing_source)
+    assert main(["show-journal"]) == 0
+    assert mask_durations(capsys.readouterr().out) == (
+        '2026-08-31T12:02:00+02:00  run: contained "input"\n'
+        f"2026-08-31T12:02:00+02:00  mount 'absent' skipped: {missing_source} is missing\n"
+        "2026-08-31T12:02:00+02:00  first#1: started\n"
+        "2026-08-31T12:02:00+02:00  first#1: pass → second  Ns\n"
+        "2026-08-31T12:02:00+02:00  second#1: started\n"
+        "2026-08-31T12:02:00+02:00  second#1: pass → END  Ns\n"
+        "2026-08-31T12:02:00+02:00  END · spent Ns\n"
+    )
+
+
+def test_a_resume_writes_the_mount_skipped_event_after_its_resume_event(
+    project: Path, home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    missing_source = tmp_path / "missing"
+    write_command_workflow(project, MISSING_COMMAND, ["absent"])
+    assert main(["run", WORKFLOW_NAME, "input"]) == 2
+    capsys.readouterr()
+    write_command_workflow(project, "true", ["absent"])
+    write_user_configuration(
+        home,
+        "podman",
+        {
+            "mounts": {
+                "absent": {
+                    **build_mount(missing_source, "ro", READ_ONLY_DESTINATION),
+                    "optional": True,
+                }
+            }
+        },
+    )
+    assert main(["resume"]) == 0
+    captured = capsys.readouterr()
+    assert mask_durations(captured.out) == "check: pass\nEND · spent Ns\n"
+    assert captured.err == ""
+    assert find_event(project, "check#2", "end")["outcome"] == "pass"
+    journal = read_project_journal(project)
+    event_names = [event["event"] for event in journal]
+    assert event_names.count("mount_skipped") == 1
+    skipped_event = journal[event_names.index("resume") + 1]
+    assert set(skipped_event) == {"event", "time", "mount", "source"}
+    assert skipped_event["event"] == "mount_skipped"
+    assert skipped_event["mount"] == "absent"
+    assert skipped_event["source"] == str(missing_source)
+
+
+def test_nested_mounts_of_the_run_working_tree_leave_no_host_path_of_another_uid(
+    project: Path, home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    set_up_main_working_tree(project, tmp_path)
+    (project / "sub").mkdir()
+    sub_source = tmp_path / "sub-source"
+    sub_source.mkdir()
+    real_project = os.path.realpath(project)
+    write_user_configuration(
+        home,
+        "podman",
+        {
+            "mounts": {
+                "tree": {"source": "@tree", "mode": "rw"},
+                "git": {"source": "@git", "mode": "ro"},
+                "sub": build_mount(sub_source, "ro", os.path.join(real_project, "sub")),
+            }
+        },
+    )
+    write_command_workflow(project, "true", ["tree", "git", "sub"])
+    assert main(["run", WORKFLOW_NAME, "input"]) == 0
+    captured = capsys.readouterr()
+    assert mask_durations(captured.out) == "check: pass\nEND · spent Ns\n"
+    assert captured.err == ""
+    assert find_event(project, "check#1", "end")["outcome"] == "pass"
+    # A mount point that podman creates on the host gets a subordinate uid.
+    foreign_paths = subprocess.run(
+        ["find", real_project, "!", "-uid", str(os.getuid())], capture_output=True, text=True
+    )
+    assert foreign_paths.returncode == 0
+    assert foreign_paths.stdout == ""
 
 
 def test_a_command_node_run_sees_only_home_path_and_the_image_variables(

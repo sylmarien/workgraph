@@ -5,10 +5,11 @@ import shutil
 import subprocess
 import sys
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import cast
+from typing import NamedTuple, cast
 
+from workgraph.git import read_git_output, read_run_git_directory
 from workgraph.user_configuration import Mount, UserConfiguration
 from workgraph.workflow import NodeDefinition, WorkflowDefinition, find_node_kind, resolve_access
 
@@ -26,6 +27,24 @@ class ContainerMount:
     source: str | None
     destination: str
     read_only: bool
+
+
+class RunGitSource(NamedTuple):
+    """The path that "@tree" or "@git" resolves to, or the description of its missing source."""
+
+    path: str | None
+    missing_source_description: str | None
+
+
+class StartCheckMounts(NamedTuple):
+    """The mounts of the start check, keyed by catalog name.
+
+    The skipped mounts are the optional mounts with a missing source, as the user configuration
+    file built them, in the order the check first meets them.
+    """
+
+    resolved_mounts: dict[str, Mount]
+    skipped_mounts: dict[str, Mount]
 
 
 def check_podman_on_path() -> None:
@@ -55,55 +74,102 @@ def run_start_check(
     workflow_name: str,
     workflow: WorkflowDefinition,
     user_configuration: UserConfiguration,
+    target_directory: str,
     run_record_directory: str,
-) -> None:
-    """Raise SandboxingError unless the podman image exists and the access of every node can mount."""
+) -> StartCheckMounts:
+    """Raise SandboxingError unless the podman image exists and the access of every node can mount.
+
+    It returns the resolved mounts and the skipped mounts of the nodes.
+    """
     image = cast(str, user_configuration.podman_image)
     if _run_podman_quietly("image", "exists", image) != 0:
         raise SandboxingError(f"image {image} is not present; pull it with podman pull {image}")
-    check_node_access(workflow_name, workflow, user_configuration, run_record_directory)
+    return check_node_access(
+        workflow_name, workflow, user_configuration, target_directory, run_record_directory
+    )
 
 
 def check_node_access(
     workflow_name: str,
     workflow: WorkflowDefinition,
     user_configuration: UserConfiguration,
+    target_directory: str,
     run_record_directory: str,
-) -> None:
+) -> StartCheckMounts:
     """Raise SandboxingError unless the access of every command node and script node can mount.
 
-    It visits the nodes in file order and the names of each access in list order.
+    It visits the nodes in file order and the names of each access in list order. It returns the
+    resolved mounts and the skipped mounts of those nodes.
     """
+    run_git_sources = _resolve_run_git_sources(target_directory)
+    resolved_mounts: dict[str, Mount] = {}
+    skipped_mounts: dict[str, Mount] = {}
     for node_name, node_definition in workflow["nodes"].items():
         if find_node_kind(node_definition) == "command":
-            _check_node_mounts(
+            access_names = resolve_access(node_definition, workflow["defaults"])
+            node_mounts = _check_node_mounts(
                 f"{workflow_name}: node '{node_name}': ",
-                resolve_access(node_definition, workflow["defaults"]),
+                access_names,
                 user_configuration.mounts,
+                run_git_sources,
                 _get_script_node_paths(node_definition),
                 run_record_directory,
             )
+            resolved_mounts.update(node_mounts)
+            for access_name in access_names:
+                if access_name not in node_mounts:
+                    skipped_mounts.setdefault(access_name, user_configuration.mounts[access_name])
+    return StartCheckMounts(resolved_mounts, skipped_mounts)
+
+
+def _resolve_run_git_sources(target_directory: str) -> dict[str, RunGitSource]:
+    """Map "@tree" to the run working tree and "@git" to the run git directory."""
+    directory = Path(target_directory)
+    run_git_paths = {
+        "@tree": read_git_output(directory, "rev-parse", "--show-toplevel"),
+        "@git": read_run_git_directory(directory),
+    }
+    return {
+        source: RunGitSource(None, f"source {source}: {target_directory} is in no git working tree")
+        if run_git_path is None
+        else RunGitSource(os.path.normpath(run_git_path), None)
+        for source, run_git_path in run_git_paths.items()
+    }
 
 
 def _check_node_mounts(
     message_prefix: str,
     access_names: list[str],
     mounts: dict[str, Mount],
+    run_git_sources: dict[str, RunGitSource],
     script_node_paths: set[str],
     run_record_directory: str,
-) -> None:
-    """Raise SandboxingError unless every access name of a node names a mount that can mount."""
+) -> dict[str, Mount]:
+    """Raise SandboxingError unless every access name of a node names a mount that can mount.
+
+    It returns the resolved mounts of the access in access order, without the skipped mounts.
+    """
     access_name_by_destination: dict[str, str] = {}
+    checked_mounts: dict[str, Mount] = {}
     for access_name in access_names:
         mount = mounts.get(access_name)
         if mount is None:
             raise SandboxingError(
                 f"{message_prefix}access name '{access_name}' is not in the catalog"
             )
-        if not os.path.exists(mount.source):
-            raise SandboxingError(
-                f"{message_prefix}mount '{access_name}': source {mount.source} is missing"
-            )
+        missing_source_description = None
+        if mount.source in run_git_sources:
+            run_git_path, missing_source_description = run_git_sources[mount.source]
+            if run_git_path is not None:
+                mount = replace(mount, source=run_git_path, destination=run_git_path)
+        if missing_source_description is None and not os.path.exists(mount.source):
+            missing_source_description = f"source {mount.source} is missing"
+        if missing_source_description is not None:
+            if not mount.optional:
+                raise SandboxingError(
+                    f"{message_prefix}mount '{access_name}': {missing_source_description}"
+                )
+            continue
         destination = mount.destination
         if destination in access_name_by_destination:
             raise SandboxingError(
@@ -116,6 +182,32 @@ def _check_node_mounts(
                 f"{message_prefix}mount '{access_name}': "
                 f"destination {destination} is provided by workgraph"
             )
+        checked_mounts[access_name] = mount
+    _check_mount_points(message_prefix, checked_mounts)
+    return checked_mounts
+
+
+def _check_mount_points(message_prefix: str, node_mounts: dict[str, Mount]) -> None:
+    """Raise SandboxingError when the host lacks the mount point of a mount inside another mount.
+
+    It tests each mount against the mounts whose destination contains its destination, in access
+    order, at the path under the source of the containing mount.
+    """
+    for inner_name, inner_mount in node_mounts.items():
+        for outer_name, outer_mount in node_mounts.items():
+            if inner_mount.destination != outer_mount.destination and _is_at_or_inside(
+                inner_mount.destination, outer_mount.destination
+            ):
+                host_path = os.path.join(
+                    outer_mount.source,
+                    os.path.relpath(inner_mount.destination, outer_mount.destination),
+                )
+                if not os.path.exists(host_path):
+                    access_mode = "read-only" if outer_mount.read_only else "read-write"
+                    raise SandboxingError(
+                        f"{message_prefix}mount '{inner_name}': mount point {host_path} "
+                        f"does not exist inside {access_mode} mount '{outer_name}'"
+                    )
 
 
 def _get_script_node_paths(node_definition: NodeDefinition) -> set[str]:
@@ -152,13 +244,15 @@ def list_container_mounts(
 ) -> list[ContainerMount]:
     """Return the mounts of the access, the home directory, the read-only paths, then the empty tmpfs.
 
+    It leaves out an access name that the user configuration has no mount for, a skipped mount.
     The home directory is read-write at the host home path unless a mount of the access has that
     destination. The tmpfs is at the target directory unless a mount of the access has it or an
     ancestor as destination, or it is the host home path.
     """
     access_container_mounts = [
         ContainerMount(mount.source, mount.destination, mount.read_only)
-        for mount in (user_configuration.mounts[name] for name in access)
+        for name in access
+        if (mount := user_configuration.mounts.get(name)) is not None
     ]
     access_destinations = [
         container_mount.destination for container_mount in access_container_mounts

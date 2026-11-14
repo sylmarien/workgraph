@@ -117,6 +117,7 @@
   The command reads only the run record and needs no workflow file, with
   `--graph` and with `--follow`. The lines are:
   - `run: <workflow> "<input>"`
+  - `mount '<name>' skipped: <source> is missing`
   - `<node run>: started`, then `resumed <predecessor>` when the node run
     resumed an agent session. The predecessor is the node run whose end
     carried that session, or the session identifier when no end did.

@@ -42,3 +42,36 @@ def test_load_user_configuration_expands_the_tilde_and_defaults_the_destination_
             "notes": Mount("/srv/notes", f"{home}/notes", read_only=True),
         },
     )
+
+
+def test_load_user_configuration_keeps_a_run_git_source_as_written_and_reads_optional(
+    home: Path,
+) -> None:
+    write_user_configuration(
+        home,
+        "podman",
+        {
+            "mounts": {
+                "tree": {"source": "@tree", "mode": "ro", "optional": True},
+                "git": {"source": "@git", "mode": "rw"},
+            }
+        },
+    )
+
+    assert load_user_configuration().mounts == {
+        "tree": Mount("@tree", "@tree", read_only=True, optional=True),
+        "git": Mount("@git", "@git", read_only=False),
+    }
+
+
+def test_load_user_configuration_reads_optional_false_as_not_optional(home: Path) -> None:
+    write_user_configuration(
+        home,
+        "podman",
+        {"mounts": {"cache": {"source": "/srv/x", "mode": "rw", "optional": False}}},
+    )
+
+    mounts = load_user_configuration().mounts
+
+    assert mounts == {"cache": Mount("/srv/x", "/srv/x", read_only=False, optional=False)}
+    assert mounts["cache"].optional is False

@@ -354,6 +354,11 @@ The journal at `.workgraph/run/journal.jsonl` holds the facts that `show-node`,
 `show-journal`, and `show-journal --graph` render. These events carry them:
 
 - `run` carries `start`, the start node of the workflow.
+- `mount_skipped` carries `mount`, the catalog name of a skipped optional
+  mount, and `source`, its source after `~` expansion, or `@tree` or `@git`.
+  `run` writes one event per skipped mount after the `run` event, and `resume`
+  writes them after the `resume` event. The events follow the order in which
+  the start check first meets the mounts. The event prints no progress line.
 - `start` carries `kind`, the node kind: `agent`, `command`, or `map`. On a
   node run of an agent node, it also carries `harness`, the harness that node
   run resolves. A fanned-out node run carries both as any other node run does.
