@@ -49,6 +49,8 @@ class AgentInvocation:
     previous_cost: float = 0.0
     # The absolute path of the run git directory, or None outside a git repository.
     run_git_directory: Path | None = None
+    # The source of the home mount of the node's harness with sandboxing "podman"; None with "none".
+    home_mount_source: Path | None = None
 
     def get_previous_cost(self, spawn_session: str | None) -> float:
         """Return the cost the session held before the spawn; 0 when the spawn did not resume it."""
@@ -74,6 +76,10 @@ class AgentInvocation:
 
 class Harness(Protocol):
     """What workgraph needs of a harness to run an agent node and render its output."""
+
+    # The variable that names the harness home, and the harness home without it.
+    HOME_VARIABLE: str
+    DEFAULT_HOME: str
 
     def build_argv(self, invocation: AgentInvocation) -> AbstractContextManager[list[str]]:
         """Yield the argv that runs the agent; a file the argv names exists for the with block.

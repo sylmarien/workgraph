@@ -4,6 +4,8 @@ import re
 from collections.abc import Callable
 from typing import Any, TypeGuard, cast
 
+from workgraph.harness import HARNESS_NAMES
+
 NAME_LIST_SHAPE = "a non-empty list of distinct non-empty strings"
 HARNESS_COMMAND_SHAPE = "a non-empty string or a non-empty list of non-empty strings"
 ASCII_NAME_PATTERN = re.compile(r"[A-Za-z0-9_-]+")
@@ -15,6 +17,7 @@ GROUP_SHAPE = f"a non-empty list of non-empty strings of {ASCII_NAME_CHARACTERS}
 SANDBOXING_SHAPE = '"podman" or "none"'
 SELINUX_SHAPE = '"confined" or "disabled"'
 MOUNT_MODE_SHAPE = '"ro" or "rw"'
+HOME_SHAPE = ", ".join(f'"{name}"' for name in HARNESS_NAMES[:-1]) + f', or "{HARNESS_NAMES[-1]}"'
 MOUNT_PATH_SHAPE = "an absolute path, ~, or a path that starts with ~/"
 RUN_MOUNT_SOURCES = ("@tree", "@git")
 MOUNT_SOURCE_SHAPE = 'an absolute path, ~, a path that starts with ~/, "@tree", or "@git"'
@@ -75,6 +78,7 @@ SHAPE_CHECKS: dict[str, Callable[[object], bool]] = {
     SANDBOXING_SHAPE: lambda value: value in ("podman", "none"),
     SELINUX_SHAPE: lambda value: value in ("confined", "disabled"),
     MOUNT_MODE_SHAPE: lambda value: value in ("ro", "rw"),
+    HOME_SHAPE: lambda value: value in HARNESS_NAMES,
     MOUNT_PATH_SHAPE: _is_mount_path,
     MOUNT_SOURCE_SHAPE: lambda value: _is_mount_path(value) or value in RUN_MOUNT_SOURCES,
     "a boolean": lambda value: isinstance(value, bool),

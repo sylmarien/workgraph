@@ -18,6 +18,9 @@ from workgraph.harness import (
     zero_invalid_cost,
 )
 
+HOME_VARIABLE = "PI_CODING_AGENT_DIR"
+DEFAULT_HOME = "~/.pi/agent"
+
 OUTCOME_INSTRUCTION = (
     "When you finish, your final message is a single JSON object and nothing else. "
     "Do not wrap it in a code fence. The object matches this JSON schema: "

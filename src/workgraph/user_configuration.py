@@ -11,6 +11,7 @@ from workgraph.validation import (
     ASCII_NAME_SHAPE,
     GROUP_SHAPE,
     HARNESS_COMMAND_SHAPE,
+    HOME_SHAPE,
     MOUNT_MODE_SHAPE,
     MOUNT_PATH_SHAPE,
     MOUNT_SOURCE_SHAPE,
@@ -28,6 +29,7 @@ MOUNT_SHAPES = {
     "mode": MOUNT_MODE_SHAPE,
     "destination": MOUNT_PATH_SHAPE,
     "optional": "a boolean",
+    "home": HOME_SHAPE,
 }
 
 
@@ -43,6 +45,7 @@ class Mount:
     destination: str
     read_only: bool
     optional: bool = False
+    home: str | None = None
 
 
 @dataclass(frozen=True)
@@ -82,6 +85,11 @@ def _validate_mount(message_prefix: str, name: str, configured_mount: dict[str, 
         raise UserConfigurationError(
             f"{message_prefix}'mounts.{name}.destination' is not allowed"
             f" when 'mounts.{name}.source' is \"{source}\""
+        )
+    if "home" in configured_mount and configured_mount["mode"] == "ro":
+        raise UserConfigurationError(
+            f"{message_prefix}'mounts.{name}.home' is not allowed"
+            f" when 'mounts.{name}.mode' is \"ro\""
         )
 
 
@@ -198,6 +206,7 @@ def load_user_configuration() -> UserConfiguration:
             destination=os.path.normpath(destination),
             read_only=configured_mount["mode"] == "ro",
             optional=configured_mount.get("optional", False),
+            home=configured_mount.get("home"),
         )
     groups = configuration.get("groups", {})
     _validate_groups(message_prefix, groups, mounts)

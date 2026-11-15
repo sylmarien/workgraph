@@ -1,5 +1,6 @@
 """Tests of the container of a podman run: the mounts, the environment, and the files of a node run."""
 
+import json
 import os
 import re
 import subprocess
@@ -10,10 +11,19 @@ from pathlib import Path
 import pytest
 
 from tests.helpers import (
+    AGENT_CONTAINER_ACCESS,
+    FIXTURES_DIR,
+    build_claude_session_event,
+    build_codex_response,
+    build_codex_usage,
     build_outcome_response,
+    build_pi_response,
     commit_index,
     find_event,
+    find_flag_value,
     init_repository,
+    install_script,
+    list_run_containers,
     mask_durations,
     queue_agent_responses,
     queue_responses,
@@ -21,6 +31,8 @@ from tests.helpers import (
     read_project_output,
     read_project_state,
     read_spawn_argv,
+    read_spawn_prompts,
+    set_up_agent_container_mounts,
     stage_paths,
     write_script,
     write_user_configuration,
@@ -43,8 +55,7 @@ RUN_GIT_COMMIT_AND_TOUCH_COMMAND = (
     "sh -c 'git -c user.name=probe -c user.email=probe@example.com commit --allow-empty -m probe"
     " && touch README'"
 )
-# The harness command runs `claude` only on the host (no `/run/.containerenv`) with the
-# environment of workgraph (`WG_PROBE`).
+# The harness runs only on the host, with the environment of workgraph.
 HOST_ONLY_HARNESS_SCRIPT = (
     'test ! -e /run/.containerenv && test "$WG_PROBE" = secret && exec claude "$@"'
 )
@@ -467,22 +478,57 @@ def test_a_command_node_run_sees_only_home_path_and_the_image_variables(
     assert container_environment["PATH"] == os.environ["PATH"]
 
 
+def test_a_command_node_run_sees_the_home_variable_of_its_home_mount(
+    project: Path,
+    home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("WG_PROBE", "secret")
+    pi_home = tmp_path / "pi-home"
+    pi_home.mkdir()
+    write_user_configuration(
+        home,
+        "podman",
+        {"mounts": {"pi-home": {**build_mount(pi_home, "rw", str(pi_home)), "home": "pi"}}},
+    )
+    write_command_workflow(project, "env", ["pi-home"])
+    container_environment = dict(
+        line.split("=", 1) for line in assert_check_passes(capsys, project).splitlines()
+    )
+    assert sorted(container_environment) == sorted(
+        ["HOME", "PATH", "PI_CODING_AGENT_DIR", "container", "HOSTNAME"]
+    )
+    assert container_environment["PI_CODING_AGENT_DIR"] == str(pi_home)
+    assert container_environment["HOME"] == os.environ["HOME"]
+    assert container_environment["PATH"] == os.environ["PATH"]
+
+
 def test_a_script_node_run_reads_its_slot_and_handoff_with_the_interpreter_of_workgraph(
     project: Path,
     home: Path,
+    tmp_path: Path,
     fake_claude: None,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    write_user_configuration(home, "podman")
+    init_repository(project)
+    write_user_configuration(
+        home,
+        "podman",
+        {"mounts": set_up_agent_container_mounts("claude", tmp_path / "claude-home")},
+    )
     write_workflow(
         project,
         "store",
         {
+            "defaults.access": AGENT_CONTAINER_ACCESS,
             "nodes.check": {
                 "script": "print_delivery",
                 "read": ["brief"],
+                "access": [],
                 "transitions": {"pass": "END", "fail": "END"},
-            }
+            },
         },
     )
     write_script(project, "print_delivery", PRINT_DELIVERY_SCRIPT)
@@ -505,17 +551,23 @@ def test_a_script_node_run_reads_its_slot_and_handoff_with_the_interpreter_of_wo
 def test_a_command_node_run_after_a_resume_reads_the_instruction(
     project: Path,
     home: Path,
+    tmp_path: Path,
     fake_claude: None,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    write_user_configuration(home, "podman")
+    init_repository(project)
+    write_user_configuration(
+        home,
+        "podman",
+        {"mounts": set_up_agent_container_mounts("claude", tmp_path / "claude-home")},
+    )
     write_workflow(
         project,
         "gated_reset",
         {
+            "defaults.access": AGENT_CONTAINER_ACCESS,
             # The `test` makes the command pass only in a container.
             "nodes.reset.command": "sh -c 'test -e /run/.containerenv && cat \"$WORKGRAPH_INSTRUCTION\"'",
-            # The snapshot copies a file of the run record, which the container does not hold.
             "nodes.snapshot.command": "true",
         },
     )
@@ -659,37 +711,464 @@ def test_a_command_that_shlex_cannot_split_is_a_spawn_failure(
     assert not (project / RUN_DIR / "check#1.home").exists()
 
 
-def test_an_agent_node_spawns_on_the_host(
+@pytest.mark.parametrize(
+    ("harness", "home_variable", "done_response"),
+    [
+        ("claude", "CLAUDE_CONFIG_DIR", build_outcome_response("done")),
+        ("pi", "PI_CODING_AGENT_DIR", build_pi_response("done")),
+    ],
+    ids=["claude", "pi"],
+)
+def test_an_agent_node_runs_in_a_container_on_its_home_mount(
     project: Path,
     home: Path,
+    tmp_path: Path,
     fake_claude: None,
+    fake_pi: None,
+    capsys: pytest.CaptureFixture[str],
+    harness: str,
+    home_variable: str,
+    done_response: str,
+) -> None:
+    init_repository(project)
+    harness_home = tmp_path / f"{harness}-home"
+    # The script exits 1 on the host, which has no `/run/.containerenv`.
+    harness_script = (
+        "test -e /run/.containerenv || exit 1; "
+        "env > env.txt; "
+        f'echo probe > "${home_variable}/probe"; '
+        f'exec {harness} "$@"'
+    )
+    write_user_configuration(
+        home,
+        "podman_harnesses",
+        {
+            "harnesses": {harness: ["sh", "-c", harness_script, "sh"]},
+            "mounts": set_up_agent_container_mounts(harness, harness_home),
+        },
+    )
+    write_workflow(
+        project, "agents", {"defaults.harness": harness, "defaults.access": AGENT_CONTAINER_ACCESS}
+    )
+    queue_responses(project, done_response)
+    assert main(["run", "agents", "issue #9"]) == 0
+    captured = capsys.readouterr()
+    assert mask_durations(captured.out) == "plan: done\nEND · spent Ns\n"
+    assert captured.err == ""
+    assert read_project_output("plan#1", "stderr") == ""
+    end_event = find_event(project, "plan#1", "end")
+    assert end_event["outcome"] == "done"
+    assert end_event["target"] == "END"
+    assert end_event["handoff"] is None
+    assert read_spawn_prompts(project, harness) == ["issue #9"]
+    container_environment = dict(
+        line.split("=", 1) for line in (project / "env.txt").read_text().splitlines()
+    )
+    assert container_environment[home_variable] == str(harness_home)
+    assert (harness_home / "probe").read_text() == "probe\n"
+
+
+@pytest.mark.parametrize(
+    "has_home_variable",
+    [True, False],
+    ids=["home-mount-at-a-chosen-path", "home-mount-at-the-default-harness-home"],
+)
+def test_an_agent_node_container_receives_only_home_path_and_the_home_variable(
+    project: Path,
+    home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_claude: None,
+    capsys: pytest.CaptureFixture[str],
+    has_home_variable: bool,
+) -> None:
+    monkeypatch.setenv("WG_PROBE", "secret")
+    monkeypatch.setenv("WORKGRAPH_STORE", str(tmp_path))
+    init_repository(project)
+    harness_home = tmp_path / "claude-home"
+    mounts = set_up_agent_container_mounts("claude", harness_home)
+    # The container mounts a destination at `~/.claude` under its home path.
+    destination = str(harness_home) if has_home_variable else "~/.claude"
+    mounts["harness-home"]["destination"] = destination
+    # The script exits 1 on the host, which has no `/run/.containerenv`. It reads the initial
+    # environment of its shell, since `env` also shows the `PWD` that the shell exports.
+    harness_script = (
+        "test -e /run/.containerenv || exit 1; "
+        "tr '\\0' '\\n' < /proc/$$/environ > env.txt; "
+        'exec claude "$@"'
+    )
+    write_user_configuration(
+        home,
+        "podman_harnesses",
+        {"harnesses": {"claude": ["sh", "-c", harness_script, "sh"]}, "mounts": mounts},
+    )
+    write_workflow(project, "agents", {"defaults.access": AGENT_CONTAINER_ACCESS})
+    queue_responses(project, build_outcome_response("done"))
+    assert main(["run", "agents", "issue #9"]) == 0
+    captured = capsys.readouterr()
+    assert mask_durations(captured.out) == "plan: done\nEND · spent Ns\n"
+    assert captured.err == ""
+    assert read_project_output("plan#1", "stderr") == ""
+    end_event = find_event(project, "plan#1", "end")
+    assert end_event["outcome"] == "done"
+    assert end_event["target"] == "END"
+    assert end_event["handoff"] is None
+    assert read_spawn_prompts(project) == ["issue #9"]
+    container_environment = dict(
+        line.split("=", 1) for line in (project / "env.txt").read_text().splitlines()
+    )
+    expected_names = ["HOME", "PATH", "container", "HOSTNAME"]
+    if has_home_variable:
+        expected_names.append("CLAUDE_CONFIG_DIR")
+        assert container_environment["CLAUDE_CONFIG_DIR"] == str(harness_home)
+    assert sorted(container_environment) == sorted(expected_names)
+    assert container_environment["HOME"] == os.environ["HOME"]
+    assert container_environment["PATH"] == os.environ["PATH"]
+
+
+def test_the_next_node_run_resumes_its_session_in_a_new_container_on_the_same_home_mount(
+    project: Path,
+    home: Path,
+    tmp_path: Path,
+    fake_claude: None,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    init_repository(project)
+    harness_home = tmp_path / "claude-home"
+    # Each spawn records its container and the container that wrote the probe file before it.
+    harness_script = (
+        'echo "$HOSTNAME,$(cat "$CLAUDE_CONFIG_DIR/probe" 2>/dev/null)" >> seen.txt; '
+        'echo "$HOSTNAME" > "$CLAUDE_CONFIG_DIR/probe"; '
+        'exec claude "$@"'
+    )
+    write_user_configuration(
+        home,
+        "podman_harnesses",
+        {
+            "harnesses": {"claude": ["sh", "-c", harness_script, "sh"]},
+            "mounts": set_up_agent_container_mounts("claude", harness_home),
+        },
+    )
+    write_workflow(project, "rework", {"defaults.access": AGENT_CONTAINER_ACCESS})
+    queue_responses(
+        project, build_outcome_response("rework", session="plan-1"), build_outcome_response("done")
+    )
+    assert main(["run", "rework", "issue #9"]) == 0
+    captured = capsys.readouterr()
+    assert mask_durations(captured.out) == "plan: rework\nplan: done\nEND · spent Ns\n"
+    assert captured.err == ""
+    first_end_event = find_event(project, "plan#1", "end")
+    assert first_end_event["outcome"] == "rework"
+    assert first_end_event["target"] == "plan"
+    second_end_event = find_event(project, "plan#2", "end")
+    assert second_end_event["outcome"] == "done"
+    assert second_end_event["target"] == "END"
+    assert "fallback" not in [event["event"] for event in read_project_journal(project)]
+    for node_run_name in ("plan#1", "plan#2"):
+        assert read_project_output(node_run_name, "stderr") == ""
+    first_argv, second_argv = read_spawn_argv(project)
+    assert "--resume" not in first_argv
+    assert find_flag_value(second_argv, "--resume") == "plan-1"
+    (first_hostname, first_probe), (second_hostname, second_probe) = (
+        line.split(",") for line in (project / "seen.txt").read_text().splitlines()
+    )
+    assert first_hostname != ""
+    assert second_hostname != first_hostname
+    assert first_probe == ""
+    assert second_probe == first_hostname
+    assert (harness_home / "probe").read_text() == f"{second_hostname}\n"
+
+
+def test_a_fallback_spawns_in_its_own_container_and_no_container_remains(
+    project: Path,
+    home: Path,
+    tmp_path: Path,
+    fake_claude: None,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    init_repository(project)
+    # Each spawn records its container name and whether it finds the podman container file.
+    harness_script = (
+        'echo "$HOSTNAME,$(test -e /run/.containerenv && echo container)" >> seen.txt; '
+        'exec claude "$@"'
+    )
+    write_user_configuration(
+        home,
+        "podman_harnesses",
+        {
+            "harnesses": {"claude": ["sh", "-c", harness_script, "sh"]},
+            "mounts": set_up_agent_container_mounts("claude", tmp_path / "claude-home"),
+        },
+    )
+    write_workflow(project, "rework", {"defaults.access": AGENT_CONTAINER_ACCESS})
+    queue_responses(
+        project,
+        build_outcome_response("rework", session="plan-1"),
+        "EXIT1",
+        build_outcome_response("done"),
+    )
+    assert main(["run", "rework", "issue #9"]) == 0
+    captured = capsys.readouterr()
+    assert mask_durations(captured.out) == "plan: rework\nplan: done\nEND · spent Ns\n"
+    assert captured.err == ""
+    first_end_event = find_event(project, "plan#1", "end")
+    assert first_end_event["outcome"] == "rework"
+    assert first_end_event["target"] == "plan"
+    second_end_event = find_event(project, "plan#2", "end")
+    assert second_end_event["outcome"] == "done"
+    assert second_end_event["target"] == "END"
+    assert second_end_event["handoff"] is None
+    fallback_event = find_event(project, "plan#2", "fallback")
+    assert fallback_event["error"] == "node 'plan': agent exited with code 1"
+    assert [event["event"] for event in read_project_journal(project)].count("fallback") == 1
+    first_argv, resumed_argv, fresh_argv = read_spawn_argv(project)
+    assert "--resume" not in first_argv
+    assert find_flag_value(resumed_argv, "--resume") == "plan-1"
+    assert "--resume" not in fresh_argv
+    for stream in ("stderr", "resume.stderr"):
+        assert read_project_output("plan#2", stream) == ""
+    hostnames, container_markers = zip(
+        *(line.split(",") for line in (project / "seen.txt").read_text().splitlines()),
+        strict=True,
+    )
+    assert container_markers == ("container", "container", "container")
+    assert len(set(hostnames)) == 3
+    assert list_run_containers(project) == []
+    assert list((project / RUN_DIR).glob("*.home")) == []
+
+
+def test_fanned_out_agent_node_runs_run_in_their_own_containers(
+    project: Path,
+    home: Path,
+    tmp_path: Path,
+    fake_claude: None,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    init_repository(project)
+    # Each spawn records its container.
+    harness_script = 'echo "$HOSTNAME" >> seen.txt; exec claude "$@"'
+    write_user_configuration(
+        home,
+        "podman_harnesses",
+        {
+            "harnesses": {"claude": ["sh", "-c", harness_script, "sh"]},
+            "mounts": set_up_agent_container_mounts("claude", tmp_path / "claude-home"),
+        },
+    )
+    write_workflow(project, "fan_agents", {"defaults.access": AGENT_CONTAINER_ACCESS})
+    queue_agent_responses(project, "linter", build_outcome_response("pass"))
+    queue_agent_responses(project, "reviewer", build_outcome_response("pass"))
+    queue_agent_responses(project, "summarizer", build_outcome_response("done"))
+    assert main(["run", "fan_agents", "issue #9"]) == 0
+    captured = capsys.readouterr()
+    lines = mask_durations(captured.out).splitlines()
+    assert sorted(lines[:3]) == ["checks/lint: pass", "checks/review: pass", "checks/smoke: pass"]
+    assert lines[3:] == ["checks: pass", "summarize: done", "END · spent Ns"]
+    assert captured.err == ""
+    for node_run_name, outcome in (
+        ("lint#1", "pass"),
+        ("review#1", "pass"),
+        ("smoke#1", "pass"),
+        ("summarize#1", "done"),
+    ):
+        assert find_event(project, node_run_name, "end")["outcome"] == outcome
+        assert read_project_output(node_run_name, "stderr") == ""
+    agent_names = [find_flag_value(argv, "--agent") for argv in read_spawn_argv(project)]
+    assert sorted(agent_names) == ["linter", "reviewer", "summarizer"]
+    containers_of_spawns = (project / "seen.txt").read_text().splitlines()
+    assert len(containers_of_spawns) == 3
+    assert len(set(containers_of_spawns)) == 3
+
+
+def test_a_codex_agent_node_runs_in_a_container_on_its_home_mount_and_prices_by_its_login(
+    project: Path,
+    home: Path,
+    tmp_path: Path,
+    fake_codex: None,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    init_repository(project)
+    codex_home = tmp_path / "codex-home"
+    mounts = set_up_agent_container_mounts("codex", codex_home)
+    # The home has no `.codex/auth.json`, so only the home mount source tells the login mode.
+    (codex_home / "auth.json").write_text(json.dumps({"auth_mode": "chatgpt"}))
+    # The script copies the schema file and then tries to append to it.
+    harness_script = (
+        "env > env.txt; "
+        'for argument in "$@"; do '
+        'if [ "$previous" = --output-schema ]; then schema="$argument"; fi; '
+        'previous="$argument"; done; '
+        'cat "$schema" > schema.txt; '
+        '{ echo x >> "$schema"; } 2>/dev/null; '
+        "echo $? > write-status.txt; "
+        'exec codex "$@"'
+    )
+    write_user_configuration(
+        home,
+        "podman_harnesses",
+        {"harnesses": {"codex": ["sh", "-c", harness_script, "sh"]}, "mounts": mounts},
+    )
+    write_workflow(
+        project,
+        "agents",
+        {
+            "defaults.harness": "codex",
+            "defaults.model": "gpt-5.6-sol",
+            "defaults.access": AGENT_CONTAINER_ACCESS,
+        },
+    )
+    # The usage holds one cache write token per thousand input tokens, which a ChatGPT login does not pay.
+    usage_event = build_codex_usage(
+        input_tokens=3000,
+        cached_input_tokens=1000,
+        cache_write_input_tokens=1000,
+        output_tokens=1000,
+    )
+    queue_responses(project, f"{build_codex_response('done')}\t{usage_event}")
+    assert main(["run", "agents", "issue #9"]) == 0
+    captured = capsys.readouterr()
+    assert mask_durations(captured.out) == "plan: done\nEND · spent Ns · $0.02\n"
+    assert captured.err == ""
+    assert read_project_output("plan#1", "stderr") == ""
+    end_event = find_event(project, "plan#1", "end")
+    assert end_event["outcome"] == "done"
+    assert end_event["target"] == "END"
+    assert end_event["handoff"] is None
+    # (3000 - 1000 - 1000) * 4.00 + 1000 * 0.40 + 1000 * 20.00 USD per million tokens.
+    assert end_event["cost"] == pytest.approx(0.0244)
+    assert read_spawn_prompts(project, "codex") == ["issue #9"]
+    container_environment = dict(
+        line.split("=", 1) for line in (project / "env.txt").read_text().splitlines()
+    )
+    assert container_environment["CODEX_HOME"] == str(codex_home)
+    schema_text = (project / "schema.txt").read_text()
+    assert schema_text == read_project_output("plan#1", "schema.json", project)
+    assert json.loads(schema_text)["properties"]["outcome"] == {"enum": ["done"]}
+    assert int((project / "write-status.txt").read_text()) != 0
+
+
+def test_a_harness_executable_behind_a_symbolic_link_runs_by_its_real_path(
+    project: Path,
+    home: Path,
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    monkeypatch.setenv("WG_PROBE", "secret")
-    harness_command = ["sh", "-c", HOST_ONLY_HARNESS_SCRIPT, "sh"]
-    write_user_configuration(home, "podman_harnesses", {"harnesses.claude": harness_command})
-    write_workflow(
-        project,
-        "command_then_agent",
-        # The `test -e` passes only inside a container, which creates `/run/.containerenv`.
-        {"nodes.check.command": "sh -c 'test -e /run/.containerenv'"},
-        WORKFLOW_NAME,
+    init_repository(project)
+    harness_directory = Path(os.path.realpath(tmp_path)) / "harness"
+    install_script(
+        FIXTURES_DIR / "harness" / "fake_harness.sh",
+        harness_directory / "install" / "real" / "claude",
     )
+    # The installed executable records the path the container runs it by.
+    executable = harness_directory / "install" / "claude"
+    executable.write_text(
+        f'#!/bin/sh\necho "$0" > executable.txt\nexec {executable.parent / "real" / "claude"} "$@"\n'
+    )
+    executable.chmod(0o755)
+    (harness_directory / "bin").mkdir()
+    (harness_directory / "bin" / "claude").symlink_to(harness_directory / "install" / "claude")
+    monkeypatch.setenv("PATH", f"{harness_directory / 'bin'}{os.pathsep}{os.environ['PATH']}")
+    # The container holds the real path of the harness executable and no link directory, so the
+    # name `claude` does not resolve in it.
+    mounts = set_up_agent_container_mounts("claude", harness_directory / "claude-home")
+    mounts["install"] = build_mount(
+        harness_directory / "install", "ro", str(harness_directory / "install")
+    )
+    write_user_configuration(home, "podman", {"mounts": mounts})
+    write_workflow(project, "agents", {"defaults.access": ["tree", "harness-home", "install"]})
     queue_responses(project, build_outcome_response("done"))
-    assert main(["run", WORKFLOW_NAME, "input"]) == 0
+    assert main(["run", "agents", "issue #9"]) == 0
     captured = capsys.readouterr()
-    assert mask_durations(captured.out) == "check: pass\nplan: done\nEND · spent Ns\n"
+    assert mask_durations(captured.out) == "plan: done\nEND · spent Ns\n"
     assert captured.err == ""
-    assert read_project_output("check#1", "stdout") == ""
-    assert read_project_output("check#1", "stderr") == ""
-    check_end_event = find_event(project, "check#1", "end")
-    assert check_end_event["outcome"] == "pass"
-    assert check_end_event["target"] == "plan"
-    assert check_end_event["handoff"] is None
     assert read_project_output("plan#1", "stderr") == ""
-    plan_end_event = find_event(project, "plan#1", "end")
-    assert plan_end_event["outcome"] == "done"
-    assert plan_end_event["target"] == "END"
-    assert plan_end_event["handoff"] is None
-    assert len(read_spawn_argv(project)) == 1
+    end_event = find_event(project, "plan#1", "end")
+    assert end_event["outcome"] == "done"
+    assert end_event["target"] == "END"
+    assert end_event["handoff"] is None
+    assert read_spawn_prompts(project) == ["issue #9"]
+    assert (project / "executable.txt").read_text() == f"{executable}\n"
+
+
+def test_a_resume_under_podman_falls_back_when_the_home_mount_holds_no_session(
+    project: Path,
+    home: Path,
+    tmp_path: Path,
+    fake_claude: None,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    init_repository(project)
+    session = "plan-1"
+    write_workflow(project, "agents")
+    queue_responses(project, build_claude_session_event(session) + "\tEXIT2")
+    # The home has no user configuration file, so sandboxing is "none" and the spawn runs on the host.
+    assert main(["run", "agents", "issue #9"]) == 2
+    captured = capsys.readouterr()
+    assert mask_durations(captured.out) == "plan: failure\nfailure at plan · spent Ns\n"
+    assert captured.err == "node 'plan': agent exited with code 2\n"
+    assert read_project_state()["sessions"] == {"plan": session}
+    # The script exits 1 for a resumed spawn when the home mount holds no file for the session.
+    harness_script = (
+        'echo "$*" >> argv.txt; '
+        f'case " $* " in *" --resume "*) test -e "$CLAUDE_CONFIG_DIR/{session}" || exit 1;; esac; '
+        "if test -e /run/.containerenv; then echo container; else echo host; fi >> container.txt; "
+        'exec claude "$@"'
+    )
+    write_user_configuration(
+        home,
+        "podman_harnesses",
+        {
+            "harnesses": {"claude": ["sh", "-c", harness_script, "sh"]},
+            "mounts": set_up_agent_container_mounts("claude", tmp_path / "claude-home"),
+        },
+    )
+    write_workflow(project, "agents", {"defaults.access": AGENT_CONTAINER_ACCESS})
+    queue_responses(project, build_outcome_response("done"))
+    assert main(["resume"]) == 0
+    captured = capsys.readouterr()
+    assert mask_durations(captured.out) == "plan: done\nEND · spent Ns\n"
+    assert captured.err == ""
+    end_event = find_event(project, "plan#2", "end")
+    assert end_event["outcome"] == "done"
+    assert end_event["target"] == "END"
+    assert end_event["handoff"] is None
+    fallback_event = find_event(project, "plan#2", "fallback")
+    assert fallback_event["error"] == "node 'plan': agent exited with code 1"
+    assert [event["event"] for event in read_project_journal(project)].count("fallback") == 1
+    for stream in ("stderr", "resume.stderr"):
+        assert read_project_output("plan#2", stream) == ""
+    resumed_line, fresh_line = (project / "argv.txt").read_text().splitlines()
+    assert find_flag_value(resumed_line.split(), "--resume") == session
+    assert "--resume" not in fresh_line.split()
+    assert (project / "container.txt").read_text() == "container\n"
+
+
+def test_an_agent_node_spawns_on_the_host_with_sandboxing_none(
+    project: Path,
+    home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_claude: None,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("WG_PROBE", "secret")
+    write_user_configuration(
+        home,
+        "podman_harnesses",
+        {
+            "sandboxing": "none",
+            "harnesses.claude": ["sh", "-c", HOST_ONLY_HARNESS_SCRIPT, "sh"],
+        },
+    )
+    write_workflow(project, "agents")
+    queue_responses(project, build_outcome_response("done"))
+    assert main(["run", "agents", "issue #9"]) == 0
+    captured = capsys.readouterr()
+    assert mask_durations(captured.out) == "plan: done\nEND · spent Ns\n"
+    assert captured.err == ""
+    assert read_project_output("plan#1", "stderr") == ""
+    end_event = find_event(project, "plan#1", "end")
+    assert end_event["outcome"] == "done"
+    assert end_event["target"] == "END"
+    assert end_event["handoff"] is None
+    assert read_spawn_prompts(project) == ["issue #9"]

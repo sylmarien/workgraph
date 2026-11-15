@@ -14,10 +14,15 @@ from typing import Any
 import pytest
 
 from tests.helpers import (
+    AGENT_CONTAINER_ACCESS,
     find_flag_value,
+    init_repository,
+    list_run_containers,
     mask_durations,
+    queue_responses,
     read_project_journal,
     read_project_state,
+    set_up_agent_container_mounts,
     write_user_configuration,
     write_workflow,
 )
@@ -28,25 +33,6 @@ pytestmark = pytest.mark.usefixtures("podman_image_store")
 
 # The `hard` workflow without its budget runs one command node `wait`.
 SLEEP_OVERRIDES: dict[str, object] = {"budget": None, "nodes.wait.command": "sleep 60"}
-
-
-def list_run_containers(directory: Path) -> list[str]:
-    """List the names of the containers that the runs in the directory created, stopped ones too."""
-    completed_process = subprocess.run(
-        [
-            "podman",
-            "ps",
-            "-a",
-            "--filter",
-            f"label=workgraph.directory={os.path.realpath(directory)}",
-            "--format",
-            "{{.Names}}",
-        ],
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    return completed_process.stdout.split()
 
 
 def list_home_directories(directory: Path) -> list[str]:
@@ -196,6 +182,40 @@ def test_an_interrupt_removes_the_container_of_every_fanned_out_node_run(
         "stop",
         "interrupted",
         "checks",
+    )
+    assert read_project_state()["stopped"] == "interrupted"
+
+
+def test_an_interrupt_removes_the_container_of_an_agent_node_spawn(
+    project: Path,
+    home: Path,
+    tmp_path: Path,
+    fake_claude: None,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    init_repository(project)
+    write_user_configuration(
+        home,
+        "podman",
+        {"mounts": set_up_agent_container_mounts("claude", tmp_path / "claude-home")},
+    )
+    write_workflow(project, "agents", {"defaults.access": AGENT_CONTAINER_ACCESS})
+    # The fake harness sleeps 60 s, so the spawn runs until the interrupt.
+    queue_responses(project, "SLEEP60")
+    with perform_step_once_containers_exist(
+        project, 1, lambda: os.kill(os.getpid(), signal.SIGINT)
+    ):
+        assert main(["run", "agents", "issue #9"]) == 130
+    captured = capsys.readouterr()
+    assert mask_durations(captured.out) == "interrupted at plan · spent Ns\n"
+    assert captured.err == ""
+    assert list_run_containers(project) == []
+    assert list_home_directories(project) == []
+    stop_event = read_project_journal()[-1]
+    assert (stop_event["event"], stop_event["reason"], stop_event["node"]) == (
+        "stop",
+        "interrupted",
+        "plan",
     )
     assert read_project_state()["stopped"] == "interrupted"
 

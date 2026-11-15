@@ -4,6 +4,7 @@ start = "check"
 harness = "claude"
 model = "opus"
 effort = "high"
+access = []
 
 [nodes.check]
 command = "true"

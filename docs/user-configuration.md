@@ -64,9 +64,34 @@ start with `-p`.
 - workgraph passes the harness command to the process with no shell. Quotes,
   variables, and pipes have no effect.
 
-workgraph does not check that the executable exists. A missing executable
-fails the node run that spawns it. The run prints the following line on
-stderr and exits 2:
+With `"podman"`, the start check resolves the executable of each harness that an
+agent node uses once per `run` or `resume`. A name without a slash resolves
+through the `PATH` of workgraph's environment. A path with a slash resolves
+against the real path of the target directory. An executable that does not
+resolve to an executable file fails the start check with the following message
+on stderr, and `run` or `resume` exits 1:
+
+```
+<workflow>: node '<node>': harness <harness> executable <executable> is missing
+```
+
+`<executable>` is the executable after `~` expansion.
+
+The start check then takes the real path of the resolved executable. The real
+path must be equal to or inside the destination of a kept mount of the access of
+every agent node that uses the harness. Otherwise the start check fails with the
+following message on stderr, and `run` or `resume` exits 1:
+
+```
+<workflow>: node '<node>': harness <harness> executable <real path> is in no mount
+```
+
+Every agent node spawn of that `run` or `resume` runs the real path, then the
+leading arguments of the harness command.
+
+With `"none"`, workgraph does not check that the executable exists. A missing
+executable fails the node run that spawns it. The run prints the following line
+on stderr and exits 2:
 
 ```
 node '<node>': spawn failure: [Errno 2] No such file or directory: '<executable>'
@@ -80,9 +105,9 @@ The key `sandboxing` selects the sandboxing mode of a run:
 sandboxing = "podman"
 ```
 
-- `"podman"` runs each command node run and each script node run in a
-  rootless podman container. The container holds the access of the node and
-  what workgraph provides.
+- `"podman"` runs every spawn in a rootless podman container: each spawn of an
+  agent node run, each command node run, and each script node run. The
+  container holds the access of the node and what workgraph provides.
 - `"none"` runs every spawn on the host. This is the default.
 
 `[podman]`, `[mounts.<name>]`, and `[groups]` have no effect with `"none"`.
@@ -138,6 +163,20 @@ A mount holds these keys:
 - `optional` is optional. It is `true` or `false` and defaults to `false`. With
   sandboxing `"podman"`, a missing source of a mount with `optional = true`
   skips the mount; see [Sandboxing](sandboxing.md#access-check).
+- `home` is optional. It is `"claude"`, `"codex"`, or `"pi"`. A mount with
+  `home` is a home mount of that harness. It holds the harness home, the
+  directory that `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, or `PI_CODING_AGENT_DIR`
+  names. The default harness homes are `~/.claude`, `~/.codex`, and
+  `~/.pi/agent`. `home` is not allowed with `mode = "ro"`.
+
+```toml
+[mounts.claude-home]
+source = "~/.workgraph/claude-home"
+mode = "rw"
+home = "claude"
+```
+
+With sandboxing `"none"`, `home` has no effect.
 
 workgraph expands `~` to the home directory in `source` and `destination`. It
 normalizes `destination` lexically, so a trailing `/` has no effect.
@@ -199,7 +238,7 @@ with code 1. No node runs. The run record and the lock file stay unchanged.
 - `<path>: 'mounts.<name>' must be a table` for a mount value that is not a
   table.
 - `<path>: unknown key 'mounts.<name>.<key>'` for a key of a mount other than
-  `source`, `mode`, `destination`, and `optional`.
+  `source`, `mode`, `destination`, `optional`, and `home`.
 - `<path>: 'mounts.<name>.source' is required` for a mount without `source`.
   The same message form covers `mode`.
 - `<path>: 'mounts.<name>.source' must be an absolute path, ~, a path that starts with ~/, "@tree", or "@git"`
@@ -214,6 +253,12 @@ with code 1. No node runs. The run record and the lock file stay unchanged.
   is neither.
 - `<path>: 'mounts.<name>.optional' must be a boolean` for an `optional` value
   that is neither `true` nor `false`.
+- `<path>: 'mounts.<name>.home' must be "claude", "codex", or "pi"` for a
+  `home` value of another shape.
+- `<path>: 'mounts.<name>.home' is not allowed when 'mounts.<name>.mode' is "ro"`
+  for a home mount with `mode = "ro"`. workgraph reports this message after the
+  shape messages, the required-key messages, and the `destination` message of
+  `"@tree"` and `"@git"` of the same mount.
 - `<path>: 'groups' must be a table` for a `groups` value that is not a table.
 - `<path>: catalog name '<name>' must be a non-empty string of ASCII letters, digits, '_', and '-'`
   for a group name of another shape.

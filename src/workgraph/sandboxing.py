@@ -1,4 +1,4 @@
-"""Sandboxing with podman: the start check of a run and the container of a command node run."""
+"""Sandboxing with podman: the start check of a run and the container of a node run."""
 
 import os
 import shutil
@@ -10,8 +10,15 @@ from pathlib import Path
 from typing import NamedTuple, cast
 
 from workgraph.git import read_git_output, read_run_git_directory
+from workgraph.harness import find_harness
 from workgraph.user_configuration import Mount, UserConfiguration
-from workgraph.workflow import NodeDefinition, WorkflowDefinition, find_node_kind, resolve_access
+from workgraph.workflow import (
+    NodeDefinition,
+    WorkflowDefinition,
+    find_node_kind,
+    resolve_access,
+    resolve_agent_settings,
+)
 
 NODE_RUN_FILE_VARIABLES = ("WORKGRAPH_STORE", "WORKGRAPH_HANDOFF", "WORKGRAPH_INSTRUCTION")
 
@@ -36,15 +43,18 @@ class RunGitSource(NamedTuple):
     missing_source_description: str | None
 
 
-class StartCheckMounts(NamedTuple):
-    """The mounts of the start check, keyed by catalog name.
+class StartCheckResult(NamedTuple):
+    """The mounts and the harness commands of the start check.
 
-    The skipped mounts are the optional mounts with a missing source, as the user configuration
-    file built them, in the order the check first meets them.
+    The mounts are keyed by catalog name. The skipped mounts are the optional mounts with a
+    missing source, as the user configuration file built them, in the order the check first meets
+    them. The resolved harness commands are keyed by the harness that an agent node uses. Each
+    holds the real path of the executable, then the leading arguments of the harness command.
     """
 
     resolved_mounts: dict[str, Mount]
     skipped_mounts: dict[str, Mount]
+    resolved_harness_commands: dict[str, list[str]]
 
 
 def check_podman_on_path() -> None:
@@ -76,10 +86,10 @@ def run_start_check(
     user_configuration: UserConfiguration,
     target_directory: str,
     run_record_directory: str,
-) -> StartCheckMounts:
+) -> StartCheckResult:
     """Raise SandboxingError unless the podman image exists and the access of every node can mount.
 
-    It returns the resolved mounts and the skipped mounts of the nodes.
+    It returns the resolved mounts, the skipped mounts, and the resolved harness commands.
     """
     image = cast(str, user_configuration.podman_image)
     if _run_podman_quietly("image", "exists", image) != 0:
@@ -95,34 +105,84 @@ def check_node_access(
     user_configuration: UserConfiguration,
     target_directory: str,
     run_record_directory: str,
-) -> StartCheckMounts:
-    """Raise SandboxingError unless the access of every command node and script node can mount.
+) -> StartCheckResult:
+    """Raise SandboxingError unless the access of every agent node, command node, and script node can mount.
 
     It expands the groups of each access, visits the nodes in file order and the names of each
     expanded access in list order. It returns the resolved mounts and the skipped mounts of those
-    nodes.
+    nodes, and the resolved harness command of each harness that an agent node uses.
     """
     run_git_sources = _resolve_run_git_sources(target_directory)
     resolved_mounts: dict[str, Mount] = {}
     skipped_mounts: dict[str, Mount] = {}
+    resolved_harness_commands: dict[str, list[str]] = {}
     for node_name, node_definition in workflow["nodes"].items():
-        if find_node_kind(node_definition) == "command":
+        node_kind = find_node_kind(node_definition)
+        if node_kind in ("agent", "command"):
+            message_prefix = f"{workflow_name}: node '{node_name}': "
             access_names = _expand_groups(
                 resolve_access(node_definition, workflow["defaults"]), user_configuration.groups
             )
             node_mounts = _check_node_mounts(
-                f"{workflow_name}: node '{node_name}': ",
+                message_prefix,
                 access_names,
                 user_configuration.mounts,
                 run_git_sources,
                 _get_script_node_paths(node_definition),
                 run_record_directory,
             )
+            if node_kind == "agent":
+                harness_name = resolve_agent_settings(node_definition, workflow["defaults"])[
+                    "harness"
+                ]
+                _check_agent_node_harness(
+                    message_prefix,
+                    harness_name,
+                    node_mounts,
+                    user_configuration.harness_commands[harness_name],
+                    target_directory,
+                    resolved_harness_commands,
+                )
             resolved_mounts.update(node_mounts)
             for access_name in access_names:
                 if access_name not in node_mounts:
                     skipped_mounts.setdefault(access_name, user_configuration.mounts[access_name])
-    return StartCheckMounts(resolved_mounts, skipped_mounts)
+    return StartCheckResult(resolved_mounts, skipped_mounts, resolved_harness_commands)
+
+
+def _check_agent_node_harness(
+    message_prefix: str,
+    harness_name: str,
+    node_mounts: dict[str, Mount],
+    harness_command: list[str],
+    target_directory: str,
+    resolved_harness_commands: dict[str, list[str]],
+) -> None:
+    """Raise SandboxingError unless the mounts of an agent node hold a home mount of its harness and its executable.
+
+    It resolves the executable of each harness once and keeps the resolved harness command in
+    resolved_harness_commands.
+    """
+    if all(mount.home != harness_name for mount in node_mounts.values()):
+        raise SandboxingError(f"{message_prefix}harness {harness_name} has no home mount")
+    if harness_name not in resolved_harness_commands:
+        executable, *leading_arguments = harness_command
+        resolved_executable = shutil.which(
+            os.path.join(target_directory, executable) if "/" in executable else executable
+        )
+        if resolved_executable is None:
+            raise SandboxingError(
+                f"{message_prefix}harness {harness_name} executable {executable} is missing"
+            )
+        resolved_harness_commands[harness_name] = [
+            os.path.realpath(resolved_executable),
+            *leading_arguments,
+        ]
+    real_path = resolved_harness_commands[harness_name][0]
+    if not any(_is_at_or_inside(real_path, mount.destination) for mount in node_mounts.values()):
+        raise SandboxingError(
+            f"{message_prefix}harness {harness_name} executable {real_path} is in no mount"
+        )
 
 
 def _expand_groups(access_names: list[str], groups: dict[str, list[str]]) -> list[str]:
@@ -168,6 +228,7 @@ def _check_node_mounts(
     It returns the resolved mounts of the access in access order, without the skipped mounts.
     """
     access_name_by_destination: dict[str, str] = {}
+    access_name_by_home: dict[str, str] = {}
     checked_mounts: dict[str, Mount] = {}
     for access_name in access_names:
         mount = mounts.get(access_name)
@@ -200,6 +261,13 @@ def _check_node_mounts(
                 f"{message_prefix}mount '{access_name}': "
                 f"destination {destination} is provided by workgraph"
             )
+        if mount.home is not None:
+            if mount.home in access_name_by_home:
+                raise SandboxingError(
+                    f"{message_prefix}mounts '{access_name_by_home[mount.home]}' "
+                    f"and '{access_name}' are both the {mount.home} home"
+                )
+            access_name_by_home[mount.home] = access_name
         checked_mounts[access_name] = mount
     _check_mount_points(message_prefix, checked_mounts)
     return checked_mounts
@@ -252,11 +320,54 @@ def _list_node_run_file_variables(env: dict[str, str]) -> list[str]:
     return [name for name in NODE_RUN_FILE_VARIABLES if name in env]
 
 
+def _list_access_mounts(user_configuration: UserConfiguration, access: list[str]) -> list[Mount]:
+    """Return the mounts of the expanded access in order, without an expanded name that has no mount.
+
+    An expanded name that the user configuration has no mount for is a skipped mount.
+    """
+    return [
+        mount
+        for name in _expand_groups(access, user_configuration.groups)
+        if (mount := user_configuration.mounts.get(name)) is not None
+    ]
+
+
+def list_home_variables(user_configuration: UserConfiguration, access: list[str]) -> dict[str, str]:
+    """Map the home variable of each home mount of the access to its destination.
+
+    It leaves out a home mount at the default harness home of its harness.
+    """
+    home_variables: dict[str, str] = {}
+    for mount in _list_access_mounts(user_configuration, access):
+        if mount.home is not None:
+            harness = find_harness(mount.home)
+            if mount.destination != os.path.normpath(os.path.expanduser(harness.DEFAULT_HOME)):
+                home_variables[harness.HOME_VARIABLE] = mount.destination
+    return home_variables
+
+
+def find_home_mount_source(
+    user_configuration: UserConfiguration, access: list[str], harness_name: str
+) -> Path:
+    """Return the source of the first mount of the expanded access that is the home mount of the harness.
+
+    It assumes an access that passed the start check, so the access holds that home mount.
+    """
+    return Path(
+        next(
+            mount.source
+            for mount in _list_access_mounts(user_configuration, access)
+            if mount.home == harness_name
+        )
+    )
+
+
 def list_container_mounts(
     user_configuration: UserConfiguration,
     access: list[str],
     env: dict[str, str],
     script_path: str | None,
+    outcome_schema_path: str | None,
     target_directory: str,
     home_directory: Path,
 ) -> list[ContainerMount]:
@@ -265,13 +376,14 @@ def list_container_mounts(
     It expands the groups of the access and mounts the expanded names in order. It leaves out an
     expanded name that the user configuration has no mount for, a skipped mount.
     The home directory is read-write at the host home path unless a mount of the access has that
-    destination. The tmpfs is at the target directory unless a mount of the access has it or an
-    ancestor as destination, or it is the host home path.
+    destination. The read-only paths are the paths that the node run file variables of env name,
+    the interpreter paths and the script path of a script node, then the outcome schema path. The
+    tmpfs is at the target directory unless a mount of the access has it or an ancestor as
+    destination, or it is the host home path.
     """
     access_container_mounts = [
         ContainerMount(mount.source, mount.destination, mount.read_only)
-        for name in _expand_groups(access, user_configuration.groups)
-        if (mount := user_configuration.mounts.get(name)) is not None
+        for mount in _list_access_mounts(user_configuration, access)
     ]
     access_destinations = [
         container_mount.destination for container_mount in access_container_mounts
@@ -286,6 +398,8 @@ def list_container_mounts(
     read_only_paths = [env[name] for name in _list_node_run_file_variables(env)]
     if script_path is not None:
         read_only_paths += [*_get_interpreter_paths(), script_path]
+    if outcome_schema_path is not None:
+        read_only_paths.append(outcome_schema_path)
     target_directory_is_host_home_path = target_directory == normalized_host_home_path
     target_directory_is_mounted = any(
         _is_at_or_inside(target_directory, destination) for destination in access_destinations
@@ -328,14 +442,21 @@ def build_podman_argv(
     target_directory: str,
     container_mounts: list[ContainerMount],
     env: dict[str, str],
+    home_variables: dict[str, str],
     command_argv: list[str],
+    *,
+    interactive: bool,
 ) -> list[str]:
-    """Return the podman run command that runs command_argv in a container with the mounts."""
+    """Return the podman run command that runs command_argv in a container with the mounts.
+
+    An interactive container passes the stdin of the podman process to command_argv.
+    """
     return [
         "podman",
         "run",
         "--rm",
         "--init",
+        *(["--interactive"] if interactive else []),
         "--userns=keep-id",
         "--pull",
         "never",
@@ -361,7 +482,7 @@ def build_podman_argv(
         ),
         *(
             argument
-            for name in ("HOME", "PATH", *_list_node_run_file_variables(env))
+            for name in ("HOME", "PATH", *home_variables, *_list_node_run_file_variables(env))
             for argument in ("--env", name)
         ),
         cast(str, user_configuration.podman_image),

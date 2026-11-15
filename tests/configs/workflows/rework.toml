@@ -5,6 +5,7 @@ harness = "claude"
 model = "opus"
 effort = "high"
 trust = false
+access = []
 
 [nodes.plan]
 agent = "planner"

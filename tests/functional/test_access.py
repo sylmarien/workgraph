@@ -84,6 +84,7 @@ def test_access_has_no_effect_with_sandboxing_none(
     monkeypatch.setenv("GIT_CEILING_DIRECTORIES", os.path.realpath(tmp_path))
     missing_source = home / "no-such-cache"
     missing_optional_source = home / "no-such-optional-cache"
+    missing_home_source = home / "no-such-claude-home"
     write_user_configuration(
         home,
         "podman",
@@ -99,6 +100,7 @@ def test_access_has_no_effect_with_sandboxing_none(
                     "mode": "rw",
                     "optional": True,
                 },
+                "claude-home": {"source": str(missing_home_source), "mode": "rw", "home": "claude"},
             },
             "groups": {"everything": ["cache", "tree"]},
         },
@@ -111,7 +113,14 @@ def test_access_has_no_effect_with_sandboxing_none(
             "nodes.check.command": (
                 "sh -c 'test ! -e /run/.containerenv && test \"$WG_PROBE\" = secret && touch on-host'"
             ),
-            "nodes.check.access": ["cache", "tree", "git", "optional-cache", "everything"],
+            "nodes.check.access": [
+                "cache",
+                "tree",
+                "git",
+                "optional-cache",
+                "everything",
+                "claude-home",
+            ],
         },
         WORKFLOW_NAME,
     )
@@ -123,4 +132,5 @@ def test_access_has_no_effect_with_sandboxing_none(
     assert (project / "on-host").exists()
     assert not missing_source.exists()
     assert not missing_optional_source.exists()
+    assert not missing_home_source.exists()
     assert "mount_skipped" not in [event["event"] for event in read_project_journal(project)]

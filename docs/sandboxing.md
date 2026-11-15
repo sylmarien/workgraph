@@ -1,20 +1,23 @@
 # Sandboxing
 
-Sandboxing isolates command node runs and script node runs. The key
-`sandboxing` of the [user configuration file](user-configuration.md#sandboxing)
-selects it: `"podman"` runs each command node run and each script node run in a
-rootless podman container, and `"none"` runs every spawn on the host. A node
-lists the mounts and the groups of the catalog in its `access` setting, and its
-container receives every mount that the access reaches. Agent node runs always
-run on the host; see [Limits](#limits).
+Sandboxing isolates the spawns of a run. The key `sandboxing` of the
+[user configuration file](user-configuration.md#sandboxing) selects it:
+`"podman"` runs every spawn in a rootless podman container, and `"none"` runs
+every spawn on the host. A node lists the mounts and the groups of the catalog
+in its `access` setting, and its container receives every mount that the access
+reaches.
 
 ## Container
 
-With sandboxing `"podman"`, each command node run and each script node run
-spawns the following command. This includes fanned-out node runs.
+With sandboxing `"podman"`, every spawn of an agent node, a command node, and a
+script node runs in a container: the first spawn, the resumed spawn, the fresh
+spawn of a fallback, and the spawns of fanned-out node runs. Each spawn gets its
+own container and its own home directory of the node run. workgraph deletes the
+home directory of a resumed spawn before the fresh spawn of its fallback starts.
+The spawn runs the following command.
 
 ```
-podman run --rm --init --userns=keep-id --pull never
+podman run --rm --init --interactive --userns=keep-id --pull never
   --name workgraph-<16 random lowercase hex digits>
   --label workgraph.directory=<real path of the target directory>
   --label workgraph.node-run=<node>#<n>
@@ -25,6 +28,9 @@ podman run --rm --init --userns=keep-id --pull never
 
 - `--rm` removes the container when its process exits.
 - `--init` runs an init process as process 1 of the container.
+- `--interactive` passes the stdin of the `podman run` process, the prompt, to
+  the harness. A command node run and a script node run keep their command
+  without `--interactive`.
 - `--userns=keep-id` keeps the uid and the gid of the user inside the
   container.
 - `--pull never` pulls no image. The image must be in the image store.
@@ -41,23 +47,35 @@ podman run --rm --init --userns=keep-id --pull never
 - `<--env NAME for each variable>` are the variables of
   [Environment](#environment).
 - `<image>` is `image` in `[podman]`.
-- `<argv>` is the `shlex.split` of the command of the node. For a script node,
-  it is the interpreter that runs workgraph, then the resolved script path.
+- `<argv>` is, for an agent node, the real path of the harness executable, the
+  leading arguments of the harness command, and the harness arguments. For a
+  command node, it is the `shlex.split` of the command of the node. For a
+  script node, it is the interpreter that runs workgraph, then the resolved
+  script path.
 
-The node run keeps the rules of a command node run on the host: the output
-files, no stdin, the hard time limit, exit 0 for `pass`, and any other exit for
-`fail`. podman exits with a code from 125 to 127 on its own errors and writes
-them to the stderr file, so the node run ends with `fail`. The handoff of a
-failed node run names the node's command, not the podman command.
+An agent node run keeps the rules of an agent node run on the host: the output
+files, the agent session that stdout names, the fallback after a resumed spawn
+that exits non-zero, the cost, and the hard time limit. podman exits with a code
+from 125 to 127 on its own errors and writes them to the stderr file. The node
+run treats that exit as any other non-zero exit of the harness. The cancellation
+of an agent node spawn works as for a command node run; see
+[Cancellation](#cancellation).
 
-The `podman` process runs with the environment of workgraph. workgraph sets or
-removes the variables `WORKGRAPH_STORE`, `WORKGRAPH_HANDOFF`, and
-`WORKGRAPH_INSTRUCTION` under the rules of a command node run on the host.
+A command node run and a script node run keep the rules of a command node run on
+the host: the output files, no stdin, the hard time limit, exit 0 for `pass`,
+and any other exit for `fail`. podman exits with a code from 125 to 127 on its
+own errors and writes them to the stderr file, so the node run ends with
+`fail`. The handoff of a failed node run names the node's command, not the
+podman command.
 
-Agent node runs, map node runs, and gate node runs behave as with sandboxing
-`"none"`. An agent node spawns its harness on the host with the environment of
-workgraph. A map node run starts its fanned-out node runs, and each fanned-out
-command node run or script node run runs in its own container.
+The `podman` process runs with the environment of workgraph. For a command node
+run and a script node run, workgraph sets or removes the variables
+`WORKGRAPH_STORE`, `WORKGRAPH_HANDOFF`, and `WORKGRAPH_INSTRUCTION` under the
+rules of a command node run on the host. An agent node run receives none of
+them, even when the environment of workgraph holds them.
+
+A map node run and a gate node run spawn no container. Each fanned-out node run
+of a map node runs in its own container.
 
 ## What workgraph provides
 
@@ -71,16 +89,23 @@ The container receives these mounts, each at its destination, in this order:
    a destination after every destination that contains it.
 2. The home directory of the node run, read-write, at the host home path. A
    mount of the access with the host home path as destination replaces it.
-3. The store directory, the handoff file, and the instruction file of the node
-   run, read-only, at the paths that `WORKGRAPH_STORE`, `WORKGRAPH_HANDOFF`,
-   and `WORKGRAPH_INSTRUCTION` name. The container receives only the ones that
-   the node run receives.
+3. For a command node run and a script node run, the store directory, the
+   handoff file, and the instruction file of the node run, read-only, at the
+   paths that `WORKGRAPH_STORE`, `WORKGRAPH_HANDOFF`, and
+   `WORKGRAPH_INSTRUCTION` name. The container receives only the ones that the
+   node run receives.
 4. For a script node, the interpreter paths, then the resolved script file,
    read-only, at their paths. The interpreter paths are `sys.prefix`,
    `sys.base_prefix`, and `sys.base_exec_prefix` of the interpreter that runs
    workgraph. A path that appears more than once mounts once.
-5. An empty tmpfs owned by the user at the target directory, under the tmpfs
+5. For a Codex agent node run, the outcome schema file
+   `<run dir>/<node run>.schema.json`, read-only, at its host path.
+6. An empty tmpfs owned by the user at the target directory, under the tmpfs
    rule below.
+
+The container of an agent node run receives the mounts of items 1, 2, and 6, and
+of item 5 for a Codex agent node run. It receives no store directory, no handoff
+file, and no instruction file, because the prompt holds their content.
 
 A mount is `--mount type=bind,source=<source>,destination=<destination>`. A
 read-only mount adds `,ro=true`. The tmpfs is
@@ -96,7 +121,7 @@ The tmpfs rule:
 
 ### Home directory
 
-workgraph creates the home directory `<run dir>/<node run>.home/` before the
+workgraph creates the home directory `<run dir>/<node run>.home/` before each
 spawn. Inside it, workgraph creates every mount point of the container that
 lies under the host home path, with its parent directories:
 
@@ -106,26 +131,39 @@ lies under the host home path, with its parent directories:
 The user owns these directories and files, and podman creates no mount point in
 the home directory.
 
-workgraph deletes the home directory when the node run ends, after a failure
-and after a cancellation too. When a mount of the access has the host home path
-as destination, workgraph creates no home directory.
+workgraph deletes the home directory when its spawn ends, after a failure and
+after a cancellation too. A command node run and a script node run have one
+spawn, so workgraph deletes their home directory when the node run ends. An
+agent node run deletes the home directory of each spawn when that spawn ends, so
+the home directory of a resumed spawn is gone before the fresh spawn of its
+fallback starts. When a mount of the access has the host home path as
+destination, workgraph creates no home directory.
 
 ## Environment
 
-The container receives only these variables:
+The container of an agent node run, a command node run, or a script node run
+receives only these variables:
 
 - `HOME` and `PATH`, with the values of the environment of workgraph.
-- `WORKGRAPH_STORE`, `WORKGRAPH_HANDOFF`, and `WORKGRAPH_INSTRUCTION`, under
-  the rules of a command node run on the host. See
-  [Store](workflow-files.md#store).
+- The home variable of each kept home mount of the expanded access, set to the
+  destination of the mount. The home variable is `CLAUDE_CONFIG_DIR` for a
+  Claude home mount, `CODEX_HOME` for a Codex home mount, and
+  `PI_CODING_AGENT_DIR` for a Pi home mount. A home mount whose destination is
+  the default harness home of its harness sets no variable. The default
+  harness homes are `~/.claude`, `~/.codex`, and `~/.pi/agent`. A home mount
+  of another harness than the harness of the node sets its variable too.
+- For a command node run and a script node run, `WORKGRAPH_STORE`,
+  `WORKGRAPH_HANDOFF`, and `WORKGRAPH_INSTRUCTION`, under the rules of a command
+  node run on the host. See [Store](workflow-files.md#store). An agent node run
+  receives none of the three, even when the environment of workgraph holds them.
 - The variables that the image sets with `ENV`. A variable that workgraph
   passes replaces an image variable of the same name.
 
 podman also sets `container` and `HOSTNAME`. No other variable of the
 environment of workgraph reaches the container.
 
-workgraph passes each variable as `--env NAME` with no value. podman takes the
-value from the environment of the `podman` process.
+workgraph passes each variable as `--env NAME` with no value. The `podman`
+process holds the value in its environment.
 
 ## Cancellation
 
@@ -168,9 +206,9 @@ image <image> is not present; pull it with podman pull <image>
 
 ### Access check
 
-The access check resolves the access of every command node and script node of
-the workflow, whether the run reaches the node or not. It includes fanned-out
-nodes. It skips agent nodes, map nodes, and gate nodes.
+The access check resolves the access of every agent node, command node, and
+script node of the workflow, whether the run reaches the node or not. It
+includes fanned-out nodes. It skips map nodes and gate nodes.
 
 The check expands the groups of the access of each node in place. It replaces
 each group name with its members in list order, and it expands each nested
@@ -207,7 +245,9 @@ The rules and messages are:
   A missing source `@git` fails with the same message and `source @git`.
 - A missing source of a mount with `optional = true` skips the mount instead of
   failing. No container of the `run` or `resume` receives a skipped mount, and
-  the rules below ignore it. A skipped mount counts once across all nodes.
+  the rules below ignore it. A skipped mount counts once across all nodes. The
+  kept mounts of a node are the mounts of its expanded access that the check
+  does not skip.
 - Two mounts with one destination fail with
   `mounts '<a>' and '<b>' have the same destination <path>`. `<a>` comes first
   in the access. The check compares the destinations after `~` expansion and
@@ -223,6 +263,12 @@ The rules and messages are:
 For each name, the check applies these rules in this order: the name is in the
 catalog, the source exists or the mount is skipped, no other mount has the same
 destination, and workgraph does not provide the destination.
+
+After these four rules, the check applies a fifth rule to the name, for every
+kind of node. A kept mount whose `home` names the harness of an earlier kept
+mount of the access fails with
+`mounts '<a>' and '<b>' are both the <harness> home`. `<a>` comes first in the
+access. A skipped mount is no home mount.
 
 Each message names the mount at fault, not the group that reaches it. With
 `pair = ["beta"]`, the mounts `alpha` and `beta` at one destination, and
@@ -250,6 +296,29 @@ The first missing path in access order of `<a>`, then of `<b>`, names the
 message. The rule checks the mounts of the access only, not the mounts that
 workgraph provides.
 
+After the mount point rule, the check applies these rules to an agent node, in
+this order. `<harness>` is the `harness` setting of the node after `[defaults]`.
+
+1. A node whose kept mounts hold no home mount of `<harness>` fails with
+   `harness <harness> has no home mount`.
+2. The check resolves the executable of the harness command with `shutil.which`.
+   A name without a slash resolves through the `PATH` of workgraph's
+   environment. A path with a slash resolves against the real path of the target
+   directory. An executable that does not resolve to an executable file fails
+   with `harness <harness> executable <executable> is missing`, with
+   `<executable>` after `~` expansion.
+3. The check takes the real path of the resolved executable with
+   `os.path.realpath`. A real path that is not equal to or inside the
+   destination of a kept mount of the node fails with
+   `harness <harness> executable <real path> is in no mount`. The check
+   compares the real path with the destinations after `~` expansion and
+   `os.path.normpath`, and it follows no symbolic link in a destination.
+
+The check resolves the executable of each harness once per `run` or `resume`.
+Every agent node of that harness reuses the real path for rule 3. Every agent
+node spawn of that `run` or `resume` runs the real path, then the leading
+arguments of the harness command, then the harness arguments.
+
 `run` appends one `mount_skipped` event to the journal for each skipped mount,
 after the `run` event. `resume` appends them after the `resume` event. The
 event holds `mount`, the name of the mount, and `source`, the source of the
@@ -268,11 +337,25 @@ sandboxing `"none"`, workgraph runs no start check and writes no event.
 
 ## Limits
 
-Agent node runs run on the host with the environment of workgraph. No
-container isolates them.
-
 A source or a destination path that holds a comma breaks the `--mount` value.
 The start check does not refuse such a path.
+
+A container has no network, so a harness in a container reaches no model
+provider.
+
+A bound harness home shares the locks inside it with every container and with
+the user's interactive session. Claude also writes the legacy lock `<home>.lock`
+in the parent directory of its home. That lock coordinates only the spawns that
+share that directory.
+
+A home mount at `~/.claude` leaves `~/.claude.json` in the home directory of the
+node run. workgraph deletes the home directory after the node run.
+
+workgraph records no sandboxing mode in the run record. A `resume` under another
+sandboxing mode than the `run` resumes an agent session in another harness home
+when the home mount source differs from the harness home of the earlier spawn.
+The harness then finds no session, the resumed spawn exits non-zero, and the
+fallback starts a fresh session. workgraph does not detect the switch.
 
 ### SELinux
 
