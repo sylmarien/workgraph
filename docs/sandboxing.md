@@ -282,9 +282,20 @@ can use:
 - `container_file_t` for a read-write source.
 - `container_ro_file_t` or a system type for a read-only source.
 
-workgraph does not relabel a source and does not inspect its label. To label a
-source, run these commands as root, with `<type>` one of the types above and
-`<dir>` the source directory:
+The paths that workgraph provides need these types too:
+
+- `.workgraph/` of the target directory needs `container_file_t`. It holds the
+  run record directory `.workgraph/run/`, with the home directory, the store
+  directory, the handoff file, and the instruction file of each node run.
+  `run` recreates `.workgraph/run/`, and the new directory takes the type of
+  `.workgraph/`.
+- For a script node, the interpreter paths and the resolved script file need
+  `container_ro_file_t` or a system type. A `uv tool install` of workgraph
+  places `sys.prefix` under `~/.local/share/uv/tools/workgraph`.
+
+workgraph does not relabel a source or a provided path and does not inspect
+its label. To label a directory, run these commands as root, with `<type>` one
+of the types above and `<dir>` the directory:
 
 ```
 semanage fcontext -a -t <type> "<dir>(/.*)?"
