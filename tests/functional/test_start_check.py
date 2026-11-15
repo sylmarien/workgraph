@@ -31,19 +31,29 @@ def build_mounts_with_missing_mount_point(outer_mode: str) -> MountsBuilder:
     }
 
 
+def build_mounts_with_same_destination(sources: Path, run_record: Path) -> dict[str, object]:
+    """Return the `[mounts]` table of `alpha` and `beta`, two mounts of `<sources>` at `/srv/shared`."""
+    return {
+        "alpha": {"source": str(sources), "mode": "ro", "destination": "/srv/shared"},
+        "beta": {"source": str(sources), "mode": "rw", "destination": "/srv/shared"},
+    }
+
+
 # The pytest id of each case maps to the access list, the builder of the `[mounts]` table from an
-# existing directory and the run record directory, and the message after `<workflow>: node 'check': `.
-# In the message, `{sources}` is the existing directory, `{run_record}` the run record directory,
-# and `{target}` the real path of the project.
-START_CHECK_CASES: dict[str, tuple[list[str], MountsBuilder, str]] = {
+# existing directory and the run record directory, the `[groups]` table, and the message after
+# `<workflow>: node 'check': `. In the message, `{sources}` is the existing directory,
+# `{run_record}` the run record directory, and `{target}` the real path of the project.
+START_CHECK_CASES: dict[str, tuple[list[str], MountsBuilder, dict[str, list[str]], str]] = {
     "name-not-in-the-catalog": (
         ["ghost"],
         lambda sources, run_record: {},
+        {},
         "access name 'ghost' is not in the catalog",
     ),
     "source-is-missing": (
         ["cache"],
         lambda sources, run_record: {"cache": {"source": f"{sources}/missing", "mode": "ro"}},
+        {},
         "mount 'cache': source {sources}/missing is missing",
     ),
     "source-is-missing-with-optional-false": (
@@ -51,14 +61,13 @@ START_CHECK_CASES: dict[str, tuple[list[str], MountsBuilder, str]] = {
         lambda sources, run_record: {
             "cache": {"source": f"{sources}/missing", "mode": "ro", "optional": False}
         },
+        {},
         "mount 'cache': source {sources}/missing is missing",
     ),
     "same-destination": (
         ["alpha", "beta"],
-        lambda sources, run_record: {
-            "alpha": {"source": str(sources), "mode": "ro", "destination": "/srv/shared"},
-            "beta": {"source": str(sources), "mode": "rw", "destination": "/srv/shared"},
-        },
+        build_mounts_with_same_destination,
+        {},
         "mounts 'alpha' and 'beta' have the same destination /srv/shared",
     ),
     "destination-provided-by-workgraph": (
@@ -70,38 +79,62 @@ START_CHECK_CASES: dict[str, tuple[list[str], MountsBuilder, str]] = {
                 "destination": f"{run_record}/probe.store",
             }
         },
+        {},
         "mount 'cache': destination {run_record}/probe.store is provided by workgraph",
     ),
     "tree-outside-a-git-working-tree": (
         ["cache"],
         lambda sources, run_record: {"cache": {"source": "@tree", "mode": "ro"}},
+        {},
         "mount 'cache': source @tree: {target} is in no git working tree",
     ),
     "git-outside-a-git-working-tree": (
         ["cache"],
         lambda sources, run_record: {"cache": {"source": "@git", "mode": "ro"}},
+        {},
         "mount 'cache': source @git: {target} is in no git working tree",
     ),
     "mount-point-missing-inside-read-write-mount": (
         ["inner", "outer"],
         build_mounts_with_missing_mount_point("rw"),
+        {},
         "mount 'inner': mount point {sources}/missing does not exist inside read-write mount 'outer'",
     ),
     "mount-point-missing-inside-read-write-mount-listed-first": (
         ["outer", "inner"],
         build_mounts_with_missing_mount_point("rw"),
+        {},
         "mount 'inner': mount point {sources}/missing does not exist inside read-write mount 'outer'",
     ),
     "mount-point-missing-inside-read-only-mount": (
         ["inner", "outer"],
         build_mounts_with_missing_mount_point("ro"),
+        {},
         "mount 'inner': mount point {sources}/missing does not exist inside read-only mount 'outer'",
+    ),
+    "same-destination-mount-first": (
+        ["alpha", "pair"],
+        build_mounts_with_same_destination,
+        {"pair": ["beta"]},
+        "mounts 'alpha' and 'beta' have the same destination /srv/shared",
+    ),
+    "same-destination-group-first": (
+        ["pair", "alpha"],
+        build_mounts_with_same_destination,
+        {"pair": ["beta"]},
+        "mounts 'beta' and 'alpha' have the same destination /srv/shared",
+    ),
+    "source-missing-through-a-group": (
+        ["base"],
+        lambda sources, run_record: {"cache": {"source": f"{sources}/missing", "mode": "ro"}},
+        {"base": ["cache"]},
+        "mount 'cache': source {sources}/missing is missing",
     ),
 }
 
 
 @pytest.mark.parametrize(
-    ("access", "build_mounts", "message"),
+    ("access", "build_mounts", "groups", "message"),
     START_CHECK_CASES.values(),
     ids=START_CHECK_CASES.keys(),
 )
@@ -113,6 +146,7 @@ def test_a_start_check_message_refuses_the_run_and_keeps_the_ended_run_record(
     capsys: pytest.CaptureFixture[str],
     access: list[str],
     build_mounts: MountsBuilder,
+    groups: dict[str, list[str]],
     message: str,
 ) -> None:
     sources = tmp_path / "sources"
@@ -129,7 +163,9 @@ def test_a_start_check_message_refuses_the_run_and_keeps_the_ended_run_record(
         "run_record": project / RUN_DIR,
         "target": os.path.realpath(project),
     }
-    write_user_configuration(home, "podman", {"mounts": build_mounts(sources, project / RUN_DIR)})
+    write_user_configuration(
+        home, "podman", {"mounts": build_mounts(sources, project / RUN_DIR), "groups": groups}
+    )
     assert main(["run", WORKFLOW_NAME, "input"]) == 1
     captured = capsys.readouterr()
     assert captured.out == ""
@@ -142,7 +178,7 @@ MISSING_COMMAND = "workgraph-no-such-cmd"
 
 
 @pytest.mark.parametrize(
-    ("access", "build_mounts", "message"),
+    ("access", "build_mounts", "groups", "message"),
     START_CHECK_CASES.values(),
     ids=START_CHECK_CASES.keys(),
 )
@@ -154,6 +190,7 @@ def test_a_start_check_message_refuses_the_resume_and_keeps_the_stopped_run(
     capsys: pytest.CaptureFixture[str],
     access: list[str],
     build_mounts: MountsBuilder,
+    groups: dict[str, list[str]],
     message: str,
 ) -> None:
     sources = tmp_path / "sources"
@@ -176,7 +213,9 @@ def test_a_start_check_message_refuses_the_resume_and_keeps_the_stopped_run(
         "run_record": project / RUN_DIR,
         "target": os.path.realpath(project),
     }
-    write_user_configuration(home, "podman", {"mounts": build_mounts(sources, project / RUN_DIR)})
+    write_user_configuration(
+        home, "podman", {"mounts": build_mounts(sources, project / RUN_DIR), "groups": groups}
+    )
     assert main(["resume"]) == 1
     captured = capsys.readouterr()
     assert captured.out == ""

@@ -382,6 +382,106 @@ def test_nested_mounts_of_the_run_working_tree_leave_no_host_path_of_another_uid
     assert foreign_paths.stdout == ""
 
 
+def test_a_command_node_run_receives_the_mounts_of_nested_groups(
+    project: Path, home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    notes_source = tmp_path / "notes"
+    notes_source.mkdir()
+    (notes_source / "notes.txt").write_text("from the notes mount\n")
+    cache_source = tmp_path / "cache"
+    cache_source.mkdir()
+    (cache_source / "cache.txt").write_text("from the cache mount\n")
+    write_user_configuration(
+        home,
+        "podman",
+        {
+            "mounts": {
+                "notes": build_mount(notes_source, "ro", "/srv/notes"),
+                "cache": build_mount(cache_source, "ro", "/srv/cache"),
+            },
+            "groups": {"inner": ["cache"], "base": ["notes", "inner"]},
+        },
+    )
+    write_command_workflow(project, "cat /srv/notes/notes.txt /srv/cache/cache.txt", ["base"])
+    assert main(["run", WORKFLOW_NAME, "input"]) == 0
+    captured = capsys.readouterr()
+    assert mask_durations(captured.out) == "check: pass\nEND · spent Ns\n"
+    assert captured.err == ""
+    assert read_project_output("check#1", "stdout") == (
+        "from the notes mount\nfrom the cache mount\n"
+    )
+    assert read_project_output("check#1", "stderr") == ""
+    end_event = find_event(project, "check#1", "end")
+    assert end_event["outcome"] == "pass"
+    assert end_event["handoff"] is None
+
+
+def test_a_mount_reached_twice_through_groups_mounts_once(
+    project: Path, home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    sources = {name: tmp_path / name for name in ("one", "two")}
+    for source in sources.values():
+        source.mkdir()
+    write_user_configuration(
+        home,
+        "podman",
+        {
+            "mounts": {
+                name: build_mount(source, "ro", f"/workgraph-probe-{name}")
+                for name, source in sources.items()
+            },
+            "groups": {"pair": ["one", "two"], "second": ["two"]},
+        },
+    )
+    write_command_workflow(project, "true", ["pair", "second", "one"])
+    assert main(["run", WORKFLOW_NAME, "input"]) == 0
+    captured = capsys.readouterr()
+    assert mask_durations(captured.out) == "check: pass\nEND · spent Ns\n"
+    assert captured.err == ""
+    assert read_project_output("check#1", "stdout") == ""
+    assert read_project_output("check#1", "stderr") == ""
+    end_event = find_event(project, "check#1", "end")
+    assert end_event["outcome"] == "pass"
+    assert end_event["handoff"] is None
+    assert "mount_skipped" not in [event["event"] for event in read_project_journal(project)]
+
+
+def test_an_optional_mount_reached_through_two_groups_is_skipped_once(
+    project: Path, home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    missing_source = tmp_path / "missing"
+    write_user_configuration(
+        home,
+        "podman",
+        {
+            "mounts": {
+                "spare": {
+                    **build_mount(missing_source, "ro", READ_ONLY_DESTINATION),
+                    "optional": True,
+                }
+            },
+            "groups": {"first": ["spare"], "second": ["spare"]},
+        },
+    )
+    write_command_workflow(project, "true", ["first", "second"])
+    assert main(["run", WORKFLOW_NAME, "input"]) == 0
+    captured = capsys.readouterr()
+    assert mask_durations(captured.out) == "check: pass\nEND · spent Ns\n"
+    assert captured.err == ""
+    assert read_project_output("check#1", "stdout") == ""
+    assert read_project_output("check#1", "stderr") == ""
+    end_event = find_event(project, "check#1", "end")
+    assert end_event["outcome"] == "pass"
+    assert end_event["handoff"] is None
+    skipped_events = [
+        event for event in read_project_journal(project) if event["event"] == "mount_skipped"
+    ]
+    assert len(skipped_events) == 1
+    assert set(skipped_events[0]) == {"event", "time", "mount", "source"}
+    assert skipped_events[0]["mount"] == "spare"
+    assert skipped_events[0]["source"] == str(missing_source)
+
+
 def test_a_command_node_run_sees_only_home_path_and_the_image_variables(
     project: Path,
     home: Path,

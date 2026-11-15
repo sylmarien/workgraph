@@ -11,6 +11,7 @@ ASCII_NAME_CHARACTERS = "ASCII letters, digits, '_', and '-'"
 ASCII_NAME_SHAPE = f"a non-empty string of {ASCII_NAME_CHARACTERS}"
 SLOT_LIST_SHAPE = f"a non-empty list of distinct non-empty strings of {ASCII_NAME_CHARACTERS}"
 ACCESS_SHAPE = f"a list of non-empty strings of {ASCII_NAME_CHARACTERS}"
+GROUP_SHAPE = f"a non-empty list of non-empty strings of {ASCII_NAME_CHARACTERS}"
 SANDBOXING_SHAPE = '"podman" or "none"'
 SELINUX_SHAPE = '"confined" or "disabled"'
 MOUNT_MODE_SHAPE = '"ro" or "rw"'
@@ -48,6 +49,10 @@ def _is_access_list(value: object) -> bool:
     return isinstance(value, list) and all(is_ascii_name(item) for item in value)
 
 
+def _is_group_list(value: object) -> bool:
+    return _is_access_list(value) and bool(value)
+
+
 def _is_mount_path(value: object) -> bool:
     return isinstance(value, str) and (value == "~" or value.startswith(("/", "~/")))
 
@@ -66,6 +71,7 @@ SHAPE_CHECKS: dict[str, Callable[[object], bool]] = {
     ASCII_NAME_SHAPE: is_ascii_name,
     SLOT_LIST_SHAPE: _is_slot_list,
     ACCESS_SHAPE: _is_access_list,
+    GROUP_SHAPE: _is_group_list,
     SANDBOXING_SHAPE: lambda value: value in ("podman", "none"),
     SELINUX_SHAPE: lambda value: value in ("confined", "disabled"),
     MOUNT_MODE_SHAPE: lambda value: value in ("ro", "rw"),

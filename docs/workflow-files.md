@@ -145,8 +145,11 @@ configuration.
 ## Access
 
 A node declares `access = ["<name>", ...]` to list the catalog names that its
-node runs receive. The `[mounts.<name>]` tables of the
-[user configuration file](user-configuration.md#mounts) define the catalog.
+node runs receive. The `[mounts.<name>]` tables and the `[groups]` table of the
+user configuration file define the catalog; see
+[Mounts](user-configuration.md#mounts) and
+[Groups](user-configuration.md#groups). A name may be a group, and the node
+gets every mount that the group lists, through its nested groups too.
 
 ```toml
 [defaults]

@@ -98,15 +98,18 @@ def check_node_access(
 ) -> StartCheckMounts:
     """Raise SandboxingError unless the access of every command node and script node can mount.
 
-    It visits the nodes in file order and the names of each access in list order. It returns the
-    resolved mounts and the skipped mounts of those nodes.
+    It expands the groups of each access, visits the nodes in file order and the names of each
+    expanded access in list order. It returns the resolved mounts and the skipped mounts of those
+    nodes.
     """
     run_git_sources = _resolve_run_git_sources(target_directory)
     resolved_mounts: dict[str, Mount] = {}
     skipped_mounts: dict[str, Mount] = {}
     for node_name, node_definition in workflow["nodes"].items():
         if find_node_kind(node_definition) == "command":
-            access_names = resolve_access(node_definition, workflow["defaults"])
+            access_names = _expand_groups(
+                resolve_access(node_definition, workflow["defaults"]), user_configuration.groups
+            )
             node_mounts = _check_node_mounts(
                 f"{workflow_name}: node '{node_name}': ",
                 access_names,
@@ -120,6 +123,21 @@ def check_node_access(
                 if access_name not in node_mounts:
                     skipped_mounts.setdefault(access_name, user_configuration.mounts[access_name])
     return StartCheckMounts(resolved_mounts, skipped_mounts)
+
+
+def _expand_groups(access_names: list[str], groups: dict[str, list[str]]) -> list[str]:
+    """Replace each group with its members in list order and keep each name once, at its first place.
+
+    It expands a nested group the same way and assumes groups that passed the file check.
+    """
+    expanded_names = [
+        expanded_name
+        for access_name in access_names
+        for expanded_name in (
+            _expand_groups(groups[access_name], groups) if access_name in groups else [access_name]
+        )
+    ]
+    return list(dict.fromkeys(expanded_names))
 
 
 def _resolve_run_git_sources(target_directory: str) -> dict[str, RunGitSource]:
@@ -244,14 +262,15 @@ def list_container_mounts(
 ) -> list[ContainerMount]:
     """Return the mounts of the access, the home directory, the read-only paths, then the empty tmpfs.
 
-    It leaves out an access name that the user configuration has no mount for, a skipped mount.
+    It expands the groups of the access and mounts the expanded names in order. It leaves out an
+    expanded name that the user configuration has no mount for, a skipped mount.
     The home directory is read-write at the host home path unless a mount of the access has that
     destination. The tmpfs is at the target directory unless a mount of the access has it or an
     ancestor as destination, or it is the host home path.
     """
     access_container_mounts = [
         ContainerMount(mount.source, mount.destination, mount.read_only)
-        for name in access
+        for name in _expand_groups(access, user_configuration.groups)
         if (mount := user_configuration.mounts.get(name)) is not None
     ]
     access_destinations = [

@@ -100,6 +100,7 @@ def test_access_has_no_effect_with_sandboxing_none(
                     "optional": True,
                 },
             },
+            "groups": {"everything": ["cache", "tree"]},
         },
     )
     # The command passes only on the host: no container marker file, the test's variable, a write.
@@ -110,7 +111,7 @@ def test_access_has_no_effect_with_sandboxing_none(
             "nodes.check.command": (
                 "sh -c 'test ! -e /run/.containerenv && test \"$WG_PROBE\" = secret && touch on-host'"
             ),
-            "nodes.check.access": ["cache", "tree", "git", "optional-cache"],
+            "nodes.check.access": ["cache", "tree", "git", "optional-cache", "everything"],
         },
         WORKFLOW_NAME,
     )

@@ -13,3 +13,6 @@ selinux = "confined"
 source = "/srv/x"
 mode = "ro"
 destination = "/srv/x"
+
+[groups]
+base = ["cache"]
