@@ -102,7 +102,8 @@ Rules for the commit message and the PR text:
 Check: no node checks them, because `pr` is the last node of the run.
 
 Report `done` when the PR exists, matches the branch, and carries the
-comment when the prompt holds a `Store acceptance:` block.
+comment when the prompt holds a `Store acceptance:` block. The handoff is
+the URL of the PR on one line.
 
 ## The instruction
 
