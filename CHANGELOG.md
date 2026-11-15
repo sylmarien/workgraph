@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.11.0 (2026-11-15)
+
+### Features
+
+- Add the Codex harness setting trust
+  ([`a0abfeb`](https://github.com/sylmarien/workgraph/commit/a0abfeb037ff84ddb54b3216f2bd7b38d4222517))
+
+
 ## v0.10.0 (2026-11-15)
 
 ### Documentation
