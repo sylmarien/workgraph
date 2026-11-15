@@ -4,8 +4,9 @@ Sandboxing isolates command node runs and script node runs. The key
 `sandboxing` of the [user configuration file](user-configuration.md#sandboxing)
 selects it: `"podman"` runs each command node run and each script node run in a
 rootless podman container, and `"none"` runs every spawn on the host. A node
-lists the mounts of the catalog that its container receives in its `access`
-setting. Agent node runs always run on the host; see [Limits](#limits).
+lists the mounts and the groups of the catalog in its `access` setting, and its
+container receives every mount that the access reaches. Agent node runs always
+run on the host; see [Limits](#limits).
 
 ## Container
 
@@ -62,8 +63,9 @@ command node run or script node run runs in its own container.
 
 The container receives these mounts, each at its destination, in this order:
 
-1. Each mount of the access, in the order of the access and in its mode. A
-   mount whose destination lies inside the destination of another mount of the
+1. Each mount of the expanded access, in the order of the expanded access and in
+   its mode. The [access check](#access-check) expands the groups. A mount
+   whose destination lies inside the destination of another mount of the
    container mounts after that mount, whatever the order of the access.
    workgraph passes the `--mount` options in the order above, and podman mounts
    a destination after every destination that contains it.
@@ -170,9 +172,14 @@ The access check resolves the access of every command node and script node of
 the workflow, whether the run reaches the node or not. It includes fanned-out
 nodes. It skips agent nodes, map nodes, and gate nodes.
 
-The check visits the nodes in file order and the names of each access in list
-order. A name listed twice counts once. Each message starts with
-`<workflow>: node '<node>': `.
+The check expands the groups of the access of each node in place. It replaces
+each group name with its members in list order, and it expands each nested
+group the same way. A name that the expansion meets twice counts once, at its
+first place. The rules below apply to the expanded access, and the access order
+is the order of the expanded access.
+
+The check visits the nodes in file order and the names of each expanded access
+in list order. Each message starts with `<workflow>: node '<node>': `.
 
 A mount with the source `@tree` or `@git` resolves before the rules apply. The
 check runs two git commands in the real path of the target directory, once per
@@ -189,8 +196,9 @@ and a host without git, makes the source missing.
 
 The rules and messages are:
 
-- A name that no `[mounts.<name>]` table defines fails with
-  `access name '<name>' is not in the catalog`.
+- A name that neither `[mounts]` nor `[groups]` defines fails with
+  `access name '<name>' is not in the catalog`. The message covers a name that
+  `access` lists directly.
 - A path source that does not exist after `~` expansion fails with
   `mount '<name>': source <path> is missing`. A symbolic link to a missing
   target counts as missing.
@@ -216,6 +224,14 @@ For each name, the check applies these rules in this order: the name is in the
 catalog, the source exists or the mount is skipped, no other mount has the same
 destination, and workgraph does not provide the destination.
 
+Each message names the mount at fault, not the group that reaches it. With
+`pair = ["beta"]`, the mounts `alpha` and `beta` at one destination, and
+`access = ["alpha", "pair"]`, the message is
+`mounts 'alpha' and 'beta' have the same destination <path>`.
+
+A mount that the expanded access reaches twice, directly or through groups,
+mounts once and passes the same-destination rule.
+
 After the rules of the names of a node, the check applies the mount point rule
 to the node. It covers the mounts of the access that the check keeps, in access
 order, and leaves out the skipped mounts. For each mount `<a>` and each mount
@@ -237,6 +253,7 @@ workgraph provides.
 `run` appends one `mount_skipped` event to the journal for each skipped mount,
 after the `run` event. `resume` appends them after the `resume` event. The
 event holds `mount`, the name of the mount, and `source`, the source of the
+mount. A skipped mount that groups reach gets one event, which names the
 mount. `show-journal` renders it. The event prints no progress line. With
 sandboxing `"none"`, workgraph runs no start check and writes no event.
 

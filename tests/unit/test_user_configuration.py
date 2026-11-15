@@ -75,3 +75,21 @@ def test_load_user_configuration_reads_optional_false_as_not_optional(home: Path
 
     assert mounts == {"cache": Mount("/srv/x", "/srv/x", read_only=False, optional=False)}
     assert mounts["cache"].optional is False
+
+
+def test_load_user_configuration_reads_the_groups_in_file_order_and_keeps_a_member_listed_twice(
+    home: Path,
+) -> None:
+    write_user_configuration(
+        home,
+        "podman",
+        {
+            "mounts": {"cache": {"source": "/srv/cache", "mode": "rw"}},
+            "groups": {"outer": ["base"], "base": ["cache", "cache"]},
+        },
+    )
+
+    assert list(load_user_configuration().groups.items()) == [
+        ("outer", ["base"]),
+        ("base", ["cache", "cache"]),
+    ]

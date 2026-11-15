@@ -3,9 +3,9 @@
 The user configuration file `~/.workgraph/config.toml` holds the settings of
 a user for every run. `~` is the home directory.
 
-The file holds the keys `harnesses`, `sandboxing`, `podman`, and `mounts`.
-`harnesses`, `podman`, and `mounts` are tables. The keys of `harnesses` are
-`claude`, `codex`, and `pi`.
+The file holds the keys `harnesses`, `sandboxing`, `podman`, `mounts`, and
+`groups`. `harnesses`, `podman`, `mounts`, and `groups` are tables. The keys of
+`harnesses` are `claude`, `codex`, and `pi`.
 
 `workgraph run` and `workgraph resume` read the file once, before they take
 the lock. No other command reads it.
@@ -85,8 +85,8 @@ sandboxing = "podman"
   what workgraph provides.
 - `"none"` runs every spawn on the host. This is the default.
 
-`[podman]` and `[mounts.<name>]` have no effect with `"none"`. workgraph
-validates them in both modes.
+`[podman]`, `[mounts.<name>]`, and `[groups]` have no effect with `"none"`.
+workgraph validates them in both modes.
 
 ## Podman
 
@@ -142,11 +142,33 @@ A mount holds these keys:
 workgraph expands `~` to the home directory in `source` and `destination`. It
 normalizes `destination` lexically, so a trailing `/` has no effect.
 
+## Groups
+
+The `[groups]` table defines groups. A group is a catalog entry that lists
+other catalog names, its members. The group name is a non-empty string of
+ASCII letters, digits, `_`, and `-`. The value is a non-empty list of members.
+
+```toml
+[groups]
+system = ["usr", "etc-ssl", "etc-alternatives"]
+base = ["system", "notes"]
+```
+
+- A member is a mount name or a group name. A group can list another group.
+- `[mounts]` and `[groups]` share one name space, so a name defines either a
+  mount or a group.
+- A group can list a member twice.
+- The start check expands the groups of the `access` of each node in place. It
+  replaces each group name with its members in list order, and it expands each
+  nested group the same way. A name that the expansion meets twice counts once,
+  at its first place. See [Sandboxing](sandboxing.md#access-check).
+
 ## Validation
 
 `run` and `resume` validate every configured harness, whether the run has an
-agent node of that harness or not. They validate `sandboxing`, `[podman]`, and
-every `[mounts.<name>]` in both sandboxing modes.
+agent node of that harness or not. They validate `sandboxing`, `[podman]`,
+every `[mounts.<name>]`, and `[groups]` in both sandboxing modes. They
+validate every group, whether a node lists it or not.
 
 An invalid file makes `run` or `resume` print one message on stderr and exit
 with code 1. No node runs. The run record and the lock file stay unchanged.
@@ -155,7 +177,7 @@ with code 1. No node runs. The run record and the lock file stay unchanged.
 
 - `<path>: invalid TOML: <reason>` for a file that is not valid TOML.
 - `<path>: unknown key '<key>'` for a top-level key other than `harnesses`,
-  `sandboxing`, `podman`, and `mounts`.
+  `sandboxing`, `podman`, `mounts`, and `groups`.
 - `<path>: unknown key 'harnesses.<key>'` for a key of `harnesses` other than
   `claude`, `codex`, and `pi`.
 - `<path>: 'harnesses' must be a table` for a `harnesses` value that is not a
@@ -192,8 +214,26 @@ with code 1. No node runs. The run record and the lock file stay unchanged.
   is neither.
 - `<path>: 'mounts.<name>.optional' must be a boolean` for an `optional` value
   that is neither `true` nor `false`.
+- `<path>: 'groups' must be a table` for a `groups` value that is not a table.
+- `<path>: catalog name '<name>' must be a non-empty string of ASCII letters, digits, '_', and '-'`
+  for a group name of another shape.
+- `<path>: 'groups.<name>' must be a non-empty list of non-empty strings of ASCII letters, digits, '_', and '-'`
+  for a group value of another shape.
+- `<path>: catalog name '<name>' is defined in 'mounts' and 'groups'` for a
+  name that both tables define.
+- `<path>: group '<group>' lists '<name>', which is not in the catalog` for a
+  member that neither table defines.
+- `<path>: groups form a cycle: <g1> → <g2> → … → <g1>` for a group that
+  reaches itself through its members.
 - `<path>: 'podman.image' is required when 'sandboxing' is "podman"` for
   sandboxing `"podman"` without `image`. workgraph reports this message only
   after every other message.
 - `<path>: <reason>` for a file that exists and cannot be read. The reason is
   the error of the operating system, such as `Is a directory`.
+
+workgraph reports `'groups' must be a table` with the other top-level key
+messages, as it does for `mounts`. It then checks the groups in file order. For
+each group, it checks the name, the value, the name space, and then each member
+in list order. After the last group, it checks the cycles. It reports the group
+messages after the messages of `[mounts]` and before the `'podman.image' is
+required` message.

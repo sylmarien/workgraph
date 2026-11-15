@@ -4,6 +4,7 @@ import os
 import subprocess
 import sys
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -247,6 +248,46 @@ def test_a_name_listed_twice_counts_once(project: Path, tmp_path: Path) -> None:
         "cache": Mount(str(cache_source), str(cache_source), read_only=True)
     }
     assert start_check_mounts.skipped_mounts == {}
+
+
+def test_groups_expand_in_place_and_a_name_reached_twice_counts_once(
+    project: Path, tmp_path: Path
+) -> None:
+    one_source = tmp_path / "one-source"
+    one_source.mkdir()
+    two_source = tmp_path / "two-source"
+    two_source.mkdir()
+    one_mount = build_mount(one_source)
+    two_mount = build_mount(two_source)
+    spare_mount = Mount(
+        str(tmp_path / "spare-missing"),
+        str(tmp_path / "spare-missing"),
+        read_only=True,
+        optional=True,
+    )
+    groups = {"inner": ["two"], "pair": ["inner", "one"], "spares": ["spare"]}
+    user_configuration = replace(
+        build_user_configuration({"one": one_mount, "two": two_mount, "spare": spare_mount}),
+        groups=groups,
+    )
+    workflow = write_then_load_workflow(
+        project,
+        "command_with_access",
+        {"nodes.check.access": ["pair", "one", "spares", "pair"]},
+    )
+
+    start_check_mounts = check_node_access(
+        WORKFLOW_NAME,
+        workflow,
+        user_configuration,
+        os.path.realpath(project),
+        str(project / ".workgraph" / "run"),
+    )
+
+    assert list(start_check_mounts.resolved_mounts) == ["two", "one"]
+    assert start_check_mounts.resolved_mounts == {"two": two_mount, "one": one_mount}
+    assert list(start_check_mounts.skipped_mounts) == ["spare"]
+    assert start_check_mounts.skipped_mounts == {"spare": spare_mount}
 
 
 @pytest.mark.parametrize(

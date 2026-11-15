@@ -25,7 +25,7 @@ from tests.helpers import (
     write_workflow,
 )
 from workgraph.cli import main
-from workgraph.run import RUN_DIR
+from workgraph.run import LOCK_FILE, RUN_DIR
 
 FIRST_HARNESS_ARGUMENTS = {"claude": "-p", "codex": "exec", "pi": "--mode"}
 DONE_RESPONSES = {
@@ -382,6 +382,7 @@ def test_an_invalid_user_configuration_file_refuses_the_resume(
 
 VALID_MOUNT = {"source": "/srv/x", "mode": "ro"}
 CATALOG_NAME_SHAPE = "a non-empty string of ASCII letters, digits, '_', and '-'"
+GROUP_SHAPE = "a non-empty list of non-empty strings of ASCII letters, digits, '_', and '-'"
 PATH_SHAPE = "an absolute path, ~, or a path that starts with ~/"
 SOURCE_SHAPE = 'an absolute path, ~, a path that starts with ~/, "@tree", or "@git"'
 SANDBOXING_SHAPE = '"podman" or "none"'
@@ -492,6 +493,46 @@ INVALID_SANDBOXING_KEY_CASES: dict[str, tuple[dict[str, object], str]] = {
         {"mounts.cache.mode": 1},
         f"'mounts.cache.mode' must be {MODE_SHAPE}",
     ),
+    "groups-not-a-table": ({"groups": "x"}, "'groups' must be a table"),
+    "group-empty-list": ({"groups.base": []}, f"'groups.base' must be {GROUP_SHAPE}"),
+    "group-integer-member": ({"groups.base": [1]}, f"'groups.base' must be {GROUP_SHAPE}"),
+    "group-member-with-a-space": (
+        {"groups.base": ["bad name"]},
+        f"'groups.base' must be {GROUP_SHAPE}",
+    ),
+    "group-name-with-space": (
+        {"groups": {"bad name": ["cache"]}},
+        f"catalog name 'bad name' must be {CATALOG_NAME_SHAPE}",
+    ),
+    "group-name-also-a-mount": (
+        {"mounts": {"cache": VALID_MOUNT, "base": VALID_MOUNT}},
+        "catalog name 'base' is defined in 'mounts' and 'groups'",
+    ),
+    "group-member-not-in-the-catalog": (
+        {"groups.base": ["ghost"]},
+        "group 'base' lists 'ghost', which is not in the catalog",
+    ),
+    "groups-cycle-of-two": (
+        {"groups": {"a": ["b"], "b": ["a"]}},
+        "groups form a cycle: a → b → a",
+    ),
+    "groups-cycle-of-one": ({"groups": {"a": ["a"]}}, "groups form a cycle: a → a"),
+    "groups-cycle-reached-from-another-group": (
+        {"groups": {"x": ["a"], "a": ["b"], "b": ["a"]}},
+        "groups form a cycle: a → b → a",
+    ),
+    "group-member-checked-before-cycles": (
+        {"groups": {"a": ["b"], "b": ["a"], "c": ["ghost"]}},
+        "group 'c' lists 'ghost', which is not in the catalog",
+    ),
+    "mount-message-before-group-message": (
+        {"mounts.cache.mode": None, "groups.base": ["ghost"]},
+        "'mounts.cache.mode' is required",
+    ),
+    "group-message-before-podman-image-required": (
+        {"podman.image": None, "groups.base": ["ghost"]},
+        "group 'base' lists 'ghost', which is not in the catalog",
+    ),
 }
 
 
@@ -514,6 +555,7 @@ def test_an_invalid_sandboxing_key_refuses_the_run(
     assert main(["run", "agents", "issue #9"]) == 0
     capsys.readouterr()
     record_bytes = read_record_bytes()
+    LOCK_FILE.unlink()
     configuration_path = write_user_configuration(
         home, "every_key", {"sandboxing": sandboxing_mode, **overrides}
     )
@@ -522,6 +564,7 @@ def test_an_invalid_sandboxing_key_refuses_the_run(
     assert captured.out == ""
     assert captured.err == f"{configuration_path}: {message}\n"
     assert read_record_bytes() == record_bytes
+    assert not LOCK_FILE.exists()
     assert len(read_spawn_argv(project)) == 1
 
 

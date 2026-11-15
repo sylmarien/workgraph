@@ -2,13 +2,14 @@
 
 import os
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from workgraph.harness import HARNESS_NAMES
 from workgraph.validation import (
     ASCII_NAME_SHAPE,
+    GROUP_SHAPE,
     HARNESS_COMMAND_SHAPE,
     MOUNT_MODE_SHAPE,
     MOUNT_PATH_SHAPE,
@@ -20,7 +21,7 @@ from workgraph.validation import (
     validate_table,
 )
 
-TOP_LEVEL_KEYS = ("harnesses", "sandboxing", "podman", "mounts")
+TOP_LEVEL_KEYS = ("harnesses", "sandboxing", "podman", "mounts", "groups")
 PODMAN_SHAPES = {"image": "a non-empty string", "selinux": SELINUX_SHAPE}
 MOUNT_SHAPES = {
     "source": MOUNT_SOURCE_SHAPE,
@@ -46,13 +47,14 @@ class Mount:
 
 @dataclass(frozen=True)
 class UserConfiguration:
-    """The harness commands, the sandboxing mode, the podman settings, and the mounts of a user."""
+    """The harness commands, the sandboxing mode, the podman settings, the mounts, and the groups of a user."""
 
     harness_commands: dict[str, list[str]]
     sandboxing: str
     podman_image: str | None
     podman_selinux: str
     mounts: dict[str, Mount]
+    groups: dict[str, list[str]] = field(default_factory=dict)
 
 
 def _validate_mount(message_prefix: str, name: str, configured_mount: dict[str, Any]) -> None:
@@ -81,6 +83,58 @@ def _validate_mount(message_prefix: str, name: str, configured_mount: dict[str, 
             f"{message_prefix}'mounts.{name}.destination' is not allowed"
             f" when 'mounts.{name}.source' is \"{source}\""
         )
+
+
+def _find_group_cycle(groups: dict[str, list[str]]) -> list[str] | None:
+    """Return the path of the first cycle of a depth-first walk in file order, or None."""
+    finished: set[str] = set()
+
+    def walk(path: list[str]) -> list[str] | None:
+        for member in groups[path[-1]]:
+            if member in path:
+                return [*path[path.index(member) :], member]
+            if member in groups and member not in finished:
+                cycle = walk([*path, member])
+                if cycle:
+                    return cycle
+        finished.add(path[-1])
+        return None
+
+    for name in groups:
+        cycle = walk([name])
+        if cycle:
+            return cycle
+    return None
+
+
+def _validate_groups(
+    message_prefix: str, configured_groups: dict[str, Any], mounts: dict[str, Mount]
+) -> None:
+    """Raise UserConfigurationError unless the groups are valid and form no cycle."""
+    for name, members in configured_groups.items():
+        if not is_ascii_name(name):
+            raise UserConfigurationError(
+                f"{message_prefix}catalog name '{name}' must be {ASCII_NAME_SHAPE}"
+            )
+        validate_table(
+            message_prefix,
+            {name: members},
+            {name: GROUP_SHAPE},
+            "groups.",
+            error_type=UserConfigurationError,
+        )
+        if name in mounts:
+            raise UserConfigurationError(
+                f"{message_prefix}catalog name '{name}' is defined in 'mounts' and 'groups'"
+            )
+        for member in members:
+            if member not in mounts and member not in configured_groups:
+                raise UserConfigurationError(
+                    f"{message_prefix}group '{name}' lists '{member}', which is not in the catalog"
+                )
+    cycle = _find_group_cycle(configured_groups)
+    if cycle:
+        raise UserConfigurationError(f"{message_prefix}groups form a cycle: {' → '.join(cycle)}")
 
 
 def load_user_configuration() -> UserConfiguration:
@@ -145,6 +199,8 @@ def load_user_configuration() -> UserConfiguration:
             read_only=configured_mount["mode"] == "ro",
             optional=configured_mount.get("optional", False),
         )
+    groups = configuration.get("groups", {})
+    _validate_groups(message_prefix, groups, mounts)
     sandboxing = configuration.get("sandboxing", "none")
     if sandboxing == "podman" and "image" not in configured_podman:
         raise UserConfigurationError(
@@ -156,4 +212,5 @@ def load_user_configuration() -> UserConfiguration:
         podman_image=configured_podman.get("image"),
         podman_selinux=configured_podman.get("selinux", "confined"),
         mounts=mounts,
+        groups=groups,
     )
