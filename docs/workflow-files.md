@@ -109,6 +109,7 @@ An agent node can declare these settings or inherit them from `[defaults]`:
 | `allowed_tools` | Claude | `--allowedTools <string>` | No flag |
 | `sandbox` | Codex | `--sandbox <string>`; under `workspace-write` also `-c sandbox_workspace_write.writable_roots=[<run git directory>]` | `--sandbox workspace-write` and the `writable_roots` override |
 | `web_search` | Codex | `-c tools.web_search=<TOML value>` | No override |
+| `trust` | Codex | `--trust` when `true` | No flag |
 | `tools` | Pi | `--tools <string>` | `--no-tools` |
 
 The node's value overrides `[defaults]`. The agent definition's `tools`
@@ -468,9 +469,9 @@ Rules, all validated at load time:
 - Each table accepts a closed set of keys. The loader refuses an unknown key:
   - top level: `description`, `start`, `defaults`, `nodes`, `budget`;
   - `[defaults]`: `harness`, `model`, `effort`, `allowed_tools`, `sandbox`,
-    `web_search`, `tools`, `access`;
+    `web_search`, `trust`, `tools`, `access`;
   - a node: `agent`, `command`, `script`, `map`, `gate`, `outcomes`, `store`, `read`,
-    `transitions`, `limits`, `resolve`, and the eight keys of `[defaults]`;
+    `transitions`, `limits`, `resolve`, and the nine keys of `[defaults]`;
   - `limits`: `visits`, `reset`;
   - `[budget]`: `time_soft`, `time_hard`, `cost`.
 
@@ -490,6 +491,7 @@ Rules, all validated at load time:
   | `transitions.<key>` | string |
   | `limits.visits` | integer of at least 1, not a boolean |
   | `web_search` | any TOML value, forwarded unchanged |
+  | `trust` | boolean |
 
 - A node declares exactly one of `agent`, `command`, `script`, `map`, or
   `gate`. A node with `script` is a command node.

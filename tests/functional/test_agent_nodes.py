@@ -519,6 +519,48 @@ def test_codex_web_search_preserves_toml_values(
     assert read_spawn_prompts(project, "codex") == ["-input"]
 
 
+@pytest.mark.parametrize("on_node", [False, True])
+def test_codex_trust_adds_the_trust_flag_before_the_stdin_prompt_argument(
+    project: Path, fake_codex: None, capsys: pytest.CaptureFixture[str], on_node: bool
+) -> None:
+    if on_node:
+        overrides: dict[str, object] = {"nodes.plan.trust": True}
+    else:
+        overrides = {"defaults.trust": True, "nodes.plan.trust": None}
+    write_workflow(project, "codex_settings", overrides)
+    write_agent(project, "planner", PLANNER_DEFINITION)
+    queue_responses(project, build_codex_response("done"))
+    assert main(["run", "codex_settings", "input"]) == 0
+    assert mask_durations(capsys.readouterr().out) == "plan: done\nEND · spent Ns\n"
+    [argv] = read_spawn_argv(project, "codex")
+    assert argv.count("--trust") == 1
+    assert argv[-4:] == ["-c", 'tools.web_search="default"', "--trust", "-"]
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        pytest.param({"defaults.trust": None, "nodes.plan.trust": None}, id="unset"),
+        pytest.param({"nodes.plan.trust": False}, id="false-on-node"),
+        pytest.param({"defaults.trust": False, "nodes.plan.trust": None}, id="false-in-defaults"),
+    ],
+)
+def test_codex_without_trust_or_with_trust_false_passes_no_trust_flag(
+    project: Path,
+    fake_codex: None,
+    capsys: pytest.CaptureFixture[str],
+    overrides: dict[str, object],
+) -> None:
+    write_workflow(project, "codex_settings", overrides)
+    write_agent(project, "planner", PLANNER_DEFINITION)
+    queue_responses(project, build_codex_response("done"))
+    assert main(["run", "codex_settings", "input"]) == 0
+    assert mask_durations(capsys.readouterr().out) == "plan: done\nEND · spent Ns\n"
+    [argv] = read_spawn_argv(project, "codex")
+    assert "--trust" not in argv
+    assert argv[-3:] == ["-c", 'tools.web_search="default"', "-"]
+
+
 def test_mixed_harness_defaults_apply_only_to_the_owning_harness(
     project: Path, fake_claude: None, fake_codex: None
 ) -> None:
@@ -530,9 +572,26 @@ def test_mixed_harness_defaults_apply_only_to_the_owning_harness(
     assert find_flag_value(claude_argv, "--allowedTools") == "Read"
     assert "--sandbox" not in claude_argv
     assert "-c" not in claude_argv
+    assert "--trust" not in claude_argv
     assert find_flag_value(codex_argv, "--sandbox") == "read-only"
     assert "tools.web_search=false" in codex_argv
+    assert codex_argv.count("--trust") == 1
     assert "--allowedTools" not in codex_argv
+
+
+def test_a_trust_default_reaches_no_claude_or_pi_node(
+    project: Path, fake_claude: None, fake_pi: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "mixed_harnesses", {"nodes.build.harness": "pi"})
+    queue_responses(project, build_outcome_response("done"), build_pi_response("done"))
+    assert main(["run", "mixed_harnesses", "input"]) == 0
+    assert mask_durations(capsys.readouterr().out) == "plan: done\nbuild: done\nEND · spent Ns\n"
+    [claude_argv] = read_spawn_argv(project)
+    [pi_argv] = read_spawn_argv(project, "pi")
+    assert find_flag_value(claude_argv, "--allowedTools") == "Read"
+    assert find_flag_value(pi_argv, "--model") == "opus"
+    assert "--trust" not in claude_argv
+    assert "--trust" not in pi_argv
 
 
 def test_codex_developer_instructions_survive_toml_parsing(project: Path, fake_codex: None) -> None:

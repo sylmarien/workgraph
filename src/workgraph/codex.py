@@ -137,6 +137,7 @@ def build_argv(invocation: AgentInvocation) -> Iterator[list[str]]:
         "--output-schema",
         str(invocation.outcome_schema_path),
         *_build_web_search_argv(invocation),
+        *(["--trust"] if invocation.trust else []),
     ]
     # The prompt `-` makes Codex read the prompt from stdin.
     yield [*argv, "-"]

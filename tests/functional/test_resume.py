@@ -642,6 +642,33 @@ def test_a_failed_codex_resume_falls_back_to_a_fresh_session(
     assert read_project_state()["session_costs"] == {"plan": 0.0}
 
 
+@pytest.mark.parametrize("trust", [True, False, None], ids=["true", "false", "unset"])
+def test_every_codex_spawn_of_a_resume_and_its_fallback_follows_the_trust_setting(
+    project: Path, fake_codex: None, capsys: pytest.CaptureFixture[str], trust: bool | None
+) -> None:
+    write_workflow(project, "rework", {"defaults.harness": "codex", "defaults.trust": trust})
+    write_agent(project, "planner", PLANNER_DEFINITION)
+    queue_responses(
+        project,
+        build_codex_thread_event("plan-1")
+        + "\t"
+        + build_codex_response("rework", handoff="Again."),
+        "EXIT1",
+        build_codex_thread_event("plan-2") + "\t" + build_codex_response("done"),
+    )
+    assert main(["run", "rework", "issue #9"]) == 0
+    assert mask_durations(capsys.readouterr().out) == "plan: rework\nplan: done\nEND · spent Ns\n"
+    argvs = read_spawn_argv(project, "codex")
+    assert len(argvs) == 3
+    assert argvs[1][:3] == ["exec", "resume", "plan-1"]
+    for argv in argvs:
+        if trust:
+            assert argv.count("--trust") == 1
+            assert argv[-2:] == ["--trust", "-"]
+        else:
+            assert "--trust" not in argv
+
+
 def test_every_codex_spawn_in_a_git_repository_makes_the_run_git_directory_writable(
     project: Path, fake_codex: None
 ) -> None:

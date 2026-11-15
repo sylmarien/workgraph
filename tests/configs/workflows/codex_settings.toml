@@ -6,12 +6,14 @@ model = "opus"
 effort = "high"
 sandbox = "default"
 web_search = "default"
+trust = false
 
 [nodes.plan]
 agent = "planner"
 harness = "codex"
 sandbox = "default"
 web_search = "default"
+trust = false
 outcomes = ["done"]
 
 [nodes.plan.transitions]
