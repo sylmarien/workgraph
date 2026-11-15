@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.8.1 (2026-11-15)
+
+### Bug Fixes
+
+- Count the cost of each Pi cache warm
+  ([`a7c448a`](https://github.com/sylmarien/workgraph/commit/a7c448a80be243d71aa3d9748d668f0528eb582d))
+
+
 ## v0.8.0 (2026-11-14)
 
 ### Features

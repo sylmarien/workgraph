@@ -441,10 +441,11 @@ cost = 5.0                   # stop before the next node once 5 USD are spent
   listed rate. The estimate is not an invoice amount. A model without a
   known rate, usage the estimate cannot read, or a non-finite estimate adds
   nothing. A failed Codex node run adds its estimated cost.
-- A Pi node run reports the sum of the costs Pi reports per model call and
-  per compaction. A model without rates in Pi costs 0. A negative,
-  non-finite, or too-large cost of one model call or compaction counts as 0,
-  and the other costs still count. A failed Pi node run adds its summed cost.
+- A Pi node run reports the sum of the costs Pi reports per model call,
+  per compaction, and per cache warm. A model without rates in Pi costs 0. A
+  negative, non-finite, or too-large cost of one model call, compaction, or
+  cache warm counts as 0, and the other costs still count. A failed Pi node
+  run adds its summed cost.
 - Before entering a node, when the spent cost is at or past the limit, the
   run stops with exit 5 and `stopped = "budget"`, like a soft time limit.
   The node run in progress always finishes; there is no mid-node cost check.
