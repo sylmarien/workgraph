@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.11.1 (2026-11-15)
+
+### Bug Fixes
+
+- Report the PR link when a run reaches END
+  ([`241e513`](https://github.com/sylmarien/workgraph/commit/241e513e3f427067fbb09c51e2c28424824165fd))
+
+
 ## v0.11.0 (2026-11-15)
 
 ### Features
