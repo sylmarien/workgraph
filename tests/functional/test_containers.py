@@ -71,6 +71,24 @@ def write_command_workflow(project: Path, command: str, access: list[str]) -> No
     )
 
 
+def assert_check_passes(
+    capsys: pytest.CaptureFixture[str],
+    directory: Path,
+    cli_arguments: tuple[str, ...] = ("run", WORKFLOW_NAME, "input"),
+    node_run_name: str = "check#1",
+) -> str:
+    """Run workgraph, assert that the node run of `check` passes to END with no stderr, and return its stdout."""
+    assert main(list(cli_arguments)) == 0
+    captured = capsys.readouterr()
+    assert mask_durations(captured.out) == "check: pass\nEND · spent Ns\n"
+    assert captured.err == ""
+    assert read_project_output(node_run_name, "stderr", directory) == ""
+    end_event = find_event(directory, node_run_name, "end")
+    assert end_event["outcome"] == "pass"
+    assert end_event["handoff"] is None
+    return read_project_output(node_run_name, "stdout", directory)
+
+
 def build_mount(source: Path, mode: str, destination: str) -> dict[str, str]:
     """Build the table of one mount of the user configuration file."""
     return {"source": str(source), "mode": mode, "destination": destination}
@@ -120,15 +138,7 @@ def test_a_write_to_a_read_write_mount_reaches_the_source(
         {"mounts": {"data": build_mount(source, "rw", READ_WRITE_DESTINATION)}},
     )
     write_command_workflow(project, f"touch {READ_WRITE_DESTINATION}/probe", ["data"])
-    assert main(["run", WORKFLOW_NAME, "input"]) == 0
-    captured = capsys.readouterr()
-    assert mask_durations(captured.out) == "check: pass\nEND · spent Ns\n"
-    assert captured.err == ""
-    assert read_project_output("check#1", "stdout") == ""
-    assert read_project_output("check#1", "stderr") == ""
-    end_event = find_event(project, "check#1", "end")
-    assert end_event["outcome"] == "pass"
-    assert end_event["handoff"] is None
+    assert assert_check_passes(capsys, project) == ""
     assert (source / "probe").is_file()
     assert os.stat(source / "probe").st_uid == os.getuid()
 
@@ -231,16 +241,8 @@ def test_an_optional_run_working_tree_outside_a_git_working_tree_is_skipped_with
         {"mounts": {"tree": {"source": "@tree", "mode": "rw", "optional": True}}},
     )
     write_command_workflow(project, "sh -c 'pwd; ls -A'", ["tree"])
-    assert main(["run", WORKFLOW_NAME, "input"]) == 0
-    captured = capsys.readouterr()
-    assert mask_durations(captured.out) == "check: pass\nEND · spent Ns\n"
-    assert captured.err == ""
     # The container gets no run working tree, so it holds the empty tmpfs at the target directory.
-    assert read_project_output("check#1", "stdout") == f"{os.path.realpath(project)}\n"
-    assert read_project_output("check#1", "stderr") == ""
-    end_event = find_event(project, "check#1", "end")
-    assert end_event["outcome"] == "pass"
-    assert end_event["handoff"] is None
+    assert assert_check_passes(capsys, project) == f"{os.path.realpath(project)}\n"
     journal = read_project_journal(project)
     assert [event["event"] for event in journal[:3]] == ["run", "mount_skipped", "start"]
     assert [event["event"] for event in journal].count("mount_skipped") == 1
@@ -334,11 +336,7 @@ def test_a_resume_writes_the_mount_skipped_event_after_its_resume_event(
             }
         },
     )
-    assert main(["resume"]) == 0
-    captured = capsys.readouterr()
-    assert mask_durations(captured.out) == "check: pass\nEND · spent Ns\n"
-    assert captured.err == ""
-    assert find_event(project, "check#2", "end")["outcome"] == "pass"
+    assert assert_check_passes(capsys, project, ("resume",), "check#2") == ""
     journal = read_project_journal(project)
     event_names = [event["event"] for event in journal]
     assert event_names.count("mount_skipped") == 1
@@ -369,11 +367,7 @@ def test_nested_mounts_of_the_run_working_tree_leave_no_host_path_of_another_uid
         },
     )
     write_command_workflow(project, "true", ["tree", "git", "sub"])
-    assert main(["run", WORKFLOW_NAME, "input"]) == 0
-    captured = capsys.readouterr()
-    assert mask_durations(captured.out) == "check: pass\nEND · spent Ns\n"
-    assert captured.err == ""
-    assert find_event(project, "check#1", "end")["outcome"] == "pass"
+    assert assert_check_passes(capsys, project) == ""
     # A mount point that podman creates on the host gets a subordinate uid.
     foreign_paths = subprocess.run(
         ["find", real_project, "!", "-uid", str(os.getuid())], capture_output=True, text=True
@@ -403,17 +397,7 @@ def test_a_command_node_run_receives_the_mounts_of_nested_groups(
         },
     )
     write_command_workflow(project, "cat /srv/notes/notes.txt /srv/cache/cache.txt", ["base"])
-    assert main(["run", WORKFLOW_NAME, "input"]) == 0
-    captured = capsys.readouterr()
-    assert mask_durations(captured.out) == "check: pass\nEND · spent Ns\n"
-    assert captured.err == ""
-    assert read_project_output("check#1", "stdout") == (
-        "from the notes mount\nfrom the cache mount\n"
-    )
-    assert read_project_output("check#1", "stderr") == ""
-    end_event = find_event(project, "check#1", "end")
-    assert end_event["outcome"] == "pass"
-    assert end_event["handoff"] is None
+    assert assert_check_passes(capsys, project) == "from the notes mount\nfrom the cache mount\n"
 
 
 def test_a_mount_reached_twice_through_groups_mounts_once(
@@ -434,15 +418,7 @@ def test_a_mount_reached_twice_through_groups_mounts_once(
         },
     )
     write_command_workflow(project, "true", ["pair", "second", "one"])
-    assert main(["run", WORKFLOW_NAME, "input"]) == 0
-    captured = capsys.readouterr()
-    assert mask_durations(captured.out) == "check: pass\nEND · spent Ns\n"
-    assert captured.err == ""
-    assert read_project_output("check#1", "stdout") == ""
-    assert read_project_output("check#1", "stderr") == ""
-    end_event = find_event(project, "check#1", "end")
-    assert end_event["outcome"] == "pass"
-    assert end_event["handoff"] is None
+    assert assert_check_passes(capsys, project) == ""
     assert "mount_skipped" not in [event["event"] for event in read_project_journal(project)]
 
 
@@ -464,15 +440,7 @@ def test_an_optional_mount_reached_through_two_groups_is_skipped_once(
         },
     )
     write_command_workflow(project, "true", ["first", "second"])
-    assert main(["run", WORKFLOW_NAME, "input"]) == 0
-    captured = capsys.readouterr()
-    assert mask_durations(captured.out) == "check: pass\nEND · spent Ns\n"
-    assert captured.err == ""
-    assert read_project_output("check#1", "stdout") == ""
-    assert read_project_output("check#1", "stderr") == ""
-    end_event = find_event(project, "check#1", "end")
-    assert end_event["outcome"] == "pass"
-    assert end_event["handoff"] is None
+    assert assert_check_passes(capsys, project) == ""
     skipped_events = [
         event for event in read_project_journal(project) if event["event"] == "mount_skipped"
     ]
@@ -491,20 +459,12 @@ def test_a_command_node_run_sees_only_home_path_and_the_image_variables(
     monkeypatch.setenv("WG_PROBE", "secret")
     write_user_configuration(home, "podman")
     write_command_workflow(project, "env", [])
-    assert main(["run", WORKFLOW_NAME, "input"]) == 0
-    captured = capsys.readouterr()
-    assert mask_durations(captured.out) == "check: pass\nEND · spent Ns\n"
-    assert captured.err == ""
-    assert read_project_output("check#1", "stderr") == ""
     container_environment = dict(
-        line.split("=", 1) for line in read_project_output("check#1", "stdout").splitlines()
+        line.split("=", 1) for line in assert_check_passes(capsys, project).splitlines()
     )
     assert set(container_environment) == {"HOME", "PATH", "container", "HOSTNAME"}
     assert container_environment["HOME"] == os.environ["HOME"]
     assert container_environment["PATH"] == os.environ["PATH"]
-    end_event = find_event(project, "check#1", "end")
-    assert end_event["outcome"] == "pass"
-    assert end_event["handoff"] is None
 
 
 def test_a_script_node_run_reads_its_slot_and_handoff_with_the_interpreter_of_workgraph(
@@ -586,16 +546,8 @@ def test_a_command_node_run_without_access_sees_an_empty_target_directory(
 ) -> None:
     write_user_configuration(home, "podman")
     write_command_workflow(project, "sh -c 'pwd; ls -A'", [])
-    assert main(["run", WORKFLOW_NAME, "input"]) == 0
-    captured = capsys.readouterr()
-    assert mask_durations(captured.out) == "check: pass\nEND · spent Ns\n"
-    assert captured.err == ""
     # The host target directory holds `.workgraph`, which the container must not show.
-    assert read_project_output("check#1", "stdout") == f"{os.path.realpath(project)}\n"
-    assert read_project_output("check#1", "stderr") == ""
-    end_event = find_event(project, "check#1", "end")
-    assert end_event["outcome"] == "pass"
-    assert end_event["handoff"] is None
+    assert assert_check_passes(capsys, project) == f"{os.path.realpath(project)}\n"
 
 
 def test_a_mount_point_under_the_home_path_belongs_to_the_user_and_the_home_directory_is_deleted(
@@ -611,15 +563,7 @@ def test_a_mount_point_under_the_home_path_belongs_to_the_user_and_the_home_dire
     # Podman creates a missing parent of a mount point as root, so the user owning `~/.config` shows
     # that workgraph made it. The command has no shell, so the `sh` expands `~` with `HOME`.
     write_command_workflow(project, "sh -c 'stat -c %u ~/.config'", ["probe"])
-    assert main(["run", WORKFLOW_NAME, "input"]) == 0
-    captured = capsys.readouterr()
-    assert mask_durations(captured.out) == "check: pass\nEND · spent Ns\n"
-    assert captured.err == ""
-    assert read_project_output("check#1", "stdout") == f"{os.getuid()}\n"
-    assert read_project_output("check#1", "stderr") == ""
-    end_event = find_event(project, "check#1", "end")
-    assert end_event["outcome"] == "pass"
-    assert end_event["handoff"] is None
+    assert assert_check_passes(capsys, project) == f"{os.getuid()}\n"
     assert not (project / RUN_DIR / "check#1.home").exists()
 
 
@@ -635,15 +579,7 @@ def test_a_file_mount_under_the_home_path_shows_the_file(
     )
     # The command has no shell, so the `sh` expands `~` with `HOME`.
     write_command_workflow(project, "sh -c 'cat ~/.config/probe.txt'", ["probe"])
-    assert main(["run", WORKFLOW_NAME, "input"]) == 0
-    captured = capsys.readouterr()
-    assert mask_durations(captured.out) == "check: pass\nEND · spent Ns\n"
-    assert captured.err == ""
-    assert read_project_output("check#1", "stdout") == "mounted text\n"
-    assert read_project_output("check#1", "stderr") == ""
-    end_event = find_event(project, "check#1", "end")
-    assert end_event["outcome"] == "pass"
-    assert end_event["handoff"] is None
+    assert assert_check_passes(capsys, project) == "mounted text\n"
     assert not (project / RUN_DIR / "check#1.home").exists()
 
 
@@ -668,18 +604,10 @@ def test_a_mount_at_the_home_path_replaces_the_home_directory(
     write_command_workflow(
         project, f"sh -c 'touch ~/probe; ls {RUN_RECORD_DESTINATION}'", ["home", "run-record"]
     )
-    assert main(["run", WORKFLOW_NAME, "input"]) == 0
-    captured = capsys.readouterr()
-    assert mask_durations(captured.out) == "check: pass\nEND · spent Ns\n"
-    assert captured.err == ""
     # The run record holds the output files of the node run, the journal, and the state, and no home directory.
-    assert read_project_output("check#1", "stdout") == (
+    assert assert_check_passes(capsys, project) == (
         "check#1.stderr\ncheck#1.stdout\njournal.jsonl\nstate.json\n"
     )
-    assert read_project_output("check#1", "stderr") == ""
-    end_event = find_event(project, "check#1", "end")
-    assert end_event["outcome"] == "pass"
-    assert end_event["handoff"] is None
     assert (source / "probe").is_file()
     assert os.stat(source / "probe").st_uid == os.getuid()
     assert not (project / RUN_DIR / "check#1.home").exists()
@@ -697,16 +625,8 @@ def test_a_mount_at_the_target_directory_replaces_the_tmpfs(
         {"mounts": {"target": build_mount(source, "ro", os.path.realpath(project))}},
     )
     write_command_workflow(project, "ls", ["target"])
-    assert main(["run", WORKFLOW_NAME, "input"]) == 0
-    captured = capsys.readouterr()
-    assert mask_durations(captured.out) == "check: pass\nEND · spent Ns\n"
-    assert captured.err == ""
     # The host target directory holds only `.workgraph`, which `ls` hides.
-    assert read_project_output("check#1", "stdout") == "marker.txt\n"
-    assert read_project_output("check#1", "stderr") == ""
-    end_event = find_event(project, "check#1", "end")
-    assert end_event["outcome"] == "pass"
-    assert end_event["handoff"] is None
+    assert assert_check_passes(capsys, project) == "marker.txt\n"
     assert sorted(path.name for path in source.iterdir()) == ["marker.txt"]
 
 
@@ -715,16 +635,9 @@ def test_a_target_directory_at_the_home_path_gets_no_tmpfs(
 ) -> None:
     write_user_configuration(home, "podman")
     write_command_workflow(home, "sh -c 'pwd; ls -A'", [])
-    assert main(["--directory", str(home), "run", WORKFLOW_NAME, "input"]) == 0
-    captured = capsys.readouterr()
-    assert mask_durations(captured.out) == "check: pass\nEND · spent Ns\n"
-    assert captured.err == ""
+    cli_arguments = ("--directory", str(home), "run", WORKFLOW_NAME, "input")
     # The host home path holds `.workgraph`, which the empty home directory of the node run hides.
-    assert read_project_output("check#1", "stdout", home) == f"{os.path.realpath(home)}\n"
-    assert read_project_output("check#1", "stderr", home) == ""
-    end_event = find_event(home, "check#1", "end")
-    assert end_event["outcome"] == "pass"
-    assert end_event["handoff"] is None
+    assert assert_check_passes(capsys, home, cli_arguments) == f"{os.path.realpath(home)}\n"
     assert not (home / RUN_DIR / "check#1.home").exists()
 
 
