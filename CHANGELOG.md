@@ -2,6 +2,19 @@
 
 <!-- version list -->
 
+## v0.10.0 (2026-11-15)
+
+### Documentation
+
+- State the SELinux types of the paths that workgraph provides
+  ([`5821817`](https://github.com/sylmarien/workgraph/commit/5821817f76a4d6f7f773960a4da9a30354c340f3))
+
+### Features
+
+- Run the wg workflow on claude-fable-5-2 by default
+  ([`a606947`](https://github.com/sylmarien/workgraph/commit/a60694740105169e0a51904999434b7515afbf13))
+
+
 ## v0.9.0 (2026-11-15)
 
 ### Features
