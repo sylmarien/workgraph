@@ -93,9 +93,9 @@ def _read_cost_total(priced_object: Any) -> float:
 def read_result(invocation: AgentInvocation, stdout_lines: Sequence[str]) -> tuple[Any, float]:
     """Return the structured output of the last assistant message and the summed cost.
 
-    The cost sums every assistant message and every compaction, because Pi reports the cost
-    per model call. A resumed spawn emits only its own events, so previous_cost plays no part.
-    Every NodeFailure it raises carries the summed cost too.
+    The cost sums every assistant message, every compaction, and every usage entry, because Pi
+    reports the cost per model call. A resumed spawn emits only its own events, so previous_cost
+    plays no part. Every NodeFailure it raises carries the summed cost too.
     """
     agent_node_name = invocation.agent_node_name
     events = list(iter_jsonl_events(stdout_lines))
@@ -105,7 +105,17 @@ def read_result(invocation: AgentInvocation, stdout_lines: Sequence[str]) -> tup
     compaction_results = [
         event.get("result") for event in events if event.get("type") == "compaction_end"
     ]
-    cost = sum(_read_cost_total(priced) for priced in (*assistant_messages, *compaction_results))
+    usage_entries = [
+        entry
+        for event in events
+        if event.get("type") == "entry_appended"
+        and isinstance(entry := event.get("entry"), dict)
+        and entry.get("type") == "usage"
+    ]
+    cost = sum(
+        _read_cost_total(priced)
+        for priced in (*assistant_messages, *compaction_results, *usage_entries)
+    )
     if not assistant_messages:
         raise NodeFailure(
             f"node '{agent_node_name}': agent output holds no assistant message", cost

@@ -307,6 +307,12 @@ def build_pi_compaction_event(cost: object) -> str:
     return json.dumps({"type": "compaction_end", "result": {"usage": {"cost": {"total": cost}}}})
 
 
+def build_pi_cache_warm_event(cost: object) -> str:
+    """Build a fake Pi entry_appended event of a cache warm that cost the amount."""
+    entry = {"type": "usage", "kind": "cache_warm", "usage": {"cost": {"total": cost}}}
+    return json.dumps({"type": "entry_appended", "entry": entry})
+
+
 def _read_spawn_records(project: Path, harness_name: str) -> list[tuple[list[str], str]]:
     """Read the argv and the stdin of each fake-harness spawn, in order.
 

@@ -16,6 +16,7 @@ from tests.helpers import (
     build_claude_session_event,
     build_codex_thread_event,
     build_permission_denials_event,
+    build_pi_cache_warm_event,
     build_pi_compaction_event,
     build_pi_message_end,
     build_pi_response,
@@ -373,7 +374,7 @@ def test_pi_reads_the_session_of_the_last_session_header(
     assert pi.read_session(stdout_lines) == session
 
 
-def test_pi_sums_the_cost_of_every_assistant_message_and_compaction_and_reads_the_last_outcome() -> (
+def test_pi_sums_the_cost_of_every_assistant_message_compaction_and_cache_warm_and_reads_the_last_outcome() -> (
     None
 ):
     stdout_lines = [
@@ -383,11 +384,12 @@ def test_pi_sums_the_cost_of_every_assistant_message_and_compaction_and_reads_th
         build_pi_message_end('{"outcome": "done"}', cost=5, role="user"),
         build_pi_compaction_event(0.05),
         build_pi_response("done", "Plan.", cost=0.2),
+        build_pi_cache_warm_event(0.05),
     ]
     invocation = build_invocation(session="pi-session-1", previous_cost=1.0)
     structured_output, cost = pi.read_result(invocation, stdout_lines)
     assert structured_output == {"outcome": "done", "handoff": "Plan."}
-    assert cost == pytest.approx(0.35)
+    assert cost == pytest.approx(0.4)
 
 
 def test_pi_joins_the_text_blocks_of_the_last_assistant_message() -> None:
@@ -471,18 +473,90 @@ def test_pi_counts_a_compaction_without_a_result_as_zero() -> None:
     assert cost == 0
 
 
+@pytest.mark.parametrize(
+    ("entry_appended_line", "cost"),
+    [
+        (build_pi_cache_warm_event(0.05), 0.25),
+        (
+            json.dumps(
+                {
+                    "type": "entry_appended",
+                    "entry": {"type": "usage", "kind": "probe", "usage": {"cost": {"total": 0.05}}},
+                }
+            ),
+            0.25,
+        ),
+        (build_pi_cache_warm_event("0.4"), 0.2),
+        (build_pi_cache_warm_event(True), 0.2),
+        (build_pi_cache_warm_event(-0.5), 0.2),
+        (build_pi_cache_warm_event(float("nan")), 0.2),
+        (build_pi_cache_warm_event(float("inf")), 0.2),
+        (build_pi_cache_warm_event(10**400), 0.2),
+        (
+            json.dumps(
+                {"type": "entry_appended", "entry": {"type": "usage", "kind": "cache_warm"}}
+            ),
+            0.2,
+        ),
+        (
+            json.dumps(
+                {
+                    "type": "entry_appended",
+                    "entry": {"type": "message", "usage": {"cost": {"total": 0.05}}},
+                }
+            ),
+            0.2,
+        ),
+        (
+            json.dumps(
+                {
+                    "type": "message_update",
+                    "entry": {"type": "usage", "usage": {"cost": {"total": 0.05}}},
+                }
+            ),
+            0.2,
+        ),
+        (json.dumps({"type": "entry_appended", "entry": "not an object"}), 0.2),
+        (json.dumps({"type": "entry_appended"}), 0.2),
+    ],
+    ids=[
+        "cache warm",
+        "usage entry of kind probe",
+        "string cost",
+        "boolean cost",
+        "negative cost",
+        "NaN cost",
+        "Infinity cost",
+        "400-digit cost",
+        "cache warm without usage",
+        "message entry",
+        "usage entry of another event type",
+        "entry not an object",
+        "no entry",
+    ],
+)
+def test_pi_adds_the_valid_cost_of_an_entry_appended_event_only_for_a_usage_entry(
+    entry_appended_line: str, cost: float
+) -> None:
+    stdout_lines = [entry_appended_line, build_pi_response("done", cost=0.2)]
+    structured_output, summed_cost = pi.read_result(build_invocation(), stdout_lines)
+    assert structured_output == {"outcome": "done"}
+    assert summed_cost == pytest.approx(cost)
+
+
 @pytest.mark.parametrize("stop_reason", ["error", "aborted"])
 def test_pi_fails_on_a_last_assistant_message_that_stopped_with_an_error(
     stop_reason: str,
 ) -> None:
     stdout_lines = [
         build_pi_message_end("Working.", cost=0.1),
+        build_pi_cache_warm_event(0.05),
         build_pi_message_end("", cost=0.2, stop_reason=stop_reason, error_message="rate limited"),
     ]
     with pytest.raises(NodeFailure) as failure:
         pi.read_result(build_invocation(), stdout_lines)
     assert str(failure.value) == "node 'plan': agent reported an error: rate limited"
-    assert failure.value.cost == pytest.approx(0.3)
+    assert failure.value.cost == pytest.approx(0.35)
 
 
 def test_pi_reads_the_outcome_that_follows_a_message_that_stopped_with_an_error() -> None:
@@ -499,8 +573,9 @@ def test_pi_reads_the_outcome_that_follows_a_message_that_stopped_with_an_error(
     [
         ([build_pi_compaction_event(0.1), build_pi_message_end("{}", cost=0.2, role="user")], 0.1),
         ([], 0),
+        ([build_pi_cache_warm_event(0.0078884)], 0.0078884),
     ],
-    ids=["compaction and user message", "no lines"],
+    ids=["compaction and user message", "no lines", "cache warm alone"],
 )
 def test_pi_fails_on_output_without_an_assistant_message(
     stdout_lines: list[str], cost: float
