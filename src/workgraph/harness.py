@@ -42,6 +42,7 @@ class AgentInvocation:
     allowed_tools: str | None = None
     sandbox: str = "workspace-write"
     web_search: Any = None
+    trust: bool = False
     tools: str | None = None
     # The agent session to resume; None spawns a fresh session.
     session: str | None = None

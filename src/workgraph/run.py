@@ -1676,6 +1676,7 @@ def _build_agent_invocation(
         allowed_tools=settings.get("allowed_tools"),
         sandbox=settings.get("sandbox", "workspace-write"),
         web_search=settings.get("web_search"),
+        trust=settings.get("trust", False),
         tools=settings.get("tools"),
         session=resumed_session,
         previous_cost=(

@@ -135,6 +135,19 @@ def test_a_resumed_codex_argv_names_the_session_and_overrides_the_sandbox(projec
 
 
 @pytest.mark.parametrize("session", [None, "sess-1"], ids=["fresh", "resumed"])
+def test_trust_adds_only_the_trust_flag_to_a_codex_argv(project: Path, session: str | None) -> None:
+    argvs = []
+    for trust_fields in ({}, {"trust": False}, {"trust": True}):
+        invocation = build_invocation(session=session, web_search=True, **trust_fields)
+        with codex.build_argv(invocation) as argv:
+            argvs.append(argv)
+    argv_without_trust, argv_with_trust_false, argv_with_trust_true = argvs
+    assert "--trust" not in argv_without_trust
+    assert argv_with_trust_false == argv_without_trust
+    assert argv_with_trust_true == [*argv_without_trust[:-1], "--trust", "-"]
+
+
+@pytest.mark.parametrize("session", [None, "sess-1"], ids=["fresh", "resumed"])
 def test_a_codex_argv_under_workspace_write_makes_the_run_git_directory_writable(
     project: Path, session: str | None
 ) -> None:

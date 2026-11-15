@@ -7,6 +7,7 @@ model = "opus"
 allowed_tools = "Read"
 sandbox = "read-only"
 web_search = false
+trust = false
 tools = "read"
 
 [nodes.check.transitions]

@@ -26,6 +26,7 @@ HARNESS_SETTINGS = {
     "allowed_tools": "claude",
     "sandbox": "codex",
     "web_search": "codex",
+    "trust": "codex",
     "tools": "pi",
 }
 NODE_KINDS = ("agent", "command", "script", "map", "gate")
@@ -42,6 +43,7 @@ SETTING_SHAPES = {
     "sandbox": "a string",
     "tools": "a string",
     "web_search": "any value",
+    "trust": "a boolean",
     "access": ACCESS_SHAPE,
 }
 TOP_LEVEL_SHAPES = {
@@ -82,6 +84,7 @@ class AgentSettings(TypedDict, total=False):
     sandbox: str
     tools: str
     web_search: object
+    trust: bool
     access: list[str]
 
 

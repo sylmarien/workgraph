@@ -131,7 +131,7 @@ _Avoid_: Global config, settings file
 The runtime that executes an agent: `claude` (Claude Code), `codex` (the Codex CLI), or `pi` (Pi), selected by the `harness` setting. Claude reports the cost of a node run; Codex reports token usage, from which workgraph estimates the cost. Pi reports the cost of each model call, and workgraph sums them.
 
 **Harness setting**:
-An agent setting that one harness owns: `allowed_tools` (Claude), `sandbox` and `web_search` (Codex), `tools` (Pi). A node declares it directly or inherits it from `[defaults]`. A node cannot declare a harness setting of another harness; a `[defaults]` harness setting applies only to nodes of its harness. The agent definition's `tools` overrides `allowed_tools`.
+An agent setting that one harness owns: `allowed_tools` (Claude), `sandbox`, `web_search`, and `trust` (Codex), `tools` (Pi). A node declares it directly or inherits it from `[defaults]`. A node cannot declare a harness setting of another harness; a `[defaults]` harness setting applies only to nodes of its harness. The agent definition's `tools` overrides `allowed_tools`.
 _Avoid_: Tool setting, permission, capability
 
 **Harness command**:

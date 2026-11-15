@@ -43,6 +43,12 @@ The run input names a GitHub issue. Read it, implement it, write tests.
   `web_search` harness settings. Without `sandbox`, workgraph passes
   `--sandbox workspace-write`. Without `web_search`, Codex applies its
   own web search configuration.
+- A Codex agent node loads the project `.codex/config.toml` and its MCP
+  servers only in a trusted target directory. With `trust = true`, workgraph
+  passes `--trust` on a fresh and on a resumed spawn. `--trust` saves trust
+  for the repository root of the target directory in `~/.codex/config.toml`,
+  and the entry persists after the run. Trust allows the project MCP commands
+  outside the Codex sandbox.
 - Under `workspace-write`, when the target directory is in a git repository,
   workgraph passes
   `-c sandbox_workspace_write.writable_roots=[<run git directory>]` on a

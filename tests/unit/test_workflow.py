@@ -57,15 +57,32 @@ def test_a_node_selects_a_harness_over_the_default(project: Path) -> None:
     assert load_workflow("codex_settings")["nodes"]["plan"]["harness"] == "codex"
 
 
+@pytest.mark.parametrize("trust", [True, False])
+@pytest.mark.parametrize("on_node", [False, True])
+def test_a_codex_trust_setting_loads_in_defaults_and_on_a_node(
+    project: Path, trust: bool, on_node: bool
+) -> None:
+    if on_node:
+        write_workflow(project, "codex_settings", {"nodes.plan.trust": trust})
+    else:
+        write_workflow(
+            project, "codex_settings", {"defaults.trust": trust, "nodes.plan.trust": None}
+        )
+    workflow = load_workflow("codex_settings")
+    assert (workflow["nodes"]["plan"] if on_node else workflow["defaults"])["trust"] is trust
+
+
 @pytest.mark.parametrize(
     ("name", "setting", "owner", "harness", "other_settings"),
     [
         ("claude_settings", "allowed_tools", "claude", "codex", ()),
         ("claude_settings", "allowed_tools", "claude", "pi", ()),
-        ("codex_settings", "sandbox", "codex", "claude", ("web_search",)),
-        ("codex_settings", "sandbox", "codex", "pi", ("web_search",)),
-        ("codex_settings", "web_search", "codex", "claude", ("sandbox",)),
-        ("codex_settings", "web_search", "codex", "pi", ("sandbox",)),
+        ("codex_settings", "sandbox", "codex", "claude", ("web_search", "trust")),
+        ("codex_settings", "sandbox", "codex", "pi", ("web_search", "trust")),
+        ("codex_settings", "web_search", "codex", "claude", ("sandbox", "trust")),
+        ("codex_settings", "web_search", "codex", "pi", ("sandbox", "trust")),
+        ("codex_settings", "trust", "codex", "claude", ("sandbox", "web_search")),
+        ("codex_settings", "trust", "codex", "pi", ("sandbox", "web_search")),
         ("pi_settings", "tools", "pi", "claude", ()),
         ("pi_settings", "tools", "pi", "codex", ()),
     ],
@@ -123,7 +140,7 @@ def test_gate_workflow_renders_a_hexagon(project: Path) -> None:
     assert render_mermaid(load_workflow("gated")) == GATED_MERMAID
 
 
-AGENT_KEYS = ("outcomes", "model", "allowed_tools", "sandbox", "web_search", "tools")
+AGENT_KEYS = ("outcomes", "model", "allowed_tools", "sandbox", "web_search", "trust", "tools")
 
 
 @pytest.mark.parametrize(
@@ -964,6 +981,18 @@ INVALID_WORKFLOWS = [
         {"nodes.plan.model": 1},
         "node 'plan': 'model' must be a string",
         id="non-string-node-model",
+    ),
+    pytest.param(
+        "codex_settings",
+        {"defaults.trust": "true"},
+        "[defaults]: 'trust' must be a boolean",
+        id="string-default-trust",
+    ),
+    pytest.param(
+        "codex_settings",
+        {"nodes.plan.trust": "true"},
+        "node 'plan': 'trust' must be a boolean",
+        id="string-node-trust",
     ),
     *(
         pytest.param(
