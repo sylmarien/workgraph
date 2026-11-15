@@ -2,6 +2,19 @@
 
 <!-- version list -->
 
+## v0.9.0 (2026-11-15)
+
+### Features
+
+- Add the [groups] table to the catalog
+  ([`c1af268`](https://github.com/sylmarien/workgraph/commit/c1af268a5c82373ca4059da3d255707ad5229de4))
+
+### Testing
+
+- Share the pass assertions of the container tests
+  ([`9ede21d`](https://github.com/sylmarien/workgraph/commit/9ede21dd01239561b1130cd2e3f01dd172acf74d))
+
+
 ## v0.8.1 (2026-11-15)
 
 ### Bug Fixes
