@@ -4,6 +4,7 @@ start = "plan"
 harness = "claude"
 model = "opus"
 effort = "high"
+access = []
 
 [nodes.plan]
 agent = "planner"

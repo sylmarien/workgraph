@@ -168,6 +168,9 @@ A mount of its source as it is.
 A mount of a directory workgraph builds per run from the entries of a source that `include` selects and `exclude` does not. Each entry is bound or copied; no write to a copied entry reaches the source.
 _Avoid_: Filtered mount
 
+**Home mount**:
+A mount with `home` that holds the harness home of one harness.
+
 **Run working tree**:
 The top level of the git working tree that holds the target directory. A mount names it with the source `@tree`.
 _Avoid_: Workspace, checkout

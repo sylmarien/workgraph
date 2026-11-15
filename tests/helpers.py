@@ -1,6 +1,7 @@
 """Shared run records, builders, and helpers of the test suites."""
 
 import json
+import os
 import re
 import subprocess
 from collections.abc import Callable
@@ -137,6 +138,40 @@ def write_user_configuration(
 
 
 PODMAN_IMAGE = "docker.io/library/debian:bookworm-slim"
+
+# The `/usr` mount gives the container its shell, and the tree mount holds a fake harness on PATH.
+AGENT_CONTAINER_ACCESS = ["usr", "tree", "harness-home"]
+
+
+def set_up_agent_container_mounts(
+    harness_name: str, harness_home: Path
+) -> dict[str, dict[str, str]]:
+    """Create the harness home and return the `[mounts]` table that gives an agent node its container."""
+    harness_home.mkdir(parents=True, exist_ok=True)
+    return {
+        "usr": {"source": "/usr", "mode": "ro"},
+        "tree": {"source": "@tree", "mode": "rw"},
+        "harness-home": {"source": str(harness_home), "mode": "rw", "home": harness_name},
+    }
+
+
+def list_run_containers(directory: Path) -> list[str]:
+    """List the names of the containers that the runs in the directory created, stopped ones too."""
+    completed_process = subprocess.run(
+        [
+            "podman",
+            "ps",
+            "-a",
+            "--filter",
+            f"label=workgraph.directory={os.path.realpath(directory)}",
+            "--format",
+            "{{.Names}}",
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return completed_process.stdout.split()
 
 
 def remove_agent(base_directory: Path, agent_name: str) -> None:

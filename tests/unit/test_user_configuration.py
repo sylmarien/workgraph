@@ -77,6 +77,18 @@ def test_load_user_configuration_reads_optional_false_as_not_optional(home: Path
     assert mounts["cache"].optional is False
 
 
+def test_load_user_configuration_reads_the_home_of_a_mount(home: Path) -> None:
+    write_user_configuration(
+        home,
+        "podman",
+        {"mounts": {"codex-home": {"source": "/srv/codex-home", "mode": "rw", "home": "codex"}}},
+    )
+
+    assert load_user_configuration().mounts == {
+        "codex-home": Mount("/srv/codex-home", "/srv/codex-home", read_only=False, home="codex")
+    }
+
+
 def test_load_user_configuration_reads_the_groups_in_file_order_and_keeps_a_member_listed_twice(
     home: Path,
 ) -> None:

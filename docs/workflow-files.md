@@ -169,6 +169,8 @@ access = ["notes", "cache"]  # replaces the [defaults] value
   `[defaults]` value.
 - Every command that loads a workflow checks `access`, in both sandboxing
   modes.
+- With `"podman"`, an agent node lists a home mount of its harness and a mount
+  that holds the real path of the executable of its harness command.
 
 The loader refuses the workflow with one of these messages:
 
@@ -436,10 +438,12 @@ cost = 5.0                   # stop before the next node once 5 USD are spent
 - A Claude node run reports `total_cost_usd`, computed at list API prices.
   API-key users pay that amount; subscription users see an accounting figure.
 - A Codex node run reports an estimate computed from its token usage at
-  list API prices for the requested model. The login mode in
-  `~/.codex/auth.json` selects the billing rules: a ChatGPT login pays
-  nothing for cache writes; an API key, or no readable auth file, pays the
-  listed rate. The estimate is not an invoice amount. A model without a
+  list API prices for the requested model. The login mode in `auth.json`
+  selects the billing rules: a ChatGPT login pays nothing for cache writes;
+  an API key, or no readable auth file, pays the listed rate. With
+  `"podman"`, workgraph reads `auth.json` in the source of the Codex home
+  mount of the node. With `"none"`, it reads `~/.codex/auth.json`. The
+  estimate is not an invoice amount. A model without a
   known rate, usage the estimate cannot read, or a non-finite estimate adds
   nothing. A failed Codex node run adds its estimated cost.
 - A Pi node run reports the sum of the costs Pi reports per model call,

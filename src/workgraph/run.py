@@ -37,7 +37,9 @@ from workgraph.sandboxing import (
     build_podman_argv,
     check_podman_on_path,
     create_home_directory,
+    find_home_mount_source,
     list_container_mounts,
+    list_home_variables,
     remove_container,
     run_start_check,
 )
@@ -215,12 +217,13 @@ def _check_start_when_sandboxed(
 ) -> tuple[UserConfiguration, dict[str, Mount]]:
     """Run the start check when the user configuration selects podman.
 
-    It returns the user configuration with the resolved mounts of the start check and the skipped
-    mounts. With sandboxing "none", it returns the user configuration as given and no skipped mount.
+    It returns the user configuration with the resolved mounts and the resolved harness commands
+    of the start check, and the skipped mounts. With sandboxing "none", it returns the user
+    configuration as given and no skipped mount.
     """
     if user_configuration.sandboxing != "podman":
         return user_configuration, {}
-    start_check_mounts = run_start_check(
+    start_check_result = run_start_check(
         workflow_name,
         workflow,
         user_configuration,
@@ -228,8 +231,15 @@ def _check_start_when_sandboxed(
         os.path.abspath(directory / RUN_DIR),
     )
     return (
-        replace(user_configuration, mounts=start_check_mounts.resolved_mounts),
-        start_check_mounts.skipped_mounts,
+        replace(
+            user_configuration,
+            mounts=start_check_result.resolved_mounts,
+            harness_commands={
+                **user_configuration.harness_commands,
+                **start_check_result.resolved_harness_commands,
+            },
+        ),
+        start_check_result.skipped_mounts,
     )
 
 
@@ -1188,6 +1198,14 @@ def _build_spawn_failure(node_run_name: str, error: Exception) -> NodeFailure:
     return NodeFailure(f"node '{parse_node_name(node_run_name)}': spawn failure: {error}")
 
 
+def _split_command(node_run_name: str, command: str | list[str]) -> list[str]:
+    """Return the argv of the command: a text splits with shlex.split, a list stays as it is."""
+    try:
+        return shlex.split(command) if isinstance(command, str) else command
+    except ValueError as error:
+        raise _build_spawn_failure(node_run_name, error) from error
+
+
 def _start_spawn(
     node_run_name: str,
     command: str | list[str],
@@ -1198,7 +1216,7 @@ def _start_spawn(
 ) -> subprocess.Popen[bytes]:
     """Open the node run files and start the command; raise KeyboardInterrupt for a refused spawn."""
     try:
-        argv = shlex.split(command) if isinstance(command, str) else command
+        argv = _split_command(node_run_name, command)
         prompt_path = build_node_run_file_path(directory, node_run_name, "prompt")
         if prompt is not None:
             prompt_path.write_text(prompt, encoding="utf-8")
@@ -1273,27 +1291,33 @@ def _spawn_in_container(
     run_context: RunContext,
     node_run_name: str,
     node_definition: NodeDefinition,
-    command: str,
+    command: str | list[str],
     env: dict[str, str],
     spent_time: float,
+    prompt: str | None = None,
+    outcome_schema_path: str | None = None,
 ) -> subprocess.Popen[bytes]:
-    """Run the command in a podman container that holds the access of the node; see _spawn."""
-    try:
-        command_argv = shlex.split(command)
-    except ValueError as error:
-        raise _build_spawn_failure(node_run_name, error) from error
+    """Run the command in a podman container that holds the access of the node; see _spawn.
+
+    A command text splits with shlex.split. The container reads the prompt on stdin when
+    _spawn_in_container receives one. The container mounts the outcome schema path read-only.
+    """
+    command_argv = _split_command(node_run_name, command)
     target_directory = os.path.realpath(run_context.directory)
     home_directory = build_node_run_file_path(
         run_context.directory, node_run_name, "home"
     ).absolute()
+    access = resolve_access(node_definition, run_context.workflow["defaults"])
     container_mounts = list_container_mounts(
         run_context.user_configuration,
-        resolve_access(node_definition, run_context.workflow["defaults"]),
+        access,
         env,
         node_definition.get("script_path"),
+        outcome_schema_path,
         target_directory,
         home_directory,
     )
+    home_variables = list_home_variables(run_context.user_configuration, access)
     container_name = f"workgraph-{secrets.token_hex(8)}"
     podman_argv = build_podman_argv(
         container_name,
@@ -1302,7 +1326,9 @@ def _spawn_in_container(
         target_directory,
         container_mounts,
         env,
+        home_variables,
         command_argv,
+        interactive=prompt is not None,
     )
     try:
         create_home_directory(home_directory, container_mounts)
@@ -1312,11 +1338,19 @@ def _spawn_in_container(
             run_context.directory,
             run_context.hard_time_limit,
             spent_time,
-            env,
-            container_name=container_name,
+            {**env, **home_variables},
+            prompt,
+            container_name,
         )
     finally:
         shutil.rmtree(home_directory, ignore_errors=True)
+
+
+def _read_environment_without_node_run_file_variables() -> dict[str, str]:
+    """Return the environment of workgraph without the NODE_RUN_FILE_VARIABLES."""
+    return {
+        name: value for name, value in os.environ.items() if name not in NODE_RUN_FILE_VARIABLES
+    }
 
 
 def _format_command_handoff(
@@ -1364,7 +1398,7 @@ def _run_command(
     holds an instruction finds it in the file WORKGRAPH_INSTRUCTION names. These variables are unset
     otherwise.
     """
-    env = {name: value for name, value in os.environ.items() if name not in NODE_RUN_FILE_VARIABLES}
+    env = _read_environment_without_node_run_file_variables()
     if "read" in node_definition:
         store_directory = build_node_run_file_path(
             run_context.directory, node_run_name, "store"
@@ -1655,6 +1689,7 @@ def _build_agent_invocation(
     resumed_session: str | None,
     outcome_schema_path: Path,
     run_git_directory: Path | None,
+    home_mount_source: Path | None,
 ) -> AgentInvocation:
     """Build the invocation of an agent node run, with the cost its resumed session already holds."""
     return AgentInvocation(
@@ -1685,6 +1720,7 @@ def _build_agent_invocation(
             else 0.0
         ),
         run_git_directory=run_git_directory,
+        home_mount_source=home_mount_source,
     )
 
 
@@ -1722,22 +1758,40 @@ def _add_cost_and_session_to_failure(
 
 def _spawn_agent(
     run_context: RunContext,
-    harness: Harness,
-    harness_command: list[str],
+    harness_name: str,
     invocation: AgentInvocation,
     node_run_name: str,
+    node_definition: NodeDefinition,
     spent_time: float,
 ) -> int:
-    """Spawn the agent once with the harness command and return the exit code of the spawn."""
-    with harness.build_argv(invocation) as argv:
-        process = _spawn(
-            node_run_name,
-            [*harness_command, *argv[1:]],
-            run_context.directory,
-            run_context.hard_time_limit,
-            spent_time,
-            prompt=invocation.prompt,
-        )
+    """Spawn the agent once with the harness command and return the exit code of the spawn.
+
+    With sandboxing "podman", the spawn runs in a container that receives no
+    NODE_RUN_FILE_VARIABLES.
+    """
+    harness_command = run_context.user_configuration.harness_commands[harness_name]
+    with find_harness(harness_name).build_argv(invocation) as argv:
+        command = [*harness_command, *argv[1:]]
+        if run_context.user_configuration.sandboxing == "podman":
+            process = _spawn_in_container(
+                run_context,
+                node_run_name,
+                node_definition,
+                command,
+                _read_environment_without_node_run_file_variables(),
+                spent_time,
+                invocation.prompt,
+                str(invocation.outcome_schema_path) if harness_name == "codex" else None,
+            )
+        else:
+            process = _spawn(
+                node_run_name,
+                command,
+                run_context.directory,
+                run_context.hard_time_limit,
+                spent_time,
+                prompt=invocation.prompt,
+            )
     return process.returncode
 
 
@@ -1815,7 +1869,6 @@ def _run_agent(
     agent_definition = _load_agent_definition(agent_node_name, node_definition["agent"])
     settings = resolve_agent_settings(node_definition, run_context.workflow["defaults"])
     harness = find_harness(settings["harness"])
-    harness_command = run_context.user_configuration.harness_commands[settings["harness"]]
     invocation = _build_agent_invocation(
         agent_node_name,
         agent_definition,
@@ -1827,12 +1880,19 @@ def _run_agent(
         resumed_session,
         build_node_run_file_path(run_context.directory, node_run_name, "schema.json").absolute(),
         read_run_git_directory(run_context.directory),
+        find_home_mount_source(
+            run_context.user_configuration,
+            resolve_access(node_definition, run_context.workflow["defaults"]),
+            settings["harness"],
+        )
+        if run_context.user_configuration.sandboxing == "podman"
+        else None,
     )
     resumed_cost = 0.0
     started_monotonic = time.monotonic()
     try:
         exit_code = _spawn_agent(
-            run_context, harness, harness_command, invocation, node_run_name, spent_time
+            run_context, settings["harness"], invocation, node_run_name, node_definition, spent_time
         )
         if invocation.session is not None and exit_code != 0:
             resumed_cost = _read_output_cost(
@@ -1848,10 +1908,10 @@ def _run_agent(
             )
             exit_code = _spawn_agent(
                 run_context,
-                harness,
-                harness_command,
+                settings["harness"],
                 invocation,
                 node_run_name,
+                node_definition,
                 spent_time + time.monotonic() - started_monotonic,
             )
         if exit_code != 0:

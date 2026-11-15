@@ -17,6 +17,9 @@ from workgraph.harness import (
     zero_invalid_cost,
 )
 
+HOME_VARIABLE = "CLAUDE_CONFIG_DIR"
+DEFAULT_HOME = "~/.claude"
+
 
 @contextmanager
 def build_argv(invocation: AgentInvocation) -> Iterator[list[str]]:

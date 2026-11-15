@@ -1,4 +1,4 @@
-"""Tests of the start check of a podman run: the access of the command nodes and the script nodes."""
+"""Tests of the start check of a podman run: the access of the agent, command, and script nodes."""
 
 import os
 from collections.abc import Callable
@@ -7,9 +7,14 @@ from pathlib import Path
 import pytest
 
 from tests.helpers import (
+    FIXTURES_DIR,
+    build_outcome_response,
     init_repository,
+    install_script,
     mask_durations,
+    queue_responses,
     read_record_bytes,
+    read_spawn_argv,
     write_user_configuration,
     write_workflow,
 )
@@ -130,6 +135,15 @@ START_CHECK_CASES: dict[str, tuple[list[str], MountsBuilder, dict[str, list[str]
         {"base": ["cache"]},
         "mount 'cache': source {sources}/missing is missing",
     ),
+    "two-home-mounts-of-one-harness": (
+        ["a", "b"],
+        lambda sources, run_record: {
+            "a": {"source": str(sources), "mode": "rw", "destination": "/srv/a", "home": "claude"},
+            "b": {"source": str(sources), "mode": "rw", "destination": "/srv/b", "home": "claude"},
+        },
+        {},
+        "mounts 'a' and 'b' are both the claude home",
+    ),
 }
 
 
@@ -172,6 +186,148 @@ def test_a_start_check_message_refuses_the_run_and_keeps_the_ended_run_record(
     assert captured.err == f"{WORKFLOW_NAME}: node 'check': {message.format(**path_values)}\n"
     assert read_record_bytes() == record_bytes
     assert not (sources / "missing").exists()
+
+
+AGENT_WORKFLOW_NAME = "agents"
+
+
+def build_home_mount(sources: Path, destination: str, harness: str) -> dict[str, object]:
+    """Build the table of a read-write home mount of the harness at the destination."""
+    return {"source": str(sources), "mode": "rw", "destination": destination, "home": harness}
+
+
+# The pytest id of each case maps to the access list, the builder of the `[mounts]` table, the
+# configured executable of claude, and the message after `agents: node 'plan': `. In the message,
+# `{home}` is the home directory of the user.
+AGENT_START_CHECK_CASES: dict[str, tuple[list[str], MountsBuilder, str, str]] = {
+    "codex-home-only": (
+        ["codex-home"],
+        lambda sources, run_record: {
+            "codex-home": build_home_mount(sources, "/srv/codex", "codex")
+        },
+        "claude",
+        "harness claude has no home mount",
+    ),
+    "optional-claude-home-with-a-missing-source": (
+        ["claude-home"],
+        lambda sources, run_record: {
+            "claude-home": {
+                "source": f"{sources}/missing",
+                "mode": "rw",
+                "home": "claude",
+                "optional": True,
+            }
+        },
+        "claude",
+        "harness claude has no home mount",
+    ),
+    "two-claude-homes": (
+        ["a", "b"],
+        lambda sources, run_record: {
+            "a": build_home_mount(sources, "/srv/a", "claude"),
+            "b": build_home_mount(sources, "/srv/b", "claude"),
+        },
+        "claude",
+        "mounts 'a' and 'b' are both the claude home",
+    ),
+    "missing-executable": (
+        ["claude-home"],
+        lambda sources, run_record: {
+            "claude-home": build_home_mount(sources, "/srv/claude", "claude")
+        },
+        "no-such-claude",
+        "harness claude executable no-such-claude is missing",
+    ),
+    "missing-executable-after-tilde-expansion": (
+        ["claude-home"],
+        lambda sources, run_record: {
+            "claude-home": build_home_mount(sources, "/srv/claude", "claude")
+        },
+        "~/no-such-claude",
+        "harness claude executable {home}/no-such-claude is missing",
+    ),
+}
+
+
+@pytest.mark.usefixtures("fake_claude")
+@pytest.mark.parametrize(
+    ("access", "build_mounts", "claude_executable", "message"),
+    AGENT_START_CHECK_CASES.values(),
+    ids=AGENT_START_CHECK_CASES.keys(),
+)
+def test_a_start_check_message_of_an_agent_node_refuses_the_run_and_keeps_the_ended_run_record(
+    project: Path,
+    home: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    access: list[str],
+    build_mounts: MountsBuilder,
+    claude_executable: str,
+    message: str,
+) -> None:
+    sources = tmp_path / "sources"
+    sources.mkdir()
+    write_workflow(project, AGENT_WORKFLOW_NAME, {"defaults.access": access})
+    queue_responses(project, build_outcome_response("done"))
+    assert main(["run", AGENT_WORKFLOW_NAME, "input"]) == 0
+    captured = capsys.readouterr()
+    assert mask_durations(captured.out) == "plan: done\nEND · spent Ns\n"
+    assert captured.err == ""
+    record_bytes = read_record_bytes()
+    spawns = read_spawn_argv(project)
+    write_user_configuration(
+        home,
+        "podman_harnesses",
+        {
+            "mounts": build_mounts(sources, project / RUN_DIR),
+            "harnesses.claude": claude_executable,
+        },
+    )
+    assert main(["run", AGENT_WORKFLOW_NAME, "input"]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == f"{AGENT_WORKFLOW_NAME}: node 'plan': {message.format(home=home)}\n"
+    assert read_record_bytes() == record_bytes
+    assert read_spawn_argv(project) == spawns
+
+
+def test_a_harness_executable_whose_real_path_is_in_no_mount_refuses_the_run(
+    project: Path,
+    home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    harness_directory = Path(os.path.realpath(tmp_path)) / "harness"
+    install_script(
+        FIXTURES_DIR / "harness" / "fake_harness.sh", harness_directory / "install" / "claude"
+    )
+    (harness_directory / "bin").mkdir()
+    (harness_directory / "bin" / "claude").symlink_to(harness_directory / "install" / "claude")
+    claude_home = harness_directory / "claude-home"
+    claude_home.mkdir()
+    monkeypatch.setenv("PATH", f"{harness_directory / 'bin'}{os.pathsep}{os.environ['PATH']}")
+    write_workflow(
+        project, AGENT_WORKFLOW_NAME, {"defaults.access": ["claude-home", "link-directory"]}
+    )
+    write_user_configuration(
+        home,
+        "podman",
+        {
+            "mounts": {
+                "claude-home": build_home_mount(claude_home, str(claude_home), "claude"),
+                "link-directory": {"source": str(harness_directory / "bin"), "mode": "ro"},
+            }
+        },
+    )
+    assert main(["run", AGENT_WORKFLOW_NAME, "input"]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == (
+        f"{AGENT_WORKFLOW_NAME}: node 'plan': harness claude executable "
+        f"{harness_directory}/install/claude is in no mount\n"
+    )
+    assert not (project / "claude-calls.txt").exists()
 
 
 MISSING_COMMAND = "workgraph-no-such-cmd"

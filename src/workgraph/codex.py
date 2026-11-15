@@ -19,6 +19,9 @@ from workgraph.harness import (
     zero_invalid_cost,
 )
 
+HOME_VARIABLE = "CODEX_HOME"
+DEFAULT_HOME = "~/.codex"
+
 # USD per million tokens: uncached input, cached input, cache write, output.
 # A Pro model offers no cached input discount, so its cached rate is its input rate.
 # Source: https://developers.openai.com/api/docs/pricing, read 2026-11-12.
@@ -143,16 +146,17 @@ def build_argv(invocation: AgentInvocation) -> Iterator[list[str]]:
     yield [*argv, "-"]
 
 
-def _read_auth_mode() -> str:
+def _read_auth_mode(home_mount_source: Path | None) -> str:
     """Return the Codex login mode; without a readable auth file, Codex runs on an API key."""
-    auth_file = Path.home() / ".codex" / "auth.json"
+    codex_home = Path(DEFAULT_HOME).expanduser() if home_mount_source is None else home_mount_source
+    auth_file = codex_home / "auth.json"
     try:
         return str(json.loads(auth_file.read_text()).get("auth_mode", "apikey"))
     except (OSError, ValueError, AttributeError):
         return "apikey"
 
 
-def estimate_cost_usd(model: str, usage: Any) -> float:
+def estimate_cost_usd(model: str, usage: Any, home_mount_source: Path | None = None) -> float:
     """Estimate the USD cost of the usage at list API prices for the model.
 
     Cost is secondary to the run: an unknown model, unexpected usage, or a non-finite estimate
@@ -161,7 +165,7 @@ def estimate_cost_usd(model: str, usage: Any) -> float:
     if model not in MODEL_RATES or not isinstance(usage, dict):
         return 0.0
     input_rate, cached_rate, cache_write_rate, output_rate = MODEL_RATES[model]
-    if _read_auth_mode() == "chatgpt":
+    if _read_auth_mode(home_mount_source) == "chatgpt":
         # A ChatGPT login pays nothing for cache writes.
         cache_write_rate = 0.0
     try:
@@ -214,7 +218,7 @@ def read_result(invocation: AgentInvocation, stdout_lines: Sequence[str]) -> tup
             usage = event.get("usage")
     cost = max(
         0.0,
-        estimate_cost_usd(invocation.model, usage)
+        estimate_cost_usd(invocation.model, usage, invocation.home_mount_source)
         - invocation.get_previous_cost(read_session(stdout_lines)),
     )
     if error_messages:

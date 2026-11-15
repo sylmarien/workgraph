@@ -388,6 +388,7 @@ SOURCE_SHAPE = 'an absolute path, ~, a path that starts with ~/, "@tree", or "@g
 SANDBOXING_SHAPE = '"podman" or "none"'
 SELINUX_SHAPE = '"confined" or "disabled"'
 MODE_SHAPE = '"ro" or "rw"'
+HOME_SHAPE = '"claude", "codex", or "pi"'
 # The pytest id of each case maps to the overrides of every_key and the message after `<path>: `.
 INVALID_SANDBOXING_KEY_CASES: dict[str, tuple[dict[str, object], str]] = {
     "podman-not-a-table": ({"podman": "image"}, "'podman' must be a table"),
@@ -492,6 +493,33 @@ INVALID_SANDBOXING_KEY_CASES: dict[str, tuple[dict[str, object], str]] = {
     "mount-mode-integer": (
         {"mounts.cache.mode": 1},
         f"'mounts.cache.mode' must be {MODE_SHAPE}",
+    ),
+    "mount-home-unknown-harness": (
+        {"mounts.cache": {"source": "/srv/x", "mode": "rw", "home": "gemini"}},
+        f"'mounts.cache.home' must be {HOME_SHAPE}",
+    ),
+    "mount-home-integer": (
+        {"mounts.cache": {"source": "/srv/x", "mode": "rw", "home": 1}},
+        f"'mounts.cache.home' must be {HOME_SHAPE}",
+    ),
+    "mount-home-on-read-only": (
+        {"mounts.cache": {**VALID_MOUNT, "home": "claude"}},
+        "'mounts.cache.home' is not allowed when 'mounts.cache.mode' is \"ro\"",
+    ),
+    "mount-run-source-refusal-before-home-refusal": (
+        {
+            "mounts.cache": {
+                "source": "@tree",
+                "mode": "ro",
+                "destination": "/srv/x",
+                "home": "claude",
+            }
+        },
+        "'mounts.cache.destination' is not allowed when 'mounts.cache.source' is \"@tree\"",
+    ),
+    "mount-required-key-before-home-refusal": (
+        {"mounts.cache": {"source": "/srv/x", "home": "claude"}},
+        "'mounts.cache.mode' is required",
     ),
     "groups-not-a-table": ({"groups": "x"}, "'groups' must be a table"),
     "group-empty-list": ({"groups.base": []}, f"'groups.base' must be {GROUP_SHAPE}"),

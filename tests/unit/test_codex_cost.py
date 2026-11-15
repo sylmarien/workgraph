@@ -26,6 +26,30 @@ def test_codex_cache_writes_are_priced_by_the_login(
     ) == pytest.approx(cost)
 
 
+@pytest.mark.parametrize(
+    ("mount_auth_mode", "home_auth_mode", "cost"),
+    [("chatgpt", "apikey", 0.0244), ("apikey", "chatgpt", 0.0294), (None, "chatgpt", 0.0294)],
+    ids=["chatgpt", "apikey", "no auth file"],
+)
+def test_codex_cache_writes_are_priced_by_the_login_in_the_home_mount_source(
+    tmp_path: Path, home: Path, mount_auth_mode: str | None, home_auth_mode: str, cost: float
+) -> None:
+    home_auth_file = home / ".codex" / "auth.json"
+    home_auth_file.parent.mkdir()
+    home_auth_file.write_text(json.dumps({"auth_mode": home_auth_mode}))
+    home_mount_source = tmp_path / "codex-home"
+    home_mount_source.mkdir()
+    if mount_auth_mode is not None:
+        (home_mount_source / "auth.json").write_text(json.dumps({"auth_mode": mount_auth_mode}))
+    usage = {
+        "input_tokens": 3_000,
+        "cached_input_tokens": 1_000,
+        "cache_write_input_tokens": 1_000,
+        "output_tokens": 1_000,
+    }
+    assert codex.estimate_cost_usd("gpt-5.6-sol", usage, home_mount_source) == pytest.approx(cost)
+
+
 def test_codex_rates_cover_pro_cached_input() -> None:
     cached_only = {"input_tokens": 1_000_000, "cached_input_tokens": 1_000_000, "output_tokens": 0}
     assert codex.estimate_cost_usd("gpt-5.5-pro", cached_only) == 30.0

@@ -4,6 +4,7 @@ start = "checks"
 harness = "claude"
 model = "opus"
 effort = "high"
+access = []
 
 [nodes.checks]
 map = ["lint", "review", "smoke"]
