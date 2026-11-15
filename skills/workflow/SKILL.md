@@ -26,7 +26,9 @@ passed verbatim as one argument.
    show-journal --follow`, without `--directory <directory>` when no
    directory was given.
 3. On stop, report by exit code:
-   - 0: the run reached END.
+   - 0: the run reached END. Run `workgraph show-node <node>` for the node
+     of the last progress line, with the same `--directory`, and relay its
+     `handoff` section when it has one.
    - 2 (failure) or 3 (escalation): the stopped node and the error line;
      then run `workgraph show-node <node>` with the same `--directory` and
      relay, on failure, the stopped node's `stderr` section and the last
