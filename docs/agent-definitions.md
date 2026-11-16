@@ -84,10 +84,7 @@ copy that file to `~/.claude/skills/workflow/SKILL.md`.
 The plugin also ships `skills/workflow-orca/SKILL.md`. The skill takes the
 arguments of `/workflow` and opens one Orca split pane that runs
 `workgraph show-journal --graph --follow --until-end`. Outside an Orca
-terminal, the skill runs as `/workflow`. Without the plugin, copy
-`skills/workflow/SKILL.md` to `~/.claude/skills/workflow/SKILL.md` and
-`skills/workflow-orca/SKILL.md` to `~/.claude/skills/workflow-orca/SKILL.md`.
-The second file reads the first by the path `../workflow/SKILL.md`.
+terminal, the skill runs as `/workflow`.
 
 The plugin also ships `skills/workflow-tmux/SKILL.md`. Invoke
 `/workflow-tmux <workflow> "<input>"` in Claude Code or `$workflow-tmux` with
@@ -99,9 +96,24 @@ tmux, the skill prints a notice and runs as `/workflow`. Viewer failures
 get no retry, and resumes open no new pane. Neither skill relays progress
 lines to the chat.
 
-Without the plugin, copy `skills/workflow-tmux/SKILL.md` to
-`~/.claude/skills/workflow-tmux/SKILL.md` alongside the `workflow` skill.
-It reads `../workflow/SKILL.md` for launch, stop, and question handling.
+The plugin also ships `skills/workflow-view/SKILL.md`. Invoke
+`/workflow-view <workflow> "<input>"` in Claude Code or `$workflow-view` with
+the same arguments in Codex. It takes the optional directory argument of
+`/workflow`. The skill reads `ORCA_TERMINAL_HANDLE` and `TMUX`, and an empty
+variable counts as unset. With `ORCA_TERMINAL_HANDLE` set, also inside tmux,
+it follows `workflow-orca`. With `TMUX` set and `ORCA_TERMINAL_HANDLE` unset,
+it follows `workflow-tmux`. With neither set, it prints `This session is not
+running in Orca or tmux; proceeding without a viewer pane.` and runs as
+`/workflow`. The viewer gets no recovery: a failed Orca split opens no tmux
+pane, and the skill does not retry it. The skill relays no progress lines to
+the chat.
+
+Without the plugin, copy `skills/workflow/SKILL.md`,
+`skills/workflow-orca/SKILL.md`, `skills/workflow-tmux/SKILL.md`, and
+`skills/workflow-view/SKILL.md` to `~/.claude/skills/<skill>/SKILL.md`. The
+`workflow-orca` and `workflow-tmux` skills read `../workflow/SKILL.md` for
+launch, stop, and question handling. The `workflow-view` skill reads the
+other three by relative path.
 
 There are no per-workflow skills; for a `/wg` shorthand, write a personal
 one-line skill that invokes `/workflow` with the workflow name filled in.
