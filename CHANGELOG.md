@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.13.0 (2026-11-16)
+
+### Features
+
+- Add the workflow-wt-orca skill
+  ([`bb759ba`](https://github.com/sylmarien/workgraph/commit/bb759ba2b2aa63e4f67dfcea6e5304d8a20e6c32))
+
+
 ## v0.12.0 (2026-11-16)
 
 ### Features
