@@ -84,10 +84,7 @@ copy that file to `~/.claude/skills/workflow/SKILL.md`.
 The plugin also ships `skills/workflow-orca/SKILL.md`. The skill takes the
 arguments of `/workflow` and opens one Orca split pane that runs
 `workgraph show-journal --graph --follow --until-end`. Outside an Orca
-terminal, the skill runs as `/workflow`. Without the plugin, copy
-`skills/workflow/SKILL.md` to `~/.claude/skills/workflow/SKILL.md` and
-`skills/workflow-orca/SKILL.md` to `~/.claude/skills/workflow-orca/SKILL.md`.
-The second file reads the first by the path `../workflow/SKILL.md`.
+terminal, the skill runs as `/workflow`.
 
 The plugin also ships `skills/workflow-tmux/SKILL.md`. Invoke
 `/workflow-tmux <workflow> "<input>"` in Claude Code or `$workflow-tmux` with
@@ -99,9 +96,46 @@ tmux, the skill prints a notice and runs as `/workflow`. Viewer failures
 get no retry, and resumes open no new pane. Neither skill relays progress
 lines to the chat.
 
-Without the plugin, copy `skills/workflow-tmux/SKILL.md` to
-`~/.claude/skills/workflow-tmux/SKILL.md` alongside the `workflow` skill.
-It reads `../workflow/SKILL.md` for launch, stop, and question handling.
+The plugin also ships `skills/workflow-view/SKILL.md`. Invoke
+`/workflow-view <workflow> "<input>"` in Claude Code or `$workflow-view` with
+the same arguments in Codex. It takes the optional directory argument of
+`/workflow`. The skill reads `ORCA_TERMINAL_HANDLE` and `TMUX`, and an empty
+variable counts as unset. With `ORCA_TERMINAL_HANDLE` set, also inside tmux,
+it follows `workflow-orca`. With `TMUX` set and `ORCA_TERMINAL_HANDLE` unset,
+it follows `workflow-tmux`. With neither set, it prints `This session is not
+running in Orca or tmux; proceeding without a viewer pane.` and runs as
+`/workflow`. The viewer gets no recovery: a failed Orca split opens no tmux
+pane, and the skill does not retry it. The skill relays no progress lines to
+the chat.
+
+The plugin also ships `skills/workflow-wt-orca/SKILL.md`. Invoke
+`/workflow-wt-orca <workflow> "<input>"` in Claude Code or `$workflow-wt-orca`
+with the same arguments in Codex. The first argument is the workflow name,
+and the rest is the run input. The skill takes no directory argument, because
+the run executes in the new worktree. The skill reads `ORCA_TERMINAL_HANDLE`.
+When the variable is unset or empty, it prints `This session is not running
+in Orca; no worktree was created.` and runs no `orca` command. Otherwise it
+runs `orca worktree create --name <name> --agent claude --surface terminal
+--prompt <prompt> --json` once. The skill derives the name: it joins the
+workflow name and the run input with one space, lowercases the result,
+replaces each run of characters other than `a` to `z` and `0` to `9` with one
+`-`, removes leading and trailing `-`, cuts the name to 40 characters, and
+removes a trailing `-` again. The prompt is `/workflow-orca <workflow>
+<run input>`, quoted as one shell argument. On success, the skill prints the
+lines `Worktree: <name>`, `Path: <path>`, and `Agent: <handle>`, and it also
+prints `The prompt did not reach the agent: <outcome>` when the prompt
+outcome is neither `journaled` nor `handed-to-terminal`. On a non-zero exit,
+it prints `orca worktree create failed: <error message of orca>` and does
+not retry. The skill then ends. The new agent runs `/workflow-orca` and opens
+its own viewer pane.
+
+Without the plugin, copy `skills/workflow/SKILL.md`,
+`skills/workflow-orca/SKILL.md`, `skills/workflow-tmux/SKILL.md`,
+`skills/workflow-view/SKILL.md`, and `skills/workflow-wt-orca/SKILL.md` to
+`~/.claude/skills/<skill>/SKILL.md`. The `workflow-orca` and `workflow-tmux`
+skills read `../workflow/SKILL.md` for launch, stop, and question handling.
+The `workflow-view` skill reads the other three by relative path. The new
+agent of `workflow-wt-orca` needs the `workflow-orca` and `workflow` skills.
 
 There are no per-workflow skills; for a `/wg` shorthand, write a personal
 one-line skill that invokes `/workflow` with the workflow name filled in.

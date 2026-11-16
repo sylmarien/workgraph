@@ -2,6 +2,22 @@
 
 <!-- version list -->
 
+## v0.13.0 (2026-11-16)
+
+### Features
+
+- Add the workflow-wt-orca skill
+  ([`bb759ba`](https://github.com/sylmarien/workgraph/commit/bb759ba2b2aa63e4f67dfcea6e5304d8a20e6c32))
+
+
+## v0.12.0 (2026-11-16)
+
+### Features
+
+- Add the workflow-view skill that opens the viewer pane by environment
+  ([`9899d5a`](https://github.com/sylmarien/workgraph/commit/9899d5a2dcb404b0d6d801d87dd2c52658c553f3))
+
+
 ## v0.11.1 (2026-11-15)
 
 ### Bug Fixes
