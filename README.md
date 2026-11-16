@@ -66,12 +66,16 @@ claude plugin install workgraph --marketplace sylmarien/workgraph
 ```
 
 Installing the plugin adds `/workflow`, `/workflow-orca`, `/workflow-tmux`,
-and `/workflow-view`. `/workflow-orca` and `/workflow-tmux` run a workflow
-as `/workflow` does and open one viewer split pane in Orca or tmux,
-respectively. Outside their terminal environment, they run without a
-viewer. `/workflow-view` opens the Orca pane in an Orca terminal, the tmux
-pane in tmux outside Orca, and no pane elsewhere. The tmux pane keeps
-focus on the agent and stays open through resumes and after END.
+`/workflow-view`, and `/workflow-wt-orca`. `/workflow-orca` and
+`/workflow-tmux` run a workflow as `/workflow` does and open one viewer
+split pane in Orca or tmux, respectively. Outside their terminal
+environment, they run without a viewer. `/workflow-view` opens the Orca pane
+in an Orca terminal, the tmux pane in tmux outside Orca, and no pane
+elsewhere. The tmux pane keeps focus on the agent and stays open through
+resumes and after END. `/workflow-wt-orca` creates an Orca worktree and
+starts a `claude` agent there that runs `/workflow-orca` with the same
+workflow name and run input. It takes no directory argument and creates
+nothing outside Orca.
 The plugin's `install` skill installs the CLI with `uv`, and its `update`
 skill upgrades it. Both check that `uv` is on `PATH` and install nothing else.
 
@@ -91,13 +95,14 @@ codex plugin add workgraph@workgraph
 
 Start a new Codex session and invoke `$workflow <workflow> "#<issue>"`.
 `$workflow-orca`, `$workflow-tmux`, and `$workflow-view` take the arguments
-of `$workflow`.
+of `$workflow`. `$workflow-wt-orca` takes a workflow name and run input and
+also starts a `claude` agent.
 In a sandboxed Codex session, the workflow skill requests permission to run
 `workgraph` outside the sandbox. You may need to allow the `workgraph`
 command in your [Codex command rules](https://learn.chatgpt.com/docs/agent-configuration/rules)
 and restart Codex.
 The plugin shares the `install`, `update`, `workflow`, `workflow-orca`,
-`workflow-tmux`, and `workflow-view` skills with the Claude Code plugin. The bundled workflows run nodes on the Claude harness, so they
+`workflow-tmux`, `workflow-view`, and `workflow-wt-orca` skills with the Claude Code plugin. The bundled workflows run nodes on the Claude harness, so they
 require `claude` and `uv` on `PATH` in Codex too.
 
 Codex reads the repository's existing marketplace at
