@@ -211,6 +211,10 @@ _Avoid_: Conversation, thread, context
 One harness process a node run launches. A node run has one spawn, or two after a fallback: the resumed spawn, then the fresh spawn.
 _Avoid_: Attempt, process, launch
 
+**Spawn holder**:
+The place where an agent node spawn runs, selected by `spawn_holder` in the user configuration file: `"none"` runs the spawn as a child process of workgraph, `"tmux"` runs it in a pane of the tmux session `workgraph`. A command node spawn stays a child process.
+_Avoid_: Spawn host, runner
+
 **Fallback**:
 The fresh spawn a node run makes after its resumed spawn exits non-zero. The node run keeps its name and counts one visit; the resumed spawn's output moves to `<node run>.resume.stdout` and `.resume.stderr`.
 _Avoid_: Retry, restart
@@ -267,7 +271,7 @@ A node run that has no `end` event in the journal once the run's process has exi
 _Avoid_: Aborted node run, unfinished node run
 
 **Cancellation**:
-workgraph killing the process group and every descendant of every spawn in progress and reaping the spawn, on a hard limit or an interrupt, before it writes the stop and releases the lock. With sandboxing `"podman"`, it then removes the container of each spawn.
+workgraph killing the process group and every descendant of every spawn in progress and reaping the spawn, on a hard limit or an interrupt, before it writes the stop and releases the lock. For a spawn in a pane, workgraph waits for the exit of the pane's process in place of the reap, then closes the pane. With sandboxing `"podman"`, it then removes the container of each spawn.
 _Avoid_: Teardown, shutdown, cleanup
 
 **Stop line**:

@@ -13,6 +13,7 @@ SLOT_LIST_SHAPE = f"a non-empty list of distinct non-empty strings of {ASCII_NAM
 ACCESS_SHAPE = f"a list of non-empty strings of {ASCII_NAME_CHARACTERS}"
 GROUP_SHAPE = f"a non-empty list of non-empty strings of {ASCII_NAME_CHARACTERS}"
 SANDBOXING_SHAPE = '"podman" or "none"'
+SPAWN_HOLDER_SHAPE = '"none" or "tmux"'
 SELINUX_SHAPE = '"confined" or "disabled"'
 MOUNT_MODE_SHAPE = '"ro" or "rw"'
 MOUNT_PATH_SHAPE = "an absolute path, ~, or a path that starts with ~/"
@@ -73,6 +74,7 @@ SHAPE_CHECKS: dict[str, Callable[[object], bool]] = {
     ACCESS_SHAPE: _is_access_list,
     GROUP_SHAPE: _is_group_list,
     SANDBOXING_SHAPE: lambda value: value in ("podman", "none"),
+    SPAWN_HOLDER_SHAPE: lambda value: value in ("none", "tmux"),
     SELINUX_SHAPE: lambda value: value in ("confined", "disabled"),
     MOUNT_MODE_SHAPE: lambda value: value in ("ro", "rw"),
     MOUNT_PATH_SHAPE: _is_mount_path,

@@ -1,8 +1,11 @@
 """Shared run records, builders, and helpers of the test suites."""
 
 import json
+import os
 import re
+import shutil
 import subprocess
+import time
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -37,6 +40,41 @@ def install_script(script_path: Path, target_path: Path) -> None:
     target_path.parent.mkdir(parents=True, exist_ok=True)
     target_path.write_text(script_path.read_text())
     target_path.chmod(0o755)
+
+
+TMUX_EXECUTABLE = shutil.which("tmux") or "tmux"
+
+
+def run_private_tmux(*tmux_arguments: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+    """Run tmux on the default server of TMUX_TMPDIR, and capture its text output."""
+    environment = {name: value for name, value in os.environ.items() if name != "TMUX"}
+    return subprocess.run(
+        [TMUX_EXECUTABLE, *tmux_arguments],
+        check=check,
+        capture_output=True,
+        text=True,
+        env=environment,
+    )
+
+
+def wait_until(condition: Callable[[], bool]) -> None:
+    """Poll the condition every 0.01 s; pytest-timeout bounds the wait."""
+    while not condition():
+        time.sleep(0.01)
+
+
+def wait_until_process_group_ends(group_id: int) -> None:
+    """Poll until no process is left in the group; init reaps a killed descendant asynchronously."""
+    wait_until(lambda: _process_group_has_ended(group_id))
+
+
+def _process_group_has_ended(group_id: int) -> bool:
+    """Return whether no process is left in the group."""
+    try:
+        os.killpg(group_id, 0)
+    except ProcessLookupError:
+        return True
+    return False
 
 
 def init_repository(directory: Path) -> None:
@@ -194,6 +232,11 @@ def write_workflow(
 def queue_responses(project: Path, *responses: str) -> None:
     """Queue one fake-claude response per upcoming spawn."""
     (project / "responses").write_text("\n".join(responses) + "\n")
+
+
+def queue_tmux_answers(project: Path, subcommand: str, *answers: str) -> None:
+    """Queue one shell line per upcoming tmux call of the subcommand; the tmux wrapper runs it."""
+    (project / f"tmux-answers-{subcommand}").write_text("\n".join(answers) + "\n")
 
 
 def queue_agent_responses(project: Path, response_key: str, *responses: str) -> None:

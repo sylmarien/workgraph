@@ -1,5 +1,9 @@
 """Shared fixtures of the test suites."""
 
+import os
+import shutil
+import subprocess
+import tempfile
 import time
 from collections.abc import Iterator
 from datetime import UTC, datetime, tzinfo
@@ -7,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.helpers import FROZEN_NOW
+from tests.helpers import FROZEN_NOW, TMUX_EXECUTABLE
 from workgraph import graph, run, show
 
 
@@ -33,6 +37,26 @@ def fixed_environment(home: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[N
     yield
     monkeypatch.undo()
     time.tzset()
+
+
+@pytest.fixture(autouse=True)
+def private_tmux_server(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Point tmux at a private socket directory of the test, and end its server afterwards."""
+    # A short path keeps the socket path under the 108-byte limit of a Unix socket path.
+    tmux_directory = Path(tempfile.mkdtemp(prefix="wg-tmux-", dir="/tmp"))
+    monkeypatch.setenv("TMUX_TMPDIR", str(tmux_directory))
+    # The directory holds no tmux.conf, so no tmux server reads the configuration of the ambient environment.
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmux_directory / "config"))
+    monkeypatch.delenv("TMUX", raising=False)
+    yield
+    if (tmux_directory / f"tmux-{os.getuid()}" / "default").exists():
+        subprocess.run(
+            [TMUX_EXECUTABLE, "kill-server"],
+            check=False,
+            capture_output=True,
+            env={"TMUX_TMPDIR": str(tmux_directory)},
+        )
+    shutil.rmtree(tmux_directory)
 
 
 @pytest.fixture

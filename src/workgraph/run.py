@@ -15,7 +15,7 @@ import time
 from collections.abc import Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext, suppress
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, NamedTuple, NoReturn, cast
@@ -41,6 +41,7 @@ from workgraph.sandboxing import (
     remove_container,
     run_start_check,
 )
+from workgraph.tmux import PaneProcess, PaneWindows, TmuxError
 from workgraph.user_configuration import Mount, UserConfiguration, load_user_configuration
 from workgraph.workflow import (
     END,
@@ -71,7 +72,7 @@ GREY = "grey66"
 
 _JOURNAL_LOCK = threading.Lock()
 _STATE_LOCK = threading.Lock()
-_SPAWNS_IN_PROGRESS: dict[subprocess.Popen[bytes], str | None] = {}
+_SPAWNS_IN_PROGRESS: dict[subprocess.Popen[bytes] | PaneProcess, str | None] = {}
 _SPAWNS_IN_PROGRESS_LOCK = threading.Lock()
 _SPAWNS_REFUSED = threading.Event()
 
@@ -101,13 +102,17 @@ class NodeRunResult:
 
 @dataclass(frozen=True)
 class RunContext:
-    """The workflow, the mutable run state, the target directory, the hard limit, and the user configuration."""
+    """The workflow, the mutable run state, the target directory, the hard limit, and the user configuration.
+
+    The run also holds the tmux windows of its panes.
+    """
 
     workflow: WorkflowDefinition
     state: dict[str, Any]
     directory: Path
     hard_time_limit: float | None
     user_configuration: UserConfiguration
+    pane_windows: PaneWindows = field(default_factory=PaneWindows)
 
 
 class RunInProgress(Exception):
@@ -1150,10 +1155,11 @@ def _collect_descendant_pidfds(spawn_pid: int, descendant_pidfds: list[int]) -> 
             parent_pids_to_follow.append(child_pid)
 
 
-def cancel_spawn(process: subprocess.Popen[bytes]) -> None:
+def cancel_spawn(process: subprocess.Popen[bytes] | PaneProcess) -> None:
     """Kill the process group and every descendant of the spawn, reap it, then remove its container.
 
-    A gone process is no error.
+    A gone process is no error. For a spawn in a pane, the reap waits for the exit of the pane's
+    process and closes the pane.
     """
     container_name = _SPAWNS_IN_PROGRESS.get(process)
     with suppress(ProcessLookupError):
@@ -1195,16 +1201,23 @@ def _start_spawn(
     env: dict[str, str] | None,
     prompt: str | None,
     container_name: str | None,
-) -> subprocess.Popen[bytes]:
-    """Open the node run files and start the command; raise KeyboardInterrupt for a refused spawn."""
+    pane_windows: PaneWindows | None,
+    pane_title: str | None = None,
+) -> subprocess.Popen[bytes] | PaneProcess:
+    """Open the node run files and start the command, in a pane of pane_windows when pane_windows is not None.
+
+    Raise KeyboardInterrupt for a refused spawn.
+    """
     try:
         argv = shlex.split(command) if isinstance(command, str) else command
         prompt_path = build_node_run_file_path(directory, node_run_name, "prompt")
+        stdout_path = build_node_run_file_path(directory, node_run_name, "stdout")
+        stderr_path = build_node_run_file_path(directory, node_run_name, "stderr")
         if prompt is not None:
             prompt_path.write_text(prompt, encoding="utf-8")
         with (
-            build_node_run_file_path(directory, node_run_name, "stdout").open("w") as stdout,
-            build_node_run_file_path(directory, node_run_name, "stderr").open("w") as stderr,
+            stdout_path.open("w") as stdout,
+            stderr_path.open("w") as stderr,
             prompt_path.open("rb")
             if prompt is not None
             else nullcontext(subprocess.DEVNULL) as stdin,
@@ -1214,17 +1227,29 @@ def _start_spawn(
         ):
             if _SPAWNS_REFUSED.is_set():
                 raise KeyboardInterrupt
-            process = subprocess.Popen(
-                argv,
-                cwd=directory,
-                env=env,
-                stdin=stdin,
-                stdout=stdout,
-                stderr=stderr,
-                start_new_session=True,
-            )
+            process: subprocess.Popen[bytes] | PaneProcess
+            if pane_windows is None:
+                process = subprocess.Popen(
+                    argv,
+                    cwd=directory,
+                    env=env,
+                    stdin=stdin,
+                    stdout=stdout,
+                    stderr=stderr,
+                    start_new_session=True,
+                )
+            else:
+                process = pane_windows.open_pane(
+                    directory,
+                    pane_title or node_run_name,
+                    argv,
+                    prompt_path,
+                    stdout_path,
+                    stderr_path,
+                    build_node_run_file_path(directory, node_run_name, "launch"),
+                )
             _SPAWNS_IN_PROGRESS[process] = container_name
-    except (OSError, ValueError, IndexError) as error:
+    except (OSError, ValueError, IndexError, TmuxError) as error:
         raise _build_spawn_failure(node_run_name, error) from error
     return process
 
@@ -1238,8 +1263,13 @@ def _spawn(
     env: dict[str, str] | None = None,
     prompt: str | None = None,
     container_name: str | None = None,
-) -> subprocess.Popen[bytes]:
-    """Run the command in its own process group in directory; write its output to the node run's files.
+    pane_windows: PaneWindows | None = None,
+    pane_title: str | None = None,
+) -> int:
+    """Run the command in its own process group in directory, and return its exit code.
+
+    The command writes its output to the node run's files. With pane_windows, the command runs in a
+    tmux pane of the window of the run, titled pane_title or the node run name.
 
     The command reads the prompt on stdin when _spawn receives one, and no stdin otherwise.
     The command runs in env, which defaults to workgraph's environment.
@@ -1249,9 +1279,11 @@ def _spawn(
     cancelled or refused.
     """
     timeout = None if hard_time_limit is None else hard_time_limit - spent_time
-    process = _start_spawn(node_run_name, command, directory, env, prompt, container_name)
+    process = _start_spawn(
+        node_run_name, command, directory, env, prompt, container_name, pane_windows, pane_title
+    )
     try:
-        process.wait(timeout=timeout)
+        exit_code = process.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
         cancel_spawn(process)
         raise NodeFailure(
@@ -1260,13 +1292,15 @@ def _spawn(
     except KeyboardInterrupt:
         cancel_spawn(process)
         raise
+    except TmuxError as error:
+        raise _build_spawn_failure(node_run_name, error) from error
     finally:
         with _SPAWNS_IN_PROGRESS_LOCK:
             del _SPAWNS_IN_PROGRESS[process]
     # A spawn that ended on its own before the cancellation keeps its result.
-    if _SPAWNS_REFUSED.is_set() and process.returncode == -signal.SIGKILL:
+    if _SPAWNS_REFUSED.is_set() and exit_code == -signal.SIGKILL:
         raise KeyboardInterrupt
-    return process
+    return exit_code
 
 
 def _spawn_in_container(
@@ -1276,7 +1310,7 @@ def _spawn_in_container(
     command: str,
     env: dict[str, str],
     spent_time: float,
-) -> subprocess.Popen[bytes]:
+) -> int:
     """Run the command in a podman container that holds the access of the node; see _spawn."""
     try:
         command_argv = shlex.split(command)
@@ -1389,11 +1423,11 @@ def _run_command(
         else node_definition["command"]
     )
     if run_context.user_configuration.sandboxing == "podman":
-        process = _spawn_in_container(
+        exit_code = _spawn_in_container(
             run_context, node_run_name, node_definition, command, env, spent_time
         )
     else:
-        process = _spawn(
+        exit_code = _spawn(
             node_run_name,
             command,
             run_context.directory,
@@ -1401,11 +1435,11 @@ def _run_command(
             spent_time,
             env,
         )
-    if process.returncode == 0:
+    if exit_code == 0:
         return NodeRunResult("pass", None, 0.0)
     return NodeRunResult(
         "fail",
-        _format_command_handoff(node_run_name, command, process.returncode, run_context.directory),
+        _format_command_handoff(node_run_name, command, exit_code, run_context.directory),
         0.0,
     )
 
@@ -1730,15 +1764,20 @@ def _spawn_agent(
 ) -> int:
     """Spawn the agent once with the harness command and return the exit code of the spawn."""
     with harness.build_argv(invocation) as argv:
-        process = _spawn(
+        return _spawn(
             node_run_name,
             [*harness_command, *argv[1:]],
             run_context.directory,
             run_context.hard_time_limit,
             spent_time,
             prompt=invocation.prompt,
+            pane_windows=(
+                run_context.pane_windows
+                if run_context.user_configuration.spawn_holder == "tmux"
+                else None
+            ),
+            pane_title=f"{node_run_name}.resume" if invocation.session is not None else None,
         )
-    return process.returncode
 
 
 def _build_fallback_invocation(

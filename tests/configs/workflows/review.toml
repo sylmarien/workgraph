@@ -1,0 +1,14 @@
+start = "review"
+
+[defaults]
+harness = "claude"
+model = "opus"
+effort = "high"
+
+[nodes.review]
+agent = "reviewer"
+outcomes = ["done", "rework"]
+
+[nodes.review.transitions]
+done = "END"
+rework = "review"

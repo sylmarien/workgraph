@@ -3,9 +3,10 @@
 The user configuration file `~/.workgraph/config.toml` holds the settings of
 a user for every run. `~` is the home directory.
 
-The file holds the keys `harnesses`, `sandboxing`, `podman`, `mounts`, and
-`groups`. `harnesses`, `podman`, `mounts`, and `groups` are tables. The keys of
-`harnesses` are `claude`, `codex`, and `pi`.
+The file holds the keys `harnesses`, `sandboxing`, `podman`, `mounts`,
+`groups`, and `spawn_holder`. `harnesses`, `podman`, `mounts`, and `groups` are
+tables. The keys of `harnesses` are `claude`, `codex`, and `pi`. `spawn_holder`
+is `"none"` or `"tmux"`, and it defaults to `"none"`.
 
 `workgraph run` and `workgraph resume` read the file once, before they take
 the lock. No other command reads it.
@@ -71,6 +72,116 @@ stderr and exits 2:
 ```
 node '<node>': spawn failure: [Errno 2] No such file or directory: '<executable>'
 ```
+
+With `spawn_holder = "tmux"`, a missing harness executable ends the spawn with
+exit code 127 in place of the `spawn failure` line. The stderr file of the node
+run holds the message of `/bin/sh`. See [Spawn holder](#spawn-holder).
+
+## Spawn holder
+
+The key `spawn_holder` selects where the spawn of an agent node runs:
+
+```toml
+spawn_holder = "tmux"
+```
+
+- `"none"` runs every spawn as a child process of workgraph. This is the
+  default.
+- `"tmux"` runs each agent node spawn in a tmux pane.
+
+With `"tmux"`, the pane holds the first spawn, the resumed spawn, the fresh spawn
+of a fallback, and every fanned-out agent node run. The panes of one `run` or `resume` process
+share windows; see [Session, window, and pane](#session-window-and-pane). A
+command node spawn stays a child process, in a container or on the host as
+`sandboxing` selects. The setting applies with both `sandboxing`
+values. The spawn holder changes only where the spawn runs.
+
+### Session, window, and pane
+
+- workgraph runs `tmux` from its own `PATH`. It removes `TMUX` from the
+  environment of every tmux command, so every command reaches the default
+  server of `TMUX_TMPDIR`.
+- workgraph uses the tmux session `workgraph`.
+- A `run` or `resume` process has a window named
+  `<target directory name>-<pid>` for its panes. `<target directory name>` is
+  the last component of the real path of the target directory. `<pid>` is the
+  process ID of the `run` or `resume` process. Parallel processes get distinct
+  windows, because the window name carries the process ID.
+- workgraph creates a window in the session `workgraph` when the session
+  exists. Otherwise, it creates the session with the window as its first
+  window. It creates the session and the window detached.
+- A `duplicate session: workgraph` error from tmux means that another process
+  created the session first. workgraph then creates its window in that session.
+- A `can't find session: workgraph` error from tmux means that the session
+  closed between the check and the window creation. workgraph then starts again
+  from the check.
+- workgraph makes at most 5 attempts to create a window, 0.1 s apart. After the
+  last attempt, the node run fails with
+  `node '<node>': spawn failure: can't find session: workgraph`.
+- workgraph targets windows and panes by the IDs that tmux prints at creation.
+- A window is open while it holds a pane that workgraph has not closed.
+- At a spawn, workgraph creates the window when the process has no open window.
+  Otherwise, it splits the most recently created open window of the process and
+  applies the `tiled` layout to that window.
+- When tmux refuses a split with `no space for new pane`, workgraph creates
+  another window for the process and puts the pane there. The name of that
+  window is `<window name>-<k>`, where `<window name>` is
+  `<target directory name>-<pid>`. `k` starts at 2 and grows by 1 with each such
+  window of the process.
+- When the window of a split closed after workgraph chose it, workgraph forgets
+  that window and chooses again by the same rule. It creates a window for the
+  pane when the process has no other open window.
+- The pane title is the node run name `<node>#<n>`, or `<node>#<n>.resume` for
+  a resumed spawn.
+
+### Spawn in the pane
+
+- The launch file `<node run>.launch` in `.workgraph/run/` holds the commands
+  of the pane. It exists only while the spawn runs.
+- The pane starts in the target directory.
+- The spawn gets the environment of the tmux server, not the environment of
+  workgraph. The harness command resolves through the `PATH` of that
+  environment.
+- The pane displays nothing. The stdin of the spawn is the prompt file. Its
+  stdout and stderr go to the node run output files.
+
+### End of the spawn
+
+workgraph waits for the pane's process to exit and reads the exit status from
+tmux. A process that a signal `N` ends gives the exit code `-N`, as a child
+process does. workgraph then closes the pane and removes the launch file. tmux
+closes the window with its last pane and the session with its last window.
+
+### Cancellation
+
+The hard time limit, an interrupt, and the cancellation of a fan-out each cancel
+a spawn in a pane. The cancellation:
+
+1. kills the process group and every descendant of the pane's process with
+   SIGKILL,
+2. waits for the exit of the pane's process,
+3. closes the pane,
+4. removes the launch file.
+
+The messages and the exit codes are the same as for a child process. The hard
+time limit prints `node '<node>': hard time limit of <n> s reached` on stderr
+and exits 2. An interrupt exits 130 and records the stop reason `interrupted`.
+
+### Failures
+
+A failing spawn fails the node run, and the run prints one line on stderr and
+exits 2. The lines are:
+
+- `node '<node>': agent exited with code 127` for a harness executable that
+  does not exist. The stderr file of the node run holds the message of
+  `/bin/sh`.
+- `node '<node>': spawn failure: [Errno 2] No such file or directory: 'tmux'`
+  for a `PATH` without `tmux`.
+- `node '<node>': spawn failure: <reason>` for a tmux command that fails,
+  including a split that fails for a reason other than `no space for new pane`
+  or a closed window. `<reason>` is the last line that tmux printed on stderr.
+- `node '<node>': spawn failure: tmux pane closed` for a pane that closes
+  before workgraph reads the exit status.
 
 ## Sandboxing
 
@@ -166,9 +277,9 @@ base = ["system", "notes"]
 ## Validation
 
 `run` and `resume` validate every configured harness, whether the run has an
-agent node of that harness or not. They validate `sandboxing`, `[podman]`,
-every `[mounts.<name>]`, and `[groups]` in both sandboxing modes. They
-validate every group, whether a node lists it or not.
+agent node of that harness or not. They validate `sandboxing`,
+`spawn_holder`, `[podman]`, every `[mounts.<name>]`, and `[groups]` in both
+sandboxing modes. They validate every group, whether a node lists it or not.
 
 An invalid file makes `run` or `resume` print one message on stderr and exit
 with code 1. No node runs. The run record and the lock file stay unchanged.
@@ -177,7 +288,7 @@ with code 1. No node runs. The run record and the lock file stay unchanged.
 
 - `<path>: invalid TOML: <reason>` for a file that is not valid TOML.
 - `<path>: unknown key '<key>'` for a top-level key other than `harnesses`,
-  `sandboxing`, `podman`, `mounts`, and `groups`.
+  `sandboxing`, `podman`, `mounts`, `groups`, and `spawn_holder`.
 - `<path>: unknown key 'harnesses.<key>'` for a key of `harnesses` other than
   `claude`, `codex`, and `pi`.
 - `<path>: 'harnesses' must be a table` for a `harnesses` value that is not a
@@ -185,6 +296,8 @@ with code 1. No node runs. The run record and the lock file stay unchanged.
 - `<path>: 'harnesses.<harness>' must be a non-empty string or a non-empty list of non-empty strings`
   for a harness value that is neither.
 - `<path>: 'sandboxing' must be "podman" or "none"` for a `sandboxing` value
+  that is neither.
+- `<path>: 'spawn_holder' must be "none" or "tmux"` for a `spawn_holder` value
   that is neither.
 - `<path>: 'podman' must be a table` for a `podman` value that is not a table.
 - `<path>: unknown key 'podman.<key>'` for a key of `podman` other than

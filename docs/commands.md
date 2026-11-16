@@ -237,6 +237,9 @@ resolution from execution:
     command and agent node run, `n` counting the node's node runs from 1.
   - `.workgraph/run/<node>#<n>.prompt`: the prompt that the last spawn of an
     agent node run reads on stdin.
+  - `.workgraph/run/<node>#<n>.launch`: the commands of the pane that runs a
+    spawn with `spawn_holder = "tmux"`, present only while the spawn runs (see
+    [Spawn holder](user-configuration.md#spawn-holder)).
   - `.workgraph/run/<node>#<n>.schema.json`: the outcome schema that every
     spawn of a Codex agent node run reads through `--output-schema`.
   - `.workgraph/run/<node>#<n>.resume.stdout` and `.resume.stderr`: the output

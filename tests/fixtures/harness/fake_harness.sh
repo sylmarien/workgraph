@@ -33,6 +33,10 @@ for field in $response; do
     SLEEP*) sleep "${field#SLEEP}" ;;
     DELETE*) rm "${field#DELETE}" ;;
     INTERRUPT) kill -INT "$PPID"; sleep 10 ;;
+    SIGKILL) kill -KILL "$$" ;;
+    STDERR*) printf '%s\n' "${field#STDERR}" >&2 ;;
+    AWAIT*) until [ -e "${field#AWAIT}" ]; do sleep 0.01; done ;;
+    ENVIRONMENT) env > "$(basename "$0")-environment.txt" ;;
     *) printf '%s\n' "$field" ;;
   esac
 done

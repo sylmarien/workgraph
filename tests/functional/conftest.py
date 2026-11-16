@@ -15,6 +15,7 @@ import pytest
 from tests.helpers import (
     BUNDLED_PROJECT_GITIGNORE,
     FIXTURES_DIR,
+    TMUX_EXECUTABLE,
     RunLockHolder,
     commit_index,
     init_repository,
@@ -125,6 +126,16 @@ def report_delivery(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Put a report-delivery command on PATH that records what a command node run received."""
     install_fake_executable(
         project, monkeypatch, FIXTURES_DIR / "scripts" / "report_delivery.sh", "report-delivery"
+    )
+
+
+@pytest.fixture
+def tmux_wrapper(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Put a tmux on PATH that logs its calls, runs queued answers, and runs the real tmux otherwise."""
+    monkeypatch.setenv("REAL_TMUX", TMUX_EXECUTABLE)
+    monkeypatch.setenv("TMUX_WRAPPER_DIRECTORY", str(project))
+    install_fake_executable(
+        project, monkeypatch, FIXTURES_DIR / "scripts" / "tmux_wrapper.sh", "tmux"
     )
 
 

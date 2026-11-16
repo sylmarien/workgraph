@@ -17,11 +17,12 @@ from workgraph.validation import (
     RUN_MOUNT_SOURCES,
     SANDBOXING_SHAPE,
     SELINUX_SHAPE,
+    SPAWN_HOLDER_SHAPE,
     is_ascii_name,
     validate_table,
 )
 
-TOP_LEVEL_KEYS = ("harnesses", "sandboxing", "podman", "mounts", "groups")
+TOP_LEVEL_KEYS = ("harnesses", "sandboxing", "podman", "mounts", "groups", "spawn_holder")
 PODMAN_SHAPES = {"image": "a non-empty string", "selinux": SELINUX_SHAPE}
 MOUNT_SHAPES = {
     "source": MOUNT_SOURCE_SHAPE,
@@ -47,7 +48,7 @@ class Mount:
 
 @dataclass(frozen=True)
 class UserConfiguration:
-    """The harness commands, the sandboxing mode, the podman settings, the mounts, and the groups of a user."""
+    """The harness commands, sandboxing mode, podman settings, mounts, groups, and spawn holder of a user."""
 
     harness_commands: dict[str, list[str]]
     sandboxing: str
@@ -55,6 +56,7 @@ class UserConfiguration:
     podman_selinux: str
     mounts: dict[str, Mount]
     groups: dict[str, list[str]] = field(default_factory=dict)
+    spawn_holder: str = "none"
 
 
 def _validate_mount(message_prefix: str, name: str, configured_mount: dict[str, Any]) -> None:
@@ -162,7 +164,11 @@ def load_user_configuration() -> UserConfiguration:
     validate_table(
         message_prefix,
         configuration,
-        {**dict.fromkeys(TOP_LEVEL_KEYS, "a table"), "sandboxing": SANDBOXING_SHAPE},
+        {
+            **dict.fromkeys(TOP_LEVEL_KEYS, "a table"),
+            "sandboxing": SANDBOXING_SHAPE,
+            "spawn_holder": SPAWN_HOLDER_SHAPE,
+        },
         error_type=UserConfigurationError,
     )
     configured_commands = configuration.get("harnesses", {})
@@ -213,4 +219,5 @@ def load_user_configuration() -> UserConfiguration:
         podman_selinux=configured_podman.get("selinux", "confined"),
         mounts=mounts,
         groups=groups,
+        spawn_holder=configuration.get("spawn_holder", "none"),
     )
