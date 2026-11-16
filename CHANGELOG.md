@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.12.0 (2026-11-16)
+
+### Features
+
+- Add the workflow-view skill that opens the viewer pane by environment
+  ([`9899d5a`](https://github.com/sylmarien/workgraph/commit/9899d5a2dcb404b0d6d801d87dd2c52658c553f3))
+
+
 ## v0.11.1 (2026-11-15)
 
 ### Bug Fixes
