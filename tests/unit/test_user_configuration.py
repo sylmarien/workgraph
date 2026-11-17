@@ -89,6 +89,36 @@ def test_load_user_configuration_reads_the_home_of_a_mount(home: Path) -> None:
     }
 
 
+def test_load_user_configuration_reads_include_exclude_and_copy_of_a_prepared_mount(
+    home: Path,
+) -> None:
+    write_user_configuration(
+        home,
+        "podman",
+        {
+            "mounts": {
+                "prepared": {
+                    "source": "/srv/prepared",
+                    "mode": "rw",
+                    "include": ["uv", {"pattern": "bin/*", "copy": True}],
+                    "exclude": ["uv/cache"],
+                    "copy": False,
+                },
+                "plain": {"source": "/srv/plain", "mode": "rw"},
+            }
+        },
+    )
+
+    mounts = load_user_configuration().mounts
+
+    assert mounts["prepared"].include == ("uv", ("bin/*", True))
+    assert mounts["prepared"].exclude == ("uv/cache",)
+    assert mounts["prepared"].copy is False
+    assert mounts["plain"].include is None
+    assert mounts["plain"].exclude is None
+    assert mounts["plain"].copy is None
+
+
 def test_load_user_configuration_reads_the_groups_in_file_order_and_keeps_a_member_listed_twice(
     home: Path,
 ) -> None:

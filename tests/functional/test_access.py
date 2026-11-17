@@ -85,6 +85,8 @@ def test_access_has_no_effect_with_sandboxing_none(
     missing_source = home / "no-such-cache"
     missing_optional_source = home / "no-such-optional-cache"
     missing_home_source = home / "no-such-claude-home"
+    prepared_source = home / "prepared-source.txt"
+    prepared_source.write_text("content")
     write_user_configuration(
         home,
         "podman",
@@ -101,6 +103,7 @@ def test_access_has_no_effect_with_sandboxing_none(
                     "optional": True,
                 },
                 "claude-home": {"source": str(missing_home_source), "mode": "rw", "home": "claude"},
+                "prepared": {"source": str(prepared_source), "mode": "rw", "include": ["missing"]},
             },
             "groups": {"everything": ["cache", "tree"]},
         },
@@ -120,6 +123,7 @@ def test_access_has_no_effect_with_sandboxing_none(
                 "optional-cache",
                 "everything",
                 "claude-home",
+                "prepared",
             ],
         },
         WORKFLOW_NAME,
@@ -133,4 +137,5 @@ def test_access_has_no_effect_with_sandboxing_none(
     assert not missing_source.exists()
     assert not missing_optional_source.exists()
     assert not missing_home_source.exists()
+    assert not (RUN_DIR / "mounts").exists()
     assert "mount_skipped" not in [event["event"] for event in read_project_journal(project)]

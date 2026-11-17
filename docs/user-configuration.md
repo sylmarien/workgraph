@@ -131,10 +131,19 @@ selinux = "confined"
 
 ## Mounts
 
-Each `[mounts.<name>]` table defines a bound mount, a catalog entry that
-places a host directory or file at a destination path in the container. A
-node lists the name in its `access` setting. The name is a non-empty string of
-ASCII letters, digits, `_`, and `-`.
+Each `[mounts.<name>]` table defines a mount, a catalog entry that places a
+host directory or file at a destination path in the container. A node lists
+the name in its `access` setting. The name is a non-empty string of ASCII
+letters, digits, `_`, and `-`.
+
+A mount is a bound mount or a prepared mount:
+
+- A bound mount mounts its source as it is. A mount that holds none of
+  `include`, `exclude`, and `copy` is a bound mount.
+- A prepared mount mounts a directory that workgraph builds for each run from
+  the entries of its source. The patterns of `include` match the entries, and
+  `exclude` removes entries. Each entry is bound or copied. A mount that holds
+  `include`, `exclude`, or `copy` is a prepared mount.
 
 ```toml
 [mounts.notes]
@@ -168,15 +177,40 @@ A mount holds these keys:
   directory that `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, or `PI_CODING_AGENT_DIR`
   names. The default harness homes are `~/.claude`, `~/.codex`, and
   `~/.pi/agent`. `home` is not allowed with `mode = "ro"`.
+- `include` is optional. It is a non-empty list. Its items match the entries of
+  a prepared mount. Each item is a pattern, or a table
+  `{ pattern = "<pattern>", copy = <boolean> }` that holds exactly these two
+  keys. A mount without `include` includes the children of the source, as
+  `include = ["*"]` does.
+- `exclude` is optional. It is a non-empty list of patterns. A path that a
+  pattern matches, and everything inside it, is absent from the prepared
+  directory. `exclude` wins over `include`.
+- `copy` is optional. It is `true` or `false` and defaults to `false`. `true`
+  copies an entry instead of binding it, so no write to the entry reaches the
+  source. `copy` is the copy of every plain pattern item of `include` and of
+  every entry that no `include` item decides. The `copy` of a table item of
+  `include` is the copy of the entries that the item matches.
+
+A pattern is a glob in Python's syntax (`*`, `?`, `[...]`, and `**`) relative to
+the source. It matches hidden names. It is a non-empty string, and none of its
+`/`-separated components is empty, `.`, or `..`, so a pattern has no leading
+`/`.
 
 ```toml
 [mounts.claude-home]
 source = "~/.workgraph/claude-home"
 mode = "rw"
 home = "claude"
+
+[mounts.tools]
+source = "~/tools"
+mode = "rw"
+include = ["bin", { pattern = "config/*", copy = true }]
+exclude = ["bin/cache"]
 ```
 
-With sandboxing `"none"`, `home` has no effect.
+With sandboxing `"none"`, `home` has no effect. A prepared mount has no effect
+either, and workgraph builds nothing.
 
 workgraph expands `~` to the home directory in `source` and `destination`. It
 normalizes `destination` lexically, so a trailing `/` has no effect.
@@ -238,7 +272,8 @@ with code 1. No node runs. The run record and the lock file stay unchanged.
 - `<path>: 'mounts.<name>' must be a table` for a mount value that is not a
   table.
 - `<path>: unknown key 'mounts.<name>.<key>'` for a key of a mount other than
-  `source`, `mode`, `destination`, `optional`, and `home`.
+  `source`, `mode`, `destination`, `optional`, `home`, `include`, `exclude`,
+  and `copy`.
 - `<path>: 'mounts.<name>.source' is required` for a mount without `source`.
   The same message form covers `mode`.
 - `<path>: 'mounts.<name>.source' must be an absolute path, ~, a path that starts with ~/, "@tree", or "@git"`
@@ -255,6 +290,12 @@ with code 1. No node runs. The run record and the lock file stay unchanged.
   that is neither `true` nor `false`.
 - `<path>: 'mounts.<name>.home' must be "claude", "codex", or "pi"` for a
   `home` value of another shape.
+- `<path>: 'mounts.<name>.include' must be a non-empty list of relative globs with no empty, '.', or '..' component and of { pattern, copy } tables that hold such a glob and a boolean`
+  for an `include` value of another shape.
+- `<path>: 'mounts.<name>.exclude' must be a non-empty list of relative globs with no empty, '.', or '..' component`
+  for an `exclude` value of another shape.
+- `<path>: 'mounts.<name>.copy' must be a boolean` for a `copy` value that is
+  neither `true` nor `false`.
 - `<path>: 'mounts.<name>.home' is not allowed when 'mounts.<name>.mode' is "ro"`
   for a home mount with `mode = "ro"`. workgraph reports this message after the
   shape messages, the required-key messages, and the `destination` message of

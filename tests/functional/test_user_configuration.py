@@ -389,6 +389,11 @@ SANDBOXING_SHAPE = '"podman" or "none"'
 SELINUX_SHAPE = '"confined" or "disabled"'
 MODE_SHAPE = '"ro" or "rw"'
 HOME_SHAPE = '"claude", "codex", or "pi"'
+EXCLUDE_SHAPE = "a non-empty list of relative globs with no empty, '.', or '..' component"
+INCLUDE_SHAPE = (
+    "a non-empty list of relative globs with no empty, '.', or '..' component"
+    " and of { pattern, copy } tables that hold such a glob and a boolean"
+)
 # The pytest id of each case maps to the overrides of every_key and the message after `<path>: `.
 INVALID_SANDBOXING_KEY_CASES: dict[str, tuple[dict[str, object], str]] = {
     "podman-not-a-table": ({"podman": "image"}, "'podman' must be a table"),
@@ -477,6 +482,67 @@ INVALID_SANDBOXING_KEY_CASES: dict[str, tuple[dict[str, object], str]] = {
     "mount-optional-integer": (
         {"mounts.cache": {**VALID_MOUNT, "optional": 1}},
         "'mounts.cache.optional' must be a boolean",
+    ),
+    "mount-include-string": (
+        {"mounts.cache": {**VALID_MOUNT, "include": "uv"}},
+        f"'mounts.cache.include' must be {INCLUDE_SHAPE}",
+    ),
+    "mount-include-empty-list": (
+        {"mounts.cache": {**VALID_MOUNT, "include": []}},
+        f"'mounts.cache.include' must be {INCLUDE_SHAPE}",
+    ),
+    "mount-include-parent-component": (
+        {"mounts.cache": {**VALID_MOUNT, "include": ["../x"]}},
+        f"'mounts.cache.include' must be {INCLUDE_SHAPE}",
+    ),
+    "mount-include-absolute": (
+        {"mounts.cache": {**VALID_MOUNT, "include": ["/x"]}},
+        f"'mounts.cache.include' must be {INCLUDE_SHAPE}",
+    ),
+    "mount-include-dot-component": (
+        {"mounts.cache": {**VALID_MOUNT, "include": ["a/./b"]}},
+        f"'mounts.cache.include' must be {INCLUDE_SHAPE}",
+    ),
+    "mount-include-empty-component": (
+        {"mounts.cache": {**VALID_MOUNT, "include": ["a//b"]}},
+        f"'mounts.cache.include' must be {INCLUDE_SHAPE}",
+    ),
+    "mount-include-table-without-copy": (
+        {"mounts.cache": {**VALID_MOUNT, "include": [{"pattern": "uv"}]}},
+        f"'mounts.cache.include' must be {INCLUDE_SHAPE}",
+    ),
+    "mount-include-table-with-an-extra-key": (
+        {
+            "mounts.cache": {
+                **VALID_MOUNT,
+                "include": [{"pattern": "uv", "copy": True, "mode": "ro"}],
+            }
+        },
+        f"'mounts.cache.include' must be {INCLUDE_SHAPE}",
+    ),
+    "mount-include-table-copy-string": (
+        {"mounts.cache": {**VALID_MOUNT, "include": [{"pattern": "uv", "copy": "yes"}]}},
+        f"'mounts.cache.include' must be {INCLUDE_SHAPE}",
+    ),
+    "mount-exclude-parent-component": (
+        {"mounts.cache": {**VALID_MOUNT, "exclude": ["../x"]}},
+        f"'mounts.cache.exclude' must be {EXCLUDE_SHAPE}",
+    ),
+    "mount-exclude-empty-list": (
+        {"mounts.cache": {**VALID_MOUNT, "exclude": []}},
+        f"'mounts.cache.exclude' must be {EXCLUDE_SHAPE}",
+    ),
+    "mount-exclude-integer-item": (
+        {"mounts.cache": {**VALID_MOUNT, "exclude": [1]}},
+        f"'mounts.cache.exclude' must be {EXCLUDE_SHAPE}",
+    ),
+    "mount-copy-string": (
+        {"mounts.cache": {**VALID_MOUNT, "copy": "yes"}},
+        "'mounts.cache.copy' must be a boolean",
+    ),
+    "mount-include-message-before-copy-message": (
+        {"mounts.cache": {**VALID_MOUNT, "include": "uv", "copy": "yes"}},
+        f"'mounts.cache.include' must be {INCLUDE_SHAPE}",
     ),
     "mount-destination-shape-before-run-source-refusal": (
         {"mounts.cache.source": "@tree", "mounts.cache.destination": "relative/dir"},
@@ -594,6 +660,35 @@ def test_an_invalid_sandboxing_key_refuses_the_run(
     assert read_record_bytes() == record_bytes
     assert not LOCK_FILE.exists()
     assert len(read_spawn_argv(project)) == 1
+
+
+@pytest.mark.usefixtures("podman_image_store")
+@pytest.mark.parametrize("sandboxing_mode", ["none", "podman"])
+def test_a_prepared_mount_that_no_node_lists_loads_in_both_sandboxing_modes(
+    project: Path,
+    home: Path,
+    capsys: pytest.CaptureFixture[str],
+    sandboxing_mode: str,
+) -> None:
+    write_workflow(project, "command_with_access")
+    write_user_configuration(
+        home,
+        "every_key",
+        {
+            "sandboxing": sandboxing_mode,
+            "mounts.cache": {
+                **VALID_MOUNT,
+                "include": ["uv", {"pattern": "bin/*", "copy": True}],
+                "exclude": ["uv/cache"],
+                "copy": False,
+            },
+        },
+    )
+    assert main(["run", "command_with_access", "input"]) == 0
+    captured = capsys.readouterr()
+    assert mask_durations(captured.out) == "check: pass\nEND · spent Ns\n"
+    assert captured.err == ""
+    assert not (RUN_DIR / "mounts").exists()
 
 
 @pytest.mark.parametrize(

@@ -1,8 +1,10 @@
 """Tests of the container of a podman run: the mounts, the environment, and the files of a node run."""
 
+import contextlib
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 from collections.abc import Callable
@@ -39,7 +41,7 @@ from tests.helpers import (
     write_workflow,
 )
 from workgraph.cli import main
-from workgraph.run import RUN_DIR
+from workgraph.run import JOURNAL_FILE, RUN_DIR
 
 pytestmark = pytest.mark.usefixtures("podman_image_store")
 
@@ -459,6 +461,353 @@ def test_an_optional_mount_reached_through_two_groups_is_skipped_once(
     assert set(skipped_events[0]) == {"event", "time", "mount", "source"}
     assert skipped_events[0]["mount"] == "spare"
     assert skipped_events[0]["source"] == str(missing_source)
+
+
+def test_a_resume_after_a_run_under_sandboxing_none_builds_the_prepared_directory(
+    project: Path, home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    source = tmp_path / "source"
+    (source / "projects").mkdir(parents=True)
+    (source / "projects" / "session.txt").write_text("session content")
+    (source / "notes.txt").write_text("notes content")
+    write_command_workflow(project, MISSING_COMMAND, ["data"])
+    assert main(["run", WORKFLOW_NAME, "input"]) == 2
+    capsys.readouterr()
+    assert not (project / RUN_DIR / "mounts").exists()
+    write_command_workflow(project, "true", ["data"])
+    write_user_configuration(
+        home,
+        "podman",
+        {
+            "mounts": {
+                "data": {
+                    **build_mount(source, "ro", READ_ONLY_DESTINATION),
+                    "include": ["projects", {"pattern": "notes.txt", "copy": True}],
+                }
+            }
+        },
+    )
+    assert assert_check_passes(capsys, project, ("resume",), "check#2") == ""
+    prepared_directory = project / RUN_DIR / "mounts" / "data"
+    assert sorted(path.name for path in prepared_directory.iterdir()) == ["notes.txt", "projects"]
+    assert (prepared_directory / "projects").is_dir()
+    assert list((prepared_directory / "projects").iterdir()) == []
+    copied_file = prepared_directory / "notes.txt"
+    assert copied_file.is_file()
+    assert not copied_file.is_symlink()
+    assert copied_file.read_text() == "notes content"
+    assert [event["event"] for event in read_project_journal(project)].count("resume") == 1
+
+
+def test_a_run_removes_a_copied_directory_without_the_owner_write_bit(
+    project: Path, home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    source = tmp_path / "source"
+    (source / "tools").mkdir(parents=True)
+    (source / "tools" / "file.txt").write_text("tool content")
+    write_user_configuration(
+        home,
+        "podman",
+        {
+            "mounts": {
+                "data": {
+                    **build_mount(source, "ro", READ_ONLY_DESTINATION),
+                    "include": [{"pattern": "tools", "copy": True}],
+                }
+            }
+        },
+    )
+    write_command_workflow(project, "true", ["data"])
+    prepared_directory = project / RUN_DIR / "mounts" / "data"
+    copied_directory = prepared_directory / "tools"
+    (source / "tools").chmod(0o555)
+    try:
+        assert assert_check_passes(capsys, project) == ""
+        assert stat.S_IMODE(copied_directory.stat().st_mode) == 0o555
+        assert (copied_directory / "file.txt").read_text() == "tool content"
+        first_run_event_names = [event["event"] for event in read_project_journal(project)]
+        (prepared_directory / "leftover").write_text("first run")
+        assert assert_check_passes(capsys, project) == ""
+        assert not (prepared_directory / "leftover").exists()
+        assert stat.S_IMODE(copied_directory.stat().st_mode) == 0o555
+        assert (copied_directory / "file.txt").read_text() == "tool content"
+    finally:
+        (source / "tools").chmod(0o755)
+        with contextlib.suppress(FileNotFoundError):
+            copied_directory.chmod(0o755)
+    event_names = [event["event"] for event in read_project_journal(project)]
+    assert event_names.count("run") == 1
+    assert event_names == first_run_event_names
+
+
+def test_a_copied_entry_that_cannot_be_read_refuses_the_run(
+    project: Path, home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    source = tmp_path / "source"
+    source.mkdir()
+    secret_file = source / "secret"
+    secret_file.write_text("secret content")
+    write_user_configuration(
+        home,
+        "podman",
+        {
+            "mounts": {
+                "data": {
+                    **build_mount(source, "rw", READ_WRITE_DESTINATION),
+                    "include": [{"pattern": "secret", "copy": True}],
+                }
+            }
+        },
+    )
+    write_command_workflow(project, "true", ["data"])
+    secret_file.chmod(0o000)
+    try:
+        assert main(["run", WORKFLOW_NAME, "input"]) == 1
+    finally:
+        secret_file.chmod(0o600)
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == (
+        f"mount 'data': cannot build {os.path.realpath(project)}/.workgraph/run/mounts/data/secret:"
+        " Permission denied\n"
+    )
+    assert not (project / JOURNAL_FILE).exists()
+    assert list((project / RUN_DIR).glob("check#1.*")) == []
+    assert list_run_containers(project) == []
+
+
+def set_up_prepared_claude_home(source: Path) -> dict[str, object]:
+    """Fill the source with the entries of a Claude home and return a prepared mount that excludes its configuration."""
+    for directory_name in ("hooks", "skills", "plugins", "projects"):
+        (source / directory_name).mkdir(parents=True)
+    for file_name in ("CLAUDE.md", "settings.json", ".credentials.json"):
+        (source / file_name).write_text(file_name)
+    return {
+        "source": str(source),
+        "mode": "rw",
+        "home": "claude",
+        "exclude": ["CLAUDE.md", "settings.json", "hooks", "skills", "plugins"],
+    }
+
+
+def test_a_prepared_home_mount_shows_the_entries_that_exclude_leaves_and_a_write_to_a_bound_entry_reaches_the_source(
+    project: Path, home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    source = tmp_path / "claude-home"
+    prepared_mount = {
+        **set_up_prepared_claude_home(source),
+        "destination": READ_WRITE_DESTINATION,
+    }
+    write_user_configuration(home, "podman", {"mounts": {"claude-home": prepared_mount}})
+    # The command has no shell, so the `sh` runs the two commands.
+    write_command_workflow(
+        project,
+        f"sh -c 'ls -A {READ_WRITE_DESTINATION}; touch {READ_WRITE_DESTINATION}/projects/probe'",
+        ["claude-home"],
+    )
+    assert assert_check_passes(capsys, project) == ".credentials.json\nprojects\n"
+    assert (source / "projects" / "probe").is_file()
+
+
+def test_a_top_level_write_to_a_prepared_mount_stays_in_the_prepared_directory(
+    project: Path, home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    source = tmp_path / "claude-home"
+    prepared_mount = {
+        **set_up_prepared_claude_home(source),
+        "destination": READ_WRITE_DESTINATION,
+    }
+    write_user_configuration(home, "podman", {"mounts": {"claude-home": prepared_mount}})
+    write_command_workflow(
+        project, f"touch {READ_WRITE_DESTINATION}/top-level-probe", ["claude-home"]
+    )
+    assert assert_check_passes(capsys, project) == ""
+    assert not (source / "top-level-probe").exists()
+    assert (project / RUN_DIR / "mounts" / "claude-home" / "top-level-probe").is_file()
+
+
+def test_an_excluded_path_inside_a_directory_is_absent_and_its_siblings_are_bound(
+    project: Path, home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    source = tmp_path / "claude-home"
+    prepared_mount = {
+        **set_up_prepared_claude_home(source),
+        "destination": READ_WRITE_DESTINATION,
+        "exclude": ["projects/secret"],
+    }
+    (source / "projects" / "other").mkdir()
+    (source / "projects" / "secret").mkdir()
+    write_user_configuration(home, "podman", {"mounts": {"claude-home": prepared_mount}})
+    write_command_workflow(
+        project,
+        f"sh -c 'ls -A {READ_WRITE_DESTINATION}/projects;"
+        f" touch {READ_WRITE_DESTINATION}/projects/other/probe'",
+        ["claude-home"],
+    )
+    assert assert_check_passes(capsys, project) == "other\n"
+    assert (source / "projects" / "other" / "probe").is_file()
+    assert (source / "projects" / "secret").is_dir()
+
+
+def test_a_copied_entry_keeps_its_execute_bit_and_a_write_to_it_leaves_the_source_unchanged(
+    project: Path, home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    source = tmp_path / "source"
+    source.mkdir()
+    tool = source / "tool"
+    tool.write_text("#!/bin/sh\necho from-tool\n")
+    tool.chmod(0o755)
+    prepared_mount = {
+        **build_mount(source, "rw", READ_WRITE_DESTINATION),
+        "include": [{"pattern": "tool", "copy": True}],
+    }
+    write_user_configuration(home, "podman", {"mounts": {"data": prepared_mount}})
+    write_command_workflow(
+        project,
+        f"sh -c '{READ_WRITE_DESTINATION}/tool; echo changed > {READ_WRITE_DESTINATION}/tool'",
+        ["data"],
+    )
+    assert assert_check_passes(capsys, project) == "from-tool\n"
+    assert tool.read_text() == "#!/bin/sh\necho from-tool\n"
+    assert stat.S_IMODE(tool.stat().st_mode) == 0o755
+
+
+def test_copy_alone_copies_every_entry_of_a_directory_source(
+    project: Path, home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    source = tmp_path / "source"
+    (source / "sub").mkdir(parents=True)
+    (source / "a.txt").write_text("a content")
+    (source / ".hidden").write_text("hidden content")
+    (source / "sub" / "file.txt").write_text("sub content")
+    prepared_mount = {**build_mount(source, "rw", READ_WRITE_DESTINATION), "copy": True}
+    write_user_configuration(home, "podman", {"mounts": {"data": prepared_mount}})
+    write_command_workflow(
+        project,
+        f"sh -c 'ls -A {READ_WRITE_DESTINATION}; echo changed > {READ_WRITE_DESTINATION}/a.txt'",
+        ["data"],
+    )
+    assert assert_check_passes(capsys, project) == ".hidden\na.txt\nsub\n"
+    assert (source / "a.txt").read_text() == "a content"
+    assert (source / ".hidden").read_text() == "hidden content"
+    assert (source / "sub" / "file.txt").read_text() == "sub content"
+
+
+def test_copy_on_a_file_source_copies_the_file_to_the_destination(
+    project: Path, home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    source = tmp_path / "source.txt"
+    source.write_text("file content\n")
+    prepared_mount = {**build_mount(source, "rw", READ_WRITE_DESTINATION), "copy": True}
+    write_user_configuration(home, "podman", {"mounts": {"data": prepared_mount}})
+    write_command_workflow(
+        project,
+        f"sh -c 'cat {READ_WRITE_DESTINATION}; echo changed > {READ_WRITE_DESTINATION}'",
+        ["data"],
+    )
+    assert assert_check_passes(capsys, project) == "file content\n"
+    assert source.read_text() == "file content\n"
+
+
+def test_a_file_in_the_prepared_directory_survives_a_resume_and_run_discard_drops_it(
+    project: Path, home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "a").write_text("a content")
+    prepared_mount = {
+        **build_mount(source, "rw", READ_WRITE_DESTINATION),
+        "include": ["a"],
+    }
+    write_user_configuration(home, "podman", {"mounts": {"data": prepared_mount}})
+    note = f"{READ_WRITE_DESTINATION}/note"
+    write_workflow(
+        project,
+        "gated",
+        {
+            "nodes.check": {
+                "command": f"sh -c 'if [ -e {note} ]; then echo kept; fi; touch {note}'",
+                "access": ["data"],
+                "transitions": {"pass": "approve", "fail": "END"},
+            }
+        },
+        WORKFLOW_NAME,
+    )
+    parked_output = "approve: parked\nparked at approve: Ship it? · spent Ns\nNo review material.\n"
+    note_in_prepared_directory = project / RUN_DIR / "mounts" / "data" / "note"
+    assert main(["run", WORKFLOW_NAME, "input"]) == 4
+    captured = capsys.readouterr()
+    assert mask_durations(captured.out) == "check: pass\n" + parked_output
+    assert captured.err == ""
+    assert read_project_output("check#1", "stdout", project) == ""
+    assert note_in_prepared_directory.is_file()
+    assert not (source / "note").exists()
+    assert main(["resume", "--decision", "reject", "--feedback", "again"]) == 4
+    captured = capsys.readouterr()
+    assert mask_durations(captured.out) == (
+        "approve: reject\ncheck: pass\napprove: parked\nparked at approve: Ship it? · spent Ns\n"
+        'Review material from approve:\n{"received": null, "feedback": "again"}\n'
+    )
+    assert captured.err == ""
+    assert read_project_output("check#1", "stdout", project) == ""
+    assert read_project_output("check#2", "stdout", project) == "kept\n"
+    assert main(["run", "--discard", WORKFLOW_NAME, "input"]) == 4
+    captured = capsys.readouterr()
+    assert mask_durations(captured.out) == "check: pass\n" + parked_output
+    assert captured.err == ""
+    assert read_project_output("check#1", "stdout", project) == ""
+    assert not (project / RUN_DIR / "check#2.stdout").exists()
+
+
+def test_a_mount_at_the_destination_of_a_bound_entry_replaces_the_entry(
+    project: Path, home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    source = tmp_path / "claude-home"
+    prepared_mount = {
+        **set_up_prepared_claude_home(source),
+        "destination": READ_WRITE_DESTINATION,
+    }
+    (source / "projects" / "own.txt").write_text("own content")
+    other_source = tmp_path / "other-source"
+    other_source.mkdir()
+    (other_source / "marker").write_text("from-other\n")
+    entry_destination = f"{READ_WRITE_DESTINATION}/projects"
+    write_user_configuration(
+        home,
+        "podman",
+        {
+            "mounts": {
+                "claude-home": prepared_mount,
+                "other": build_mount(other_source, "ro", entry_destination),
+            }
+        },
+    )
+    write_command_workflow(
+        project,
+        f"sh -c 'cat {entry_destination}/marker; ls -A {entry_destination}'",
+        ["claude-home", "other"],
+    )
+    assert assert_check_passes(capsys, project) == "from-other\nmarker\n"
+    assert (source / "projects" / "own.txt").read_text() == "own content"
+    assert sorted(path.name for path in other_source.iterdir()) == ["marker"]
+
+
+def test_a_symbolic_link_to_a_missing_target_is_absent_from_the_container(
+    project: Path, home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    source = tmp_path / "source"
+    (source / "tools").mkdir(parents=True)
+    (source / "tools" / "real.txt").write_text("real content")
+    (source / "broken").symlink_to(tmp_path / "missing-target")
+    (source / "tools" / "dangling").symlink_to("missing-target")
+    prepared_mount = {**build_mount(source, "rw", READ_WRITE_DESTINATION), "copy": True}
+    write_user_configuration(home, "podman", {"mounts": {"data": prepared_mount}})
+    write_command_workflow(
+        project,
+        f"sh -c 'ls -A {READ_WRITE_DESTINATION}; ls -A {READ_WRITE_DESTINATION}/tools'",
+        ["data"],
+    )
+    assert assert_check_passes(capsys, project) == "tools\nreal.txt\n"
 
 
 def test_a_command_node_run_sees_only_home_path_and_the_image_variables(

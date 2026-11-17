@@ -7,12 +7,13 @@ import secrets
 import shlex
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
 import threading
 import time
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext, suppress
 from dataclasses import dataclass, replace
@@ -35,6 +36,7 @@ from workgraph.harness import (
 from workgraph.sandboxing import (
     NODE_RUN_FILE_VARIABLES,
     build_podman_argv,
+    build_prepared_mounts,
     check_podman_on_path,
     create_home_directory,
     find_home_mount_source,
@@ -161,7 +163,8 @@ def run_workflow(
     state file raises RecordError and the record stays. An invalid user configuration
     file raises UserConfigurationError before the lock. With sandboxing "podman", a missing
     podman on PATH raises SandboxingError before the lock, and a failed start check raises
-    SandboxingError before the wipe and keeps the record.
+    SandboxingError before the wipe and keeps the record. A failed build of a prepared mount
+    raises SandboxingError after the wipe, before the run event.
     Writes the run record under RUN_DIR:
     - STATE_FILE before and after each node run
     - JOURNAL_FILE as events happen
@@ -185,8 +188,9 @@ def run_workflow(
         user_configuration, skipped_mounts = _check_start_when_sandboxed(
             workflow_name, workflow, user_configuration, directory
         )
-        shutil.rmtree(directory / RUN_DIR, ignore_errors=True)
+        _wipe_run_record(directory)
         (directory / RUN_DIR).mkdir()
+        build_prepared_mounts(user_configuration.mounts)
         _append_journal_event(
             directory, "run", workflow=workflow_name, input=run_input, start=workflow["start"]
         )
@@ -199,6 +203,20 @@ def run_workflow(
             grace_entry=False,
             stop_node=state["node"],
         )
+
+
+def _wipe_run_record(directory: Path) -> None:
+    """Remove RUN_DIR in directory, also a directory that lacks the owner write bit."""
+
+    def retry_with_writable_parent(
+        failed_function: Callable[[str], object], failed_path: str, error: BaseException
+    ) -> None:
+        if isinstance(error, PermissionError):
+            parent = Path(failed_path).parent
+            parent.chmod(parent.stat().st_mode | stat.S_IWUSR)
+            failed_function(failed_path)
+
+    shutil.rmtree(directory / RUN_DIR, onexc=retry_with_writable_parent)
 
 
 def _load_user_configuration_for_run() -> UserConfiguration:
@@ -410,7 +428,8 @@ def resume_run(
     UserConfigurationError for an invalid user configuration file before the lock.
     With sandboxing "podman", a missing podman on PATH raises SandboxingError before the
     lock, and a failed start check raises SandboxingError before the resume event and
-    keeps the run record.
+    keeps the run record. A failed build of a prepared mount raises SandboxingError before the
+    resume event.
     The resume appends to the run record.
     """
     user_configuration = _load_user_configuration_for_run()
@@ -432,6 +451,7 @@ def resume_run(
         if instruction is not None:
             state["instruction"] = instruction
             resume_event["instruction"] = instruction
+        build_prepared_mounts(user_configuration.mounts)
         # The resume drops the stop it resumes from.
         state.update(stopped=None, reason=None)
         _record_event(directory, current_node, decision, "resume", **resume_event)

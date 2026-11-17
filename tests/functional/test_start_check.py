@@ -44,6 +44,30 @@ def build_mounts_with_same_destination(sources: Path, run_record: Path) -> dict[
     }
 
 
+def build_mounts_with_include_on_a_file_source(
+    sources: Path, run_record: Path
+) -> dict[str, object]:
+    """Create `<sources>/file` and return the `[mounts]` table of `data`, an `include` mount of that file."""
+    (sources / "file").write_text("content")
+    return {"data": {"source": f"{sources}/file", "mode": "ro", "include": ["x"]}}
+
+
+def build_mounts_with_mount_point_at_an_excluded_path(
+    sources: Path, run_record: Path
+) -> dict[str, object]:
+    """Create `<sources>/excluded` and return `outer`, a prepared mount that excludes it, and `inner` at it."""
+    (sources / "excluded").mkdir()
+    return {
+        "outer": {"source": str(sources), "mode": "rw", "exclude": ["excluded"]},
+        # The source of `inner` is an existing directory other than `sources`.
+        "inner": {
+            "source": str(sources.parent),
+            "mode": "rw",
+            "destination": f"{sources}/excluded",
+        },
+    }
+
+
 # The pytest id of each case maps to the access list, the builder of the `[mounts]` table from an
 # existing directory and the run record directory, the `[groups]` table, and the message after
 # `<workflow>: node 'check': `. In the message, `{sources}` is the existing directory,
@@ -143,6 +167,26 @@ START_CHECK_CASES: dict[str, tuple[list[str], MountsBuilder, dict[str, list[str]
         },
         {},
         "mounts 'a' and 'b' are both the claude home",
+    ),
+    "include-on-a-file-source": (
+        ["data"],
+        build_mounts_with_include_on_a_file_source,
+        {},
+        "mount 'data': include and exclude need a directory source; {sources}/file is a file",
+    ),
+    "literal-include-entry-missing": (
+        ["data"],
+        lambda sources, run_record: {
+            "data": {"source": str(sources), "mode": "ro", "include": ["missing"]}
+        },
+        {},
+        "mount 'data': include entry missing is missing in {sources}",
+    ),
+    "mount-point-at-an-excluded-path": (
+        ["outer", "inner"],
+        build_mounts_with_mount_point_at_an_excluded_path,
+        {},
+        "mount 'inner': mount point {sources}/excluded does not exist inside read-write mount 'outer'",
     ),
 }
 
