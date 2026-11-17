@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.14.0 (2026-11-17)
+
+### Features
+
+- Run agent node spawns in podman containers with harness homes
+  ([`5b57ed0`](https://github.com/sylmarien/workgraph/commit/5b57ed0e076091d24395c36f70025361d595388b))
+
+
 ## v0.13.0 (2026-11-16)
 
 ### Features
