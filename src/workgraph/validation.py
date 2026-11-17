@@ -21,6 +21,10 @@ HOME_SHAPE = ", ".join(f'"{name}"' for name in HARNESS_NAMES[:-1]) + f', or "{HA
 MOUNT_PATH_SHAPE = "an absolute path, ~, or a path that starts with ~/"
 RUN_MOUNT_SOURCES = ("@tree", "@git")
 MOUNT_SOURCE_SHAPE = 'an absolute path, ~, a path that starts with ~/, "@tree", or "@git"'
+EXCLUDE_SHAPE = "a non-empty list of relative globs with no empty, '.', or '..' component"
+INCLUDE_SHAPE = (
+    f"{EXCLUDE_SHAPE} and of {{ pattern, copy }} tables that hold such a glob and a boolean"
+)
 
 
 def _is_non_empty_string(value: object) -> bool:
@@ -60,6 +64,30 @@ def _is_mount_path(value: object) -> bool:
     return isinstance(value, str) and (value == "~" or value.startswith(("/", "~/")))
 
 
+def _is_relative_glob(value: object) -> bool:
+    return isinstance(value, str) and all(
+        component not in ("", ".", "..") for component in value.split("/")
+    )
+
+
+def _is_include_item(value: object) -> bool:
+    if isinstance(value, dict):
+        return (
+            set(value) == {"pattern", "copy"}
+            and _is_relative_glob(value["pattern"])
+            and isinstance(value["copy"], bool)
+        )
+    return _is_relative_glob(value)
+
+
+def _is_include_list(value: object) -> bool:
+    return isinstance(value, list) and len(value) > 0 and all(map(_is_include_item, value))
+
+
+def _is_exclude_list(value: object) -> bool:
+    return isinstance(value, list) and len(value) > 0 and all(map(_is_relative_glob, value))
+
+
 def _is_positive_integer(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value >= 1
 
@@ -81,6 +109,8 @@ SHAPE_CHECKS: dict[str, Callable[[object], bool]] = {
     HOME_SHAPE: lambda value: value in HARNESS_NAMES,
     MOUNT_PATH_SHAPE: _is_mount_path,
     MOUNT_SOURCE_SHAPE: lambda value: _is_mount_path(value) or value in RUN_MOUNT_SOURCES,
+    INCLUDE_SHAPE: _is_include_list,
+    EXCLUDE_SHAPE: _is_exclude_list,
     "a boolean": lambda value: isinstance(value, bool),
     "an integer of at least 1": _is_positive_integer,
     "any value": lambda value: True,

@@ -1,9 +1,12 @@
 """Sandboxing with podman: the start check of a run and the container of a node run."""
 
+import glob
 import os
+import re
 import shutil
 import subprocess
 import sys
+from collections.abc import Iterable
 from contextlib import suppress
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -34,6 +37,36 @@ class ContainerMount:
     source: str | None
     destination: str
     read_only: bool
+
+
+class PreparedEntry(NamedTuple):
+    """An entry of a prepared mount: its path relative to the source, and its copy."""
+
+    path: str
+    copy: bool
+
+
+@dataclass(frozen=True)
+class PreparedDirectory:
+    """The prepared directory of a prepared mount: its path, its entries, and the directories workgraph creates.
+
+    The entries and the created directories are sorted by path. A file source is the single
+    entry ".".
+    """
+
+    path: str
+    entries: tuple[PreparedEntry, ...]
+    created_directories: tuple[str, ...]
+
+    def has_file_source(self) -> bool:
+        """Return whether the source of the prepared mount is a file."""
+        return [entry.path for entry in self.entries] == ["."]
+
+    def holds_path(self, relative_path: str) -> bool:
+        """Return whether the path is a created directory, or is at or inside an entry."""
+        return relative_path in self.created_directories or any(
+            _is_at_or_inside(relative_path, entry.path) for entry in self.entries
+        )
 
 
 class RunGitSource(NamedTuple):
@@ -249,6 +282,26 @@ def _check_node_mounts(
                     f"{message_prefix}mount '{access_name}': {missing_source_description}"
                 )
             continue
+        if any(value is not None for value in (mount.include, mount.exclude, mount.copy)):
+            if (mount.include is not None or mount.exclude is not None) and not os.path.isdir(
+                mount.source
+            ):
+                raise SandboxingError(
+                    f"{message_prefix}mount '{access_name}': "
+                    f"include and exclude need a directory source; {mount.source} is a file"
+                )
+            missing_pattern = _find_missing_include_pattern(mount)
+            if missing_pattern is not None:
+                raise SandboxingError(
+                    f"{message_prefix}mount '{access_name}': "
+                    f"include entry {missing_pattern} is missing in {mount.source}"
+                )
+            mount = replace(
+                mount,
+                prepared_directory=_get_prepared_directory(
+                    mount, os.path.join(run_record_directory, "mounts", access_name)
+                ),
+            )
         destination = mount.destination
         if destination in access_name_by_destination:
             raise SandboxingError(
@@ -273,22 +326,185 @@ def _check_node_mounts(
     return checked_mounts
 
 
+def _find_missing_include_pattern(mount: Mount) -> str | None:
+    """Return the first include pattern without a wildcard whose path is missing under the source."""
+    return next(
+        (
+            pattern
+            for pattern, _ in _list_include_items(mount)
+            if not any(character in pattern for character in "*?[")
+            and not os.path.exists(os.path.join(mount.source, pattern))
+        ),
+        None,
+    )
+
+
+def _list_include_items(mount: Mount) -> list[tuple[str, bool]]:
+    """Return the pattern and the copy of each include item, or of the single item "*" without include."""
+    mount_copy = bool(mount.copy)
+    return [
+        (item, mount_copy) if isinstance(item, str) else item for item in mount.include or ("*",)
+    ]
+
+
+def _get_prepared_directory(mount: Mount, prepared_directory_path: str) -> PreparedDirectory:
+    """Return the prepared directory of a prepared mount: the matches of its include items outside its excluded paths.
+
+    A mount without include uses the single item "*". An included directory that holds an excluded
+    path is a created directory, and each child of it that is not excluded is an entry. Each parent
+    directory of an entry is a created directory. The copy of an entry is the copy of the last
+    include item that matches it, else the copy of the directory it expands from. A file source is
+    the single entry ".".
+    """
+    mount_copy = bool(mount.copy)
+    if not os.path.isdir(mount.source):
+        return PreparedDirectory(prepared_directory_path, (PreparedEntry(".", mount_copy),), ())
+    matches_and_copies = [
+        (_match_patterns(mount.source, [pattern]), copy)
+        for pattern, copy in _list_include_items(mount)
+    ]
+    excluded_paths = _match_patterns(mount.source, mount.exclude or ())
+
+    def is_includable(path: str) -> bool:
+        return os.path.exists(os.path.join(mount.source, path)) and not any(
+            _is_at_or_inside(path, excluded_path) for excluded_path in excluded_paths
+        )
+
+    def find_copy(path: str, directory_copy: bool) -> bool:
+        return next(
+            (copy for matches, copy in reversed(matches_and_copies) if path in matches),
+            directory_copy,
+        )
+
+    included_paths = [
+        path
+        for path in set().union(*(matches for matches, _ in matches_and_copies))
+        if is_includable(path)
+    ]
+    pending_paths = [
+        (path, mount_copy)
+        for path in included_paths
+        if not any(path != outer and _is_at_or_inside(path, outer) for outer in included_paths)
+    ]
+    entry_copies: dict[str, bool] = {}
+    created_directories: set[str] = set()
+    while pending_paths:
+        path, directory_copy = pending_paths.pop()
+        copy = find_copy(path, directory_copy)
+        host_path = os.path.join(mount.source, path)
+        if os.path.isdir(host_path) and any(
+            _is_at_or_inside(excluded_path, path) for excluded_path in excluded_paths
+        ):
+            created_directories.add(path)
+            pending_paths += [
+                (child_path, copy)
+                for child_name in os.listdir(host_path)
+                if is_includable(child_path := os.path.join(path, child_name))
+            ]
+        else:
+            entry_copies[path] = copy
+    created_directories.update(
+        str(parent) for path in entry_copies for parent in Path(path).parents if parent != Path(".")
+    )
+    return PreparedDirectory(
+        prepared_directory_path,
+        tuple(PreparedEntry(path, copy) for path, copy in sorted(entry_copies.items())),
+        tuple(sorted(created_directories)),
+    )
+
+
+def build_prepared_mounts(mounts: dict[str, Mount]) -> None:
+    """Build the prepared directory of each prepared mount in order and skip every other mount.
+
+    It creates the prepared directory and the created directories. Each bound entry gets a mount
+    point, a directory or an empty file. Each copied entry is a copy of the source path. It keeps
+    every path that the prepared directory already holds. A file source is copied to the prepared
+    directory path, or builds nothing when it is bound. The first OSError raises SandboxingError
+    that names the mount, the path of the failed step, and the strerror of the error.
+    """
+    for name, mount in mounts.items():
+        prepared_directory = mount.prepared_directory
+        if prepared_directory is None:
+            continue
+        step_path = prepared_directory.path
+        try:
+            if prepared_directory.has_file_source():
+                if prepared_directory.entries[0].copy and not os.path.lexists(
+                    prepared_directory.path
+                ):
+                    os.makedirs(os.path.dirname(prepared_directory.path), exist_ok=True)
+                    shutil.copy2(mount.source, prepared_directory.path)
+                continue
+            os.makedirs(prepared_directory.path, exist_ok=True)
+            for directory in prepared_directory.created_directories:
+                step_path = os.path.join(prepared_directory.path, directory)
+                os.makedirs(step_path, exist_ok=True)
+            for entry, copy in prepared_directory.entries:
+                source_path = os.path.join(mount.source, entry)
+                step_path = os.path.join(prepared_directory.path, entry)
+                if os.path.lexists(step_path):
+                    continue
+                if not copy:
+                    if os.path.isdir(source_path):
+                        os.mkdir(step_path)
+                    else:
+                        Path(step_path).touch()
+                elif os.path.isdir(source_path):
+                    shutil.copytree(source_path, step_path, ignore=_list_dangling_links)
+                else:
+                    shutil.copy2(source_path, step_path)
+        except OSError as error:
+            reason = (
+                _read_copytree_strerror(error)
+                if isinstance(error, shutil.Error)
+                else error.strerror
+            )
+            raise SandboxingError(f"mount '{name}': cannot build {step_path}: {reason}") from error
+
+
+def _read_copytree_strerror(error: shutil.Error) -> str:
+    """Return the strerror of the first failed path of a shutil.copytree error."""
+    # shortcut: shutil.Error keeps only the text of each OSError; upgrade when it keeps the objects.
+    text = re.sub(r"^\[Errno \d+\] ", "", error.args[0][0][2])
+    return re.sub(r": ['\"].*['\"]$", "", text)
+
+
+def _list_dangling_links(directory: str, names: list[str]) -> list[str]:
+    """Return the names in the directory that are symbolic links to a missing target."""
+    return [
+        name
+        for name in names
+        if os.path.islink(path := os.path.join(directory, name)) and not os.path.exists(path)
+    ]
+
+
+def _match_patterns(source: str, patterns: Iterable[str]) -> set[str]:
+    """Return the normalized paths under the source that the patterns match."""
+    return {
+        os.path.normpath(match)
+        for pattern in patterns
+        for match in glob.glob(pattern, root_dir=source, recursive=True, include_hidden=True)
+    }
+
+
 def _check_mount_points(message_prefix: str, node_mounts: dict[str, Mount]) -> None:
     """Raise SandboxingError when the host lacks the mount point of a mount inside another mount.
 
     It tests each mount against the mounts whose destination contains its destination, in access
-    order, at the path under the source of the containing mount.
+    order, at the path under the source of the containing mount. The prepared directory of a
+    containing prepared mount must also hold the path.
     """
     for inner_name, inner_mount in node_mounts.items():
         for outer_name, outer_mount in node_mounts.items():
             if inner_mount.destination != outer_mount.destination and _is_at_or_inside(
                 inner_mount.destination, outer_mount.destination
             ):
-                host_path = os.path.join(
-                    outer_mount.source,
-                    os.path.relpath(inner_mount.destination, outer_mount.destination),
-                )
-                if not os.path.exists(host_path):
+                relative_path = os.path.relpath(inner_mount.destination, outer_mount.destination)
+                host_path = os.path.join(outer_mount.source, relative_path)
+                if not os.path.exists(host_path) or (
+                    outer_mount.prepared_directory is not None
+                    and not outer_mount.prepared_directory.holds_path(relative_path)
+                ):
                     access_mode = "read-only" if outer_mount.read_only else "read-write"
                     raise SandboxingError(
                         f"{message_prefix}mount '{inner_name}': mount point {host_path} "
@@ -373,20 +589,21 @@ def list_container_mounts(
 ) -> list[ContainerMount]:
     """Return the mounts of the access, the home directory, the read-only paths, then the empty tmpfs.
 
-    It expands the groups of the access and mounts the expanded names in order. It leaves out an
-    expanded name that the user configuration has no mount for, a skipped mount.
+    It expands the groups of the access and mounts the expanded names in order. A prepared mount
+    mounts its prepared directory, then each of its bound entries in the order of its entries.
+    It leaves out an expanded name that the user configuration has no mount for, a skipped mount.
     The home directory is read-write at the host home path unless a mount of the access has that
     destination. The read-only paths are the paths that the node run file variables of env name,
     the interpreter paths and the script path of a script node, then the outcome schema path. The
     tmpfs is at the target directory unless a mount of the access has it or an ancestor as
     destination, or it is the host home path.
     """
+    access_mounts = _list_access_mounts(user_configuration, access)
+    access_destinations = [mount.destination for mount in access_mounts]
     access_container_mounts = [
-        ContainerMount(mount.source, mount.destination, mount.read_only)
-        for mount in _list_access_mounts(user_configuration, access)
-    ]
-    access_destinations = [
-        container_mount.destination for container_mount in access_container_mounts
+        container_mount
+        for mount in access_mounts
+        for container_mount in _list_mount_container_mounts(mount, access_destinations)
     ]
     host_home_path = os.path.expanduser("~")
     normalized_host_home_path = os.path.normpath(host_home_path)
@@ -414,6 +631,31 @@ def list_container_mounts(
         *home_container_mounts,
         *(ContainerMount(path, path, True) for path in read_only_paths),
         *tmpfs_container_mounts,
+    ]
+
+
+def _list_mount_container_mounts(
+    mount: Mount, access_destinations: list[str]
+) -> list[ContainerMount]:
+    """Return the container mounts of a mount: itself, or the prepared directory then the bound entries.
+
+    A bound file source is the single entry "." and mounts as a bound mount. It leaves out a bound
+    entry whose destination is the destination of a mount of the access.
+    """
+    prepared_directory = mount.prepared_directory
+    if prepared_directory is None or (
+        prepared_directory.has_file_source() and not prepared_directory.entries[0].copy
+    ):
+        return [ContainerMount(mount.source, mount.destination, mount.read_only)]
+    return [
+        ContainerMount(prepared_directory.path, mount.destination, mount.read_only),
+        *(
+            ContainerMount(os.path.join(mount.source, entry), entry_destination, mount.read_only)
+            for entry, copy in prepared_directory.entries
+            if not copy
+            and (entry_destination := os.path.join(mount.destination, entry))
+            not in access_destinations
+        ),
     ]
 
 

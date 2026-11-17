@@ -4,14 +4,16 @@ import os
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from workgraph.harness import HARNESS_NAMES
 from workgraph.validation import (
     ASCII_NAME_SHAPE,
+    EXCLUDE_SHAPE,
     GROUP_SHAPE,
     HARNESS_COMMAND_SHAPE,
     HOME_SHAPE,
+    INCLUDE_SHAPE,
     MOUNT_MODE_SHAPE,
     MOUNT_PATH_SHAPE,
     MOUNT_SOURCE_SHAPE,
@@ -22,6 +24,9 @@ from workgraph.validation import (
     validate_table,
 )
 
+if TYPE_CHECKING:
+    from workgraph.sandboxing import PreparedDirectory
+
 TOP_LEVEL_KEYS = ("harnesses", "sandboxing", "podman", "mounts", "groups")
 PODMAN_SHAPES = {"image": "a non-empty string", "selinux": SELINUX_SHAPE}
 MOUNT_SHAPES = {
@@ -30,6 +35,9 @@ MOUNT_SHAPES = {
     "destination": MOUNT_PATH_SHAPE,
     "optional": "a boolean",
     "home": HOME_SHAPE,
+    "include": INCLUDE_SHAPE,
+    "exclude": EXCLUDE_SHAPE,
+    "copy": "a boolean",
 }
 
 
@@ -39,13 +47,21 @@ class UserConfigurationError(Exception):
 
 @dataclass(frozen=True)
 class Mount:
-    """A bound mount of the catalog, with the source and the destination after ~ expansion."""
+    """A mount of the catalog, with the source and the destination after ~ expansion.
+
+    A mount with include, exclude, or copy not None is a prepared mount. The start check sets
+    prepared_directory on each kept prepared mount.
+    """
 
     source: str
     destination: str
     read_only: bool
     optional: bool = False
     home: str | None = None
+    include: tuple[str | tuple[str, bool], ...] | None = None
+    exclude: tuple[str, ...] | None = None
+    copy: bool | None = None
+    prepared_directory: "PreparedDirectory | None" = None
 
 
 @dataclass(frozen=True)
@@ -201,12 +217,22 @@ def load_user_configuration() -> UserConfiguration:
         _validate_mount(message_prefix, name, configured_mount)
         source = os.path.expanduser(configured_mount["source"])
         destination = os.path.expanduser(configured_mount.get("destination", source))
+        configured_include = configured_mount.get("include")
+        configured_exclude = configured_mount.get("exclude")
         mounts[name] = Mount(
             source=source,
             destination=os.path.normpath(destination),
             read_only=configured_mount["mode"] == "ro",
             optional=configured_mount.get("optional", False),
             home=configured_mount.get("home"),
+            include=None
+            if configured_include is None
+            else tuple(
+                item if isinstance(item, str) else (item["pattern"], item["copy"])
+                for item in configured_include
+            ),
+            exclude=None if configured_exclude is None else tuple(configured_exclude),
+            copy=configured_mount.get("copy"),
         )
     groups = configuration.get("groups", {})
     _validate_groups(message_prefix, groups, mounts)

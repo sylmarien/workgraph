@@ -107,6 +107,26 @@ The container of an agent node run receives the mounts of items 1, 2, and 6, and
 of item 5 for a Codex agent node run. It receives no store directory, no handoff
 file, and no instruction file, because the prompt holds their content.
 
+A [prepared mount](#prepared-mounts) of item 1 mounts these, in this order, each
+in the mode of the prepared mount:
+
+1. Its prepared directory, at its destination.
+2. Each bound entry, from `<source>/<entry>` to `<destination>/<entry>`, in the
+   sorted order of the entry paths.
+
+A copied entry has no mount of its own, because the prepared directory holds its
+copy. The mounts of a prepared mount follow these rules:
+
+- A mount of the access at the destination of a bound entry takes the place of
+  that entry. workgraph leaves the entry out.
+- A write inside a bound entry reaches the source.
+- A file that a node run creates in the prepared directory outside every bound
+  entry stays in the prepared directory. It survives a `resume`, and
+  `run --discard` drops it with the run record.
+- A prepared mount with a file source is one mount at its destination. It mounts
+  the copy in the prepared directory when `copy = true` and the source when
+  `copy = false`.
+
 A mount is `--mount type=bind,source=<source>,destination=<destination>`. A
 read-only mount adds `,ro=true`. The tmpfs is
 `--mount type=tmpfs,destination=<target directory>,U=true`.
@@ -138,6 +158,104 @@ agent node run deletes the home directory of each spawn when that spawn ends, so
 the home directory of a resumed spawn is gone before the fresh spawn of its
 fallback starts. When a mount of the access has the host home path as
 destination, workgraph creates no home directory.
+
+## Prepared mounts
+
+A mount with `include`, `exclude`, or `copy` is a prepared mount; see
+[Mounts](user-configuration.md#mounts). With sandboxing `"podman"`, the
+[access check](#access-check) computes the entries of each kept prepared
+mount and its created directories, the directories that workgraph creates in
+its prepared directory. The prepared directory of the mount `<name>` is
+`.workgraph/run/mounts/<name>` in the target directory.
+
+### Patterns
+
+A pattern is a glob relative to the source. workgraph matches it with
+`glob.glob(pattern, root_dir=<source>, recursive=True, include_hidden=True)` and
+normalizes each match with `os.path.normpath`. A pattern matches hidden names,
+such as `.credentials.json`, and `**` matches zero or more directories.
+
+### Entries
+
+1. An `include` item includes each path that its pattern matches and that
+   exists. A mount without `include` has the single item `*`, which includes
+   every child of the source. A symbolic link to a missing target does not
+   exist, so no item includes it.
+2. An `exclude` pattern excludes each path that it matches. An included path at
+   or inside an excluded path is absent. `exclude` wins over `include`, also for
+   a path that both list.
+3. An included path inside another included path belongs to the outer path. Each
+   outermost included path is an entry.
+4. An entry that is a directory and holds an excluded path expands. The
+   directory is a created directory, and each child of it that is neither
+   excluded nor a symbolic link to a missing target becomes an entry. The
+   expansion repeats for each child that holds an excluded path.
+5. Every parent directory of an entry is a created directory.
+
+A source that holds `CLAUDE.md`, `projects/other/`, and `projects/secret/`, with
+`exclude = ["projects/secret"]`, gives the entries `CLAUDE.md` and
+`projects/other` and the created directory `projects`.
+
+A prepared mount with a file source has one entry, `.`, with the `copy` of the
+mount.
+
+### Copy of an entry
+
+Each entry has a copy, `true` or `false`:
+
+- The copy of an entry is the copy of the last `include` item that matches the
+  entry.
+- A plain pattern item carries the `copy` of the mount, which defaults to
+  `false`. The item `*` of a mount without `include` carries it too.
+- An entry that no `include` item matches takes the copy of the directory it
+  expands from.
+
+### Build
+
+workgraph builds the prepared directory of each kept prepared mount, in the
+order of the mounts. It builds nothing with sandboxing `"none"`. The build
+creates these paths, in this order:
+
+1. The prepared directory, with its parent directories.
+2. Each created directory.
+3. Each entry that the prepared directory does not hold yet.
+
+The build of an entry depends on its copy:
+
+- A bound entry gets a mount point that workgraph creates: a directory when
+  `<source>/<entry>` is a directory after workgraph follows symbolic links, and
+  an empty file otherwise.
+- A copied file entry is a `shutil.copy2` of `<source>/<entry>`.
+- A copied directory entry is a `shutil.copytree` of `<source>/<entry>`. It
+  follows symbolic links and keeps the mode bits. It leaves out each symbolic
+  link to a missing target.
+
+With `copy = true`, the build of a prepared mount with a file source is a
+`shutil.copy2` of the source to the prepared directory path, and that copy is
+the prepared mount. With `copy = false`, the build creates nothing, and the file
+mounts as a bound mount mounts it.
+
+`run` builds the prepared mounts after it wipes the run record and before it
+writes the `run` event. `resume` keeps every path that the prepared directory
+holds and creates each missing path, before it writes the `resume` event. A
+`resume` of a run that started under sandboxing `"none"` builds the whole
+prepared directory.
+
+`run` discards every prepared directory with the run record, also a copied
+directory that lacks the owner write bit. workgraph copies no write back to the
+source.
+
+A failed build prints one message on stderr and exits with code 1. No node runs.
+
+```
+mount '<name>': cannot build <path>: <reason>
+```
+
+- `<path>` is the path in the prepared directory that the failed step creates.
+- `<reason>` is the `strerror` of the operating system error.
+
+A failed build at `run` happens after the wipe, so the run record holds no
+journal. A failed build at `resume` writes no `resume` event.
 
 ## Environment
 
@@ -248,6 +366,17 @@ The rules and messages are:
   the rules below ignore it. A skipped mount counts once across all nodes. The
   kept mounts of a node are the mounts of its expanded access that the check
   does not skip.
+- A kept prepared mount with `include` or `exclude` whose source is not a
+  directory fails with
+  `mount '<name>': include and exclude need a directory source; <path> is a file`.
+  `<path>` is the source.
+- An `include` pattern with no `*`, `?`, or `[` whose path under the source does
+  not exist fails with
+  `mount '<name>': include entry <pattern> is missing in <source>`. A symbolic
+  link to a missing target counts as missing. The first such pattern in
+  `include` order names the message. A mount with `optional = true` fails this
+  rule too. A wildcard pattern of `include` and an `exclude` pattern may match
+  nothing.
 - Two mounts with one destination fail with
   `mounts '<a>' and '<b>' have the same destination <path>`. `<a>` comes first
   in the access. The check compares the destinations after `~` expansion and
@@ -261,10 +390,12 @@ The rules and messages are:
   passes.
 
 For each name, the check applies these rules in this order: the name is in the
-catalog, the source exists or the mount is skipped, no other mount has the same
-destination, and workgraph does not provide the destination.
+catalog, the source exists or the mount is skipped, a prepared mount with
+`include` or `exclude` has a directory source, every `include` pattern without
+a wildcard names an existing path, no other mount has the same destination, and
+workgraph does not provide the destination.
 
-After these four rules, the check applies a fifth rule to the name, for every
+After these six rules, the check applies a seventh rule to the name, for every
 kind of node. A kept mount whose `home` names the harness of an earlier kept
 mount of the access fails with
 `mounts '<a>' and '<b>' are both the <harness> home`. `<a>` comes first in the
@@ -284,15 +415,18 @@ order, and leaves out the skipped mounts. For each mount `<a>` and each mount
 `<b>` whose destination contains the destination of `<a>`, it tests the host
 path `<source of b>/<destination of a relative to the destination of b>` with
 `os.path.exists`. The check compares the destinations after `~` expansion and
-`os.path.normpath`, and it follows no symbolic link. A missing path fails with
-one of these messages:
+`os.path.normpath`, and it follows no symbolic link. A prepared mount `<b>` also
+needs its prepared directory to hold the mount point: the path of `<a>` relative
+to `<b>` must be at or inside an entry of `<b>`, or be a created directory of
+`<b>`; see [Prepared mounts](#prepared-mounts). A path that the host lacks, or
+that the prepared directory does not hold, fails with one of these messages:
 
 - `mount '<a>': mount point <host path> does not exist inside read-write mount '<b>'`
   when `<b>` is read-write.
 - `mount '<a>': mount point <host path> does not exist inside read-only mount '<b>'`
   when `<b>` is read-only.
 
-The first missing path in access order of `<a>`, then of `<b>`, names the
+The first failing mount point in access order of `<a>`, then of `<b>`, names the
 message. The rule checks the mounts of the access only, not the mounts that
 workgraph provides.
 
@@ -337,8 +471,11 @@ sandboxing `"none"`, workgraph runs no start check and writes no event.
 
 ## Limits
 
-A source or a destination path that holds a comma breaks the `--mount` value.
-The start check does not refuse such a path.
+A source path, a destination path, or an entry path that holds a comma breaks
+the `--mount` value. The start check does not refuse such a path.
+
+A `resume` keeps the paths that a prepared directory holds. An `exclude` that
+the user adds before a `resume` takes effect at the next `run`.
 
 A container has no network, so a harness in a container reaches no model
 provider.
@@ -369,7 +506,8 @@ The paths that workgraph provides need these types too:
 
 - `.workgraph/` of the target directory needs `container_file_t`. It holds the
   run record directory `.workgraph/run/`, with the home directory, the store
-  directory, the handoff file, and the instruction file of each node run.
+  directory, the handoff file, and the instruction file of each node run, and
+  the prepared directories in `.workgraph/run/mounts/`.
   `run` recreates `.workgraph/run/`, and the new directory takes the type of
   `.workgraph/`.
 - For a script node, the interpreter paths and the resolved script file need

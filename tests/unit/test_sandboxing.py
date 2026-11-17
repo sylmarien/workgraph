@@ -1,6 +1,7 @@
 """Tests for the start check of a podman run, called through `check_node_access` without a run."""
 
 import os
+import stat
 import subprocess
 import sys
 from collections.abc import Callable
@@ -16,7 +17,17 @@ from tests.helpers import (
     write_user_configuration,
     write_workflow,
 )
-from workgraph.sandboxing import SandboxingError, check_node_access, list_home_variables
+from workgraph.sandboxing import (
+    ContainerMount,
+    PreparedDirectory,
+    PreparedEntry,
+    SandboxingError,
+    build_podman_argv,
+    build_prepared_mounts,
+    check_node_access,
+    list_container_mounts,
+    list_home_variables,
+)
 from workgraph.user_configuration import Mount, UserConfiguration, load_user_configuration
 from workgraph.workflow import WorkflowDefinition, load_workflow
 
@@ -625,6 +636,567 @@ def test_the_mount_point_rule_follows_no_symbolic_link(project: Path, tmp_path: 
     assert start_check_mounts.skipped_mounts == {}
 
 
+def test_a_prepared_mount_without_include_includes_every_child_of_the_source_and_hidden_names(
+    project: Path, tmp_path: Path
+) -> None:
+    data_source = tmp_path / "data-source"
+    (data_source / "projects").mkdir(parents=True)
+    (data_source / "projects" / "session.jsonl").write_text("session")
+    (data_source / ".credentials.json").write_text("credentials")
+    (data_source / "CLAUDE.md").write_text("instructions")
+    data_mount = replace(build_mount(data_source), copy=True)
+    user_configuration = build_user_configuration({"data": data_mount})
+    workflow = write_then_load_workflow(
+        project, "command_with_access", {"nodes.check.access": ["data"]}
+    )
+
+    start_check_mounts = check_node_access(
+        WORKFLOW_NAME,
+        workflow,
+        user_configuration,
+        os.path.realpath(project),
+        str(project / ".workgraph" / "run"),
+    )
+
+    assert list(start_check_mounts.resolved_mounts) == ["data"]
+    assert start_check_mounts.skipped_mounts == {}
+    prepared_directory = start_check_mounts.resolved_mounts["data"].prepared_directory
+    assert prepared_directory is not None
+    assert prepared_directory.path == str(project / ".workgraph" / "run" / "mounts" / "data")
+    assert prepared_directory.entries == (
+        (".credentials.json", True),
+        ("CLAUDE.md", True),
+        ("projects", True),
+    )
+    assert prepared_directory.created_directories == ()
+
+
+def test_an_excluded_path_expands_each_directory_that_holds_it(
+    project: Path, tmp_path: Path
+) -> None:
+    data_source = tmp_path / "data-source"
+    (data_source / "projects" / "other").mkdir(parents=True)
+    (data_source / "projects" / "other" / "session.jsonl").write_text("session")
+    (data_source / "projects" / "secret").mkdir()
+    (data_source / "projects" / "secret" / "token.txt").write_text("token")
+    (data_source / "notes.txt").write_text("notes")
+    data_mount = replace(build_mount(data_source), exclude=("projects/secret",))
+    user_configuration = build_user_configuration({"data": data_mount})
+    workflow = write_then_load_workflow(
+        project, "command_with_access", {"nodes.check.access": ["data"]}
+    )
+
+    start_check_mounts = check_node_access(
+        WORKFLOW_NAME,
+        workflow,
+        user_configuration,
+        os.path.realpath(project),
+        str(project / ".workgraph" / "run"),
+    )
+
+    assert list(start_check_mounts.resolved_mounts) == ["data"]
+    assert start_check_mounts.skipped_mounts == {}
+    prepared_directory = start_check_mounts.resolved_mounts["data"].prepared_directory
+    assert prepared_directory is not None
+    assert prepared_directory.path == str(project / ".workgraph" / "run" / "mounts" / "data")
+    assert prepared_directory.entries == (("notes.txt", False), ("projects/other", False))
+    assert prepared_directory.created_directories == ("projects",)
+
+
+def test_exclude_wins_over_include_for_a_path_that_both_list(project: Path, tmp_path: Path) -> None:
+    data_source = tmp_path / "data-source"
+    data_source.mkdir()
+    (data_source / "kept.txt").write_text("kept")
+    (data_source / "dropped.txt").write_text("dropped")
+    data_mount = replace(
+        build_mount(data_source), include=("kept.txt", "dropped.txt"), exclude=("dropped.txt",)
+    )
+    user_configuration = build_user_configuration({"data": data_mount})
+    workflow = write_then_load_workflow(
+        project, "command_with_access", {"nodes.check.access": ["data"]}
+    )
+
+    start_check_mounts = check_node_access(
+        WORKFLOW_NAME,
+        workflow,
+        user_configuration,
+        os.path.realpath(project),
+        str(project / ".workgraph" / "run"),
+    )
+
+    assert list(start_check_mounts.resolved_mounts) == ["data"]
+    assert start_check_mounts.skipped_mounts == {}
+    prepared_directory = start_check_mounts.resolved_mounts["data"].prepared_directory
+    assert prepared_directory is not None
+    assert prepared_directory.path == str(project / ".workgraph" / "run" / "mounts" / "data")
+    assert prepared_directory.entries == (("kept.txt", False),)
+    assert prepared_directory.created_directories == ()
+
+
+def test_the_last_matching_include_item_decides_the_copy_and_an_unmatched_child_takes_the_copy_of_its_directory(
+    project: Path, tmp_path: Path
+) -> None:
+    data_source = tmp_path / "data-source"
+    (data_source / "projects" / "other").mkdir(parents=True)
+    (data_source / "projects" / "other" / "session.jsonl").write_text("session")
+    (data_source / "projects" / "secret").mkdir()
+    (data_source / "projects" / "secret" / "token.txt").write_text("token")
+    (data_source / "notes.txt").write_text("notes")
+    (data_source / "tool").write_text("tool")
+    data_mount = replace(
+        build_mount(data_source),
+        include=("*", ("tool", True), ("projects", True)),
+        exclude=("projects/secret",),
+    )
+    user_configuration = build_user_configuration({"data": data_mount})
+    workflow = write_then_load_workflow(
+        project, "command_with_access", {"nodes.check.access": ["data"]}
+    )
+
+    start_check_mounts = check_node_access(
+        WORKFLOW_NAME,
+        workflow,
+        user_configuration,
+        os.path.realpath(project),
+        str(project / ".workgraph" / "run"),
+    )
+
+    assert list(start_check_mounts.resolved_mounts) == ["data"]
+    assert start_check_mounts.skipped_mounts == {}
+    prepared_directory = start_check_mounts.resolved_mounts["data"].prepared_directory
+    assert prepared_directory is not None
+    assert prepared_directory.path == str(project / ".workgraph" / "run" / "mounts" / "data")
+    assert prepared_directory.entries == (
+        ("notes.txt", False),
+        ("projects/other", True),
+        ("tool", True),
+    )
+    assert prepared_directory.created_directories == ("projects",)
+
+
+def test_an_included_path_inside_another_included_path_belongs_to_the_outer_entry(
+    project: Path, tmp_path: Path
+) -> None:
+    data_source = tmp_path / "data-source"
+    (data_source / "projects").mkdir(parents=True)
+    (data_source / "projects" / "tool").write_text("tool")
+    (data_source / "projects" / "other").write_text("other")
+    data_mount = replace(build_mount(data_source), include=("projects", ("projects/tool", True)))
+    user_configuration = build_user_configuration({"data": data_mount})
+    workflow = write_then_load_workflow(
+        project, "command_with_access", {"nodes.check.access": ["data"]}
+    )
+
+    start_check_mounts = check_node_access(
+        WORKFLOW_NAME,
+        workflow,
+        user_configuration,
+        os.path.realpath(project),
+        str(project / ".workgraph" / "run"),
+    )
+
+    assert list(start_check_mounts.resolved_mounts) == ["data"]
+    assert start_check_mounts.skipped_mounts == {}
+    prepared_directory = start_check_mounts.resolved_mounts["data"].prepared_directory
+    assert prepared_directory is not None
+    assert prepared_directory.path == str(project / ".workgraph" / "run" / "mounts" / "data")
+    assert prepared_directory.entries == (("projects", False),)
+    assert prepared_directory.created_directories == ()
+
+
+def test_a_nested_include_entry_creates_its_parent_directories(
+    project: Path, tmp_path: Path
+) -> None:
+    data_source = tmp_path / "data-source"
+    (data_source / "a" / "b" / "c").mkdir(parents=True)
+    (data_source / "a" / "b" / "c" / "leaf.txt").write_text("leaf")
+    (data_source / "a" / "b" / "other").mkdir()
+    (data_source / "a" / "sibling").write_text("sibling")
+    data_mount = replace(build_mount(data_source), include=("a/b/c",))
+    user_configuration = build_user_configuration({"data": data_mount})
+    workflow = write_then_load_workflow(
+        project, "command_with_access", {"nodes.check.access": ["data"]}
+    )
+
+    start_check_mounts = check_node_access(
+        WORKFLOW_NAME,
+        workflow,
+        user_configuration,
+        os.path.realpath(project),
+        str(project / ".workgraph" / "run"),
+    )
+
+    assert list(start_check_mounts.resolved_mounts) == ["data"]
+    assert start_check_mounts.skipped_mounts == {}
+    prepared_directory = start_check_mounts.resolved_mounts["data"].prepared_directory
+    assert prepared_directory is not None
+    assert prepared_directory.path == str(project / ".workgraph" / "run" / "mounts" / "data")
+    assert prepared_directory.entries == (("a/b/c", False),)
+    assert prepared_directory.created_directories == ("a", "a/b")
+
+
+def build_source_with_a_dangling_link_at_the_top_level(data_source: Path) -> None:
+    """Create a source that holds a file and a symbolic link to a missing target."""
+    data_source.mkdir()
+    (data_source / "real.txt").write_text("real")
+    (data_source / "broken").symlink_to(data_source / "missing-target")
+
+
+def build_source_with_a_dangling_link_in_a_directory_that_expands(data_source: Path) -> None:
+    """Create a source whose directory holds a file, a dangling link, and an excluded directory."""
+    (data_source / "projects" / "secret").mkdir(parents=True)
+    (data_source / "projects" / "real.txt").write_text("real")
+    (data_source / "projects" / "broken").symlink_to(data_source / "missing-target")
+    (data_source / "projects" / "secret" / "token.txt").write_text("token")
+
+
+@pytest.mark.parametrize(
+    ("build_source", "copy", "exclude", "expected_entries", "expected_created_directories"),
+    [
+        (
+            build_source_with_a_dangling_link_at_the_top_level,
+            False,
+            None,
+            (("real.txt", False),),
+            (),
+        ),
+        (
+            build_source_with_a_dangling_link_in_a_directory_that_expands,
+            None,
+            ("projects/secret",),
+            (("projects/real.txt", False),),
+            ("projects",),
+        ),
+    ],
+    ids=["wildcard", "expanded-directory"],
+)
+def test_a_symbolic_link_to_a_missing_target_is_absent_from_the_prepared_directory(
+    project: Path,
+    tmp_path: Path,
+    build_source: Callable[[Path], None],
+    copy: bool | None,
+    exclude: tuple[str, ...] | None,
+    expected_entries: tuple[tuple[str, bool], ...],
+    expected_created_directories: tuple[str, ...],
+) -> None:
+    data_source = tmp_path / "data-source"
+    build_source(data_source)
+    data_mount = replace(build_mount(data_source), copy=copy, exclude=exclude)
+    user_configuration = build_user_configuration({"data": data_mount})
+    workflow = write_then_load_workflow(
+        project, "command_with_access", {"nodes.check.access": ["data"]}
+    )
+
+    start_check_mounts = check_node_access(
+        WORKFLOW_NAME,
+        workflow,
+        user_configuration,
+        os.path.realpath(project),
+        str(project / ".workgraph" / "run"),
+    )
+
+    assert list(start_check_mounts.resolved_mounts) == ["data"]
+    assert start_check_mounts.skipped_mounts == {}
+    prepared_directory = start_check_mounts.resolved_mounts["data"].prepared_directory
+    assert prepared_directory is not None
+    assert prepared_directory.path == str(project / ".workgraph" / "run" / "mounts" / "data")
+    assert prepared_directory.entries == expected_entries
+    assert prepared_directory.created_directories == expected_created_directories
+
+
+@pytest.mark.parametrize("copy", [True, False])
+def test_a_file_source_with_copy_has_one_entry(project: Path, tmp_path: Path, copy: bool) -> None:
+    data_source = tmp_path / "data-source"
+    data_source.write_text("data")
+    data_mount = replace(build_mount(data_source), copy=copy)
+    user_configuration = build_user_configuration({"data": data_mount})
+    workflow = write_then_load_workflow(
+        project, "command_with_access", {"nodes.check.access": ["data"]}
+    )
+
+    start_check_mounts = check_node_access(
+        WORKFLOW_NAME,
+        workflow,
+        user_configuration,
+        os.path.realpath(project),
+        str(project / ".workgraph" / "run"),
+    )
+
+    assert list(start_check_mounts.resolved_mounts) == ["data"]
+    assert start_check_mounts.skipped_mounts == {}
+    prepared_directory = start_check_mounts.resolved_mounts["data"].prepared_directory
+    assert prepared_directory is not None
+    assert prepared_directory.path == str(project / ".workgraph" / "run" / "mounts" / "data")
+    assert prepared_directory.entries == ((".", copy),)
+    assert prepared_directory.created_directories == ()
+
+
+@pytest.mark.parametrize(
+    ("include", "exclude"),
+    [(("x",), None), (None, ("x",))],
+    ids=["include", "exclude"],
+)
+def test_include_or_exclude_on_a_file_source_fails(
+    project: Path,
+    tmp_path: Path,
+    include: tuple[str, ...] | None,
+    exclude: tuple[str, ...] | None,
+) -> None:
+    data_source = tmp_path / "data-source"
+    data_source.write_text("data")
+    data_mount = replace(build_mount(data_source), include=include, exclude=exclude)
+    user_configuration = build_user_configuration({"data": data_mount})
+    workflow = write_then_load_workflow(
+        project, "command_with_access", {"nodes.check.access": ["data"]}
+    )
+
+    with pytest.raises(SandboxingError) as error:
+        check_node_access(
+            WORKFLOW_NAME,
+            workflow,
+            user_configuration,
+            os.path.realpath(project),
+            str(project / ".workgraph" / "run"),
+        )
+
+    assert str(error.value) == (
+        f"{WORKFLOW_NAME}: node 'check': mount 'data': "
+        f"include and exclude need a directory source; {data_source} is a file"
+    )
+
+
+def build_source_that_lacks_the_first_missing_path(data_source: Path) -> None:
+    """Create a source that holds `present` and no other path."""
+    data_source.mkdir()
+    (data_source / "present").write_text("present")
+
+
+def build_source_with_a_link_to_a_missing_target_as_the_first_missing_path(
+    data_source: Path,
+) -> None:
+    """Create a source that holds `present` and `first-missing`, a link to a missing target."""
+    build_source_that_lacks_the_first_missing_path(data_source)
+    (data_source / "first-missing").symlink_to(data_source / "missing-target")
+
+
+@pytest.mark.parametrize(
+    "build_source",
+    [
+        build_source_that_lacks_the_first_missing_path,
+        build_source_with_a_link_to_a_missing_target_as_the_first_missing_path,
+    ],
+    ids=["missing-path", "symbolic-link-to-a-missing-target"],
+)
+def test_a_literal_include_entry_that_is_missing_fails_even_for_an_optional_mount(
+    project: Path, tmp_path: Path, build_source: Callable[[Path], None]
+) -> None:
+    data_source = tmp_path / "data-source"
+    build_source(data_source)
+    data_mount = replace(
+        build_mount(data_source),
+        include=("present", "first-missing", "second-missing"),
+        optional=True,
+    )
+    user_configuration = build_user_configuration({"data": data_mount})
+    workflow = write_then_load_workflow(
+        project, "command_with_access", {"nodes.check.access": ["data"]}
+    )
+
+    with pytest.raises(SandboxingError) as error:
+        check_node_access(
+            WORKFLOW_NAME,
+            workflow,
+            user_configuration,
+            os.path.realpath(project),
+            str(project / ".workgraph" / "run"),
+        )
+
+    assert str(error.value) == (
+        f"{WORKFLOW_NAME}: node 'check': mount 'data': "
+        f"include entry first-missing is missing in {data_source}"
+    )
+
+
+@pytest.mark.parametrize(
+    ("second_source_text", "expected_reason"),
+    [
+        (None, "source {second_source} is missing"),
+        ("data", "include and exclude need a directory source; {second_source} is a file"),
+    ],
+    ids=["missing-source", "file-source-at-an-earlier-destination"],
+)
+def test_the_prepared_mount_rules_run_after_the_source_rule_and_before_the_same_destination_rule(
+    project: Path, tmp_path: Path, second_source_text: str | None, expected_reason: str
+) -> None:
+    first_source = tmp_path / "first-source"
+    first_source.mkdir()
+    second_source = tmp_path / "second-source"
+    if second_source_text is not None:
+        second_source.write_text(second_source_text)
+    shared_destination = str(tmp_path / "container" / "data")
+    user_configuration = build_user_configuration(
+        {
+            "first": build_mount(first_source, shared_destination),
+            "second": replace(build_mount(second_source, shared_destination), include=("x",)),
+        }
+    )
+    workflow = write_then_load_workflow(
+        project, "command_with_access", {"nodes.check.access": ["first", "second"]}
+    )
+
+    with pytest.raises(SandboxingError) as error:
+        check_node_access(
+            WORKFLOW_NAME,
+            workflow,
+            user_configuration,
+            os.path.realpath(project),
+            str(project / ".workgraph" / "run"),
+        )
+
+    assert str(error.value) == (
+        f"{WORKFLOW_NAME}: node 'check': mount 'second': "
+        f"{expected_reason.format(second_source=second_source)}"
+    )
+
+
+def test_a_wildcard_include_and_an_exclude_that_match_nothing_pass(
+    project: Path, tmp_path: Path
+) -> None:
+    data_source = tmp_path / "data-source"
+    data_source.mkdir()
+    (data_source / "child.txt").write_text("child")
+    data_mount = replace(build_mount(data_source), include=("none-*",), exclude=("absent",))
+    user_configuration = build_user_configuration({"data": data_mount})
+    workflow = write_then_load_workflow(
+        project, "command_with_access", {"nodes.check.access": ["data"]}
+    )
+
+    start_check_mounts = check_node_access(
+        WORKFLOW_NAME,
+        workflow,
+        user_configuration,
+        os.path.realpath(project),
+        str(project / ".workgraph" / "run"),
+    )
+
+    assert list(start_check_mounts.resolved_mounts) == ["data"]
+    assert start_check_mounts.skipped_mounts == {}
+    prepared_directory = start_check_mounts.resolved_mounts["data"].prepared_directory
+    assert prepared_directory is not None
+    assert prepared_directory.path == str(project / ".workgraph" / "run" / "mounts" / "data")
+    assert prepared_directory.entries == ()
+    assert prepared_directory.created_directories == ()
+
+
+def test_a_mount_point_at_an_excluded_path_of_a_prepared_mount_fails(
+    project: Path, tmp_path: Path
+) -> None:
+    outer_source = tmp_path / "outer-source"
+    for source_directory in ("excluded", "kept"):
+        (outer_source / source_directory).mkdir(parents=True)
+    inner_source = tmp_path / "inner-source"
+    inner_source.mkdir()
+    outer_destination = tmp_path / "outer-destination"
+    user_configuration = build_user_configuration(
+        {
+            "outer": replace(
+                Mount(str(outer_source), str(outer_destination), read_only=False),
+                exclude=("excluded",),
+            ),
+            "inner": build_mount(inner_source, str(outer_destination / "excluded")),
+        }
+    )
+    workflow = write_then_load_workflow(
+        project, "command_with_access", {"nodes.check.access": ["outer", "inner"]}
+    )
+
+    with pytest.raises(SandboxingError) as error:
+        check_node_access(
+            WORKFLOW_NAME,
+            workflow,
+            user_configuration,
+            os.path.realpath(project),
+            str(project / ".workgraph" / "run"),
+        )
+
+    assert str(error.value) == (
+        f"{WORKFLOW_NAME}: node 'check': mount 'inner': mount point "
+        f"{outer_source}/excluded does not exist inside read-write mount 'outer'"
+    )
+
+
+@pytest.mark.parametrize(
+    (
+        "copy",
+        "exclude",
+        "source_directories",
+        "mount_point_path",
+        "expected_entries",
+        "expected_created_directories",
+    ),
+    [
+        (False, None, ("entry",), "entry", (("entry", False),), ()),
+        (True, None, ("entry/inner-dir",), "entry/inner-dir", (("entry", True),), ()),
+        (
+            None,
+            ("projects/secret",),
+            ("projects/other", "projects/secret"),
+            "projects",
+            (("projects/other", False),),
+            ("projects",),
+        ),
+    ],
+    ids=["bound-entry", "inside-a-copied-entry", "created-directory"],
+)
+def test_a_mount_point_that_the_prepared_directory_holds_passes(
+    project: Path,
+    tmp_path: Path,
+    copy: bool | None,
+    exclude: tuple[str, ...] | None,
+    source_directories: tuple[str, ...],
+    mount_point_path: str,
+    expected_entries: tuple[tuple[str, bool], ...],
+    expected_created_directories: tuple[str, ...],
+) -> None:
+    outer_source = tmp_path / "outer-source"
+    for source_directory in source_directories:
+        (outer_source / source_directory).mkdir(parents=True)
+    inner_source = tmp_path / "inner-source"
+    inner_source.mkdir()
+    outer_destination = tmp_path / "outer-destination"
+    inner_mount = build_mount(inner_source, str(outer_destination / mount_point_path))
+    user_configuration = build_user_configuration(
+        {
+            "outer": replace(
+                Mount(str(outer_source), str(outer_destination), read_only=False),
+                copy=copy,
+                exclude=exclude,
+            ),
+            "inner": inner_mount,
+        }
+    )
+    workflow = write_then_load_workflow(
+        project, "command_with_access", {"nodes.check.access": ["outer", "inner"]}
+    )
+
+    start_check_mounts = check_node_access(
+        WORKFLOW_NAME,
+        workflow,
+        user_configuration,
+        os.path.realpath(project),
+        str(project / ".workgraph" / "run"),
+    )
+
+    assert list(start_check_mounts.resolved_mounts) == ["outer", "inner"]
+    assert start_check_mounts.skipped_mounts == {}
+    assert start_check_mounts.resolved_mounts["inner"] == inner_mount
+    prepared_directory = start_check_mounts.resolved_mounts["outer"].prepared_directory
+    assert prepared_directory is not None
+    assert prepared_directory.path == str(project / ".workgraph" / "run" / "mounts" / "outer")
+    assert prepared_directory.entries == expected_entries
+    assert prepared_directory.created_directories == expected_created_directories
+
+
 @pytest.mark.parametrize(
     ("first_destination", "first_is_skipped_optional", "expected_message"),
     [
@@ -1116,3 +1688,378 @@ def test_list_home_variables_sets_the_home_variable_of_each_home_mount_unless_it
     assert home_variables == {
         name: value.replace("<home>", str(home)) for name, value in expected_variables.items()
     }
+
+
+@pytest.mark.parametrize("read_only", [True, False])
+def test_list_container_mounts_puts_the_prepared_directory_then_its_bound_entries_in_sorted_order(
+    tmp_path: Path, home: Path, read_only: bool
+) -> None:
+    source = tmp_path / "source"
+    prepared_directory = tmp_path / "prepared"
+    destination = tmp_path / "destination"
+    replacing_source = tmp_path / "replacing-source"
+    target_directory = tmp_path / "target"
+    home_directory = tmp_path / "container-home"
+    user_configuration = build_user_configuration(
+        {
+            "data": Mount(
+                str(source),
+                str(destination),
+                read_only=read_only,
+                copy=False,
+                prepared_directory=PreparedDirectory(
+                    path=str(prepared_directory),
+                    entries=(
+                        PreparedEntry("a", False),
+                        PreparedEntry("b", True),
+                        PreparedEntry("c/d", False),
+                        PreparedEntry("e", False),
+                    ),
+                    created_directories=("c",),
+                ),
+            ),
+            "other": Mount(str(replacing_source), str(destination / "e"), read_only=not read_only),
+        }
+    )
+
+    container_mounts = list_container_mounts(
+        user_configuration,
+        ["data", "other"],
+        {},
+        None,
+        None,
+        str(target_directory),
+        home_directory,
+    )
+    argv = build_podman_argv(
+        "container",
+        "node#1",
+        user_configuration,
+        str(target_directory),
+        container_mounts,
+        {},
+        {},
+        ["true"],
+        interactive=False,
+    )
+
+    prepared_mode = ",ro=true" if read_only else ""
+    replacing_mode = "" if read_only else ",ro=true"
+    assert [argv[index + 1] for index, argument in enumerate(argv) if argument == "--mount"] == [
+        f"type=bind,source={prepared_directory},destination={destination}{prepared_mode}",
+        f"type=bind,source={source}/a,destination={destination}/a{prepared_mode}",
+        f"type=bind,source={source}/c/d,destination={destination}/c/d{prepared_mode}",
+        f"type=bind,source={replacing_source},destination={destination}/e{replacing_mode}",
+        f"type=bind,source={home_directory},destination={home}",
+        f"type=tmpfs,destination={target_directory},U=true",
+    ]
+
+
+@pytest.mark.parametrize("copy", [True, False], ids=["copied-file-source", "bound-file-source"])
+def test_list_container_mounts_mounts_a_file_source_as_its_copy_or_as_its_source(
+    tmp_path: Path, home: Path, copy: bool
+) -> None:
+    source = tmp_path / "source"
+    source.write_text("source content")
+    prepared_directory = tmp_path / "run" / "mounts" / "data"
+    destination = tmp_path / "destination"
+    target_directory = tmp_path / "target"
+    home_directory = tmp_path / "container-home"
+    user_configuration = build_user_configuration(
+        {
+            "data": Mount(
+                str(source),
+                str(destination),
+                read_only=True,
+                copy=copy,
+                prepared_directory=PreparedDirectory(
+                    path=str(prepared_directory),
+                    entries=(PreparedEntry(".", copy),),
+                    created_directories=(),
+                ),
+            )
+        }
+    )
+
+    container_mounts = list_container_mounts(
+        user_configuration,
+        ["data"],
+        {},
+        None,
+        None,
+        str(target_directory),
+        home_directory,
+    )
+
+    assert container_mounts == [
+        ContainerMount(str(prepared_directory if copy else source), str(destination), True),
+        ContainerMount(str(home_directory), str(home), False),
+        ContainerMount(None, str(target_directory), False),
+    ]
+
+
+def test_build_prepared_mounts_creates_the_mount_points_the_created_directories_and_the_copies(
+    tmp_path: Path,
+) -> None:
+    work_directory = tmp_path / "build"
+    source = work_directory / "source"
+    (source / "bound-dir").mkdir(parents=True)
+    (source / "bound-dir" / "inside.txt").write_text("inside")
+    (source / "bound-file").write_text("bound content")
+    (source / "tool").write_text("tool content")
+    (source / "tool").chmod(0o755)
+    (source / "copied-dir" / "nested").mkdir(parents=True)
+    (source / "copied-dir" / "top.txt").write_text("top content")
+    (source / "copied-dir" / "nested" / "deep.txt").write_text("deep content")
+    (source / "created").mkdir()
+    (source / "created" / "leaf").write_text("leaf content")
+    prepared = work_directory / "prepared"
+    data_mount = Mount(
+        str(source),
+        "/data",
+        read_only=False,
+        copy=False,
+        prepared_directory=PreparedDirectory(
+            path=str(prepared),
+            entries=(
+                PreparedEntry("bound-dir", False),
+                PreparedEntry("bound-file", False),
+                PreparedEntry("copied-dir", True),
+                PreparedEntry("created/leaf", False),
+                PreparedEntry("tool", True),
+            ),
+            created_directories=("created",),
+        ),
+    )
+    plain_mount = Mount(
+        str(work_directory / "plain-source"), str(work_directory / "plain-destination"), True
+    )
+
+    build_prepared_mounts({"data": data_mount, "plain": plain_mount})
+
+    assert sorted(path.name for path in work_directory.iterdir()) == ["prepared", "source"]
+    assert sorted(path.name for path in prepared.iterdir()) == [
+        "bound-dir",
+        "bound-file",
+        "copied-dir",
+        "created",
+        "tool",
+    ]
+    assert (prepared / "bound-dir").is_dir()
+    assert list((prepared / "bound-dir").iterdir()) == []
+    assert (prepared / "bound-file").is_file()
+    assert (prepared / "bound-file").read_bytes() == b""
+    assert (prepared / "tool").read_text() == "tool content"
+    assert stat.S_IMODE((prepared / "tool").stat().st_mode) == 0o755
+    copied_directory = prepared / "copied-dir"
+    assert {
+        str(path.relative_to(copied_directory)): path.read_text()
+        for path in copied_directory.rglob("*")
+        if path.is_file()
+    } == {"top.txt": "top content", "nested/deep.txt": "deep content"}
+    assert (prepared / "created").is_dir()
+    assert [path.name for path in (prepared / "created").iterdir()] == ["leaf"]
+    assert (prepared / "created" / "leaf").is_file()
+    assert (prepared / "created" / "leaf").read_bytes() == b""
+
+
+def test_build_prepared_mounts_follows_symbolic_links_and_leaves_out_dangling_ones_in_a_copied_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    work_directory = tmp_path / "links"
+    source = work_directory / "source"
+    (source / "tools").mkdir(parents=True)
+    (source / "tools" / "real.txt").write_text("real content")
+    os.symlink("real.txt", source / "tools" / "valid-link")
+    os.symlink("missing-target.txt", source / "tools" / "dangling-link")
+    prepared = work_directory / "prepared"
+    (work_directory / "empty-current-directory").mkdir()
+    monkeypatch.chdir(work_directory / "empty-current-directory")
+    mount = Mount(
+        str(source),
+        "/data",
+        read_only=False,
+        copy=False,
+        prepared_directory=PreparedDirectory(
+            path=str(prepared),
+            entries=(PreparedEntry("tools", True),),
+            created_directories=(),
+        ),
+    )
+
+    build_prepared_mounts({"data": mount})
+
+    assert sorted(path.name for path in (prepared / "tools").iterdir()) == [
+        "real.txt",
+        "valid-link",
+    ]
+    assert (prepared / "tools" / "real.txt").read_text() == "real content"
+    assert not (prepared / "tools" / "valid-link").is_symlink()
+    assert (prepared / "tools" / "valid-link").is_file()
+    assert (prepared / "tools" / "valid-link").read_text() == "real content"
+    assert not os.path.lexists(prepared / "tools" / "dangling-link")
+
+
+def test_build_prepared_mounts_keeps_each_existing_path_and_creates_each_missing_one(
+    tmp_path: Path,
+) -> None:
+    work_directory = tmp_path / "rebuild"
+    source = work_directory / "source"
+    (source / "bound-dir").mkdir(parents=True)
+    (source / "bound-file").write_text("bound content")
+    (source / "copied.txt").write_text("original")
+    (source / "copied-dir" / "nested").mkdir(parents=True)
+    (source / "copied-dir" / "top.txt").write_text("top content")
+    (source / "copied-dir" / "nested" / "deep.txt").write_text("deep content")
+    prepared = work_directory / "prepared"
+    mounts = {
+        "data": Mount(
+            str(source),
+            "/data",
+            read_only=False,
+            copy=False,
+            prepared_directory=PreparedDirectory(
+                path=str(prepared),
+                entries=(
+                    PreparedEntry("bound-dir", False),
+                    PreparedEntry("bound-file", False),
+                    PreparedEntry("copied-dir", True),
+                    PreparedEntry("copied.txt", True),
+                ),
+                created_directories=(),
+            ),
+        )
+    }
+    build_prepared_mounts(mounts)
+    (prepared / "added.txt").write_text("added content")
+    (prepared / "copied.txt").write_text("changed")
+    (prepared / "bound-dir" / "kept.txt").write_text("kept content")
+    (prepared / "bound-file").unlink()
+
+    build_prepared_mounts(mounts)
+
+    assert sorted(path.name for path in prepared.iterdir()) == [
+        "added.txt",
+        "bound-dir",
+        "bound-file",
+        "copied-dir",
+        "copied.txt",
+    ]
+    assert (prepared / "added.txt").read_text() == "added content"
+    assert (prepared / "copied.txt").read_text() == "changed"
+    assert [path.name for path in (prepared / "bound-dir").iterdir()] == ["kept.txt"]
+    assert (prepared / "bound-dir" / "kept.txt").read_text() == "kept content"
+    assert (prepared / "bound-file").is_file()
+    assert (prepared / "bound-file").read_bytes() == b""
+    copied_directory = prepared / "copied-dir"
+    assert {
+        str(path.relative_to(copied_directory)): path.read_text()
+        for path in copied_directory.rglob("*")
+        if path.is_file()
+    } == {"top.txt": "top content", "nested/deep.txt": "deep content"}
+
+
+@pytest.mark.parametrize("copy", [True, False], ids=["copied-file-source", "bound-file-source"])
+def test_build_prepared_mounts_copies_a_file_source_and_builds_nothing_for_a_bound_file_source(
+    tmp_path: Path, copy: bool
+) -> None:
+    work_directory = tmp_path / "file-source"
+    work_directory.mkdir()
+    source = work_directory / "source"
+    source.write_text("source content")
+    source.chmod(0o755)
+    prepared = work_directory / "mounts" / "data"
+    mount = Mount(
+        str(source),
+        "/data",
+        read_only=False,
+        copy=copy,
+        prepared_directory=PreparedDirectory(
+            path=str(prepared),
+            entries=(PreparedEntry(".", copy),),
+            created_directories=(),
+        ),
+    )
+
+    build_prepared_mounts({"data": mount})
+
+    assert sorted(path.name for path in work_directory.iterdir() if path.name != "mounts") == [
+        "source"
+    ]
+    assert os.path.lexists(prepared) == copy
+    if copy:
+        assert prepared.is_file()
+        assert not prepared.is_symlink()
+        assert prepared.read_text() == "source content"
+        assert stat.S_IMODE(prepared.stat().st_mode) == 0o755
+
+
+def test_build_prepared_mounts_keeps_the_copy_of_a_file_source_at_a_second_build(
+    tmp_path: Path,
+) -> None:
+    work_directory = tmp_path / "file-source-rebuild"
+    work_directory.mkdir()
+    source = work_directory / "source"
+    source.write_text("source content")
+    prepared = work_directory / "mounts" / "data"
+    mounts = {
+        "data": Mount(
+            str(source),
+            "/data",
+            read_only=False,
+            copy=True,
+            prepared_directory=PreparedDirectory(
+                path=str(prepared),
+                entries=(PreparedEntry(".", True),),
+                created_directories=(),
+            ),
+        )
+    }
+    build_prepared_mounts(mounts)
+    prepared.write_text("changed by a node run")
+
+    build_prepared_mounts(mounts)
+
+    assert prepared.is_file()
+    assert not prepared.is_symlink()
+    assert prepared.read_text() == "changed by a node run"
+
+
+@pytest.mark.parametrize(
+    ("entry", "unreadable_path"),
+    [("secret", "secret"), ("tools", "tools"), ("tools", "tools/secret")],
+    ids=[
+        "copied-file-entry-without-read-permission",
+        "copied-directory-entry-without-read-permission",
+        "copied-directory-with-an-unreadable-file",
+    ],
+)
+def test_build_prepared_mounts_raises_the_build_message_on_the_first_failure(
+    tmp_path: Path, entry: str, unreadable_path: str
+) -> None:
+    work_directory = tmp_path / "failure"
+    source = work_directory / "source"
+    (source / "tools").mkdir(parents=True)
+    (source / "secret").write_text("secret content")
+    (source / "tools" / "secret").write_text("tools secret content")
+    prepared = work_directory / "prepared"
+    mount = Mount(
+        str(source),
+        "/data",
+        read_only=False,
+        copy=False,
+        prepared_directory=PreparedDirectory(
+            path=str(prepared),
+            entries=(PreparedEntry(entry, True),),
+            created_directories=(),
+        ),
+    )
+    (source / unreadable_path).chmod(0o000)
+
+    try:
+        with pytest.raises(SandboxingError) as error:
+            build_prepared_mounts({"data": mount})
+    finally:
+        (source / unreadable_path).chmod(0o700)
+
+    assert str(error.value) == f"mount 'data': cannot build {prepared / entry}: Permission denied"
