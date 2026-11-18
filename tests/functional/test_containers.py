@@ -4,9 +4,11 @@ import contextlib
 import json
 import os
 import re
+import socket
 import stat
 import subprocess
 import sys
+import threading
 from collections.abc import Callable
 from pathlib import Path
 
@@ -73,6 +75,34 @@ print(Path(os.environ["WORKGRAPH_HANDOFF"]).read_text())
 print(sys.executable)
 print(os.path.exists("/run/.containerenv"))
 """
+# One line for the proxy URL, then one line with the status code the proxy gives each target.
+CONNECT_PROBE_SCRIPT = """\
+import os
+import socket
+from urllib.parse import urlsplit
+
+proxy_url = urlsplit(os.environ["HTTPS_PROXY"])
+print(os.environ["HTTPS_PROXY"])
+for target in ["alpha.invalid:443", "beta.invalid:443", "beta.invalid:443"]:
+    with socket.create_connection((proxy_url.hostname, proxy_url.port), timeout=10) as connection:
+        connection.sendall(f"CONNECT {target} HTTP/1.1\\r\\n\\r\\n".encode())
+        status_line = connection.makefile("rb").readline().decode()
+    print(target, status_line.split()[1])
+"""
+# One line for a direct TCP connection, then one line for a name lookup.
+UNREACHABLE_PROBE_SCRIPT = """\
+import errno
+import socket
+
+try:
+    socket.create_connection(("1.1.1.1", 443), timeout=5)
+except OSError as error:
+    print(error.errno == errno.ENETUNREACH, error.strerror)
+try:
+    socket.getaddrinfo("example.com", 443)
+except socket.gaierror:
+    print("gaierror")
+"""
 
 
 def write_command_workflow(project: Path, command: str, access: list[str]) -> None:
@@ -101,6 +131,83 @@ def assert_check_passes(
     assert end_event["outcome"] == "pass"
     assert end_event["handoff"] is None
     return read_project_output(node_run_name, "stdout", directory)
+
+
+def parse_environment(env_output: str) -> dict[str, str]:
+    """Parse the `NAME=value` lines of an environment listing."""
+    return dict(line.split("=", 1) for line in env_output.splitlines())
+
+
+def run_env_command_and_read_container_environment(
+    project: Path,
+    home: Path,
+    capsys: pytest.CaptureFixture[str],
+    networks: dict[str, object],
+    access: list[str],
+) -> dict[str, str]:
+    """Run a command node `env` with the network rules and the access, and return its environment."""
+    write_user_configuration(home, "podman", {"networks": networks})
+    write_command_workflow(project, "env", access)
+    return parse_environment(assert_check_passes(capsys, project))
+
+
+def run_fan_and_read_stdout(project: Path, capsys: pytest.CaptureFixture[str]) -> dict[str, str]:
+    """Run the `fan` workflow, assert that both node runs pass with no stderr, and return the stdout of each."""
+    assert main(["run", "fan", "input"]) == 0
+    captured = capsys.readouterr()
+    lines = mask_durations(captured.out).splitlines()
+    assert sorted(lines[:2]) == ["checks/lint: pass", "checks/typecheck: pass"]
+    assert lines[2:] == ["checks: pass", "END · spent Ns"]
+    assert captured.err == ""
+    stdout_of_node_runs = {}
+    for node_run_name in ("lint#1", "typecheck#1"):
+        assert find_event(project, node_run_name, "end")["outcome"] == "pass"
+        assert read_project_output(node_run_name, "stderr", project) == ""
+        stdout_of_node_runs[node_run_name] = read_project_output(node_run_name, "stdout", project)
+    return stdout_of_node_runs
+
+
+def run_claude_agent_and_read_container_environment(
+    project: Path,
+    home: Path,
+    capsys: pytest.CaptureFixture[str],
+    mounts: dict[str, dict[str, str]],
+    networks: dict[str, object],
+    access: list[str],
+) -> dict[str, str]:
+    """Run the `agents` workflow with the mounts, the network rules, and the access.
+
+    Assert that the Claude agent node `plan` ends at END, and return the environment of its container.
+    """
+    # The script exits 1 on the host, which has no `/run/.containerenv`. It reads the initial
+    # environment of its shell, since `env` also shows the `PWD` that the shell exports.
+    harness_script = (
+        "test -e /run/.containerenv || exit 1; "
+        "tr '\\0' '\\n' < /proc/$$/environ > env.txt; "
+        'exec claude "$@"'
+    )
+    write_user_configuration(
+        home,
+        "podman_harnesses",
+        {
+            "harnesses": {"claude": ["sh", "-c", harness_script, "sh"]},
+            "mounts": mounts,
+            "networks": networks,
+        },
+    )
+    write_workflow(project, "agents", {"defaults.access": access})
+    queue_responses(project, build_outcome_response("done"))
+    assert main(["run", "agents", "issue #9"]) == 0
+    captured = capsys.readouterr()
+    assert mask_durations(captured.out) == "plan: done\nEND · spent Ns\n"
+    assert captured.err == ""
+    assert read_project_output("plan#1", "stderr") == ""
+    end_event = find_event(project, "plan#1", "end")
+    assert end_event["outcome"] == "done"
+    assert end_event["target"] == "END"
+    assert end_event["handoff"] is None
+    assert read_spawn_prompts(project) == ["issue #9"]
+    return parse_environment((project / "env.txt").read_text())
 
 
 def build_mount(source: Path, mode: str, destination: str) -> dict[str, str]:
@@ -818,14 +925,216 @@ def test_a_command_node_run_sees_only_home_path_and_the_image_variables(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     monkeypatch.setenv("WG_PROBE", "secret")
-    write_user_configuration(home, "podman")
-    write_command_workflow(project, "env", [])
-    container_environment = dict(
-        line.split("=", 1) for line in assert_check_passes(capsys, project).splitlines()
+    container_environment = run_env_command_and_read_container_environment(
+        project, home, capsys, {}, []
     )
     assert set(container_environment) == {"HOME", "PATH", "container", "HOSTNAME"}
     assert container_environment["HOME"] == os.environ["HOME"]
     assert container_environment["PATH"] == os.environ["PATH"]
+
+
+def test_a_command_node_run_with_a_network_rule_receives_the_proxy_variables(
+    project: Path,
+    home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("WG_PROBE", "secret")
+    container_environment = run_env_command_and_read_container_environment(
+        project, home, capsys, {"web": {"hosts": ["example.com"]}}, ["web"]
+    )
+    assert set(container_environment) == {
+        "HOME",
+        "PATH",
+        "container",
+        "HOSTNAME",
+        "HTTPS_PROXY",
+        "https_proxy",
+        "NO_PROXY",
+        "no_proxy",
+    }
+    assert container_environment["HOME"] == os.environ["HOME"]
+    assert container_environment["PATH"] == os.environ["PATH"]
+    assert re.fullmatch(r"http://127\.0\.0\.1:\d+", container_environment["HTTPS_PROXY"])
+    assert container_environment["https_proxy"] == container_environment["HTTPS_PROXY"]
+    assert container_environment["NO_PROXY"] == "localhost,127.0.0.1,::1"
+    assert container_environment["no_proxy"] == container_environment["NO_PROXY"]
+
+
+def test_a_denied_connect_gets_403_once_in_the_journal_and_the_listener_closes_with_the_spawn(
+    project: Path,
+    home: Path,
+    capsys: pytest.CaptureFixture[str],
+    frozen_clock: None,
+) -> None:
+    write_user_configuration(home, "podman", {"networks": {"alpha": {"hosts": ["alpha.invalid"]}}})
+    write_workflow(project, "script_with_access", {"nodes.check.access": ["alpha"]}, WORKFLOW_NAME)
+    write_script(project, "probe", CONNECT_PROBE_SCRIPT)
+    proxy_line, *status_lines = assert_check_passes(capsys, project).splitlines()
+    proxy_match = re.fullmatch(r"http://127\.0\.0\.1:(\d+)", proxy_line)
+    assert proxy_match is not None
+    assert status_lines == [
+        "alpha.invalid:443 502",
+        "beta.invalid:443 403",
+        "beta.invalid:443 403",
+    ]
+    denied_events = [
+        event for event in read_project_journal(project) if event["event"] == "network_denied"
+    ]
+    assert len(denied_events) == 1
+    assert set(denied_events[0]) == {"event", "time", "node", "host", "port"}
+    assert denied_events[0]["node"] == "check#1"
+    assert denied_events[0]["host"] == "beta.invalid"
+    assert denied_events[0]["port"] == 443
+    assert main(["show-journal"]) == 0
+    assert (
+        capsys.readouterr()
+        .out.splitlines()
+        .count("2026-08-31T12:02:00+02:00  node 'check': network denied beta.invalid:443")
+        == 1
+    )
+    with pytest.raises(ConnectionRefusedError):
+        socket.create_connection(("127.0.0.1", int(proxy_match.group(1))), timeout=5)
+
+
+def test_two_fanned_out_node_runs_get_their_own_listener_and_allowlist(
+    project: Path,
+    home: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    write_user_configuration(
+        home,
+        "podman",
+        {
+            "networks": {
+                "alpha": {"hosts": ["alpha.invalid"]},
+                "beta": {"hosts": ["beta.invalid"]},
+            }
+        },
+    )
+    write_workflow(
+        project,
+        "fan",
+        {
+            "nodes.lint": {"script": "probe", "access": ["alpha"]},
+            "nodes.typecheck": {"script": "probe", "access": ["beta"]},
+        },
+    )
+    write_script(project, "probe", CONNECT_PROBE_SCRIPT)
+    stdout_of_node_runs = run_fan_and_read_stdout(project, capsys)
+    lint_proxy_line, *lint_status_lines = stdout_of_node_runs["lint#1"].splitlines()
+    typecheck_proxy_line, *typecheck_status_lines = stdout_of_node_runs["typecheck#1"].splitlines()
+    assert re.fullmatch(r"http://127\.0\.0\.1:\d+", lint_proxy_line)
+    assert re.fullmatch(r"http://127\.0\.0\.1:\d+", typecheck_proxy_line)
+    assert lint_proxy_line != typecheck_proxy_line
+    assert lint_status_lines == [
+        "alpha.invalid:443 502",
+        "beta.invalid:443 403",
+        "beta.invalid:443 403",
+    ]
+    assert typecheck_status_lines == [
+        "alpha.invalid:443 403",
+        "beta.invalid:443 502",
+        "beta.invalid:443 502",
+    ]
+    denied_targets = sorted(
+        (event["node"], event["host"], event["port"])
+        for event in read_project_journal(project)
+        if event["event"] == "network_denied"
+    )
+    assert denied_targets == [
+        ("lint#1", "beta.invalid", 443),
+        ("typecheck#1", "alpha.invalid", 443),
+    ]
+
+
+def test_a_node_run_container_gets_no_proxy_variable_of_the_host_environment(
+    project: Path,
+    home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    proxy_variable_names = {
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "NO_PROXY",
+        "no_proxy",
+    }
+    for name in proxy_variable_names:
+        value = "host.example" if name.lower() == "no_proxy" else "http://host-proxy.example:3128"
+        monkeypatch.setenv(name, value)
+    write_user_configuration(home, "podman", {"networks": {"web": {"hosts": ["example.com"]}}})
+    write_workflow(
+        project,
+        "fan",
+        {
+            "nodes.lint": {"command": "env", "access": []},
+            "nodes.typecheck": {"command": "env", "access": ["web"]},
+        },
+    )
+    stdout_of_node_runs = run_fan_and_read_stdout(project, capsys)
+    assert proxy_variable_names & set(parse_environment(stdout_of_node_runs["lint#1"])) == set()
+    typecheck_environment = parse_environment(stdout_of_node_runs["typecheck#1"])
+    assert "HTTP_PROXY" not in typecheck_environment
+    assert "http_proxy" not in typecheck_environment
+    assert re.fullmatch(r"http://127\.0\.0\.1:\d+", typecheck_environment["HTTPS_PROXY"])
+    assert typecheck_environment["https_proxy"] == typecheck_environment["HTTPS_PROXY"]
+    assert typecheck_environment["NO_PROXY"] == "localhost,127.0.0.1,::1"
+    assert typecheck_environment["no_proxy"] == "localhost,127.0.0.1,::1"
+
+
+def test_a_direct_connection_and_a_name_lookup_are_unreachable_in_the_container_and_write_no_event(
+    project: Path,
+    home: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    write_user_configuration(home, "podman", {"networks": {"alpha": {"hosts": ["alpha.invalid"]}}})
+    write_workflow(project, "script_with_access", {"nodes.check.access": ["alpha"]}, WORKFLOW_NAME)
+    write_script(project, "probe", UNREACHABLE_PROBE_SCRIPT)
+    assert assert_check_passes(capsys, project) == "True Network is unreachable\ngaierror\n"
+    assert [
+        event for event in read_project_journal(project) if event["event"] == "network_denied"
+    ] == []
+
+
+def test_a_spawn_failure_of_a_node_run_with_a_network_rule_closes_its_listener(
+    project: Path, home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_user_configuration(
+        home,
+        "podman",
+        {
+            "mounts": {"project": {"source": os.path.realpath(project), "mode": "rw"}},
+            "networks": {"web": {"hosts": ["example.com"]}},
+        },
+    )
+    # The first node run makes the stdout path of the second a directory, so the spawn of the
+    # second fails after its listener starts.
+    write_workflow(
+        project,
+        "chain",
+        {
+            "nodes.first.command": "mkdir .workgraph/run/second#1.stdout",
+            "nodes.first.access": ["project"],
+            "nodes.second.access": ["web"],
+        },
+    )
+    assert main(["run", "chain", "input"]) == 2
+    captured = capsys.readouterr()
+    assert (
+        mask_durations(captured.out)
+        == "first: pass\nsecond: failure\nfailure at second · spent Ns\n"
+    )
+    assert captured.err == (
+        "node 'second': spawn failure:"
+        " [Errno 21] Is a directory: '.workgraph/run/second#1.stdout'\n"
+    )
+    listener_thread_names = [
+        thread.name for thread in threading.enumerate() if thread.name.startswith("connect-proxy-")
+    ]
+    assert listener_thread_names == []
 
 
 def test_a_command_node_run_sees_the_home_variable_of_its_home_mount(
@@ -1140,32 +1449,8 @@ def test_an_agent_node_container_receives_only_home_path_and_the_home_variable(
     # The container mounts a destination at `~/.claude` under its home path.
     destination = str(harness_home) if has_home_variable else "~/.claude"
     mounts["harness-home"]["destination"] = destination
-    # The script exits 1 on the host, which has no `/run/.containerenv`. It reads the initial
-    # environment of its shell, since `env` also shows the `PWD` that the shell exports.
-    harness_script = (
-        "test -e /run/.containerenv || exit 1; "
-        "tr '\\0' '\\n' < /proc/$$/environ > env.txt; "
-        'exec claude "$@"'
-    )
-    write_user_configuration(
-        home,
-        "podman_harnesses",
-        {"harnesses": {"claude": ["sh", "-c", harness_script, "sh"]}, "mounts": mounts},
-    )
-    write_workflow(project, "agents", {"defaults.access": AGENT_CONTAINER_ACCESS})
-    queue_responses(project, build_outcome_response("done"))
-    assert main(["run", "agents", "issue #9"]) == 0
-    captured = capsys.readouterr()
-    assert mask_durations(captured.out) == "plan: done\nEND · spent Ns\n"
-    assert captured.err == ""
-    assert read_project_output("plan#1", "stderr") == ""
-    end_event = find_event(project, "plan#1", "end")
-    assert end_event["outcome"] == "done"
-    assert end_event["target"] == "END"
-    assert end_event["handoff"] is None
-    assert read_spawn_prompts(project) == ["issue #9"]
-    container_environment = dict(
-        line.split("=", 1) for line in (project / "env.txt").read_text().splitlines()
+    container_environment = run_claude_agent_and_read_container_environment(
+        project, home, capsys, mounts, {}, AGENT_CONTAINER_ACCESS
     )
     expected_names = ["HOME", "PATH", "container", "HOSTNAME"]
     if has_home_variable:
@@ -1174,6 +1459,48 @@ def test_an_agent_node_container_receives_only_home_path_and_the_home_variable(
     assert sorted(container_environment) == sorted(expected_names)
     assert container_environment["HOME"] == os.environ["HOME"]
     assert container_environment["PATH"] == os.environ["PATH"]
+
+
+def test_a_claude_agent_node_run_with_a_network_rule_receives_the_proxy_variables_and_claude_code_proxy_resolves_hosts(  # noqa: E501
+    project: Path,
+    home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_claude: None,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("WG_PROBE", "secret")
+    monkeypatch.setenv("WORKGRAPH_STORE", str(tmp_path))
+    init_repository(project)
+    harness_home = tmp_path / "claude-home"
+    container_environment = run_claude_agent_and_read_container_environment(
+        project,
+        home,
+        capsys,
+        set_up_agent_container_mounts("claude", harness_home),
+        {"web": {"hosts": ["example.com"]}},
+        [*AGENT_CONTAINER_ACCESS, "web"],
+    )
+    assert set(container_environment) == {
+        "HOME",
+        "PATH",
+        "container",
+        "HOSTNAME",
+        "CLAUDE_CONFIG_DIR",
+        "HTTPS_PROXY",
+        "https_proxy",
+        "NO_PROXY",
+        "no_proxy",
+        "CLAUDE_CODE_PROXY_RESOLVES_HOSTS",
+    }
+    assert container_environment["HOME"] == os.environ["HOME"]
+    assert container_environment["PATH"] == os.environ["PATH"]
+    assert container_environment["CLAUDE_CONFIG_DIR"] == str(harness_home)
+    assert re.fullmatch(r"http://127\.0\.0\.1:\d+", container_environment["HTTPS_PROXY"])
+    assert container_environment["https_proxy"] == container_environment["HTTPS_PROXY"]
+    assert container_environment["NO_PROXY"] == "localhost,127.0.0.1,::1"
+    assert container_environment["no_proxy"] == container_environment["NO_PROXY"]
+    assert container_environment["CLAUDE_CODE_PROXY_RESOLVES_HOSTS"] == "1"
 
 
 def test_the_next_node_run_resumes_its_session_in_a_new_container_on_the_same_home_mount(

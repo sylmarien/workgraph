@@ -27,8 +27,15 @@ from workgraph.sandboxing import (
     check_node_access,
     list_container_mounts,
     list_home_variables,
+    list_network_hosts,
+    list_proxy_variables,
 )
-from workgraph.user_configuration import Mount, UserConfiguration, load_user_configuration
+from workgraph.user_configuration import (
+    Mount,
+    NetworkRule,
+    UserConfiguration,
+    load_user_configuration,
+)
 from workgraph.workflow import WorkflowDefinition, load_workflow
 
 WORKFLOW_NAME = "sandboxed"
@@ -299,6 +306,86 @@ def test_groups_expand_in_place_and_a_name_reached_twice_counts_once(
     assert start_check_mounts.resolved_mounts == {"two": two_mount, "one": one_mount}
     assert list(start_check_mounts.skipped_mounts) == ["spare"]
     assert start_check_mounts.skipped_mounts == {"spare": spare_mount}
+
+
+def test_a_network_rule_of_the_access_passes_the_start_check_and_is_neither_kept_nor_skipped(
+    project: Path, tmp_path: Path
+) -> None:
+    cache_source = tmp_path / "cache-source"
+    cache_source.mkdir()
+    user_configuration = replace(
+        build_user_configuration({"cache": build_mount(cache_source)}),
+        networks={"web": NetworkRule(frozenset({("example.com", 443)}))},
+    )
+    workflow = write_then_load_workflow(
+        project, "command_with_access", {"nodes.check.access": ["web", "cache"]}
+    )
+
+    start_check_mounts = check_node_access(
+        WORKFLOW_NAME,
+        workflow,
+        user_configuration,
+        os.path.realpath(project),
+        str(project / ".workgraph" / "run"),
+    )
+
+    assert start_check_mounts.resolved_mounts == {
+        "cache": Mount(str(cache_source), str(cache_source), read_only=True)
+    }
+    assert start_check_mounts.skipped_mounts == {}
+
+
+@pytest.mark.parametrize(
+    ("access", "expected_hosts"),
+    [
+        (["web"], frozenset({("example.com", 443)})),
+        (
+            ["online"],
+            frozenset({("example.com", 443), ("api.example.com", 443), ("example.com", 8443)}),
+        ),
+        (["cache"], frozenset()),
+        ([], frozenset()),
+    ],
+    ids=["one-rule", "a-group-of-two-rules-and-a-mount", "a-mount-only", "an-empty-access"],
+)
+def test_list_network_hosts_unions_the_rules_of_the_expanded_access(
+    access: list[str], expected_hosts: frozenset[tuple[str, int]]
+) -> None:
+    user_configuration = replace(
+        build_user_configuration({"cache": build_mount(Path("/srv/cache"))}),
+        networks={
+            "web": NetworkRule(frozenset({("example.com", 443)})),
+            "api": NetworkRule(frozenset({("api.example.com", 443), ("example.com", 8443)})),
+            "spare": NetworkRule(frozenset({("spare.example", 443)})),
+        },
+        groups={"online": ["web", "api", "cache"]},
+    )
+
+    assert list_network_hosts(user_configuration, access) == expected_hosts
+
+
+PROXY_VARIABLES_FOR_PORT_4567 = [
+    ("HTTPS_PROXY", "http://127.0.0.1:4567"),
+    ("https_proxy", "http://127.0.0.1:4567"),
+    ("NO_PROXY", "localhost,127.0.0.1,::1"),
+    ("no_proxy", "localhost,127.0.0.1,::1"),
+]
+
+
+@pytest.mark.parametrize(
+    ("harness_name", "expected_variables"),
+    [
+        (None, PROXY_VARIABLES_FOR_PORT_4567),
+        ("claude", [*PROXY_VARIABLES_FOR_PORT_4567, ("CLAUDE_CODE_PROXY_RESOLVES_HOSTS", "1")]),
+        ("codex", PROXY_VARIABLES_FOR_PORT_4567),
+        ("pi", PROXY_VARIABLES_FOR_PORT_4567),
+    ],
+    ids=["no-harness", "claude", "codex", "pi"],
+)
+def test_list_proxy_variables_sets_the_four_proxy_variables_and_the_resolver_variable_for_claude(
+    harness_name: str | None, expected_variables: list[tuple[str, str]]
+) -> None:
+    assert list(list_proxy_variables(4567, harness_name).items()) == expected_variables
 
 
 @pytest.mark.parametrize(
@@ -1739,6 +1826,8 @@ def test_list_container_mounts_puts_the_prepared_directory_then_its_bound_entrie
         {},
         ["true"],
         interactive=False,
+        proxy_port=None,
+        proxy_variables={},
     )
 
     prepared_mode = ",ro=true" if read_only else ""
@@ -1750,6 +1839,52 @@ def test_list_container_mounts_puts_the_prepared_directory_then_its_bound_entrie
         f"type=bind,source={replacing_source},destination={destination}/e{replacing_mode}",
         f"type=bind,source={home_directory},destination={home}",
         f"type=tmpfs,destination={target_directory},U=true",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("proxy_port", "proxy_variables", "expected_network"),
+    [
+        (
+            4567,
+            {
+                "HTTPS_PROXY": "http://127.0.0.1:4567",
+                "https_proxy": "http://127.0.0.1:4567",
+                "NO_PROXY": "localhost,127.0.0.1,::1",
+                "no_proxy": "localhost,127.0.0.1,::1",
+            },
+            "pasta:--splice-only,-T,4567",
+        ),
+        (None, {}, "none"),
+    ],
+    ids=["with-proxy", "without-proxy"],
+)
+def test_build_podman_argv_passes_the_network_and_the_proxy_variables_after_the_home_variables(
+    proxy_port: int | None, proxy_variables: dict[str, str], expected_network: str
+) -> None:
+    argv = build_podman_argv(
+        "container",
+        "node#1",
+        build_user_configuration({}),
+        "/work",
+        [],
+        {"WORKGRAPH_STORE": "/run/store"},
+        {"CLAUDE_CONFIG_DIR": "/srv/claude-home"},
+        ["true"],
+        interactive=False,
+        proxy_port=proxy_port,
+        proxy_variables=proxy_variables,
+    )
+
+    assert [argv[index + 1] for index, argument in enumerate(argv) if argument == "--network"] == [
+        expected_network
+    ]
+    assert [argv[index + 1] for index, argument in enumerate(argv) if argument == "--env"] == [
+        "HOME",
+        "PATH",
+        "CLAUDE_CONFIG_DIR",
+        *proxy_variables,
+        "WORKGRAPH_STORE",
     ]
 
 

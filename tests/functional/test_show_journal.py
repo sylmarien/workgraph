@@ -68,6 +68,28 @@ def test_a_skipped_mount_renders_its_name_and_its_source(
     )
 
 
+def test_a_network_denial_renders_the_node_name_and_the_target(
+    dev_project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run_event, *later_events = ENDED_EVENTS
+    write_record(
+        dev_project,
+        [
+            run_event,
+            build_event("network_denied", 0, node="plan#1", host="www.iana.org", port=443),
+            *later_events,
+        ],
+        {"checks"},
+    )
+    run_line, *later_lines = JOURNAL_ENDED_OUTPUT.splitlines(keepends=True)
+    assert main(["show-journal"]) == 0
+    assert capsys.readouterr().out == (
+        run_line
+        + "2026-08-31T12:00:00+02:00  node 'plan': network denied www.iana.org:443\n"
+        + "".join(later_lines)
+    )
+
+
 def test_an_outcome_named_failure_renders_as_an_outcome_and_an_execution_failure_as_a_failure(
     dev_project: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:

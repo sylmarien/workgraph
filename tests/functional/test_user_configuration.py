@@ -381,6 +381,11 @@ def test_an_invalid_user_configuration_file_refuses_the_resume(
 
 
 VALID_MOUNT = {"source": "/srv/x", "mode": "ro"}
+VALID_NETWORK_RULE = {"hosts": ["example.com"]}
+HOSTS_SHAPE = (
+    "a non-empty list of host or host:port strings, with host of ASCII letters, digits,"
+    " '.', and '-', and port from 1 to 65535"
+)
 CATALOG_NAME_SHAPE = "a non-empty string of ASCII letters, digits, '_', and '-'"
 GROUP_SHAPE = "a non-empty list of non-empty strings of ASCII letters, digits, '_', and '-'"
 PATH_SHAPE = "an absolute path, ~, or a path that starts with ~/"
@@ -586,6 +591,65 @@ INVALID_SANDBOXING_KEY_CASES: dict[str, tuple[dict[str, object], str]] = {
     "mount-required-key-before-home-refusal": (
         {"mounts.cache": {"source": "/srv/x", "home": "claude"}},
         "'mounts.cache.mode' is required",
+    ),
+    "networks-not-a-table": ({"networks": "web"}, "'networks' must be a table"),
+    "network-rule-not-a-table": ({"networks.web": "x"}, "'networks.web' must be a table"),
+    "network-name-with-space": (
+        {"networks": {"bad name": VALID_NETWORK_RULE}},
+        f"catalog name 'bad name' must be {CATALOG_NAME_SHAPE}",
+    ),
+    "network-unknown-key": (
+        {"networks.web": {**VALID_NETWORK_RULE, "loopback_ports": [8080]}},
+        "unknown key 'networks.web.loopback_ports'",
+    ),
+    "network-without-hosts": ({"networks.web.hosts": None}, "'networks.web.hosts' is required"),
+    "network-hosts-string": (
+        {"networks.web.hosts": "example.com"},
+        f"'networks.web.hosts' must be {HOSTS_SHAPE}",
+    ),
+    "network-hosts-integer-item": (
+        {"networks.web.hosts": ["example.com", 443]},
+        f"'networks.web.hosts' must be {HOSTS_SHAPE}",
+    ),
+    "network-hosts-empty-list": (
+        {"networks.web.hosts": []},
+        f"'networks.web.hosts' must be {HOSTS_SHAPE}",
+    ),
+    "network-hosts-port-zero": (
+        {"networks.web.hosts": ["example.com:0"]},
+        f"'networks.web.hosts' must be {HOSTS_SHAPE}",
+    ),
+    "network-hosts-port-above-65535": (
+        {"networks.web.hosts": ["example.com:65536"]},
+        f"'networks.web.hosts' must be {HOSTS_SHAPE}",
+    ),
+    "network-hosts-ipv6-loopback": (
+        {"networks.web.hosts": ["::1"]},
+        f"'networks.web.hosts' must be {HOSTS_SHAPE}",
+    ),
+    "network-hosts-localhost": (
+        {"networks.web.hosts": ["LocalHost"]},
+        "'networks.web.hosts' must not list localhost or 127.0.0.1",
+    ),
+    "network-hosts-loopback-address": (
+        {"networks.web.hosts": ["127.0.0.1"]},
+        "'networks.web.hosts' must not list localhost or 127.0.0.1",
+    ),
+    "network-name-also-a-mount": (
+        {"mounts.cache": VALID_MOUNT, "networks": {"cache": VALID_NETWORK_RULE}},
+        "catalog name 'cache' is defined in 'mounts' and 'networks'",
+    ),
+    "network-name-also-a-group": (
+        {"networks": {"web": VALID_NETWORK_RULE, "base": VALID_NETWORK_RULE}},
+        "catalog name 'base' is defined in 'networks' and 'groups'",
+    ),
+    "mount-message-before-network-message": (
+        {"mounts.cache.mode": None, "networks.web.hosts": None},
+        "'mounts.cache.mode' is required",
+    ),
+    "network-message-before-group-message": (
+        {"networks.web.hosts": None, "groups.base": ["ghost"]},
+        "'networks.web.hosts' is required",
     ),
     "groups-not-a-table": ({"groups": "x"}, "'groups' must be a table"),
     "group-empty-list": ({"groups.base": []}, f"'groups.base' must be {GROUP_SHAPE}"),

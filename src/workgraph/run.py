@@ -33,6 +33,7 @@ from workgraph.harness import (
     read_last_value,
     split_at_newlines,
 )
+from workgraph.proxy import start_connect_proxy
 from workgraph.sandboxing import (
     NODE_RUN_FILE_VARIABLES,
     build_podman_argv,
@@ -42,6 +43,8 @@ from workgraph.sandboxing import (
     find_home_mount_source,
     list_container_mounts,
     list_home_variables,
+    list_network_hosts,
+    list_proxy_variables,
     remove_container,
     run_start_check,
 )
@@ -1316,11 +1319,13 @@ def _spawn_in_container(
     spent_time: float,
     prompt: str | None = None,
     outcome_schema_path: str | None = None,
+    harness_name: str | None = None,
 ) -> subprocess.Popen[bytes]:
     """Run the command in a podman container that holds the access of the node; see _spawn.
 
     A command text splits with shlex.split. The container reads the prompt on stdin when
     _spawn_in_container receives one. The container mounts the outcome schema path read-only.
+    The harness name selects the proxy variables of a node run with hosts.
     """
     command_argv = _split_command(node_run_name, command)
     target_directory = os.path.realpath(run_context.directory)
@@ -1339,18 +1344,33 @@ def _spawn_in_container(
     )
     home_variables = list_home_variables(run_context.user_configuration, access)
     container_name = f"workgraph-{secrets.token_hex(8)}"
-    podman_argv = build_podman_argv(
-        container_name,
-        node_run_name,
-        run_context.user_configuration,
-        target_directory,
-        container_mounts,
-        env,
-        home_variables,
-        command_argv,
-        interactive=prompt is not None,
-    )
+    network_hosts = list_network_hosts(run_context.user_configuration, access)
+
+    def report_denial(host: str, port: int) -> None:
+        _append_journal_event(
+            run_context.directory, "network_denied", node=node_run_name, host=host, port=port
+        )
+
+    proxy = start_connect_proxy(network_hosts, report_denial) if network_hosts else None
     try:
+        proxy_port: int | None = None
+        proxy_variables: dict[str, str] = {}
+        if proxy is not None:
+            proxy_port = proxy.port
+            proxy_variables = list_proxy_variables(proxy.port, harness_name)
+        podman_argv = build_podman_argv(
+            container_name,
+            node_run_name,
+            run_context.user_configuration,
+            target_directory,
+            container_mounts,
+            env,
+            home_variables,
+            command_argv,
+            interactive=prompt is not None,
+            proxy_port=proxy_port,
+            proxy_variables=proxy_variables,
+        )
         create_home_directory(home_directory, container_mounts)
         return _spawn(
             node_run_name,
@@ -1358,11 +1378,13 @@ def _spawn_in_container(
             run_context.directory,
             run_context.hard_time_limit,
             spent_time,
-            {**env, **home_variables},
+            {**env, **home_variables, **proxy_variables},
             prompt,
             container_name,
         )
     finally:
+        if proxy is not None:
+            proxy.close()
         shutil.rmtree(home_directory, ignore_errors=True)
 
 
@@ -1804,6 +1826,7 @@ def _spawn_agent(
                 spent_time,
                 invocation.prompt,
                 str(invocation.outcome_schema_path) if harness_name == "codex" else None,
+                harness_name=harness_name,
             )
         else:
             process = _spawn(

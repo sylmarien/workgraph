@@ -14,7 +14,7 @@ from typing import NamedTuple, cast
 
 from workgraph.git import read_git_output, read_run_git_directory
 from workgraph.harness import find_harness
-from workgraph.user_configuration import Mount, UserConfiguration
+from workgraph.user_configuration import Mount, NetworkRule, UserConfiguration
 from workgraph.workflow import (
     NodeDefinition,
     WorkflowDefinition,
@@ -160,6 +160,7 @@ def check_node_access(
                 message_prefix,
                 access_names,
                 user_configuration.mounts,
+                user_configuration.networks,
                 run_git_sources,
                 _get_script_node_paths(node_definition),
                 run_record_directory,
@@ -178,8 +179,9 @@ def check_node_access(
                 )
             resolved_mounts.update(node_mounts)
             for access_name in access_names:
-                if access_name not in node_mounts:
-                    skipped_mounts.setdefault(access_name, user_configuration.mounts[access_name])
+                mount = user_configuration.mounts.get(access_name)
+                if mount is not None and access_name not in node_mounts:
+                    skipped_mounts.setdefault(access_name, mount)
     return StartCheckResult(resolved_mounts, skipped_mounts, resolved_harness_commands)
 
 
@@ -252,11 +254,12 @@ def _check_node_mounts(
     message_prefix: str,
     access_names: list[str],
     mounts: dict[str, Mount],
+    networks: dict[str, NetworkRule],
     run_git_sources: dict[str, RunGitSource],
     script_node_paths: set[str],
     run_record_directory: str,
 ) -> dict[str, Mount]:
-    """Raise SandboxingError unless every access name of a node names a mount that can mount.
+    """Raise SandboxingError unless every access name of a node names a network rule or a mount that can mount.
 
     It returns the resolved mounts of the access in access order, without the skipped mounts.
     """
@@ -264,6 +267,8 @@ def _check_node_mounts(
     access_name_by_home: dict[str, str] = {}
     checked_mounts: dict[str, Mount] = {}
     for access_name in access_names:
+        if access_name in networks:
+            continue
         mount = mounts.get(access_name)
         if mount is None:
             raise SandboxingError(
@@ -539,13 +544,40 @@ def _list_node_run_file_variables(env: dict[str, str]) -> list[str]:
 def _list_access_mounts(user_configuration: UserConfiguration, access: list[str]) -> list[Mount]:
     """Return the mounts of the expanded access in order, without an expanded name that has no mount.
 
-    An expanded name that the user configuration has no mount for is a skipped mount.
+    An expanded name that the user configuration has no mount for is a skipped mount or a network rule.
     """
     return [
         mount
         for name in _expand_groups(access, user_configuration.groups)
         if (mount := user_configuration.mounts.get(name)) is not None
     ]
+
+
+def list_network_hosts(
+    user_configuration: UserConfiguration, access: list[str]
+) -> frozenset[tuple[str, int]]:
+    """Return the union of the hosts of the network rules of the expanded access."""
+    return frozenset(
+        host
+        for name in _expand_groups(access, user_configuration.groups)
+        if (network_rule := user_configuration.networks.get(name)) is not None
+        for host in network_rule.hosts
+    )
+
+
+def list_proxy_variables(proxy_port: int, harness_name: str | None) -> dict[str, str]:
+    """Return the proxy variables of a node run behind the proxy at the proxy port."""
+    proxy_url = f"http://127.0.0.1:{proxy_port}"
+    no_proxy = "localhost,127.0.0.1,::1"
+    proxy_variables = {
+        "HTTPS_PROXY": proxy_url,
+        "https_proxy": proxy_url,
+        "NO_PROXY": no_proxy,
+        "no_proxy": no_proxy,
+    }
+    if harness_name == "claude":
+        proxy_variables["CLAUDE_CODE_PROXY_RESOLVES_HOSTS"] = "1"
+    return proxy_variables
 
 
 def list_home_variables(user_configuration: UserConfiguration, access: list[str]) -> dict[str, str]:
@@ -688,10 +720,13 @@ def build_podman_argv(
     command_argv: list[str],
     *,
     interactive: bool,
+    proxy_port: int | None,
+    proxy_variables: dict[str, str],
 ) -> list[str]:
     """Return the podman run command that runs command_argv in a container with the mounts.
 
     An interactive container passes the stdin of the podman process to command_argv.
+    A proxy port forwards the loopback port of the container to that port of the host.
     """
     return [
         "podman",
@@ -714,7 +749,8 @@ def build_podman_argv(
             else []
         ),
         "--network",
-        "none",
+        "none" if proxy_port is None else f"pasta:--splice-only,-T,{proxy_port}",
+        "--http-proxy=false",
         "--workdir",
         target_directory,
         *(
@@ -724,7 +760,13 @@ def build_podman_argv(
         ),
         *(
             argument
-            for name in ("HOME", "PATH", *home_variables, *_list_node_run_file_variables(env))
+            for name in (
+                "HOME",
+                "PATH",
+                *home_variables,
+                *proxy_variables,
+                *_list_node_run_file_variables(env),
+            )
             for argument in ("--env", name)
         ),
         cast(str, user_configuration.podman_image),

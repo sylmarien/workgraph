@@ -3,9 +3,9 @@
 The user configuration file `~/.workgraph/config.toml` holds the settings of
 a user for every run. `~` is the home directory.
 
-The file holds the keys `harnesses`, `sandboxing`, `podman`, `mounts`, and
-`groups`. `harnesses`, `podman`, `mounts`, and `groups` are tables. The keys of
-`harnesses` are `claude`, `codex`, and `pi`.
+The file holds the keys `harnesses`, `sandboxing`, `podman`, `mounts`,
+`networks`, and `groups`. `harnesses`, `podman`, `mounts`, `networks`, and
+`groups` are tables. The keys of `harnesses` are `claude`, `codex`, and `pi`.
 
 `workgraph run` and `workgraph resume` read the file once, before they take
 the lock. No other command reads it.
@@ -110,8 +110,8 @@ sandboxing = "podman"
   container holds the access of the node and what workgraph provides.
 - `"none"` runs every spawn on the host. This is the default.
 
-`[podman]`, `[mounts.<name>]`, and `[groups]` have no effect with `"none"`.
-workgraph validates them in both modes.
+`[podman]`, `[mounts.<name>]`, `[networks.<name>]`, and `[groups]` have no
+effect with `"none"`. workgraph validates them in both modes.
 
 ## Podman
 
@@ -215,6 +215,29 @@ either, and workgraph builds nothing.
 workgraph expands `~` to the home directory in `source` and `destination`. It
 normalizes `destination` lexically, so a trailing `/` has no effect.
 
+## Network rules
+
+Each `[networks.<name>]` table defines a network rule, a catalog entry that
+lists the hosts a node can reach. A node lists the name in its `access`
+setting. The name is a non-empty string of ASCII letters, digits, `_`, and
+`-`.
+
+```toml
+[networks.web]
+hosts = ["example.com", "api.example.com:8443"]
+```
+
+A network rule holds one key:
+
+- `hosts` is required. It is a non-empty list of host entries. A host entry is
+  `host` or `host:port`.
+- `host` is a non-empty string of ASCII letters, digits, `.`, and `-`.
+- `port` is a decimal integer from 1 to 65535. It defaults to 443.
+- workgraph stores each host entry as the lowercase host and the port, so
+  `Example.COM` and `example.com:443` are the same host entry.
+- A host entry listed twice counts once.
+- `hosts` does not list `localhost` or `127.0.0.1`, in any case of letters.
+
 ## Groups
 
 The `[groups]` table defines groups. A group is a catalog entry that lists
@@ -227,9 +250,10 @@ system = ["usr", "etc-ssl", "etc-alternatives"]
 base = ["system", "notes"]
 ```
 
-- A member is a mount name or a group name. A group can list another group.
-- `[mounts]` and `[groups]` share one name space, so a name defines either a
-  mount or a group.
+- A member is a mount name, a network rule name, or a group name. A group can
+  list another group.
+- `[mounts]`, `[networks]`, and `[groups]` share one name space, so a name
+  defines a mount, a network rule, or a group.
 - A group can list a member twice.
 - The start check expands the groups of the `access` of each node in place. It
   replaces each group name with its members in list order, and it expands each
@@ -240,8 +264,8 @@ base = ["system", "notes"]
 
 `run` and `resume` validate every configured harness, whether the run has an
 agent node of that harness or not. They validate `sandboxing`, `[podman]`,
-every `[mounts.<name>]`, and `[groups]` in both sandboxing modes. They
-validate every group, whether a node lists it or not.
+every `[mounts.<name>]`, every `[networks.<name>]`, and `[groups]` in both
+sandboxing modes. They validate every group, whether a node lists it or not.
 
 An invalid file makes `run` or `resume` print one message on stderr and exit
 with code 1. No node runs. The run record and the lock file stay unchanged.
@@ -250,7 +274,7 @@ with code 1. No node runs. The run record and the lock file stay unchanged.
 
 - `<path>: invalid TOML: <reason>` for a file that is not valid TOML.
 - `<path>: unknown key '<key>'` for a top-level key other than `harnesses`,
-  `sandboxing`, `podman`, `mounts`, and `groups`.
+  `sandboxing`, `podman`, `mounts`, `networks`, and `groups`.
 - `<path>: unknown key 'harnesses.<key>'` for a key of `harnesses` other than
   `claude`, `codex`, and `pi`.
 - `<path>: 'harnesses' must be a table` for a `harnesses` value that is not a
@@ -300,15 +324,32 @@ with code 1. No node runs. The run record and the lock file stay unchanged.
   for a home mount with `mode = "ro"`. workgraph reports this message after the
   shape messages, the required-key messages, and the `destination` message of
   `"@tree"` and `"@git"` of the same mount.
+- `<path>: 'networks' must be a table` for a `networks` value that is not a
+  table.
+- `<path>: catalog name '<name>' must be a non-empty string of ASCII letters, digits, '_', and '-'`
+  for a network rule name of another shape.
+- `<path>: 'networks.<name>' must be a table` for a network rule value that is
+  not a table.
+- `<path>: unknown key 'networks.<name>.<key>'` for a key of a network rule
+  other than `hosts`.
+- `<path>: 'networks.<name>.hosts' is required` for a network rule without
+  `hosts`.
+- `<path>: 'networks.<name>.hosts' must be a non-empty list of host or host:port strings, with host of ASCII letters, digits, '.', and '-', and port from 1 to 65535`
+  for a `hosts` value of another shape.
+- `<path>: 'networks.<name>.hosts' must not list localhost or 127.0.0.1` for a
+  `hosts` value that lists either host.
+- `<path>: catalog name '<name>' is defined in 'mounts' and 'networks'` for a
+  name that both tables define.
 - `<path>: 'groups' must be a table` for a `groups` value that is not a table.
 - `<path>: catalog name '<name>' must be a non-empty string of ASCII letters, digits, '_', and '-'`
   for a group name of another shape.
 - `<path>: 'groups.<name>' must be a non-empty list of non-empty strings of ASCII letters, digits, '_', and '-'`
   for a group value of another shape.
 - `<path>: catalog name '<name>' is defined in 'mounts' and 'groups'` for a
-  name that both tables define.
+  name that both tables define. The same message form covers `'networks' and
+  'groups'`.
 - `<path>: group '<group>' lists '<name>', which is not in the catalog` for a
-  member that neither table defines.
+  member that no table of the catalog defines.
 - `<path>: groups form a cycle: <g1> → <g2> → … → <g1>` for a group that
   reaches itself through its members.
 - `<path>: 'podman.image' is required when 'sandboxing' is "podman"` for
@@ -317,9 +358,17 @@ with code 1. No node runs. The run record and the lock file stay unchanged.
 - `<path>: <reason>` for a file that exists and cannot be read. The reason is
   the error of the operating system, such as `Is a directory`.
 
-workgraph reports `'groups' must be a table` with the other top-level key
-messages, as it does for `mounts`. It then checks the groups in file order. For
-each group, it checks the name, the value, the name space, and then each member
-in list order. After the last group, it checks the cycles. It reports the group
-messages after the messages of `[mounts]` and before the `'podman.image' is
-required` message.
+workgraph reports `'networks' must be a table` and `'groups' must be a table`
+with the other top-level key messages, as it does for `mounts`.
+
+workgraph checks the network rules in file order. For each network rule, it
+checks the name, the value, the keys and the shape of `hosts`, the required
+`hosts`, the refusal of `localhost` and `127.0.0.1`, and then the name space. It
+reports the network rule messages after the messages of `[mounts]` and before
+the messages of `[groups]`.
+
+workgraph then checks the groups in file order. For each group, it checks the
+name, the value, the name space with `[mounts]`, the name space with
+`[networks]`, and then each member in list order. After the last group, it
+checks the cycles. It reports the group messages after the messages of
+`[networks]` and before the `'podman.image' is required` message.

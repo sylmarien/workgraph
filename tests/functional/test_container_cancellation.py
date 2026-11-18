@@ -5,6 +5,7 @@ import json
 import os
 import re
 import signal
+import socket
 import subprocess
 import threading
 from collections.abc import Callable, Iterator
@@ -58,6 +59,20 @@ def remove_run_containers(project: Path, podman_image_store: None) -> Iterator[N
     )
 
 
+def inspect_run_container(directory: Path) -> dict[str, Any]:
+    """Return the `podman inspect` record of the one container of the directory's runs."""
+    (container_name,) = list_run_containers(directory)
+    completed_process = subprocess.run(
+        ["podman", "inspect", container_name],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    inspections: list[dict[str, Any]] = json.loads(completed_process.stdout)
+    (inspection,) = inspections
+    return inspection
+
+
 @contextlib.contextmanager
 def perform_step_once_containers_exist(
     directory: Path, container_count: int, step: Callable[[], None]
@@ -104,14 +119,7 @@ def test_the_container_shows_its_name_labels_network_working_directory_and_creat
 
     def inspect_container_then_interrupt() -> None:
         try:
-            (container_name,) = list_run_containers(project)
-            completed_process = subprocess.run(
-                ["podman", "inspect", container_name],
-                check=True,
-                capture_output=True,
-                text=True,
-            )
-            inspections.extend(json.loads(completed_process.stdout))
+            inspections.append(inspect_run_container(project))
         finally:
             os.kill(os.getpid(), signal.SIGINT)
 
@@ -159,6 +167,37 @@ def test_an_interrupt_removes_the_container(
         "wait",
     )
     assert read_project_state()["stopped"] == "interrupted"
+
+
+def test_an_interrupt_closes_the_listener_of_a_node_run_with_a_network_rule(
+    project: Path, home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_user_configuration(home, "podman", {"networks": {"web": {"hosts": ["example.com"]}}})
+    write_workflow(
+        project,
+        "command_with_access",
+        {"nodes.check.command": "sleep 60", "nodes.check.access": ["web"]},
+    )
+    listener_ports: list[int] = []
+
+    def connect_to_the_listener_then_interrupt() -> None:
+        try:
+            create_command = inspect_run_container(project)["Config"]["CreateCommand"]
+            # The network value ends with the port of the listener.
+            listener_port = int(find_flag_value(create_command, "--network").rpartition(",")[2])
+            socket.create_connection(("127.0.0.1", listener_port), timeout=5).close()
+            listener_ports.append(listener_port)
+        finally:
+            os.kill(os.getpid(), signal.SIGINT)
+
+    with perform_step_once_containers_exist(project, 1, connect_to_the_listener_then_interrupt):
+        assert main(["run", "command_with_access", "input"]) == 130
+    captured = capsys.readouterr()
+    assert mask_durations(captured.out) == "interrupted at check · spent Ns\n"
+    assert captured.err == ""
+    (listener_port,) = listener_ports
+    with pytest.raises(ConnectionRefusedError):
+        socket.create_connection(("127.0.0.1", listener_port), timeout=5)
 
 
 def test_an_interrupt_removes_the_container_of_every_fanned_out_node_run(

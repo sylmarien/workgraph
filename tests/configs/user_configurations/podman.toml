@@ -6,4 +6,6 @@ selinux = "confined"
 
 [mounts]
 
+[networks]
+
 [groups]

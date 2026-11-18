@@ -3,9 +3,9 @@
 Sandboxing isolates the spawns of a run. The key `sandboxing` of the
 [user configuration file](user-configuration.md#sandboxing) selects it:
 `"podman"` runs every spawn in a rootless podman container, and `"none"` runs
-every spawn on the host. A node lists the mounts and the groups of the catalog
-in its `access` setting, and its container receives every mount that the access
-reaches.
+every spawn on the host. A node lists the mounts, the network rules, and the
+groups of the catalog in its `access` setting, and its container receives every
+mount that the access reaches.
 
 ## Container
 
@@ -21,7 +21,7 @@ podman run --rm --init --interactive --userns=keep-id --pull never
   --name workgraph-<16 random lowercase hex digits>
   --label workgraph.directory=<real path of the target directory>
   --label workgraph.node-run=<node>#<n>
-  [--security-opt label=disable] --network none
+  [--security-opt label=disable] --network <network> --http-proxy=false
   --workdir <real path of the target directory>
   <mounts> <--env NAME for each variable> <image> <argv>
 ```
@@ -40,7 +40,10 @@ podman run --rm --init --interactive --userns=keep-id --pull never
   `check#1`.
 - `--security-opt label=disable` appears only when `selinux` in `[podman]` is
   `"disabled"`.
-- `--network none` gives the container no network.
+- `<network>` is `none`, or `pasta:--splice-only,-T,<port>` for a node run with
+  hosts; see [Network](#network).
+- `--http-proxy=false` makes podman copy no proxy variable of the environment of
+  the `podman` process into the container.
 - `--workdir` sets the working directory to the real path of the target
   directory.
 - `<mounts>` are the mounts of [What workgraph provides](#what-workgraph-provides).
@@ -270,6 +273,10 @@ receives only these variables:
   the default harness home of its harness sets no variable. The default
   harness homes are `~/.claude`, `~/.codex`, and `~/.pi/agent`. A home mount
   of another harness than the harness of the node sets its variable too.
+- For a node run with hosts, the proxy variables; see [Network](#network):
+  - `HTTPS_PROXY` and `https_proxy`, set to `http://127.0.0.1:<port>`.
+  - `NO_PROXY` and `no_proxy`, set to `localhost,127.0.0.1,::1`.
+  - For a Claude agent node run, `CLAUDE_CODE_PROXY_RESOLVES_HOSTS`, set to `1`.
 - For a command node run and a script node run, `WORKGRAPH_STORE`,
   `WORKGRAPH_HANDOFF`, and `WORKGRAPH_INSTRUCTION`, under the rules of a command
   node run on the host. See [Store](workflow-files.md#store). An agent node run
@@ -282,6 +289,57 @@ environment of workgraph reaches the container.
 
 workgraph passes each variable as `--env NAME` with no value. The `podman`
 process holds the value in its environment.
+
+## Network
+
+The allowlist of a node run is the union of the `host:port` pairs of the
+[network rules](user-configuration.md#network-rules) of its expanded access. A
+node run with hosts is a node run with a non-empty allowlist.
+
+| Expanded access | `<network>` | Proxy |
+|---|---|---|
+| reaches no network rule | `none` | none |
+| reaches a network rule with `hosts` | `pasta:--splice-only,-T,<port>` | one listener on `127.0.0.1:<port>` |
+
+For a node run with hosts, workgraph binds a listener on `127.0.0.1` with an
+ephemeral port before it builds the `podman run` command. `-T,<port>` forwards
+that loopback port of the container to the listener. Each spawn gets its own
+listener and its own allowlist, so two fanned-out node runs get two listeners.
+The listener closes when the spawn ends, also after a cancellation and after a
+spawn failure. The close also ends every open relay of the listener.
+
+The proxy runs in the `workgraph run` process. It handles each connection with
+these rules, in this order:
+
+1. It reads the request line and the headers up to the first empty line, and it
+   ignores the headers. A client that closes first, or sends 64 KiB without an
+   empty line, gets no response.
+2. A request line without a target gets `400 Bad Request`.
+3. A method other than `CONNECT` gets `405 Method Not Allowed`.
+4. A target `<host>:<port>` without a decimal port gets `400 Bad Request`.
+5. A target whose lowercase host and port are not in the allowlist gets
+   `403 Forbidden`.
+6. The proxy resolves the host with `socket.getaddrinfo` in the `workgraph run`
+   process. A host that does not resolve gets `502 Bad Gateway`.
+7. A host with any resolved address that is loopback, link-local, unspecified,
+   or multicast gets `403 Forbidden`.
+8. The proxy connects to the resolved addresses in order. When no address
+   accepts, the client gets `502 Bad Gateway`.
+9. The proxy answers `200 Connection Established` and relays bytes in both
+   directions. A side that closes ends its direction, and the proxy shuts down
+   the write side of the other side.
+
+A `403 Forbidden` is a denial. The listener appends one `network_denied` event
+to the journal for each distinct `host:port` that it denies. The event holds
+`node`, the node run name, `host`, the lowercase host of the request, and
+`port`. `show-journal` renders it as
+`node '<node>': network denied <host>:<port>`, with `<node>` the node name. The
+event prints no progress line. A fresh spawn of a fallback gets a new listener,
+so a target that both spawns deny writes two events.
+
+The container has no route and no DNS. A direct TCP connection and a DNS query
+from the container fail with `Network is unreachable`. They reach no proxy and
+write no journal line.
 
 ## Cancellation
 
@@ -352,7 +410,7 @@ and a host without git, makes the source missing.
 
 The rules and messages are:
 
-- A name that neither `[mounts]` nor `[groups]` defines fails with
+- A name that none of `[mounts]`, `[networks]`, and `[groups]` defines fails with
   `access name '<name>' is not in the catalog`. The message covers a name that
   `access` lists directly.
 - A path source that does not exist after `~` expansion fails with
@@ -408,6 +466,9 @@ Each message names the mount at fault, not the group that reaches it. With
 
 A mount that the expanded access reaches twice, directly or through groups,
 mounts once and passes the same-destination rule.
+
+A network rule of the expanded access passes the rules of a name. It is neither
+a kept mount nor a skipped mount, and it gets no `mount_skipped` event.
 
 After the rules of the names of a node, the check applies the mount point rule
 to the node. It covers the mounts of the access that the check keeps, in access
@@ -477,8 +538,25 @@ the `--mount` value. The start check does not refuse such a path.
 A `resume` keeps the paths that a prepared directory holds. An `exclude` that
 the user adds before a `resume` takes effect at the next `run`.
 
-A container has no network, so a harness in a container reaches no model
-provider.
+The [network](#network) of a node run has these limits:
+
+- The allowlist limits destinations by name and port, not by content. The proxy
+  inspects no TLS.
+- workgraph supports no plain HTTP. workgraph sets no `HTTP_PROXY`, and the
+  proxy answers no method other than `CONNECT`.
+- A client that ignores `HTTPS_PROXY` reaches nothing.
+- An SSH remote needs a `github.com:22` host entry and a `ProxyCommand` that
+  tunnels through `$HTTPS_PROXY`.
+
+This command node reaches GitHub over SSH with the host entry `github.com:22`
+and a mount of `/usr` of a Debian host:
+
+```
+ssh -o 'ProxyCommand=nc.openbsd -X connect -x ${HTTPS_PROXY#http://} %h %p' git@github.com
+```
+
+`nc.openbsd` is the OpenBSD netcat of the `/usr` mount. The shell removes
+`http://` from the value of `HTTPS_PROXY`.
 
 A bound harness home shares the locks inside it with every container and with
 the user's interactive session. Claude also writes the legacy lock `<home>.lock`
