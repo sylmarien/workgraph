@@ -146,11 +146,13 @@ configuration.
 ## Access
 
 A node declares `access = ["<name>", ...]` to list the catalog names that its
-node runs receive. The `[mounts.<name>]` tables and the `[groups]` table of the
-user configuration file define the catalog; see
-[Mounts](user-configuration.md#mounts) and
+node runs receive. The `[mounts.<name>]` tables, the `[networks.<name>]`
+tables, and the `[groups]` table of the user configuration file define the
+catalog; see [Mounts](user-configuration.md#mounts),
+[Network rules](user-configuration.md#network-rules), and
 [Groups](user-configuration.md#groups). A name may be a group, and the node
-gets every mount that the group lists, through its nested groups too.
+gets every mount and network rule that the group lists, through its nested
+groups too.
 
 ```toml
 [defaults]
@@ -365,6 +367,11 @@ The journal at `.workgraph/run/journal.jsonl` holds the facts that `show-node`,
   `run` writes one event per skipped mount after the `run` event, and `resume`
   writes them after the `resume` event. The events follow the order in which
   the start check first meets the mounts. The event prints no progress line.
+- `network_denied` carries `node`, the node run name, `host`, the lowercase
+  host of the request, and `port`. The proxy writes one event per distinct
+  `host:port` per listener. `show-journal` renders it as
+  `node '<node>': network denied <host>:<port>`, with `<node>` the node name.
+  The event prints no progress line.
 - `start` carries `kind`, the node kind: `agent`, `command`, or `map`. On a
   node run of an agent node, it also carries `harness`, the harness that node
   run resolves. A fanned-out node run carries both as any other node run does.

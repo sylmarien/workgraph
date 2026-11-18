@@ -8,7 +8,7 @@ The user configuration file `~/.workgraph/config.toml` holds the access policy. 
 
 ## Catalog
 
-- Only the user configuration file defines the catalog (`[mounts.<name>]` and `[groups]`).
+- Only the user configuration file defines the catalog (`[mounts.<name>]`, `[networks.<name>]`, and `[groups]`).
 - A workflow file lists catalog names in its `access` setting. It defines no catalog entry and names no host path.
 
 ## Sandboxing

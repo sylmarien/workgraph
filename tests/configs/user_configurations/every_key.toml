@@ -14,5 +14,8 @@ source = "/srv/x"
 mode = "ro"
 destination = "/srv/x"
 
+[networks.web]
+hosts = ["example.com"]
+
 [groups]
 base = ["cache"]

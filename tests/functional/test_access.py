@@ -105,16 +105,19 @@ def test_access_has_no_effect_with_sandboxing_none(
                 "claude-home": {"source": str(missing_home_source), "mode": "rw", "home": "claude"},
                 "prepared": {"source": str(prepared_source), "mode": "rw", "include": ["missing"]},
             },
-            "groups": {"everything": ["cache", "tree"]},
+            "networks": {"web": {"hosts": ["example.com"]}},
+            "groups": {"everything": ["cache", "tree", "web"]},
         },
     )
-    # The command passes only on the host: no container marker file, the test's variable, a write.
+    # The command passes only on the host without a proxy: no container marker file,
+    # the test's variable, no HTTPS_PROXY, a write.
     write_workflow(
         project,
         "command_with_access",
         {
             "nodes.check.command": (
-                "sh -c 'test ! -e /run/.containerenv && test \"$WG_PROBE\" = secret && touch on-host'"
+                'sh -c \'test ! -e /run/.containerenv && test "$WG_PROBE" = secret'
+                ' && test -z "${HTTPS_PROXY+x}" && touch on-host\''
             ),
             "nodes.check.access": [
                 "cache",
@@ -129,6 +132,8 @@ def test_access_has_no_effect_with_sandboxing_none(
         WORKFLOW_NAME,
     )
     monkeypatch.setenv("WG_PROBE", "secret")
+    monkeypatch.delenv("HTTPS_PROXY", raising=False)
+    monkeypatch.delenv("https_proxy", raising=False)
     assert main(["run", WORKFLOW_NAME, "input"]) == 0
     captured = capsys.readouterr()
     assert mask_durations(captured.out) == "check: pass\nEND · spent Ns\n"

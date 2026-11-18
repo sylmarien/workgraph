@@ -25,6 +25,11 @@ EXCLUDE_SHAPE = "a non-empty list of relative globs with no empty, '.', or '..' 
 INCLUDE_SHAPE = (
     f"{EXCLUDE_SHAPE} and of {{ pattern, copy }} tables that hold such a glob and a boolean"
 )
+HOST_ENTRY_PATTERN = re.compile(r"(?P<host>[A-Za-z0-9.-]+)(?::(?P<port>[0-9]{1,5}))?")
+HOSTS_SHAPE = (
+    "a non-empty list of host or host:port strings,"
+    " with host of ASCII letters, digits, '.', and '-', and port from 1 to 65535"
+)
 
 
 def _is_non_empty_string(value: object) -> bool:
@@ -88,6 +93,19 @@ def _is_exclude_list(value: object) -> bool:
     return isinstance(value, list) and len(value) > 0 and all(map(_is_relative_glob, value))
 
 
+def parse_host_entry(value: object) -> tuple[str, int] | None:
+    """Return the lowercase host and the port of a host entry, 443 by default, or None if invalid."""
+    match = HOST_ENTRY_PATTERN.fullmatch(value) if isinstance(value, str) else None
+    if match is None:
+        return None
+    port = int(match["port"] or 443)
+    return (match["host"].lower(), port) if 1 <= port <= 65535 else None
+
+
+def _is_hosts_list(value: object) -> bool:
+    return isinstance(value, list) and len(value) > 0 and all(map(parse_host_entry, value))
+
+
 def _is_positive_integer(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value >= 1
 
@@ -103,6 +121,7 @@ SHAPE_CHECKS: dict[str, Callable[[object], bool]] = {
     SLOT_LIST_SHAPE: _is_slot_list,
     ACCESS_SHAPE: _is_access_list,
     GROUP_SHAPE: _is_group_list,
+    HOSTS_SHAPE: _is_hosts_list,
     SANDBOXING_SHAPE: lambda value: value in ("podman", "none"),
     SELINUX_SHAPE: lambda value: value in ("confined", "disabled"),
     MOUNT_MODE_SHAPE: lambda value: value in ("ro", "rw"),

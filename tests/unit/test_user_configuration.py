@@ -3,7 +3,12 @@
 from pathlib import Path
 
 from tests.helpers import write_user_configuration
-from workgraph.user_configuration import Mount, UserConfiguration, load_user_configuration
+from workgraph.user_configuration import (
+    Mount,
+    NetworkRule,
+    UserConfiguration,
+    load_user_configuration,
+)
 
 
 def test_load_user_configuration_without_a_file_returns_the_harness_names_and_sandboxing_none() -> (
@@ -135,3 +140,34 @@ def test_load_user_configuration_reads_the_groups_in_file_order_and_keeps_a_memb
         ("outer", ["base"]),
         ("base", ["cache", "cache"]),
     ]
+
+
+def test_load_user_configuration_reads_the_hosts_of_a_network_rule_lowercase_with_the_default_port_and_once(
+    home: Path,
+) -> None:
+    write_user_configuration(
+        home,
+        "podman",
+        {
+            "networks": {
+                "web": {"hosts": ["Example.COM", "example.com:443", "api.example.com:8443"]}
+            }
+        },
+    )
+
+    assert load_user_configuration().networks == {
+        "web": NetworkRule(frozenset({("example.com", 443), ("api.example.com", 8443)}))
+    }
+
+
+def test_load_user_configuration_reads_a_group_that_lists_a_network_rule(home: Path) -> None:
+    write_user_configuration(
+        home,
+        "podman",
+        {"networks": {"web": {"hosts": ["example.com"]}}, "groups": {"net": ["web"]}},
+    )
+
+    user_configuration = load_user_configuration()
+
+    assert user_configuration.groups == {"net": ["web"]}
+    assert user_configuration.networks == {"web": NetworkRule(frozenset({("example.com", 443)}))}

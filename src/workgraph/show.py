@@ -551,6 +551,10 @@ class _JournalRenderer:
                 event_text = format_stop_line(event, event["reason"], event.get("question"))
             case "mount_skipped":
                 event_text = Text(f"mount '{event['mount']}' skipped: {event['source']} is missing")
+            case "network_denied":
+                event_text = Text(
+                    f"node '{parse_node_name(event['node'])}': network denied {event['host']}:{event['port']}"
+                )
             case _:
                 raise RecordError(f"unknown event kind: {event['event']}")
         return Text().append(_format_time_column(event["time"]), GREY).append_text(event_text)

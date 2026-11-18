@@ -13,6 +13,7 @@ from workgraph.validation import (
     GROUP_SHAPE,
     HARNESS_COMMAND_SHAPE,
     HOME_SHAPE,
+    HOSTS_SHAPE,
     INCLUDE_SHAPE,
     MOUNT_MODE_SHAPE,
     MOUNT_PATH_SHAPE,
@@ -21,13 +22,14 @@ from workgraph.validation import (
     SANDBOXING_SHAPE,
     SELINUX_SHAPE,
     is_ascii_name,
+    parse_host_entry,
     validate_table,
 )
 
 if TYPE_CHECKING:
     from workgraph.sandboxing import PreparedDirectory
 
-TOP_LEVEL_KEYS = ("harnesses", "sandboxing", "podman", "mounts", "groups")
+TOP_LEVEL_KEYS = ("harnesses", "sandboxing", "podman", "mounts", "networks", "groups")
 PODMAN_SHAPES = {"image": "a non-empty string", "selinux": SELINUX_SHAPE}
 MOUNT_SHAPES = {
     "source": MOUNT_SOURCE_SHAPE,
@@ -65,8 +67,15 @@ class Mount:
 
 
 @dataclass(frozen=True)
+class NetworkRule:
+    """A network rule of the catalog, with each host entry as the lowercase host and the port."""
+
+    hosts: frozenset[tuple[str, int]]
+
+
+@dataclass(frozen=True)
 class UserConfiguration:
-    """The harness commands, the sandboxing mode, the podman settings, the mounts, and the groups of a user."""
+    """The harness commands, sandboxing mode, podman settings, mounts, groups, and network rules."""
 
     harness_commands: dict[str, list[str]]
     sandboxing: str
@@ -74,6 +83,7 @@ class UserConfiguration:
     podman_selinux: str
     mounts: dict[str, Mount]
     groups: dict[str, list[str]] = field(default_factory=dict)
+    networks: dict[str, NetworkRule] = field(default_factory=dict)
 
 
 def _validate_mount(message_prefix: str, name: str, configured_mount: dict[str, Any]) -> None:
@@ -109,6 +119,49 @@ def _validate_mount(message_prefix: str, name: str, configured_mount: dict[str, 
         )
 
 
+def _check_catalog_name_is_not_in(
+    message_prefix: str,
+    name: str,
+    other_table: dict[str, Any],
+    other_table_name: str,
+    table_name: str,
+) -> None:
+    """Raise UserConfigurationError when the other table of the catalog also defines the name."""
+    if name in other_table:
+        raise UserConfigurationError(
+            f"{message_prefix}catalog name '{name}' is defined in"
+            f" '{other_table_name}' and '{table_name}'"
+        )
+
+
+def _read_network_rule(
+    message_prefix: str, name: str, configured_rule: dict[str, Any], mounts: dict[str, Mount]
+) -> NetworkRule:
+    """Return the network rule of a table, or raise UserConfigurationError if it is invalid."""
+    if not is_ascii_name(name):
+        raise UserConfigurationError(
+            f"{message_prefix}catalog name '{name}' must be {ASCII_NAME_SHAPE}"
+        )
+    if not isinstance(configured_rule, dict):
+        raise UserConfigurationError(f"{message_prefix}'networks.{name}' must be a table")
+    validate_table(
+        message_prefix,
+        configured_rule,
+        {"hosts": HOSTS_SHAPE},
+        f"networks.{name}.",
+        error_type=UserConfigurationError,
+    )
+    if "hosts" not in configured_rule:
+        raise UserConfigurationError(f"{message_prefix}'networks.{name}.hosts' is required")
+    hosts = frozenset(filter(None, map(parse_host_entry, configured_rule["hosts"])))
+    if any(host in ("localhost", "127.0.0.1") for host, _port in hosts):
+        raise UserConfigurationError(
+            f"{message_prefix}'networks.{name}.hosts' must not list localhost or 127.0.0.1"
+        )
+    _check_catalog_name_is_not_in(message_prefix, name, mounts, "mounts", "networks")
+    return NetworkRule(hosts)
+
+
 def _find_group_cycle(groups: dict[str, list[str]]) -> list[str] | None:
     """Return the path of the first cycle of a depth-first walk in file order, or None."""
     finished: set[str] = set()
@@ -132,7 +185,10 @@ def _find_group_cycle(groups: dict[str, list[str]]) -> list[str] | None:
 
 
 def _validate_groups(
-    message_prefix: str, configured_groups: dict[str, Any], mounts: dict[str, Mount]
+    message_prefix: str,
+    configured_groups: dict[str, Any],
+    mounts: dict[str, Mount],
+    networks: dict[str, NetworkRule],
 ) -> None:
     """Raise UserConfigurationError unless the groups are valid and form no cycle."""
     for name, members in configured_groups.items():
@@ -147,12 +203,10 @@ def _validate_groups(
             "groups.",
             error_type=UserConfigurationError,
         )
-        if name in mounts:
-            raise UserConfigurationError(
-                f"{message_prefix}catalog name '{name}' is defined in 'mounts' and 'groups'"
-            )
+        _check_catalog_name_is_not_in(message_prefix, name, mounts, "mounts", "groups")
+        _check_catalog_name_is_not_in(message_prefix, name, networks, "networks", "groups")
         for member in members:
-            if member not in mounts and member not in configured_groups:
+            if member not in mounts and member not in networks and member not in configured_groups:
                 raise UserConfigurationError(
                     f"{message_prefix}group '{name}' lists '{member}', which is not in the catalog"
                 )
@@ -234,8 +288,12 @@ def load_user_configuration() -> UserConfiguration:
             exclude=None if configured_exclude is None else tuple(configured_exclude),
             copy=configured_mount.get("copy"),
         )
+    networks = {
+        name: _read_network_rule(message_prefix, name, configured_rule, mounts)
+        for name, configured_rule in configuration.get("networks", {}).items()
+    }
     groups = configuration.get("groups", {})
-    _validate_groups(message_prefix, groups, mounts)
+    _validate_groups(message_prefix, groups, mounts, networks)
     sandboxing = configuration.get("sandboxing", "none")
     if sandboxing == "podman" and "image" not in configured_podman:
         raise UserConfigurationError(
@@ -248,4 +306,5 @@ def load_user_configuration() -> UserConfiguration:
         podman_selinux=configured_podman.get("selinux", "confined"),
         mounts=mounts,
         groups=groups,
+        networks=networks,
     )
