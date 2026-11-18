@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.15.0 (2026-11-18)
+
+### Features
+
+- Add prepared mounts with include, exclude, and copy
+  ([`f4f1e05`](https://github.com/sylmarien/workgraph/commit/f4f1e050437e0991f02655651da04ec06765f66e))
+
+
 ## v0.14.0 (2026-11-17)
 
 ### Features
