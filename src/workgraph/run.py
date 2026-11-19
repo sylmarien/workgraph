@@ -24,7 +24,7 @@ from typing import Any, NamedTuple, NoReturn, cast
 from rich.console import Console
 from rich.text import Text
 
-from workgraph.git import read_head, read_run_git_directory
+from workgraph.git import read_head, read_run_git_directory, read_working_tree_git_directory
 from workgraph.harness import (
     AgentInvocation,
     Harness,
@@ -1709,6 +1709,7 @@ def _build_agent_invocation(
     resumed_session: str | None,
     outcome_schema_path: Path,
     run_git_directory: Path | None,
+    working_tree_git_directory: Path | None,
     home_mount_source: Path | None,
 ) -> AgentInvocation:
     """Build the invocation of an agent node run, with the cost its resumed session already holds."""
@@ -1740,6 +1741,7 @@ def _build_agent_invocation(
             else 0.0
         ),
         run_git_directory=run_git_directory,
+        working_tree_git_directory=working_tree_git_directory,
         home_mount_source=home_mount_source,
     )
 
@@ -1900,6 +1902,7 @@ def _run_agent(
         resumed_session,
         build_node_run_file_path(run_context.directory, node_run_name, "schema.json").absolute(),
         read_run_git_directory(run_context.directory),
+        read_working_tree_git_directory(run_context.directory),
         find_home_mount_source(
             run_context.user_configuration,
             resolve_access(node_definition, run_context.workflow["defaults"]),

@@ -2,7 +2,6 @@
 
 import os
 import stat
-import subprocess
 import sys
 from collections.abc import Callable
 from dataclasses import replace
@@ -11,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from tests.helpers import (
+    add_linked_worktree,
     commit_index,
     init_repository,
     write_script,
@@ -388,9 +388,7 @@ def test_the_run_git_sources_resolve_to_the_run_working_tree_and_the_run_git_dir
     init_repository(project)
     commit_index(project, "init")
     (project / "sub").mkdir()
-    subprocess.run(
-        ["git", "worktree", "add", "-q", str(tmp_path / "linked")], check=True, cwd=project
-    )
+    add_linked_worktree(project, tmp_path / "linked")
     user_configuration = build_user_configuration(
         {
             "tree": Mount("@tree", "@tree", read_only=True),

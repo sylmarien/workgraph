@@ -27,13 +27,19 @@ def read_git_output(directory: Path, *git_arguments: str) -> str | None:
 
 
 def read_run_git_directory(directory: Path) -> Path | None:
-    """Return the common git directory of the directory's work tree, or None on failure."""
+    """Return the common git directory of the directory's working tree, or None on failure."""
     git_directory_output = read_git_output(
         directory, "rev-parse", "--path-format=absolute", "--git-common-dir"
     )
     return None if git_directory_output is None else Path(git_directory_output)
 
 
+def read_working_tree_git_directory(directory: Path) -> Path | None:
+    """Return the working tree git directory of the directory, or None on failure."""
+    git_directory_output = read_git_output(directory, "rev-parse", "--absolute-git-dir")
+    return None if git_directory_output is None else Path(git_directory_output)
+
+
 def read_head(directory: Path) -> str | None:
-    """Return the SHA of HEAD in the directory's work tree, or None without a commit or git."""
+    """Return the SHA of HEAD in the directory's working tree, or None without a commit or git."""
     return read_git_output(directory, "rev-parse", "HEAD")
