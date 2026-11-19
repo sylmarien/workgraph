@@ -49,6 +49,8 @@ class AgentInvocation:
     previous_cost: float = 0.0
     # The absolute path of the run git directory, or None outside a git repository.
     run_git_directory: Path | None = None
+    # The absolute path of the working tree git directory, or None outside a git repository.
+    working_tree_git_directory: Path | None = None
     # The source of the home mount of the node's harness with sandboxing "podman"; None with "none".
     home_mount_source: Path | None = None
 

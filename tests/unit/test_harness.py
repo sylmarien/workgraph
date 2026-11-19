@@ -148,10 +148,40 @@ def test_trust_adds_only_the_trust_flag_to_a_codex_argv(project: Path, session: 
 
 
 @pytest.mark.parametrize("session", [None, "sess-1"], ids=["fresh", "resumed"])
-def test_a_codex_argv_under_workspace_write_makes_the_run_git_directory_writable(
+def test_a_codex_argv_in_a_linked_worktree_makes_both_git_directories_writable(
     project: Path, session: str | None
 ) -> None:
-    invocation = build_invocation(run_git_directory=Path("/repo/.git"), session=session)
+    invocation = build_invocation(
+        run_git_directory=Path("/repo/.git"),
+        working_tree_git_directory=Path("/repo/.git/worktrees/linked"),
+        session=session,
+    )
+    with codex.build_argv(invocation) as argv:
+        pass
+    schema_index = argv.index("--output-schema")
+    assert argv[schema_index - 2 : schema_index] == [
+        "-c",
+        'sandbox_workspace_write.writable_roots=["/repo/.git", "/repo/.git/worktrees/linked"]',
+    ]
+    assert [arg for arg in argv if arg.startswith("sandbox_workspace_write.")] == [
+        'sandbox_workspace_write.writable_roots=["/repo/.git", "/repo/.git/worktrees/linked"]'
+    ]
+
+
+@pytest.mark.parametrize("session", [None, "sess-1"], ids=["fresh", "resumed"])
+@pytest.mark.parametrize(
+    "working_tree_git_directory",
+    [Path("/repo/.git"), None],
+    ids=["equal-git-directories", "no-working-tree-git-directory"],
+)
+def test_a_codex_argv_under_workspace_write_makes_the_run_git_directory_writable(
+    project: Path, session: str | None, working_tree_git_directory: Path | None
+) -> None:
+    invocation = build_invocation(
+        run_git_directory=Path("/repo/.git"),
+        working_tree_git_directory=working_tree_git_directory,
+        session=session,
+    )
     with codex.build_argv(invocation) as argv:
         pass
     schema_index = argv.index("--output-schema")
@@ -174,11 +204,23 @@ def test_a_codex_argv_under_workspace_write_makes_the_run_git_directory_writable
     ],
     ids=["read-only", "danger-full-access", "outside-a-repository"],
 )
+@pytest.mark.parametrize(
+    "working_tree_git_directory",
+    [None, Path("/repo/.git/worktrees/linked")],
+    ids=["no-working-tree-git-directory", "working-tree-git-directory"],
+)
 def test_a_codex_argv_holds_no_writable_root_under_another_sandbox_or_outside_a_repository(
-    project: Path, sandbox: str, run_git_directory: Path | None, session: str | None
+    project: Path,
+    sandbox: str,
+    run_git_directory: Path | None,
+    working_tree_git_directory: Path | None,
+    session: str | None,
 ) -> None:
     invocation = build_invocation(
-        sandbox=sandbox, run_git_directory=run_git_directory, session=session
+        sandbox=sandbox,
+        run_git_directory=run_git_directory,
+        working_tree_git_directory=working_tree_git_directory,
+        session=session,
     )
     with codex.build_argv(invocation) as argv:
         pass

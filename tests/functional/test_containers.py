@@ -15,6 +15,7 @@ import pytest
 from tests.helpers import (
     AGENT_CONTAINER_ACCESS,
     FIXTURES_DIR,
+    add_linked_worktree,
     build_claude_session_event,
     build_codex_response,
     build_codex_usage,
@@ -169,7 +170,7 @@ def set_up_linked_worktree(project: Path, tmp_path: Path) -> None:
     repository.mkdir()
     init_repository(repository)
     commit_readme(repository)
-    subprocess.run(["git", "worktree", "add", "-q", str(project)], check=True, cwd=repository)
+    add_linked_worktree(repository, project)
 
 
 def set_up_main_working_tree(project: Path, tmp_path: Path) -> None:

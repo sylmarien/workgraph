@@ -107,7 +107,7 @@ An agent node can declare these settings or inherit them from `[defaults]`:
 | Setting | Harness | Argument | When unset |
 | --- | --- | --- | --- |
 | `allowed_tools` | Claude | `--allowedTools <string>` | No flag |
-| `sandbox` | Codex | `--sandbox <string>`; under `workspace-write` also `-c sandbox_workspace_write.writable_roots=[<run git directory>]` | `--sandbox workspace-write` and the `writable_roots` override |
+| `sandbox` | Codex | `--sandbox <string>`; under `workspace-write` also `-c sandbox_workspace_write.writable_roots=[<run git directory>]`; in a linked worktree the override is `[<run git directory>, <working tree git directory>]`, and the second writable root makes `git add` and `git commit` work there | `--sandbox workspace-write` and the `writable_roots` override |
 | `web_search` | Codex | `-c tools.web_search=<TOML value>` | No override |
 | `trust` | Codex | `--trust` when `true` | No flag |
 | `tools` | Pi | `--tools <string>` | `--no-tools` |
@@ -119,9 +119,14 @@ values. Under `workspace-write`, when the target directory is in a git
 repository, workgraph passes
 `-c sandbox_workspace_write.writable_roots=[<run git directory>]` on a fresh
 and on a resumed spawn. The run git directory is the common git directory of
-the repository, `<repository>/.git`, also for a linked worktree. A Codex
-agent node under `workspace-write` can write the run git directory, its hooks
-and its `config` included.
+the repository, `<repository>/.git`, also for a linked worktree. When the
+target directory is in a linked worktree, the override names a second
+writable root, the working tree git directory
+`<repository>/.git/worktrees/<name>`:
+`-c sandbox_workspace_write.writable_roots=[<run git directory>, <working tree git directory>]`.
+The second writable root makes `git add` and `git commit` work in a linked
+worktree. A Codex agent node under `workspace-write` can write the run git
+directory, its hooks and its `config` included.
 
 A node can declare only settings owned by its resolved harness. A setting
 in `[defaults]` applies only to nodes of its owning harness. A workflow can
@@ -205,7 +210,9 @@ node run's session is resumed too.
   `-c sandbox_mode=<value>` because that form has no `--sandbox` flag, passes
   `-c sandbox_workspace_write.writable_roots=[<run git directory>]` after it
   under `workspace-write`, and passes no `developer_instructions`; the session
-  holds them. Pi resumes with
+  holds them. In a linked worktree, the override names the working tree git
+  directory as a second writable root, which makes `git add` and `git commit`
+  work there. Pi resumes with
   `--session <session>` and passes every flag of a fresh spawn again,
   `--system-prompt` included.
 - The first node run of a node starts fresh. A new `run` wipes the run record,

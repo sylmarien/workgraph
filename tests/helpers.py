@@ -45,6 +45,13 @@ def init_repository(directory: Path) -> None:
     subprocess.run(["git", "init", "-q", "-b", "main"], check=True, cwd=directory)
 
 
+def add_linked_worktree(repository: Path, linked_worktree: Path) -> None:
+    """Add a linked worktree of the repository at the path."""
+    subprocess.run(
+        ["git", "worktree", "add", "-q", str(linked_worktree)], check=True, cwd=repository
+    )
+
+
 def stage_paths(directory: Path, *paths: str) -> None:
     """Stage the paths in the directory's repository."""
     subprocess.run(["git", "add", "--", *paths], check=True, cwd=directory)

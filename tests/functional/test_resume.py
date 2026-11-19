@@ -10,6 +10,7 @@ from tests.helpers import (
     FALLBACK_RESPONSES,
     PLANNER_DEFINITION,
     SHARED_CLAUDE_FLAGS,
+    add_linked_worktree,
     build_claude_session_event,
     build_codex_response,
     build_codex_thread_event,
@@ -18,6 +19,7 @@ from tests.helpers import (
     build_pi_message_end,
     build_pi_response,
     build_pi_session_event,
+    commit_index,
     find_flag_value,
     init_repository,
     mask_durations,
@@ -694,6 +696,40 @@ def test_every_codex_spawn_in_a_git_repository_makes_the_run_git_directory_writa
         assert argv[argv.index("--output-schema") - 2 : argv.index("--output-schema")] == [
             "-c",
             f'sandbox_workspace_write.writable_roots=["{project}/.git"]',
+        ]
+        assert len([arg for arg in argv if arg.startswith("sandbox_workspace_write.")]) == 1
+
+
+def test_every_codex_spawn_in_a_linked_worktree_makes_both_git_directories_writable(
+    project: Path, tmp_path: Path, fake_codex: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    init_repository(project)
+    commit_index(project, "init")
+    linked = tmp_path / "linked"
+    add_linked_worktree(project, linked)
+    write_workflow(project, "rework", {"defaults.harness": "codex"})
+    write_agent(project, "planner", PLANNER_DEFINITION)
+    queue_responses(
+        linked,
+        build_codex_thread_event("plan-1")
+        + "\t"
+        + build_codex_response("rework", handoff="Again."),
+        "EXIT1",
+        build_codex_thread_event("plan-2") + "\t" + build_codex_response("done"),
+    )
+    assert main(["--directory", str(linked), "run", "rework", "issue #9"]) == 0
+    assert mask_durations(capsys.readouterr().out) == "plan: rework\nplan: done\nEND · spent Ns\n"
+    argvs = read_spawn_argv(linked, "codex")
+    assert [argv[:2] for argv in argvs] == [
+        ["exec", "--json"],
+        ["exec", "resume"],
+        ["exec", "--json"],
+    ]
+    for argv in argvs:
+        assert argv[argv.index("--output-schema") - 2 : argv.index("--output-schema")] == [
+            "-c",
+            f'sandbox_workspace_write.writable_roots=["{project}/.git", '
+            f'"{project}/.git/worktrees/linked"]',
         ]
         assert len([arg for arg in argv if arg.startswith("sandbox_workspace_write.")]) == 1
 

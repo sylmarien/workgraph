@@ -178,6 +178,9 @@ _Avoid_: Workspace, checkout
 **Run git directory**:
 The common git directory of the run working tree. A mount names it with the source `@git`.
 
+**Working tree git directory**:
+The git directory of the run working tree. It equals the run git directory in a main working tree, and it is `<run git directory>/worktrees/<name>` in a linked worktree.
+
 **Network rule**:
 A catalog entry that gives a node network destinations: hosts through workgraph's proxy, host loopback ports, or the open network.
 _Avoid_: Allowlist, firewall rule

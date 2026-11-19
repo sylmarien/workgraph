@@ -54,6 +54,11 @@ The run input names a GitHub issue. Read it, implement it, write tests.
   `-c sandbox_workspace_write.writable_roots=[<run git directory>]` on a
   fresh and on a resumed spawn. The run git directory is the common git
   directory of the repository, `<repository>/.git`, also for a linked
+  worktree. When the target directory is in a linked worktree, the override
+  names a second writable root, the working tree git directory
+  `<repository>/.git/worktrees/<name>`:
+  `-c sandbox_workspace_write.writable_roots=[<run git directory>, <working tree git directory>]`.
+  The second writable root makes `git add` and `git commit` work in a linked
   worktree. A Codex agent node under `workspace-write` can write the run git
   directory, its hooks and its `config` included.
 - Pi ignores the frontmatter `tools` and `description`. The workflow's

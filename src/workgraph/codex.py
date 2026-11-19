@@ -94,11 +94,17 @@ def _build_session_dependent_argv(invocation: AgentInvocation) -> list[str]:
 
 
 def _build_writable_roots_argv(invocation: AgentInvocation) -> list[str]:
-    """Return the `-c` override that makes the run git directory writable, or nothing."""
+    """Return the `-c` override that makes the run git directory and the working tree git
+    directory writable, or nothing."""
     if invocation.sandbox != "workspace-write" or invocation.run_git_directory is None:
         return []
-    writable_root = _format_toml_string(str(invocation.run_git_directory))
-    return ["-c", f"sandbox_workspace_write.writable_roots=[{writable_root}]"]
+    git_directories = [invocation.run_git_directory]
+    if invocation.working_tree_git_directory not in (None, invocation.run_git_directory):
+        git_directories.append(invocation.working_tree_git_directory)
+    writable_roots = ", ".join(
+        _format_toml_string(str(git_directory)) for git_directory in git_directories
+    )
+    return ["-c", f"sandbox_workspace_write.writable_roots=[{writable_roots}]"]
 
 
 def _build_web_search_argv(invocation: AgentInvocation) -> list[str]:
