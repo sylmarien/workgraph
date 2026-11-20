@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.15.1 (2026-11-20)
+
+### Bug Fixes
+
+- Make the working tree git directory writable for Codex in a linked worktree
+  ([`d62dc17`](https://github.com/sylmarien/workgraph/commit/d62dc17e90ae897a8058ca05084563286ba13de0))
+
+
 ## v0.15.0 (2026-11-18)
 
 ### Features
