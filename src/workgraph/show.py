@@ -551,6 +551,11 @@ class _JournalRenderer:
                 event_text = format_stop_line(event, event["reason"], event.get("question"))
             case "mount_skipped":
                 event_text = Text(f"mount '{event['mount']}' skipped: {event['source']} is missing")
+            case "variable_skipped":
+                event_text = Text(
+                    f"variable {event['variable']} of '{event['entry']}' skipped:"
+                    f" host variable {event['source']} is not set"
+                )
             case "network_denied":
                 event_text = Text(
                     f"node '{parse_node_name(event['node'])}': network denied {event['host']}:{event['port']}"

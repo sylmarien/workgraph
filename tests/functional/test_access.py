@@ -144,3 +144,41 @@ def test_access_has_no_effect_with_sandboxing_none(
     assert not missing_home_source.exists()
     assert not (RUN_DIR / "mounts").exists()
     assert "mount_skipped" not in [event["event"] for event in read_project_journal(project)]
+
+
+def test_a_variable_entry_has_no_effect_with_sandboxing_none(
+    project: Path,
+    home: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    write_user_configuration(
+        home,
+        "podman",
+        {
+            "sandboxing": "none",
+            "variables": {
+                "token": {
+                    "set": {"WG_LITERAL": "literal value", "WG_SOURCED": {"source": "WG_MISSING"}}
+                }
+            },
+        },
+    )
+    # The command passes only when the entry did not set WG_LITERAL.
+    write_workflow(
+        project,
+        "command_with_access",
+        {
+            "nodes.check.command": "sh -c 'test -z \"${WG_LITERAL+x}\" && touch on-host'",
+            "nodes.check.access": ["token"],
+        },
+        WORKFLOW_NAME,
+    )
+    monkeypatch.delenv("WG_LITERAL", raising=False)
+    monkeypatch.delenv("WG_MISSING", raising=False)
+    assert main(["run", WORKFLOW_NAME, "input"]) == 0
+    captured = capsys.readouterr()
+    assert mask_durations(captured.out) == "check: pass\nEND · spent Ns\n"
+    assert captured.err == ""
+    assert (project / "on-host").exists()
+    assert "variable_skipped" not in [event["event"] for event in read_project_journal(project)]

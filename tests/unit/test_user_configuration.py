@@ -6,9 +6,11 @@ import pytest
 
 from tests.helpers import write_user_configuration
 from workgraph.user_configuration import (
+    HostVariable,
     Mount,
     NetworkRule,
     UserConfiguration,
+    VariableEntry,
     load_user_configuration,
 )
 
@@ -196,3 +198,54 @@ def test_load_user_configuration_reads_the_keys_of_a_network_rule(
     write_user_configuration(home, "podman", {"networks": {"web": configured_rule}})
 
     assert load_user_configuration().networks == {"web": expected_rule}
+
+
+def test_load_user_configuration_reads_a_variable_entry_with_a_literal_an_empty_literal_and_a_source_in_set_order(
+    home: Path,
+) -> None:
+    write_user_configuration(
+        home,
+        "podman",
+        {
+            "variables": {
+                "github-read-token": {
+                    "set": {
+                        "WG_LITERAL": "literal value",
+                        "WG_EMPTY": "",
+                        "WG_RENAMED": {"source": "WG_HOST_SOURCE"},
+                    }
+                }
+            }
+        },
+    )
+    expected_variables: dict[str, str | HostVariable] = {
+        "WG_LITERAL": "literal value",
+        "WG_EMPTY": "",
+        "WG_RENAMED": HostVariable("WG_HOST_SOURCE"),
+    }
+
+    variables = load_user_configuration().variables
+
+    assert variables == {
+        "github-read-token": VariableEntry(variables=expected_variables, optional=False)
+    }
+    assert list(variables["github-read-token"].variables) == list(expected_variables)
+    assert variables["github-read-token"].optional is False
+
+
+def test_load_user_configuration_reads_a_group_that_lists_a_variable_entry(home: Path) -> None:
+    write_user_configuration(
+        home,
+        "podman",
+        {
+            "variables": {"token": {"set": {"WG_LITERAL": "literal value"}}},
+            "groups": {"credentials": ["token"]},
+        },
+    )
+
+    user_configuration = load_user_configuration()
+
+    assert user_configuration.groups == {"credentials": ["token"]}
+    assert user_configuration.variables == {
+        "token": VariableEntry(variables={"WG_LITERAL": "literal value"}, optional=False)
+    }

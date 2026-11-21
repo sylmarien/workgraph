@@ -8,4 +8,6 @@ selinux = "confined"
 
 [networks]
 
+[variables]
+
 [groups]

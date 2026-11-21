@@ -17,5 +17,12 @@ destination = "/srv/x"
 [networks.web]
 hosts = ["example.com"]
 
+[variables.token]
+optional = false
+
+[variables.token.set]
+WG_TOKEN = { source = "WG_HOST_TOKEN" }
+WG_MODE = "read"
+
 [groups]
 base = ["cache"]

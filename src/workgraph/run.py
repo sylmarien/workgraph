@@ -36,12 +36,14 @@ from workgraph.harness import (
 from workgraph.proxy import start_connect_proxy
 from workgraph.sandboxing import (
     NODE_RUN_FILE_VARIABLES,
+    SkippedVariable,
     build_podman_argv,
     build_prepared_mounts,
     check_podman_on_path,
     create_home_directory,
     find_home_mount_source,
     list_container_mounts,
+    list_entry_variables,
     list_home_variables,
     list_proxy_variables,
     merge_network_rules,
@@ -78,7 +80,16 @@ GREY = "grey66"
 
 _JOURNAL_LOCK = threading.Lock()
 _STATE_LOCK = threading.Lock()
-_SPAWNS_IN_PROGRESS: dict[subprocess.Popen[bytes], str | None] = {}
+
+
+class SpawnContainer(NamedTuple):
+    """The container of a podman spawn and the environment of its podman process."""
+
+    name: str
+    env: dict[str, str] | None
+
+
+_SPAWNS_IN_PROGRESS: dict[subprocess.Popen[bytes], SpawnContainer | None] = {}
 _SPAWNS_IN_PROGRESS_LOCK = threading.Lock()
 _SPAWNS_REFUSED = threading.Event()
 
@@ -188,7 +199,7 @@ def run_workflow(
                 f"a run is stopped at {previous_state['node']};"
                 " resume it, or pass --discard to start a new run"
             )
-        user_configuration, skipped_mounts = _check_start_when_sandboxed(
+        user_configuration, skipped_mounts, skipped_variables = _check_start_when_sandboxed(
             workflow_name, workflow, user_configuration, directory
         )
         _wipe_run_record(directory)
@@ -198,6 +209,7 @@ def run_workflow(
             directory, "run", workflow=workflow_name, input=run_input, start=workflow["start"]
         )
         _append_mount_skipped_events(directory, skipped_mounts)
+        _append_variable_skipped_events(directory, skipped_variables)
         _run_nodes(
             workflow,
             state,
@@ -235,15 +247,16 @@ def _check_start_when_sandboxed(
     workflow: WorkflowDefinition,
     user_configuration: UserConfiguration,
     directory: Path,
-) -> tuple[UserConfiguration, dict[str, Mount]]:
+) -> tuple[UserConfiguration, dict[str, Mount], list[SkippedVariable]]:
     """Run the start check when the user configuration selects podman.
 
-    It returns the user configuration with the resolved mounts and the resolved harness commands
-    of the start check, and the skipped mounts. With sandboxing "none", it returns the user
-    configuration as given and no skipped mount.
+    It returns the user configuration with the resolved mounts, the resolved variable entries, and
+    the resolved harness commands of the start check, the skipped mounts, and the skipped variables.
+    With sandboxing "none", it returns the user configuration as given, no skipped mount, and no
+    skipped variable.
     """
     if user_configuration.sandboxing != "podman":
-        return user_configuration, {}
+        return user_configuration, {}, []
     start_check_result = run_start_check(
         workflow_name,
         workflow,
@@ -255,12 +268,14 @@ def _check_start_when_sandboxed(
         replace(
             user_configuration,
             mounts=start_check_result.resolved_mounts,
+            resolved_variables=start_check_result.resolved_variables,
             harness_commands={
                 **user_configuration.harness_commands,
                 **start_check_result.resolved_harness_commands,
             },
         ),
         start_check_result.skipped_mounts,
+        start_check_result.skipped_variables,
     )
 
 
@@ -268,6 +283,20 @@ def _append_mount_skipped_events(directory: Path, skipped_mounts: dict[str, Moun
     """Append one mount_skipped event per skipped mount to the journal."""
     for mount_name, mount in skipped_mounts.items():
         _append_journal_event(directory, "mount_skipped", mount=mount_name, source=mount.source)
+
+
+def _append_variable_skipped_events(
+    directory: Path, skipped_variables: list[SkippedVariable]
+) -> None:
+    """Append one variable_skipped event per skipped variable to the journal."""
+    for skipped_variable in skipped_variables:
+        _append_journal_event(
+            directory,
+            "variable_skipped",
+            entry=skipped_variable.entry,
+            variable=skipped_variable.variable,
+            source=skipped_variable.source,
+        )
 
 
 def read_state(directory: Path) -> dict[str, Any] | None:
@@ -443,7 +472,7 @@ def resume_run(
         stop_reason = state.get("stopped")
         _check_decision(current_node, stop_reason == "gate", decision, feedback)
         _check_instruction(workflow, current_node, decision, instruction)
-        user_configuration, skipped_mounts = _check_start_when_sandboxed(
+        user_configuration, skipped_mounts, skipped_variables = _check_start_when_sandboxed(
             state["workflow"], workflow, user_configuration, directory
         )
         resume_event: dict[str, Any] = {
@@ -459,6 +488,7 @@ def resume_run(
         state.update(stopped=None, reason=None)
         _record_event(directory, current_node, decision, "resume", **resume_event)
         _append_mount_skipped_events(directory, skipped_mounts)
+        _append_variable_skipped_events(directory, skipped_variables)
         _run_nodes(
             workflow, state, directory, user_configuration, grace_entry=True, stop_node=current_node
         )
@@ -1188,7 +1218,7 @@ def cancel_spawn(process: subprocess.Popen[bytes]) -> None:
 
     A gone process is no error.
     """
-    container_name = _SPAWNS_IN_PROGRESS.get(process)
+    spawn_container = _SPAWNS_IN_PROGRESS.get(process)
     with suppress(ProcessLookupError):
         os.killpg(process.pid, signal.SIGSTOP)
     descendant_pidfds: list[int] = []
@@ -1203,8 +1233,8 @@ def cancel_spawn(process: subprocess.Popen[bytes]) -> None:
                 signal.pidfd_send_signal(descendant_pidfd, signal.SIGKILL)
             os.close(descendant_pidfd)
         process.wait()
-        if container_name is not None:
-            remove_container(container_name)
+        if spawn_container is not None:
+            remove_container(spawn_container.name, spawn_container.env)
 
 
 def cancel_spawns_in_progress() -> None:
@@ -1264,7 +1294,9 @@ def _start_spawn(
                 stderr=stderr,
                 start_new_session=True,
             )
-            _SPAWNS_IN_PROGRESS[process] = container_name
+            _SPAWNS_IN_PROGRESS[process] = (
+                None if container_name is None else SpawnContainer(container_name, env)
+            )
     except (OSError, ValueError, IndexError) as error:
         raise _build_spawn_failure(node_run_name, error) from error
     return process
@@ -1284,7 +1316,8 @@ def _spawn(
 
     The command reads the prompt on stdin when _spawn receives one, and no stdin otherwise.
     The command runs in env, which defaults to workgraph's environment.
-    A spawn of podman run receives the name of its container, which a cancellation removes.
+    A spawn of podman run receives the name of its container, which a cancellation removes with
+    podman in env.
     _spawn cancels the spawn when the spent time reaches the hard limit, and when an interrupt
     reaches it. _spawn raises KeyboardInterrupt for a spawn that cancel_spawns_in_progress
     cancelled or refused.
@@ -1344,6 +1377,7 @@ def _spawn_in_container(
         home_directory,
     )
     home_variables = list_home_variables(run_context.user_configuration, access)
+    entry_variables = list_entry_variables(run_context.user_configuration, access)
     container_name = f"workgraph-{secrets.token_hex(8)}"
     network_rule = merge_network_rules(run_context.user_configuration, access)
 
@@ -1376,6 +1410,7 @@ def _spawn_in_container(
             network_rule=network_rule,
             proxy_port=proxy_port,
             proxy_variables=proxy_variables,
+            entry_variables=entry_variables,
         )
         create_home_directory(home_directory, container_mounts)
         return _spawn(
@@ -1384,7 +1419,7 @@ def _spawn_in_container(
             run_context.directory,
             run_context.hard_time_limit,
             spent_time,
-            {**env, **home_variables, **proxy_variables},
+            {**env, **home_variables, **proxy_variables, **entry_variables},
             prompt,
             container_name,
         )

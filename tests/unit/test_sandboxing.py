@@ -22,18 +22,23 @@ from workgraph.sandboxing import (
     PreparedDirectory,
     PreparedEntry,
     SandboxingError,
+    SkippedVariable,
     build_podman_argv,
     build_prepared_mounts,
     check_node_access,
     list_container_mounts,
+    list_entry_variables,
     list_home_variables,
     list_proxy_variables,
     merge_network_rules,
 )
 from workgraph.user_configuration import (
+    HostVariable,
     Mount,
     NetworkRule,
+    ResolvedVariableEntry,
     UserConfiguration,
+    VariableEntry,
     load_user_configuration,
 )
 from workgraph.workflow import WorkflowDefinition, load_workflow
@@ -55,14 +60,17 @@ def build_mount(source: Path, destination: str | None = None) -> Mount:
     return Mount(str(source), destination or str(source), read_only=True)
 
 
-def build_user_configuration(mounts: dict[str, Mount]) -> UserConfiguration:
-    """Build a user configuration with sandboxing "podman" and the mounts."""
+def build_user_configuration(
+    mounts: dict[str, Mount], variables: dict[str, VariableEntry] | None = None
+) -> UserConfiguration:
+    """Build a user configuration with sandboxing "podman", the mounts, and the variable entries."""
     return UserConfiguration(
         harness_commands={"claude": ["claude"], "codex": ["codex"], "pi": ["pi"]},
         sandboxing="podman",
         podman_image="docker.io/library/debian:bookworm-slim",
         podman_selinux="confined",
         mounts=mounts,
+        variables=variables or {},
     )
 
 
@@ -333,6 +341,288 @@ def test_a_network_rule_of_the_access_passes_the_start_check_and_is_neither_kept
         "cache": Mount(str(cache_source), str(cache_source), read_only=True)
     }
     assert start_check_mounts.skipped_mounts == {}
+
+
+def test_a_variable_entry_of_the_access_passes_the_access_name_rule_and_resolves_its_literals_and_sources(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("WG_HOST_SOURCE", "host value")
+    entry = VariableEntry(
+        {
+            "WG_LITERAL": "literal value",
+            "WG_EMPTY": "",
+            "WG_RENAMED": HostVariable("WG_HOST_SOURCE"),
+        }
+    )
+    user_configuration = build_user_configuration({}, variables={"token": entry})
+    workflow = write_then_load_workflow(
+        project, "command_with_access", {"nodes.check.access": ["token"]}
+    )
+
+    start_check_result = check_node_access(
+        WORKFLOW_NAME,
+        workflow,
+        user_configuration,
+        os.path.realpath(project),
+        str(project / ".workgraph" / "run"),
+    )
+
+    assert start_check_result.resolved_variables == {
+        "token": ResolvedVariableEntry(
+            {"WG_LITERAL": "literal value", "WG_EMPTY": "", "WG_RENAMED": "host value"}
+        )
+    }
+    assert start_check_result.skipped_variables == []
+    assert start_check_result.resolved_mounts == {}
+    assert start_check_result.skipped_mounts == {}
+
+
+@pytest.mark.parametrize(
+    ("access", "groups"),
+    [(["zeta", "alpha"], {}), (["pair"], {"pair": ["zeta", "alpha"]})],
+    ids=["direct", "through-a-group"],
+)
+def test_a_variable_set_by_two_entries_fails_and_names_the_first_entry_first(
+    project: Path, monkeypatch: pytest.MonkeyPatch, access: list[str], groups: dict[str, list[str]]
+) -> None:
+    monkeypatch.setenv("WG_HOST_SOURCE", "host value")
+    user_configuration = replace(
+        build_user_configuration(
+            {},
+            variables={
+                "zeta": VariableEntry(
+                    {"WG_ONLY_ZETA": "zeta value", "WG_SHARED": HostVariable("WG_HOST_SOURCE")}
+                ),
+                "alpha": VariableEntry({"WG_SHARED": "alpha value", "WG_ONLY_ALPHA": "alpha"}),
+            },
+        ),
+        groups=groups,
+    )
+    workflow = write_then_load_workflow(
+        project, "command_with_access", {"nodes.check.access": access}
+    )
+
+    with pytest.raises(SandboxingError) as error:
+        check_node_access(
+            WORKFLOW_NAME,
+            workflow,
+            user_configuration,
+            os.path.realpath(project),
+            str(project / ".workgraph" / "run"),
+        )
+
+    assert str(error.value) == (
+        f"{WORKFLOW_NAME}: node 'check': variable WG_SHARED is set by 'zeta' and 'alpha'"
+    )
+
+
+def test_the_duplicate_rule_compares_a_variable_that_an_optional_entry_skips(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("WG_MISSING", raising=False)
+    user_configuration = build_user_configuration(
+        {},
+        variables={
+            "zeta": VariableEntry({"WG_SHARED": HostVariable("WG_MISSING")}, optional=True),
+            "alpha": VariableEntry({"WG_SHARED": "alpha value"}),
+        },
+    )
+    workflow = write_then_load_workflow(
+        project, "command_with_access", {"nodes.check.access": ["zeta", "alpha"]}
+    )
+
+    with pytest.raises(SandboxingError) as error:
+        check_node_access(
+            WORKFLOW_NAME,
+            workflow,
+            user_configuration,
+            os.path.realpath(project),
+            str(project / ".workgraph" / "run"),
+        )
+
+    assert str(error.value) == (
+        f"{WORKFLOW_NAME}: node 'check': variable WG_SHARED is set by 'zeta' and 'alpha'"
+    )
+
+
+def test_an_entry_reached_twice_through_groups_counts_once(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("WG_HOST_SOURCE", "host value")
+    entry = VariableEntry(
+        {"WG_LITERAL": "literal value", "WG_RENAMED": HostVariable("WG_HOST_SOURCE")}
+    )
+    user_configuration = replace(
+        build_user_configuration({}, variables={"token": entry}),
+        groups={"left": ["token"], "right": ["token"]},
+    )
+    workflow = write_then_load_workflow(
+        project, "command_with_access", {"nodes.check.access": ["left", "right"]}
+    )
+
+    start_check_result = check_node_access(
+        WORKFLOW_NAME,
+        workflow,
+        user_configuration,
+        os.path.realpath(project),
+        str(project / ".workgraph" / "run"),
+    )
+
+    assert start_check_result.resolved_variables == {
+        "token": ResolvedVariableEntry({"WG_LITERAL": "literal value", "WG_RENAMED": "host value"})
+    }
+    assert start_check_result.skipped_variables == []
+
+
+def test_a_missing_host_variable_of_a_non_optional_entry_fails_the_access_check(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("WG_MISSING", raising=False)
+    monkeypatch.setenv("WG_HOST_SOURCE", "host value")
+    entry = VariableEntry(
+        {
+            "WG_LITERAL": "literal value",
+            "WG_ABSENT": HostVariable("WG_MISSING"),
+            "WG_RENAMED": HostVariable("WG_HOST_SOURCE"),
+        }
+    )
+    user_configuration = build_user_configuration({}, variables={"token": entry})
+    workflow = write_then_load_workflow(
+        project, "chain", {"nodes.first.access": ["token"], "nodes.second.access": ["token"]}
+    )
+
+    with pytest.raises(SandboxingError) as error:
+        check_node_access(
+            WORKFLOW_NAME,
+            workflow,
+            user_configuration,
+            os.path.realpath(project),
+            str(project / ".workgraph" / "run"),
+        )
+
+    assert str(error.value) == (
+        f"{WORKFLOW_NAME}: node 'first': host variable WG_MISSING is not set"
+    )
+
+
+def test_an_optional_entry_skips_a_missing_host_variable_once_across_nodes_and_keeps_its_other_variables(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("WG_MISSING", raising=False)
+    monkeypatch.setenv("WG_HOST_SOURCE", "host value")
+    entry = VariableEntry(
+        {
+            "WG_LITERAL": "literal value",
+            "WG_ABSENT": HostVariable("WG_MISSING"),
+            "WG_RENAMED": HostVariable("WG_HOST_SOURCE"),
+        },
+        optional=True,
+    )
+    user_configuration = build_user_configuration({}, variables={"token": entry})
+    workflow = write_then_load_workflow(
+        project, "chain", {"nodes.first.access": ["token"], "nodes.second.access": ["token"]}
+    )
+
+    start_check_result = check_node_access(
+        WORKFLOW_NAME,
+        workflow,
+        user_configuration,
+        os.path.realpath(project),
+        str(project / ".workgraph" / "run"),
+    )
+
+    assert start_check_result.skipped_variables == [
+        SkippedVariable("token", "WG_ABSENT", "WG_MISSING")
+    ]
+    assert {
+        name: resolved_entry.variables
+        for name, resolved_entry in start_check_result.resolved_variables.items()
+    } == {"token": {"WG_LITERAL": "literal value", "WG_RENAMED": "host value"}}
+
+
+def test_a_host_variable_set_to_the_empty_string_counts_as_set(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("WG_EMPTY_HOST", "")
+    entry = VariableEntry(
+        {"WG_EMPTY_RENAMED": HostVariable("WG_EMPTY_HOST"), "WG_LITERAL": "literal value"},
+        optional=True,
+    )
+    user_configuration = build_user_configuration({}, variables={"token": entry})
+    workflow = write_then_load_workflow(
+        project, "command_with_access", {"nodes.check.access": ["token"]}
+    )
+
+    start_check_result = check_node_access(
+        WORKFLOW_NAME,
+        workflow,
+        user_configuration,
+        os.path.realpath(project),
+        str(project / ".workgraph" / "run"),
+    )
+
+    assert start_check_result.skipped_variables == []
+    assert {
+        name: resolved_entry.variables
+        for name, resolved_entry in start_check_result.resolved_variables.items()
+    } == {"token": {"WG_EMPTY_RENAMED": "", "WG_LITERAL": "literal value"}}
+
+
+@pytest.mark.parametrize(
+    ("workflow_file", "access_key", "access", "build_expected_message"),
+    [
+        (
+            "command_with_access",
+            "nodes.check.access",
+            ["token", "outer", "inner"],
+            lambda outer_source: (
+                f"{WORKFLOW_NAME}: node 'check': mount 'inner': mount point "
+                f"{outer_source}/missing does not exist inside read-only mount 'outer'"
+            ),
+        ),
+        (
+            "agents",
+            "defaults.access",
+            ["token"],
+            lambda outer_source: f"{WORKFLOW_NAME}: node 'plan': harness claude has no home mount",
+        ),
+    ],
+    ids=["mount-point-rule", "harness-rules"],
+)
+def test_the_variable_rules_run_after_the_mount_point_rule_and_the_harness_rules(
+    project: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    workflow_file: str,
+    access_key: str,
+    access: list[str],
+    build_expected_message: Callable[[Path], str],
+) -> None:
+    monkeypatch.delenv("WG_MISSING", raising=False)
+    outer_source = tmp_path / "outer-source"
+    outer_source.mkdir()
+    inner_source = tmp_path / "inner-source"
+    inner_source.mkdir()
+    outer_destination = tmp_path / "outer-destination"
+    user_configuration = build_user_configuration(
+        {
+            "outer": build_mount(outer_source, str(outer_destination)),
+            "inner": build_mount(inner_source, str(outer_destination / "missing")),
+        },
+        variables={"token": VariableEntry({"WG_ABSENT": HostVariable("WG_MISSING")})},
+    )
+    workflow = write_then_load_workflow(project, workflow_file, {access_key: access})
+
+    with pytest.raises(SandboxingError) as error:
+        check_node_access(
+            WORKFLOW_NAME,
+            workflow,
+            user_configuration,
+            os.path.realpath(project),
+            str(project / ".workgraph" / "run"),
+        )
+
+    assert str(error.value) == build_expected_message(outer_source)
 
 
 @pytest.mark.parametrize(
@@ -1795,6 +2085,40 @@ def test_list_home_variables_sets_the_home_variable_of_each_home_mount_unless_it
     }
 
 
+def test_list_entry_variables_maps_the_variables_of_the_expanded_access_in_access_order_and_set_order() -> (
+    None
+):
+    user_configuration = replace(
+        build_user_configuration({"cache": build_mount(Path("/srv/cache"))}),
+        resolved_variables={
+            "zulu": ResolvedVariableEntry(
+                {"WG_TOKEN": "secret", "WG_EMPTY": "", "WG_MODE": "read"}
+            ),
+            "alpha": ResolvedVariableEntry({"WG_REGION": "eu", "WG_ACCOUNT": "main"}),
+            "unlisted": ResolvedVariableEntry({"WG_UNLISTED": "never"}),
+        },
+        networks={"web": NetworkRule(frozenset({("example.com", 443)}))},
+        groups={"bundle": ["cache", "alpha", "zulu"]},
+    )
+
+    entry_variables = list_entry_variables(user_configuration, ["zulu", "web", "bundle"])
+
+    assert entry_variables == {
+        "WG_TOKEN": "secret",
+        "WG_EMPTY": "",
+        "WG_MODE": "read",
+        "WG_REGION": "eu",
+        "WG_ACCOUNT": "main",
+    }
+    assert list(entry_variables.items()) == [
+        ("WG_TOKEN", "secret"),
+        ("WG_EMPTY", ""),
+        ("WG_MODE", "read"),
+        ("WG_REGION", "eu"),
+        ("WG_ACCOUNT", "main"),
+    ]
+
+
 @pytest.mark.parametrize("read_only", [True, False])
 def test_list_container_mounts_puts_the_prepared_directory_then_its_bound_entries_in_sorted_order(
     tmp_path: Path, home: Path, read_only: bool
@@ -1849,6 +2173,7 @@ def test_list_container_mounts_puts_the_prepared_directory_then_its_bound_entrie
         network_rule=NetworkRule(frozenset()),
         proxy_port=None,
         proxy_variables={},
+        entry_variables={},
     )
 
     prepared_mode = ",ro=true" if read_only else ""
@@ -1928,6 +2253,7 @@ def test_build_podman_argv_passes_the_network_and_the_proxy_variables_after_the_
         network_rule=network_rule,
         proxy_port=proxy_port,
         proxy_variables=proxy_variables,
+        entry_variables={},
     )
 
     assert [argv[index + 1] for index, argument in enumerate(argv) if argument == "--network"] == [
@@ -1941,6 +2267,48 @@ def test_build_podman_argv_passes_the_network_and_the_proxy_variables_after_the_
         *proxy_variables,
         "WORKGRAPH_STORE",
     ]
+
+
+def test_build_podman_argv_passes_each_entry_variable_by_name_after_the_other_variables_and_no_value() -> (
+    None
+):
+    entry_variables = {
+        "WG_FIRST": "marker-value-one",
+        "PATH": "/marker/bin",
+        "WG_SECOND": "marker-value-two",
+    }
+
+    argv = build_podman_argv(
+        "container",
+        "node#1",
+        build_user_configuration({}),
+        "/work",
+        [],
+        {"WORKGRAPH_STORE": "/run/store"},
+        {"CLAUDE_CONFIG_DIR": "/srv/claude-home"},
+        ["true"],
+        interactive=False,
+        network_rule=NetworkRule(frozenset({("example.com", 443)})),
+        proxy_port=4567,
+        proxy_variables=dict(PROXY_VARIABLES_FOR_PORT_4567),
+        entry_variables=entry_variables,
+    )
+
+    assert [argv[index + 1] for index, argument in enumerate(argv) if argument == "--env"] == [
+        "HOME",
+        "PATH",
+        "CLAUDE_CONFIG_DIR",
+        "HTTPS_PROXY",
+        "https_proxy",
+        "NO_PROXY",
+        "no_proxy",
+        "WORKGRAPH_STORE",
+        "WG_FIRST",
+        "WG_SECOND",
+    ]
+    for value in entry_variables.values():
+        assert not [item for item in argv if value in item]
+    assert argv[-2:] == ["docker.io/library/debian:bookworm-slim", "true"]
 
 
 @pytest.mark.parametrize("copy", [True, False], ids=["copied-file-source", "bound-file-source"])

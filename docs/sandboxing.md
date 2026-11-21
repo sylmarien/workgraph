@@ -3,9 +3,9 @@
 Sandboxing isolates the spawns of a run. The key `sandboxing` of the
 [user configuration file](user-configuration.md#sandboxing) selects it:
 `"podman"` runs every spawn in a rootless podman container, and `"none"` runs
-every spawn on the host. A node lists the mounts, the network rules, and the
-groups of the catalog in its `access` setting, and its container receives every
-mount that the access reaches.
+every spawn on the host. A node lists the mounts, the network rules, the
+variable entries, and the groups of the catalog in its `access` setting, and its
+container receives every mount that the access reaches.
 
 ## Container
 
@@ -71,11 +71,12 @@ own errors and writes them to the stderr file, so the node run ends with
 `fail`. The handoff of a failed node run names the node's command, not the
 podman command.
 
-The `podman` process runs with the environment of workgraph. For a command node
-run and a script node run, workgraph sets or removes the variables
-`WORKGRAPH_STORE`, `WORKGRAPH_HANDOFF`, and `WORKGRAPH_INSTRUCTION` under the
-rules of a command node run on the host. An agent node run receives none of
-them, even when the environment of workgraph holds them.
+The `podman` process runs with the environment of workgraph and the variables
+of the variable entries of the access. For a command node run and a script node
+run, workgraph sets or removes the variables `WORKGRAPH_STORE`,
+`WORKGRAPH_HANDOFF`, and `WORKGRAPH_INSTRUCTION` under the rules of a command
+node run on the host. An agent node run receives none of them, even when the
+environment of workgraph holds them.
 
 A map node run and a gate node run spawn no container. Each fanned-out node run
 of a map node runs in its own container.
@@ -265,7 +266,8 @@ journal. A failed build at `resume` writes no `resume` event.
 The container of an agent node run, a command node run, or a script node run
 receives only these variables:
 
-- `HOME` and `PATH`, with the values of the environment of workgraph.
+- `HOME` and `PATH`, with the values of the environment of workgraph. A variable
+  entry that sets `PATH` replaces the `PATH` of the container.
 - The home variable of each kept home mount of the expanded access, set to the
   destination of the mount. The home variable is `CLAUDE_CONFIG_DIR` for a
   Claude home mount, `CODEX_HOME` for a Codex home mount, and
@@ -282,14 +284,29 @@ receives only these variables:
   `WORKGRAPH_HANDOFF`, and `WORKGRAPH_INSTRUCTION`, under the rules of a command
   node run on the host. See [Store](workflow-files.md#store). An agent node run
   receives none of the three, even when the environment of workgraph holds them.
+- The variables of each variable entry of the expanded access, in access order
+  and `set` order:
+  - A literal gives its value.
+  - A source gives the value that the host variable has in the environment of
+    workgraph at the start check.
+  - workgraph does not pass a skipped variable, so an image variable of the
+    same name keeps its value; see [Access check](#access-check). A skipped
+    `PATH` is the exception: the container receives the `PATH` of the
+    environment of workgraph.
 - The variables that the image sets with `ENV`. A variable that workgraph
   passes replaces an image variable of the same name.
 
 podman also sets `container` and `HOSTNAME`. No other variable of the
 environment of workgraph reaches the container.
 
-workgraph passes each variable as `--env NAME` with no value. The `podman`
-process holds the value in its environment.
+workgraph passes each variable as `--env NAME` with no value. The `--env`
+options of the variable entries follow the other `--env` options, in access
+order and `set` order. `PATH` keeps its single `--env PATH`. The `podman`
+process holds each value in its environment, so no value appears in the podman
+argv, the journal, or the run record.
+
+With sandboxing `"none"`, every spawn inherits the environment of workgraph, and
+a variable entry has no effect.
 
 ## Network
 
@@ -371,7 +388,9 @@ The hard time limit, an interrupt, and the cancellation of a fan-out each
 cancel a spawn. For the spawn of a `podman run` command, the cancellation kills
 the process group and the descendants of the `podman run` process and reaps it,
 as on the host. Then it runs `podman rm -f -t0 <name>`, with `<name>` the name of
-the container, which removes the container.
+the container, which removes the container. `podman rm` runs in the environment
+of the `podman run` process, so a variable entry that sets a variable that
+podman reads also applies to the removal.
 
 A failed `podman rm` raises no error.
 
@@ -434,9 +453,9 @@ and a host without git, makes the source missing.
 
 The rules and messages are:
 
-- A name that none of `[mounts]`, `[networks]`, and `[groups]` defines fails with
-  `access name '<name>' is not in the catalog`. The message covers a name that
-  `access` lists directly.
+- A name that none of `[mounts]`, `[networks]`, `[variables]`, and `[groups]`
+  defines fails with `access name '<name>' is not in the catalog`. The message
+  covers a name that `access` lists directly.
 - A path source that does not exist after `~` expansion fails with
   `mount '<name>': source <path> is missing`. A symbolic link to a missing
   target counts as missing.
@@ -491,8 +510,9 @@ Each message names the mount at fault, not the group that reaches it. With
 A mount that the expanded access reaches twice, directly or through groups,
 mounts once and passes the same-destination rule.
 
-A network rule of the expanded access passes the rules of a name. It is neither
-a kept mount nor a skipped mount, and it gets no `mount_skipped` event.
+A network rule or a variable entry of the expanded access passes the rules of a
+name. Neither is a kept mount or a skipped mount, and neither gets a
+`mount_skipped` event.
 
 After the rules of the names of a node, the check applies the mount point rule
 to the node. It covers the mounts of the access that the check keeps, in access
@@ -538,12 +558,40 @@ Every agent node of that harness reuses the real path for rule 3. Every agent
 node spawn of that `run` or `resume` runs the real path, then the leading
 arguments of the harness command, then the harness arguments.
 
+After the mount point rule, and after the harness rules for an agent node, the
+check applies the variable rules to the node. It visits the variable entries of
+the expanded access in access order and the variables of each entry in `set`
+order. It applies these rules to each variable, in this order:
+
+1. A variable that an earlier variable entry of the expanded access sets fails
+   with `variable <variable> is set by '<a>' and '<b>'`. `<a>` and `<b>` are
+   variable entries, and `<a>` comes first in the access. The rule compares
+   every variable of `set`, also a variable that rule 2 skips.
+2. A `source` whose host variable is absent from the environment of workgraph
+   fails with `host variable <host variable> is not set`. A variable entry with
+   `optional = true` skips that variable instead and keeps its other variables.
+   A host variable set to the empty string counts as set.
+
+A variable entry that the expanded access reaches twice, directly or through
+groups, passes rule 1. The check reads the host variables from the environment
+of workgraph at each `run` and each `resume`.
+
 `run` appends one `mount_skipped` event to the journal for each skipped mount,
 after the `run` event. `resume` appends them after the `resume` event. The
 event holds `mount`, the name of the mount, and `source`, the source of the
 mount. A skipped mount that groups reach gets one event, which names the
-mount. `show-journal` renders it. The event prints no progress line. With
-sandboxing `"none"`, workgraph runs no start check and writes no event.
+mount. `show-journal` renders it. The event prints no progress line.
+
+`run` appends one `variable_skipped` event to the journal for each skipped
+variable, after the `run` event and the `mount_skipped` events. `resume`
+appends them after the `resume` event and the `mount_skipped` events. The event
+holds `entry`, the name of the variable entry, `variable`, the name of the
+skipped variable, and `source`, the name of its host variable. A variable that
+several nodes skip gets one event. `show-journal` renders it as
+`variable <variable> of '<entry>' skipped: host variable <source> is not set`.
+The event prints no progress line.
+
+With sandboxing `"none"`, workgraph runs no start check and writes no event.
 
 ### Place of the checks
 
@@ -556,45 +604,43 @@ sandboxing `"none"`, workgraph runs no start check and writes no event.
 
 ## Limits
 
-A source path, a destination path, or an entry path that holds a comma breaks
-the `--mount` value. The start check does not refuse such a path.
+- A source path, a destination path, or an entry path that holds a comma breaks
+  the `--mount` value. The start check does not refuse such a path.
+- A `resume` keeps the paths that a prepared directory holds. An `exclude` that
+  the user adds before a `resume` takes effect at the next `run`.
+- A value of a variable entry also reaches the environment of the `podman`
+  process. A variable that podman reads, such as `PATH`, `XDG_RUNTIME_DIR`,
+  `XDG_CONFIG_HOME`, or `CONTAINERS_CONF`, changes which podman runs or how it
+  runs. `PATH` also resolves the podman helpers, such as pasta.
+- The [network](#network) of a node run with hosts has these limits:
+  - The allowlist limits destinations by name and port, not by content. The
+    proxy inspects no TLS.
+  - workgraph supports no plain HTTP. workgraph sets no `HTTP_PROXY`, and the
+    proxy answers no method other than `CONNECT`.
+  - A client that ignores `HTTPS_PROXY` reaches only the forwarded loopback
+    ports.
+  - An SSH remote needs a `github.com:22` host entry and a `ProxyCommand` that
+    tunnels through `$HTTPS_PROXY`. This command node reaches GitHub over SSH
+    with the host entry `github.com:22` and a mount of `/usr` of a Debian host:
 
-A `resume` keeps the paths that a prepared directory holds. An `exclude` that
-the user adds before a `resume` takes effect at the next `run`.
+    ```
+    ssh -o 'ProxyCommand=nc.openbsd -X connect -x ${HTTPS_PROXY#http://} %h %p' git@github.com
+    ```
 
-The [network](#network) of a node run with hosts has these limits:
-
-- The allowlist limits destinations by name and port, not by content. The proxy
-  inspects no TLS.
-- workgraph supports no plain HTTP. workgraph sets no `HTTP_PROXY`, and the
-  proxy answers no method other than `CONNECT`.
-- A client that ignores `HTTPS_PROXY` reaches only the forwarded loopback ports.
-- An SSH remote needs a `github.com:22` host entry and a `ProxyCommand` that
-  tunnels through `$HTTPS_PROXY`.
-
-This command node reaches GitHub over SSH with the host entry `github.com:22`
-and a mount of `/usr` of a Debian host:
-
-```
-ssh -o 'ProxyCommand=nc.openbsd -X connect -x ${HTTPS_PROXY#http://} %h %p' git@github.com
-```
-
-`nc.openbsd` is the OpenBSD netcat of the `/usr` mount. The shell removes
-`http://` from the value of `HTTPS_PROXY`.
-
-A bound harness home shares the locks inside it with every container and with
-the user's interactive session. Claude also writes the legacy lock `<home>.lock`
-in the parent directory of its home. That lock coordinates only the spawns that
-share that directory.
-
-A home mount at `~/.claude` leaves `~/.claude.json` in the home directory of the
-node run. workgraph deletes the home directory after the node run.
-
-workgraph records no sandboxing mode in the run record. A `resume` under another
-sandboxing mode than the `run` resumes an agent session in another harness home
-when the home mount source differs from the harness home of the earlier spawn.
-The harness then finds no session, the resumed spawn exits non-zero, and the
-fallback starts a fresh session. workgraph does not detect the switch.
+    `nc.openbsd` is the OpenBSD netcat of the `/usr` mount. The shell removes
+    `http://` from the value of `HTTPS_PROXY`.
+- A bound harness home shares the locks inside it with every container and with
+  the user's interactive session. Claude also writes the legacy lock
+  `<home>.lock` in the parent directory of its home. That lock coordinates only
+  the spawns that share that directory.
+- A home mount at `~/.claude` leaves `~/.claude.json` in the home directory of
+  the node run. workgraph deletes the home directory after the node run.
+- workgraph records no sandboxing mode in the run record. A `resume` under
+  another sandboxing mode than the `run` resumes an agent session in another
+  harness home when the home mount source differs from the harness home of the
+  earlier spawn. The harness then finds no session, the resumed spawn exits
+  non-zero, and the fallback starts a fresh session. workgraph does not detect
+  the switch.
 
 ### SELinux
 

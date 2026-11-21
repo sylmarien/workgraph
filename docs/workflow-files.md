@@ -152,12 +152,13 @@ configuration.
 
 A node declares `access = ["<name>", ...]` to list the catalog names that its
 node runs receive. The `[mounts.<name>]` tables, the `[networks.<name>]`
-tables, and the `[groups]` table of the user configuration file define the
-catalog; see [Mounts](user-configuration.md#mounts),
-[Network rules](user-configuration.md#network-rules), and
+tables, the `[variables.<name>]` tables, and the `[groups]` table of the user
+configuration file define the catalog; see [Mounts](user-configuration.md#mounts),
+[Network rules](user-configuration.md#network-rules),
+[Variable entries](user-configuration.md#variable-entries), and
 [Groups](user-configuration.md#groups). A name may be a group, and the node
-gets every mount and network rule that the group lists, through its nested
-groups too.
+gets every mount, network rule, and variable entry that the group lists,
+through its nested groups too.
 
 ```toml
 [defaults]
@@ -374,6 +375,13 @@ The journal at `.workgraph/run/journal.jsonl` holds the facts that `show-node`,
   `run` writes one event per skipped mount after the `run` event, and `resume`
   writes them after the `resume` event. The events follow the order in which
   the start check first meets the mounts. The event prints no progress line.
+- `variable_skipped` carries `entry`, the catalog name of a variable entry,
+  `variable`, the name of a variable that the entry skips, and `source`, the
+  name of its host variable. `run` writes one event per skipped variable after
+  the `run` event and the `mount_skipped` events, and `resume` writes them after
+  the `resume` event and the `mount_skipped` events. A variable that several
+  nodes skip gets one event. The events follow the order in which the start
+  check first meets the variables. The event prints no progress line.
 - `network_denied` carries `node`, the node run name, `host`, the lowercase
   host of the request, and `port`. The proxy writes one event per distinct
   `host:port` per listener. `show-journal` renders it as
