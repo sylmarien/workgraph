@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.17.0 (2026-11-21)
+
+### Features
+
+- Forward loopback ports and open the network from a network rule
+  ([`531bbbb`](https://github.com/sylmarien/workgraph/commit/531bbbbd1007e272dbbc7c048d939b498a12095d))
+
+
 ## v0.16.1 (2026-11-21)
 
 ### Bug Fixes
