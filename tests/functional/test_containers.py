@@ -89,17 +89,32 @@ for target in ["alpha.invalid:443", "beta.invalid:443", "beta.invalid:443"]:
         status_line = connection.makefile("rb").readline().decode()
     print(target, status_line.split()[1])
 """
-# One line for a direct TCP connection, then one line for a name lookup.
-UNREACHABLE_PROBE_SCRIPT = """\
-import errno
+# The helper prepends the line `TARGETS = [(host, port), ...]`. The output holds one line for the
+# proxy variables, one line for the proxy listener when `HTTPS_PROXY` is set, one line per target,
+# and one line for a name lookup.
+NETWORK_PROBE_SCRIPT = """\
+import os
 import socket
+from urllib.parse import urlsplit
 
-try:
-    socket.create_connection(("1.1.1.1", 443), timeout=5)
-except OSError as error:
-    print(error.errno == errno.ENETUNREACH, error.strerror)
+proxy_variable_names = ["HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy"]
+print("proxy variables:" + "".join(f" {name}" for name in sorted(proxy_variable_names) if name in os.environ))
+if "HTTPS_PROXY" in os.environ:
+    proxy_url = urlsplit(os.environ["HTTPS_PROXY"])
+    try:
+        socket.create_connection((proxy_url.hostname, proxy_url.port), timeout=10).close()
+        print("proxy listener connected")
+    except OSError as error:
+        print(f"proxy listener {error.strerror}")
+for host, port in TARGETS:
+    try:
+        socket.create_connection((host, port), timeout=10).close()
+        print(f"{host}:{port} connected")
+    except OSError as error:
+        print(f"{host}:{port} {error.strerror}")
 try:
     socket.getaddrinfo("example.com", 443)
+    print("resolved")
 except socket.gaierror:
     print("gaierror")
 """
@@ -131,6 +146,21 @@ def assert_check_passes(
     assert end_event["outcome"] == "pass"
     assert end_event["handoff"] is None
     return read_project_output(node_run_name, "stdout", directory)
+
+
+def run_network_probe(
+    project: Path,
+    home: Path,
+    capsys: pytest.CaptureFixture[str],
+    networks: dict[str, object],
+    access: list[str],
+    targets: list[tuple[str, int]],
+) -> list[str]:
+    """Run the script node `check` with the network rules and access, and return the probe lines."""
+    write_user_configuration(home, "podman", {"networks": networks})
+    write_workflow(project, "script_with_access", {"nodes.check.access": access}, WORKFLOW_NAME)
+    write_script(project, "probe", f"TARGETS = {targets!r}\n{NETWORK_PROBE_SCRIPT}")
+    return assert_check_passes(capsys, project).splitlines()
 
 
 def parse_environment(env_output: str) -> dict[str, str]:
@@ -1090,10 +1120,144 @@ def test_a_direct_connection_and_a_name_lookup_are_unreachable_in_the_container_
     home: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    write_user_configuration(home, "podman", {"networks": {"alpha": {"hosts": ["alpha.invalid"]}}})
-    write_workflow(project, "script_with_access", {"nodes.check.access": ["alpha"]}, WORKFLOW_NAME)
-    write_script(project, "probe", UNREACHABLE_PROBE_SCRIPT)
-    assert assert_check_passes(capsys, project) == "True Network is unreachable\ngaierror\n"
+    lines = run_network_probe(
+        project,
+        home,
+        capsys,
+        {"alpha": {"hosts": ["alpha.invalid"]}},
+        ["alpha"],
+        [("1.1.1.1", 443)],
+    )
+    assert lines == [
+        "proxy variables: HTTPS_PROXY NO_PROXY https_proxy no_proxy",
+        "proxy listener connected",
+        "1.1.1.1:443 Network is unreachable",
+        "gaierror",
+    ]
+    assert [
+        event for event in read_project_journal(project) if event["event"] == "network_denied"
+    ] == []
+
+
+def test_a_node_run_with_loopback_ports_reaches_only_those_host_loopback_ports_and_has_no_proxy_variable_and_no_dns(
+    project: Path,
+    home: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with (
+        socket.create_server(("127.0.0.1", 0)) as forwarded_listener,
+        socket.create_server(("127.0.0.1", 0)) as unforwarded_listener,
+    ):
+        forwarded_port = forwarded_listener.getsockname()[1]
+        unforwarded_port = unforwarded_listener.getsockname()[1]
+        lines = run_network_probe(
+            project,
+            home,
+            capsys,
+            {"local": {"loopback_ports": [forwarded_port]}},
+            ["local"],
+            [("127.0.0.1", forwarded_port), ("127.0.0.1", unforwarded_port)],
+        )
+    assert lines == [
+        "proxy variables:",
+        f"127.0.0.1:{forwarded_port} connected",
+        f"127.0.0.1:{unforwarded_port} Connection refused",
+        "gaierror",
+    ]
+
+
+def test_a_node_run_with_hosts_and_loopback_ports_receives_the_proxy_variables_and_reaches_the_host_loopback_port(
+    project: Path,
+    home: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with socket.create_server(("127.0.0.1", 0)) as forwarded_listener:
+        forwarded_port = forwarded_listener.getsockname()[1]
+        lines = run_network_probe(
+            project,
+            home,
+            capsys,
+            {
+                "web": {"hosts": ["example.com"]},
+                "local": {"loopback_ports": [forwarded_port]},
+            },
+            ["web", "local"],
+            [("127.0.0.1", forwarded_port)],
+        )
+    assert lines == [
+        "proxy variables: HTTPS_PROXY NO_PROXY https_proxy no_proxy",
+        "proxy listener connected",
+        f"127.0.0.1:{forwarded_port} connected",
+        "gaierror",
+    ]
+
+
+def test_a_node_run_with_an_open_rule_reaches_the_internet_directly_and_has_no_proxy_variable(
+    project: Path,
+    home: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    lines = run_network_probe(
+        project,
+        home,
+        capsys,
+        {"internet": {"open": True}},
+        ["internet"],
+        [("example.com", 443)],
+    )
+    assert lines == [
+        "proxy variables:",
+        "example.com:443 connected",
+        "resolved",
+    ]
+
+
+def test_a_node_run_with_an_open_rule_and_loopback_ports_reaches_the_host_loopback_port_and_the_internet(
+    project: Path,
+    home: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with socket.create_server(("127.0.0.1", 0)) as forwarded_listener:
+        forwarded_port = forwarded_listener.getsockname()[1]
+        lines = run_network_probe(
+            project,
+            home,
+            capsys,
+            {
+                "internet": {"open": True},
+                "local": {"loopback_ports": [forwarded_port]},
+            },
+            ["internet", "local"],
+            [("127.0.0.1", forwarded_port), ("example.com", 443)],
+        )
+    assert lines == [
+        "proxy variables:",
+        f"127.0.0.1:{forwarded_port} connected",
+        "example.com:443 connected",
+        "resolved",
+    ]
+
+
+def test_an_open_rule_and_a_rule_with_hosts_give_no_proxy_variable_and_no_network_denied_event(
+    project: Path,
+    home: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    lines = run_network_probe(
+        project,
+        home,
+        capsys,
+        {
+            "internet": {"open": True},
+            "web": {"hosts": ["example.com"]},
+        },
+        ["internet", "web"],
+        [],
+    )
+    assert lines == [
+        "proxy variables:",
+        "resolved",
+    ]
     assert [
         event for event in read_project_journal(project) if event["event"] == "network_denied"
     ] == []

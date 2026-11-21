@@ -15,9 +15,11 @@ from workgraph.validation import (
     HOME_SHAPE,
     HOSTS_SHAPE,
     INCLUDE_SHAPE,
+    LOOPBACK_PORTS_SHAPE,
     MOUNT_MODE_SHAPE,
     MOUNT_PATH_SHAPE,
     MOUNT_SOURCE_SHAPE,
+    OPEN_SHAPE,
     RUN_MOUNT_SOURCES,
     SANDBOXING_SHAPE,
     SELINUX_SHAPE,
@@ -68,9 +70,11 @@ class Mount:
 
 @dataclass(frozen=True)
 class NetworkRule:
-    """A network rule of the catalog, with each host entry as the lowercase host and the port."""
+    """A network rule of the catalog: host entries as lowercase host and port, loopback ports, and open."""
 
     hosts: frozenset[tuple[str, int]]
+    loopback_ports: frozenset[int] = frozenset()
+    open: bool = False
 
 
 @dataclass(frozen=True)
@@ -147,19 +151,28 @@ def _read_network_rule(
     validate_table(
         message_prefix,
         configured_rule,
-        {"hosts": HOSTS_SHAPE},
+        {"hosts": HOSTS_SHAPE, "loopback_ports": LOOPBACK_PORTS_SHAPE, "open": OPEN_SHAPE},
         f"networks.{name}.",
         error_type=UserConfigurationError,
     )
-    if "hosts" not in configured_rule:
-        raise UserConfigurationError(f"{message_prefix}'networks.{name}.hosts' is required")
-    hosts = frozenset(filter(None, map(parse_host_entry, configured_rule["hosts"])))
+    if not configured_rule:
+        raise UserConfigurationError(
+            f"{message_prefix}'networks.{name}' must hold 'hosts', 'loopback_ports', or 'open'"
+        )
+    if "open" in configured_rule and "hosts" in configured_rule:
+        raise UserConfigurationError(
+            f"{message_prefix}'networks.{name}.open' is not allowed"
+            f" when 'networks.{name}.hosts' is set"
+        )
+    hosts = frozenset(filter(None, map(parse_host_entry, configured_rule.get("hosts", []))))
     if any(host in ("localhost", "127.0.0.1") for host, _port in hosts):
         raise UserConfigurationError(
             f"{message_prefix}'networks.{name}.hosts' must not list localhost or 127.0.0.1"
         )
     _check_catalog_name_is_not_in(message_prefix, name, mounts, "mounts", "networks")
-    return NetworkRule(hosts)
+    return NetworkRule(
+        hosts, frozenset(configured_rule.get("loopback_ports", ())), "open" in configured_rule
+    )
 
 
 def _find_group_cycle(groups: dict[str, list[str]]) -> list[str] | None:
