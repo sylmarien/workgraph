@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.16.0 (2026-11-21)
+
+### Features
+
+- Restrict node run egress to allowed hosts through a CONNECT proxy
+  ([`987e0d0`](https://github.com/sylmarien/workgraph/commit/987e0d089a3c638a34c837509beca23403aa75c9))
+
+
 ## v0.15.2 (2026-11-20)
 
 ### Bug Fixes
