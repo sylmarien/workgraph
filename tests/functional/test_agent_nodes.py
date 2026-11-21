@@ -63,7 +63,7 @@ def test_spawn_flags_follow_the_decisions(
     }
     assert find_flag_value(argv, "--agent") == "planner"
     assert find_flag_value(argv, "--permission-mode") == "dontAsk"
-    assert find_flag_value(argv, "--disallowedTools") == "ScheduleWakeup"
+    assert find_flag_value(argv, "--disallowedTools") == "ScheduleWakeup,Monitor"
     assert find_flag_value(argv, "--allowedTools") == "Read, Grep"
     assert find_flag_value(argv, "--model") == "haiku"
     assert find_flag_value(argv, "--effort") == "high"
