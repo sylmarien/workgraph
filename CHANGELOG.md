@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.16.1 (2026-11-21)
+
+### Bug Fixes
+
+- Disallow the Monitor tool and send a non-empty description on every Claude spawn
+  ([`58d236b`](https://github.com/sylmarien/workgraph/commit/58d236bdecc72a54b52887eb4a22327b44dd24e9))
+
+
 ## v0.16.0 (2026-11-21)
 
 ### Features
