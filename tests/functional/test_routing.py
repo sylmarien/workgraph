@@ -251,7 +251,7 @@ def test_two_agent_loop_runs_to_end(
     }
     build_argv = read_spawn_argv(project)[1]
     assert json.loads(find_flag_value(build_argv, "--agents")) == {
-        "builder": {"description": "", "prompt": "You are the builder."}
+        "builder": {"description": "builder", "prompt": "You are the builder."}
     }
     assert "--allowedTools" not in build_argv
     assert not is_in_progress(project)

@@ -23,6 +23,8 @@ The run input names a GitHub issue. Read it, implement it, write tests.
   holds an instruction, arrives on stdin as the last part of the user message
   of a fresh and a resumed session (see
   [Agent sessions](workflow-files.md#agent-sessions)).
+- A Claude agent receives the agent name as its description when the agent
+  definition has no `description` or an empty one.
 - Every bundled agent definition carries the section `## The instruction`.
   It tells the agent to follow the instruction over the rest of its prompt,
   including the directions of the agent definition. A home or project agent
@@ -31,9 +33,13 @@ The run input names a GitHub issue. Read it, implement it, write tests.
   `allowed_tools`. Without either setting, workgraph passes no
   `--allowedTools`. Claude agents run with `--permission-mode dontAsk`;
   Claude denies tools its permission settings do not pre-approve.
-  Every Claude agent node runs with `--disallowedTools ScheduleWakeup`.
+  Every Claude agent node runs with `--disallowedTools ScheduleWakeup,Monitor`.
   A scheduled wakeup keeps the spawn running after the outcome, and the
   spawn then ends with a `result` event that holds no outcome.
+  A Monitor call starts a background task that
+  `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS` does not stop, and a task that
+  ends after the outcome report starts a second turn. The node run then
+  reports the outcome of the second turn.
 - Claude agent nodes run with background tasks off. On a fresh and on a
   resumed spawn, workgraph passes `--settings` with
   `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS` set to `1` under its `env` key.

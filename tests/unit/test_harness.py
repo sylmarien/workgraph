@@ -103,16 +103,67 @@ def test_a_resumed_claude_argv_names_the_session_and_keeps_every_fresh_flag() ->
 
 @pytest.mark.parametrize("session", [None, "sess-1"], ids=["fresh", "resumed"])
 @pytest.mark.parametrize(
-    "allowed_tools", ["Read, Grep", None], ids=["with-allowed-tools", "without-allowed-tools"]
+    ("invocation_fields", "expected_allowed_tools"),
+    [
+        ({"allowed_tools": "Read, Grep"}, "Read, Grep"),
+        ({"allowed_tools": None}, None),
+        ({"allowed_tools": "Read, Monitor"}, "Read, Monitor"),
+        (
+            {
+                "allowed_tools": None,
+                "agent_definition": {
+                    "description": "Plans the work.",
+                    "prompt": "You are the planner.",
+                    "tools": "Read, Monitor",
+                },
+            },
+            "Read, Monitor",
+        ),
+    ],
+    ids=[
+        "with-allowed-tools",
+        "without-allowed-tools",
+        "allowed-tools-naming-monitor",
+        "agent-tools-naming-monitor",
+    ],
 )
-def test_every_claude_argv_disallows_schedule_wakeup(
-    session: str | None, allowed_tools: str | None
+def test_every_claude_argv_disallows_schedule_wakeup_and_monitor(
+    session: str | None, invocation_fields: dict[str, Any], expected_allowed_tools: str | None
 ) -> None:
-    with claude.build_argv(build_invocation(session=session, allowed_tools=allowed_tools)) as argv:
+    with claude.build_argv(build_invocation(session=session, **invocation_fields)) as argv:
         pass
+    if expected_allowed_tools is None:
+        assert "--allowedTools" not in argv
+    else:
+        assert find_flag_value(argv, "--allowedTools") == expected_allowed_tools
     assert argv.count("--disallowedTools") == 1
-    assert find_flag_value(argv, "--disallowedTools") == "ScheduleWakeup"
-    assert argv[argv.index("--permission-mode") + 2] == "--disallowedTools"
+    permission_mode_index = argv.index("--permission-mode")
+    assert argv[permission_mode_index : permission_mode_index + 5] == [
+        "--permission-mode",
+        "dontAsk",
+        "--disallowedTools",
+        "ScheduleWakeup,Monitor",
+        "--model",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("agent_definition", "expected_description"),
+    [
+        ({"prompt": "You are the planner."}, "planner"),
+        ({"description": "", "prompt": "You are the planner."}, "planner"),
+        ({"description": "Plans the work.", "prompt": "You are the planner."}, "Plans the work."),
+    ],
+    ids=["no-description-key", "empty-description", "non-empty-description"],
+)
+def test_a_claude_argv_sends_the_description_or_the_agent_name(
+    agent_definition: dict[str, str], expected_description: str
+) -> None:
+    with claude.build_argv(build_invocation(agent_definition=agent_definition)) as argv:
+        pass
+    assert json.loads(find_flag_value(argv, "--agents")) == {
+        "planner": {"description": expected_description, "prompt": "You are the planner."}
+    }
 
 
 def test_a_resumed_codex_argv_names_the_session_and_overrides_the_sandbox(project: Path) -> None:

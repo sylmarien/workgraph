@@ -27,7 +27,7 @@ def build_argv(invocation: AgentInvocation) -> Iterator[list[str]]:
     agent_definition = invocation.agent_definition
     agents = {
         invocation.agent_name: {
-            "description": agent_definition.get("description", ""),
+            "description": agent_definition.get("description") or invocation.agent_name,
             "prompt": agent_definition["prompt"],
         }
     }
@@ -51,7 +51,7 @@ def build_argv(invocation: AgentInvocation) -> Iterator[list[str]]:
         "--permission-mode",
         "dontAsk",
         "--disallowedTools",
-        "ScheduleWakeup",
+        "ScheduleWakeup,Monitor",
         "--model",
         invocation.model,
         "--effort",
