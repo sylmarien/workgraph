@@ -40,8 +40,8 @@ podman run --rm --init --interactive --userns=keep-id --pull never
   `check#1`.
 - `--security-opt label=disable` appears only when `selinux` in `[podman]` is
   `"disabled"`.
-- `<network>` is `none`, or `pasta:--splice-only,-T,<port>` for a node run with
-  hosts; see [Network](#network).
+- `<network>` is `none`, a pasta network, or the open network; see
+  [Network](#network).
 - `--http-proxy=false` makes podman copy no proxy variable of the environment of
   the `podman` process into the container.
 - `--workdir` sets the working directory to the real path of the target
@@ -273,7 +273,8 @@ receives only these variables:
   the default harness home of its harness sets no variable. The default
   harness homes are `~/.claude`, `~/.codex`, and `~/.pi/agent`. A home mount
   of another harness than the harness of the node sets its variable too.
-- For a node run with hosts, the proxy variables; see [Network](#network):
+- Only a node run with hosts receives the proxy variables; see
+  [Network](#network):
   - `HTTPS_PROXY` and `https_proxy`, set to `http://127.0.0.1:<port>`.
   - `NO_PROXY` and `no_proxy`, set to `localhost,127.0.0.1,::1`.
   - For a Claude agent node run, `CLAUDE_CODE_PROXY_RESOLVES_HOSTS`, set to `1`.
@@ -293,20 +294,40 @@ process holds the value in its environment.
 ## Network
 
 The allowlist of a node run is the union of the `host:port` pairs of the
-[network rules](user-configuration.md#network-rules) of its expanded access. A
-node run with hosts is a node run with a non-empty allowlist.
+[network rules](user-configuration.md#network-rules) of its expanded access. The
+loopback ports of a node run are the union of the `loopback_ports` of the
+network rules of its expanded access. An open rule is a network rule with
+`open = true`. A node run with hosts is a node run whose expanded access reaches
+hosts and no open rule.
 
 | Expanded access | `<network>` | Proxy |
 |---|---|---|
 | reaches no network rule | `none` | none |
-| reaches a network rule with `hosts` | `pasta:--splice-only,-T,<port>` | one listener on `127.0.0.1:<port>` |
+| reaches an open rule, no loopback port | `pasta` | none |
+| reaches an open rule and loopback ports | `pasta:-T,<port>,-T,<port>…` | none |
+| reaches hosts and no open rule | `pasta:--splice-only,-T,<proxy port>,-T,<port>…` | one listener on `127.0.0.1:<proxy port>` |
+| reaches loopback ports only | `pasta:--splice-only,-T,<port>,-T,<port>…` | none |
+
+`-T,<proxy port>` comes first when the node run has a proxy, and `-T,<port>`
+follows for each loopback port in ascending order. A loopback port equal to the
+proxy port appears once, because pasta refuses a repeated `-T` port. With
+`-T,<port>`, a connection from the container to `127.0.0.1:<port>` reaches
+`127.0.0.1:<port>` of the host. A host loopback port without `-T` stays
+unreachable.
+
+The open network reaches the internet and the services of the host on its
+non-loopback addresses through `host.containers.internal`, and it has DNS. A
+node run whose expanded access reaches an open rule gets no listener, no proxy
+variable, and no `network_denied` event, also when its expanded access reaches
+hosts. Every spawn keeps `--http-proxy=false`, also on the open network.
 
 For a node run with hosts, workgraph binds a listener on `127.0.0.1` with an
-ephemeral port before it builds the `podman run` command. `-T,<port>` forwards
-that loopback port of the container to the listener. Each spawn gets its own
-listener and its own allowlist, so two fanned-out node runs get two listeners.
-The listener closes when the spawn ends, also after a cancellation and after a
-spawn failure. The close also ends every open relay of the listener.
+ephemeral port before it builds the `podman run` command. `-T,<proxy port>`
+forwards that loopback port of the container to the listener. Each spawn gets
+its own listener and its own allowlist, so two fanned-out node runs get two
+listeners. The listener closes when the spawn ends, also after a cancellation
+and after a spawn failure. The close also ends every open relay of the listener.
+A node run with loopback ports only gets no listener and no proxy variable.
 
 The proxy runs in the `workgraph run` process. It handles each connection with
 these rules, in this order:
@@ -337,9 +358,12 @@ to the journal for each distinct `host:port` that it denies. The event holds
 event prints no progress line. A fresh spawn of a fallback gets a new listener,
 so a target that both spawns deny writes two events.
 
-The container has no route and no DNS. A direct TCP connection and a DNS query
-from the container fail with `Network is unreachable`. They reach no proxy and
-write no journal line.
+The container of a node run with hosts and the container of a node run with
+loopback ports only have no route and no DNS. A direct TCP connection to a
+non-loopback address and a DNS query from these containers fail with
+`Network is unreachable`. A connection to a loopback port without `-T` fails
+with `Connection refused`. These attempts reach no proxy and write no journal
+line.
 
 ## Cancellation
 
@@ -538,13 +562,13 @@ the `--mount` value. The start check does not refuse such a path.
 A `resume` keeps the paths that a prepared directory holds. An `exclude` that
 the user adds before a `resume` takes effect at the next `run`.
 
-The [network](#network) of a node run has these limits:
+The [network](#network) of a node run with hosts has these limits:
 
 - The allowlist limits destinations by name and port, not by content. The proxy
   inspects no TLS.
 - workgraph supports no plain HTTP. workgraph sets no `HTTP_PROXY`, and the
   proxy answers no method other than `CONNECT`.
-- A client that ignores `HTTPS_PROXY` reaches nothing.
+- A client that ignores `HTTPS_PROXY` reaches only the forwarded loopback ports.
 - An SSH remote needs a `github.com:22` host entry and a `ProxyCommand` that
   tunnels through `$HTTPS_PROXY`.
 

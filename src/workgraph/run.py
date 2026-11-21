@@ -43,8 +43,8 @@ from workgraph.sandboxing import (
     find_home_mount_source,
     list_container_mounts,
     list_home_variables,
-    list_network_hosts,
     list_proxy_variables,
+    merge_network_rules,
     remove_container,
     run_start_check,
 )
@@ -1325,7 +1325,8 @@ def _spawn_in_container(
 
     A command text splits with shlex.split. The container reads the prompt on stdin when
     _spawn_in_container receives one. The container mounts the outcome schema path read-only.
-    The harness name selects the proxy variables of a node run with hosts.
+    A node run with hosts and no open rule gets a proxy, and the harness name selects its proxy
+    variables.
     """
     command_argv = _split_command(node_run_name, command)
     target_directory = os.path.realpath(run_context.directory)
@@ -1344,14 +1345,18 @@ def _spawn_in_container(
     )
     home_variables = list_home_variables(run_context.user_configuration, access)
     container_name = f"workgraph-{secrets.token_hex(8)}"
-    network_hosts = list_network_hosts(run_context.user_configuration, access)
+    network_rule = merge_network_rules(run_context.user_configuration, access)
 
     def report_denial(host: str, port: int) -> None:
         _append_journal_event(
             run_context.directory, "network_denied", node=node_run_name, host=host, port=port
         )
 
-    proxy = start_connect_proxy(network_hosts, report_denial) if network_hosts else None
+    proxy = (
+        start_connect_proxy(network_rule.hosts, report_denial)
+        if network_rule.hosts and not network_rule.open
+        else None
+    )
     try:
         proxy_port: int | None = None
         proxy_variables: dict[str, str] = {}
@@ -1368,6 +1373,7 @@ def _spawn_in_container(
             home_variables,
             command_argv,
             interactive=prompt is not None,
+            network_rule=network_rule,
             proxy_port=proxy_port,
             proxy_variables=proxy_variables,
         )

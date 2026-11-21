@@ -218,25 +218,39 @@ normalizes `destination` lexically, so a trailing `/` has no effect.
 ## Network rules
 
 Each `[networks.<name>]` table defines a network rule, a catalog entry that
-lists the hosts a node can reach. A node lists the name in its `access`
-setting. The name is a non-empty string of ASCII letters, digits, `_`, and
-`-`.
+gives a node hosts, host loopback ports, or the open network. A node lists the
+name in its `access` setting. The name is a non-empty string of ASCII letters,
+digits, `_`, and `-`.
 
 ```toml
 [networks.web]
 hosts = ["example.com", "api.example.com:8443"]
+
+[networks.ollama]
+loopback_ports = [11434]
+
+[networks.internet]
+open = true
 ```
 
-A network rule holds one key:
+A network rule holds `hosts`, `loopback_ports`, `open`, or a combination. It
+holds at least one of the three keys.
 
-- `hosts` is required. It is a non-empty list of host entries. A host entry is
-  `host` or `host:port`.
-- `host` is a non-empty string of ASCII letters, digits, `.`, and `-`.
-- `port` is a decimal integer from 1 to 65535. It defaults to 443.
-- workgraph stores each host entry as the lowercase host and the port, so
-  `Example.COM` and `example.com:443` are the same host entry.
-- A host entry listed twice counts once.
-- `hosts` does not list `localhost` or `127.0.0.1`, in any case of letters.
+- `hosts` is a non-empty list of host entries. A host entry is `host` or
+  `host:port`.
+  - `host` is a non-empty string of ASCII letters, digits, `.`, and `-`.
+  - `port` is a decimal integer from 1 to 65535. It defaults to 443.
+  - workgraph stores each host entry as the lowercase host and the port, so
+    `Example.COM` and `example.com:443` are the same host entry.
+  - A host entry listed twice counts once.
+  - `hosts` does not list `localhost` or `127.0.0.1`, in any case of letters.
+- `loopback_ports` is a non-empty list of integers from 1 to 65535. A boolean is
+  no integer. A port listed twice counts once.
+- `open` is `true`. No other value is valid.
+- `open` and `hosts` do not appear in the same network rule.
+
+With sandboxing `"none"`, `loopback_ports` and `open` get the check of the user
+configuration file and have no effect.
 
 ## Groups
 
@@ -331,11 +345,17 @@ with code 1. No node runs. The run record and the lock file stay unchanged.
 - `<path>: 'networks.<name>' must be a table` for a network rule value that is
   not a table.
 - `<path>: unknown key 'networks.<name>.<key>'` for a key of a network rule
-  other than `hosts`.
-- `<path>: 'networks.<name>.hosts' is required` for a network rule without
-  `hosts`.
+  other than `hosts`, `loopback_ports`, and `open`.
+- `<path>: 'networks.<name>' must hold 'hosts', 'loopback_ports', or 'open'` for
+  a network rule with none of the three keys.
 - `<path>: 'networks.<name>.hosts' must be a non-empty list of host or host:port strings, with host of ASCII letters, digits, '.', and '-', and port from 1 to 65535`
   for a `hosts` value of another shape.
+- `<path>: 'networks.<name>.loopback_ports' must be a non-empty list of integers from 1 to 65535`
+  for a `loopback_ports` value of another shape.
+- `<path>: 'networks.<name>.open' must be true` for an `open` value other than
+  `true`.
+- `<path>: 'networks.<name>.open' is not allowed when 'networks.<name>.hosts' is set`
+  for a network rule with both keys.
 - `<path>: 'networks.<name>.hosts' must not list localhost or 127.0.0.1` for a
   `hosts` value that lists either host.
 - `<path>: catalog name '<name>' is defined in 'mounts' and 'networks'` for a
@@ -362,9 +382,17 @@ workgraph reports `'networks' must be a table` and `'groups' must be a table`
 with the other top-level key messages, as it does for `mounts`.
 
 workgraph checks the network rules in file order. For each network rule, it
-checks the name, the value, the keys and the shape of `hosts`, the required
-`hosts`, the refusal of `localhost` and `127.0.0.1`, and then the name space. It
-reports the network rule messages after the messages of `[mounts]` and before
+checks the following in this order:
+
+1. the name
+2. the value
+3. the keys and their shapes in table order
+4. the presence of one of the three keys
+5. `open` with `hosts`
+6. the refusal of `localhost` and `127.0.0.1`
+7. the name space
+
+It reports the network rule messages after the messages of `[mounts]` and before
 the messages of `[groups]`.
 
 workgraph then checks the groups in file order. For each group, it checks the

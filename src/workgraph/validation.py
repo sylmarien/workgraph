@@ -30,6 +30,8 @@ HOSTS_SHAPE = (
     "a non-empty list of host or host:port strings,"
     " with host of ASCII letters, digits, '.', and '-', and port from 1 to 65535"
 )
+LOOPBACK_PORTS_SHAPE = "a non-empty list of integers from 1 to 65535"
+OPEN_SHAPE = "true"
 
 
 def _is_non_empty_string(value: object) -> bool:
@@ -93,13 +95,17 @@ def _is_exclude_list(value: object) -> bool:
     return isinstance(value, list) and len(value) > 0 and all(map(_is_relative_glob, value))
 
 
+def _is_port_number(port: int) -> bool:
+    return 1 <= port <= 65535
+
+
 def parse_host_entry(value: object) -> tuple[str, int] | None:
     """Return the lowercase host and the port of a host entry, 443 by default, or None if invalid."""
     match = HOST_ENTRY_PATTERN.fullmatch(value) if isinstance(value, str) else None
     if match is None:
         return None
     port = int(match["port"] or 443)
-    return (match["host"].lower(), port) if 1 <= port <= 65535 else None
+    return (match["host"].lower(), port) if _is_port_number(port) else None
 
 
 def _is_hosts_list(value: object) -> bool:
@@ -108,6 +114,14 @@ def _is_hosts_list(value: object) -> bool:
 
 def _is_positive_integer(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value >= 1
+
+
+def _is_loopback_port_list(value: object) -> bool:
+    return (
+        isinstance(value, list)
+        and len(value) > 0
+        and all(_is_positive_integer(port) and _is_port_number(port) for port in value)
+    )
 
 
 SHAPE_CHECKS: dict[str, Callable[[object], bool]] = {
@@ -122,6 +136,8 @@ SHAPE_CHECKS: dict[str, Callable[[object], bool]] = {
     ACCESS_SHAPE: _is_access_list,
     GROUP_SHAPE: _is_group_list,
     HOSTS_SHAPE: _is_hosts_list,
+    LOOPBACK_PORTS_SHAPE: _is_loopback_port_list,
+    OPEN_SHAPE: lambda value: value is True,
     SANDBOXING_SHAPE: lambda value: value in ("podman", "none"),
     SELINUX_SHAPE: lambda value: value in ("confined", "disabled"),
     MOUNT_MODE_SHAPE: lambda value: value in ("ro", "rw"),

@@ -386,6 +386,7 @@ HOSTS_SHAPE = (
     "a non-empty list of host or host:port strings, with host of ASCII letters, digits,"
     " '.', and '-', and port from 1 to 65535"
 )
+LOOPBACK_PORTS_SHAPE = "a non-empty list of integers from 1 to 65535"
 CATALOG_NAME_SHAPE = "a non-empty string of ASCII letters, digits, '_', and '-'"
 GROUP_SHAPE = "a non-empty list of non-empty strings of ASCII letters, digits, '_', and '-'"
 PATH_SHAPE = "an absolute path, ~, or a path that starts with ~/"
@@ -399,6 +400,8 @@ INCLUDE_SHAPE = (
     "a non-empty list of relative globs with no empty, '.', or '..' component"
     " and of { pattern, copy } tables that hold such a glob and a boolean"
 )
+NETWORK_WITHOUT_A_KEY_MESSAGE = "'networks.web' must hold 'hosts', 'loopback_ports', or 'open'"
+OPEN_WITH_HOSTS_MESSAGE = "'networks.web.open' is not allowed when 'networks.web.hosts' is set"
 # The pytest id of each case maps to the overrides of every_key and the message after `<path>: `.
 INVALID_SANDBOXING_KEY_CASES: dict[str, tuple[dict[str, object], str]] = {
     "podman-not-a-table": ({"podman": "image"}, "'podman' must be a table"),
@@ -599,10 +602,50 @@ INVALID_SANDBOXING_KEY_CASES: dict[str, tuple[dict[str, object], str]] = {
         f"catalog name 'bad name' must be {CATALOG_NAME_SHAPE}",
     ),
     "network-unknown-key": (
-        {"networks.web": {**VALID_NETWORK_RULE, "loopback_ports": [8080]}},
-        "unknown key 'networks.web.loopback_ports'",
+        {"networks.web": {**VALID_NETWORK_RULE, "udp_ports": [8080]}},
+        "unknown key 'networks.web.udp_ports'",
     ),
-    "network-without-hosts": ({"networks.web.hosts": None}, "'networks.web.hosts' is required"),
+    "network-without-a-key": ({"networks.web.hosts": None}, NETWORK_WITHOUT_A_KEY_MESSAGE),
+    "network-loopback-ports-empty-list": (
+        {"networks.web": {"loopback_ports": []}},
+        f"'networks.web.loopback_ports' must be {LOOPBACK_PORTS_SHAPE}",
+    ),
+    "network-loopback-ports-zero": (
+        {"networks.web": {"loopback_ports": [0]}},
+        f"'networks.web.loopback_ports' must be {LOOPBACK_PORTS_SHAPE}",
+    ),
+    "network-loopback-ports-above-65535": (
+        {"networks.web": {"loopback_ports": [65536]}},
+        f"'networks.web.loopback_ports' must be {LOOPBACK_PORTS_SHAPE}",
+    ),
+    "network-loopback-ports-string-item": (
+        {"networks.web": {"loopback_ports": ["80"]}},
+        f"'networks.web.loopback_ports' must be {LOOPBACK_PORTS_SHAPE}",
+    ),
+    "network-loopback-ports-boolean-item": (
+        {"networks.web": {"loopback_ports": [True]}},
+        f"'networks.web.loopback_ports' must be {LOOPBACK_PORTS_SHAPE}",
+    ),
+    "network-open-false": (
+        {"networks.web": {"open": False}},
+        "'networks.web.open' must be true",
+    ),
+    "network-open-string": (
+        {"networks.web": {"open": "yes"}},
+        "'networks.web.open' must be true",
+    ),
+    "network-open-with-hosts": (
+        {"networks.web": {**VALID_NETWORK_RULE, "open": True}},
+        OPEN_WITH_HOSTS_MESSAGE,
+    ),
+    "network-open-shape-before-open-with-hosts": (
+        {"networks.web": {**VALID_NETWORK_RULE, "open": False}},
+        "'networks.web.open' must be true",
+    ),
+    "network-open-with-hosts-before-localhost-refusal": (
+        {"networks.web": {"hosts": ["localhost"], "open": True}},
+        OPEN_WITH_HOSTS_MESSAGE,
+    ),
     "network-hosts-string": (
         {"networks.web.hosts": "example.com"},
         f"'networks.web.hosts' must be {HOSTS_SHAPE}",
@@ -649,7 +692,7 @@ INVALID_SANDBOXING_KEY_CASES: dict[str, tuple[dict[str, object], str]] = {
     ),
     "network-message-before-group-message": (
         {"networks.web.hosts": None, "groups.base": ["ghost"]},
-        "'networks.web.hosts' is required",
+        NETWORK_WITHOUT_A_KEY_MESSAGE,
     ),
     "groups-not-a-table": ({"groups": "x"}, "'groups' must be a table"),
     "group-empty-list": ({"groups.base": []}, f"'groups.base' must be {GROUP_SHAPE}"),

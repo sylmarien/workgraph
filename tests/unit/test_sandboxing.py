@@ -27,8 +27,8 @@ from workgraph.sandboxing import (
     check_node_access,
     list_container_mounts,
     list_home_variables,
-    list_network_hosts,
     list_proxy_variables,
+    merge_network_rules,
 )
 from workgraph.user_configuration import (
     Mount,
@@ -336,20 +336,37 @@ def test_a_network_rule_of_the_access_passes_the_start_check_and_is_neither_kept
 
 
 @pytest.mark.parametrize(
-    ("access", "expected_hosts"),
+    ("access", "expected_rule"),
     [
-        (["web"], frozenset({("example.com", 443)})),
+        (["web"], NetworkRule(frozenset({("example.com", 443)}))),
         (
             ["online"],
-            frozenset({("example.com", 443), ("api.example.com", 443), ("example.com", 8443)}),
+            NetworkRule(
+                frozenset({("example.com", 443), ("api.example.com", 443), ("example.com", 8443)})
+            ),
         ),
-        (["cache"], frozenset()),
-        ([], frozenset()),
+        (
+            ["ollama", "dev"],
+            NetworkRule(frozenset({("example.com", 443)}), frozenset({8080, 11434})),
+        ),
+        (["cache"], NetworkRule(frozenset())),
+        ([], NetworkRule(frozenset())),
+        (
+            ["internet", "web"],
+            NetworkRule(frozenset({("example.com", 443)}), open=True),
+        ),
     ],
-    ids=["one-rule", "a-group-of-two-rules-and-a-mount", "a-mount-only", "an-empty-access"],
+    ids=[
+        "one-rule",
+        "a-group-of-two-rules-and-a-mount",
+        "loopback-ports-of-two-rules",
+        "a-mount-only",
+        "an-empty-access",
+        "an-open-rule-and-a-rule-with-hosts",
+    ],
 )
-def test_list_network_hosts_unions_the_rules_of_the_expanded_access(
-    access: list[str], expected_hosts: frozenset[tuple[str, int]]
+def test_merge_network_rules_unions_the_rules_of_the_expanded_access(
+    access: list[str], expected_rule: NetworkRule
 ) -> None:
     user_configuration = replace(
         build_user_configuration({"cache": build_mount(Path("/srv/cache"))}),
@@ -357,11 +374,14 @@ def test_list_network_hosts_unions_the_rules_of_the_expanded_access(
             "web": NetworkRule(frozenset({("example.com", 443)})),
             "api": NetworkRule(frozenset({("api.example.com", 443), ("example.com", 8443)})),
             "spare": NetworkRule(frozenset({("spare.example", 443)})),
+            "ollama": NetworkRule(frozenset(), frozenset({11434})),
+            "dev": NetworkRule(frozenset({("example.com", 443)}), frozenset({8080, 11434})),
+            "internet": NetworkRule(frozenset(), open=True),
         },
         groups={"online": ["web", "api", "cache"]},
     )
 
-    assert list_network_hosts(user_configuration, access) == expected_hosts
+    assert merge_network_rules(user_configuration, access) == expected_rule
 
 
 PROXY_VARIABLES_FOR_PORT_4567 = [
@@ -1826,6 +1846,7 @@ def test_list_container_mounts_puts_the_prepared_directory_then_its_bound_entrie
         {},
         ["true"],
         interactive=False,
+        network_rule=NetworkRule(frozenset()),
         proxy_port=None,
         proxy_variables={},
     )
@@ -1843,24 +1864,56 @@ def test_list_container_mounts_puts_the_prepared_directory_then_its_bound_entrie
 
 
 @pytest.mark.parametrize(
-    ("proxy_port", "proxy_variables", "expected_network"),
+    ("network_rule", "proxy_port", "proxy_variables", "expected_network"),
     [
+        (NetworkRule(frozenset()), None, {}, "none"),
         (
+            NetworkRule(frozenset({("example.com", 443)})),
             4567,
-            {
-                "HTTPS_PROXY": "http://127.0.0.1:4567",
-                "https_proxy": "http://127.0.0.1:4567",
-                "NO_PROXY": "localhost,127.0.0.1,::1",
-                "no_proxy": "localhost,127.0.0.1,::1",
-            },
+            dict(PROXY_VARIABLES_FOR_PORT_4567),
             "pasta:--splice-only,-T,4567",
         ),
-        (None, {}, "none"),
+        (
+            NetworkRule(frozenset({("example.com", 443)}), frozenset({11434, 8080})),
+            4567,
+            dict(PROXY_VARIABLES_FOR_PORT_4567),
+            "pasta:--splice-only,-T,4567,-T,8080,-T,11434",
+        ),
+        (
+            NetworkRule(frozenset({("example.com", 443)}), frozenset({4567, 8080})),
+            4567,
+            dict(PROXY_VARIABLES_FOR_PORT_4567),
+            "pasta:--splice-only,-T,4567,-T,8080",
+        ),
+        (
+            NetworkRule(frozenset(), frozenset({11434, 8080})),
+            None,
+            {},
+            "pasta:--splice-only,-T,8080,-T,11434",
+        ),
+        (NetworkRule(frozenset(), open=True), None, {}, "pasta"),
+        (
+            NetworkRule(frozenset(), frozenset({11434, 8080}), open=True),
+            None,
+            {},
+            "pasta:-T,8080,-T,11434",
+        ),
     ],
-    ids=["with-proxy", "without-proxy"],
+    ids=[
+        "no-network-rule",
+        "hosts",
+        "hosts-and-loopback-ports",
+        "a-loopback-port-equal-to-the-proxy-port",
+        "loopback-ports-only",
+        "open",
+        "open-and-loopback-ports",
+    ],
 )
 def test_build_podman_argv_passes_the_network_and_the_proxy_variables_after_the_home_variables(
-    proxy_port: int | None, proxy_variables: dict[str, str], expected_network: str
+    network_rule: NetworkRule,
+    proxy_port: int | None,
+    proxy_variables: dict[str, str],
+    expected_network: str,
 ) -> None:
     argv = build_podman_argv(
         "container",
@@ -1872,6 +1925,7 @@ def test_build_podman_argv_passes_the_network_and_the_proxy_variables_after_the_
         {"CLAUDE_CONFIG_DIR": "/srv/claude-home"},
         ["true"],
         interactive=False,
+        network_rule=network_rule,
         proxy_port=proxy_port,
         proxy_variables=proxy_variables,
     )
@@ -1879,6 +1933,7 @@ def test_build_podman_argv_passes_the_network_and_the_proxy_variables_after_the_
     assert [argv[index + 1] for index, argument in enumerate(argv) if argument == "--network"] == [
         expected_network
     ]
+    assert argv[argv.index("--network") + 2] == "--http-proxy=false"
     assert [argv[index + 1] for index, argument in enumerate(argv) if argument == "--env"] == [
         "HOME",
         "PATH",

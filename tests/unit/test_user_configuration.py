@@ -2,6 +2,8 @@
 
 from pathlib import Path
 
+import pytest
+
 from tests.helpers import write_user_configuration
 from workgraph.user_configuration import (
     Mount,
@@ -171,3 +173,26 @@ def test_load_user_configuration_reads_a_group_that_lists_a_network_rule(home: P
 
     assert user_configuration.groups == {"net": ["web"]}
     assert user_configuration.networks == {"web": NetworkRule(frozenset({("example.com", 443)}))}
+
+
+@pytest.mark.parametrize(
+    ("configured_rule", "expected_rule"),
+    [
+        (
+            {"loopback_ports": [11434, 8080, 11434]},
+            NetworkRule(frozenset(), frozenset({8080, 11434})),
+        ),
+        ({"open": True}, NetworkRule(frozenset(), open=True)),
+        (
+            {"hosts": ["example.com"], "loopback_ports": [8080]},
+            NetworkRule(frozenset({("example.com", 443)}), frozenset({8080})),
+        ),
+    ],
+    ids=["loopback-ports-listed-twice", "open", "hosts-and-loopback-ports"],
+)
+def test_load_user_configuration_reads_the_keys_of_a_network_rule(
+    home: Path, configured_rule: dict[str, object], expected_rule: NetworkRule
+) -> None:
+    write_user_configuration(home, "podman", {"networks": {"web": configured_rule}})
+
+    assert load_user_configuration().networks == {"web": expected_rule}

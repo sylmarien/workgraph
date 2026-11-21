@@ -553,15 +553,17 @@ def _list_access_mounts(user_configuration: UserConfiguration, access: list[str]
     ]
 
 
-def list_network_hosts(
-    user_configuration: UserConfiguration, access: list[str]
-) -> frozenset[tuple[str, int]]:
-    """Return the union of the hosts of the network rules of the expanded access."""
-    return frozenset(
-        host
+def merge_network_rules(user_configuration: UserConfiguration, access: list[str]) -> NetworkRule:
+    """Return the union of the network rules of the expanded access, open when one of them is open."""
+    network_rules = [
+        network_rule
         for name in _expand_groups(access, user_configuration.groups)
         if (network_rule := user_configuration.networks.get(name)) is not None
-        for host in network_rule.hosts
+    ]
+    return NetworkRule(
+        frozenset(host for network_rule in network_rules for host in network_rule.hosts),
+        frozenset(port for network_rule in network_rules for port in network_rule.loopback_ports),
+        any(network_rule.open for network_rule in network_rules),
     )
 
 
@@ -720,13 +722,16 @@ def build_podman_argv(
     command_argv: list[str],
     *,
     interactive: bool,
+    network_rule: NetworkRule,
     proxy_port: int | None,
     proxy_variables: dict[str, str],
 ) -> list[str]:
     """Return the podman run command that runs command_argv in a container with the mounts.
 
     An interactive container passes the stdin of the podman process to command_argv.
-    A proxy port forwards the loopback port of the container to that port of the host.
+    The proxy port and the loopback ports of network_rule forward the loopback ports of the
+    container to the same ports of the host.
+    An open network_rule gives the container the pasta network with the internet and no --splice-only.
     """
     return [
         "podman",
@@ -749,7 +754,7 @@ def build_podman_argv(
             else []
         ),
         "--network",
-        "none" if proxy_port is None else f"pasta:--splice-only,-T,{proxy_port}",
+        _format_container_network(network_rule, proxy_port),
         "--http-proxy=false",
         "--workdir",
         target_directory,
@@ -772,6 +777,20 @@ def build_podman_argv(
         cast(str, user_configuration.podman_image),
         *command_argv,
     ]
+
+
+def _format_container_network(network_rule: NetworkRule, proxy_port: int | None) -> str:
+    forwarded_ports = [
+        *([] if proxy_port is None else [proxy_port]),
+        *(port for port in sorted(network_rule.loopback_ports) if port != proxy_port),
+    ]
+    if not forwarded_ports and not network_rule.open:
+        return "none"
+    options = [
+        *([] if network_rule.open else ["--splice-only"]),
+        *(f"-T,{port}" for port in forwarded_ports),
+    ]
+    return f"pasta:{','.join(options)}" if options else "pasta"
 
 
 def _format_mount_option(container_mount: ContainerMount) -> str:
