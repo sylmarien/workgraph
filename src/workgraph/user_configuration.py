@@ -19,11 +19,15 @@ from workgraph.validation import (
     MOUNT_MODE_SHAPE,
     MOUNT_PATH_SHAPE,
     MOUNT_SOURCE_SHAPE,
+    NON_EMPTY_TABLE_SHAPE,
     OPEN_SHAPE,
     RUN_MOUNT_SOURCES,
     SANDBOXING_SHAPE,
     SELINUX_SHAPE,
+    VARIABLE_NAME_SHAPE,
+    VARIABLE_VALUE_SHAPE,
     is_ascii_name,
+    is_variable_name,
     parse_host_entry,
     validate_table,
 )
@@ -31,7 +35,7 @@ from workgraph.validation import (
 if TYPE_CHECKING:
     from workgraph.sandboxing import PreparedDirectory
 
-TOP_LEVEL_KEYS = ("harnesses", "sandboxing", "podman", "mounts", "networks", "groups")
+TOP_LEVEL_KEYS = ("harnesses", "sandboxing", "podman", "mounts", "networks", "variables", "groups")
 PODMAN_SHAPES = {"image": "a non-empty string", "selinux": SELINUX_SHAPE}
 MOUNT_SHAPES = {
     "source": MOUNT_SOURCE_SHAPE,
@@ -43,6 +47,21 @@ MOUNT_SHAPES = {
     "exclude": EXCLUDE_SHAPE,
     "copy": "a boolean",
 }
+VARIABLE_ENTRY_SHAPES = {"set": NON_EMPTY_TABLE_SHAPE, "optional": "a boolean"}
+RESERVED_VARIABLE_NAMES = (
+    "HOME",
+    "CLAUDE_CONFIG_DIR",
+    "CODEX_HOME",
+    "PI_CODING_AGENT_DIR",
+    "HTTPS_PROXY",
+    "https_proxy",
+    "NO_PROXY",
+    "no_proxy",
+    "CLAUDE_CODE_PROXY_RESOLVES_HOSTS",
+    "WORKGRAPH_STORE",
+    "WORKGRAPH_HANDOFF",
+    "WORKGRAPH_INSTRUCTION",
+)
 
 
 class UserConfigurationError(Exception):
@@ -78,8 +97,33 @@ class NetworkRule:
 
 
 @dataclass(frozen=True)
+class HostVariable:
+    """The host variable that the source of a variable entry names."""
+
+    name: str
+
+
+@dataclass(frozen=True)
+class VariableEntry:
+    """A variable entry of the catalog: the variables to set, each a literal or a host variable."""
+
+    variables: dict[str, str | HostVariable]
+    optional: bool = False
+
+
+@dataclass(frozen=True)
+class ResolvedVariableEntry:
+    """A variable entry after the start check: each kept variable with its value."""
+
+    variables: dict[str, str]
+
+
+@dataclass(frozen=True)
 class UserConfiguration:
-    """The harness commands, sandboxing mode, podman settings, mounts, groups, and network rules."""
+    """The harness commands, sandboxing mode, podman settings, mounts, groups, network rules, and variable entries.
+
+    The start check fills the resolved variable entries.
+    """
 
     harness_commands: dict[str, list[str]]
     sandboxing: str
@@ -88,14 +132,21 @@ class UserConfiguration:
     mounts: dict[str, Mount]
     groups: dict[str, list[str]] = field(default_factory=dict)
     networks: dict[str, NetworkRule] = field(default_factory=dict)
+    variables: dict[str, VariableEntry] = field(default_factory=dict)
+    resolved_variables: dict[str, ResolvedVariableEntry] = field(default_factory=dict)
 
 
-def _validate_mount(message_prefix: str, name: str, configured_mount: dict[str, Any]) -> None:
-    """Raise UserConfigurationError unless the name and the table of a mount are valid."""
+def _check_catalog_name_shape(message_prefix: str, name: str) -> None:
+    """Raise UserConfigurationError unless the name has the shape of every catalog name."""
     if not is_ascii_name(name):
         raise UserConfigurationError(
             f"{message_prefix}catalog name '{name}' must be {ASCII_NAME_SHAPE}"
         )
+
+
+def _validate_mount(message_prefix: str, name: str, configured_mount: dict[str, Any]) -> None:
+    """Raise UserConfigurationError unless the name and the table of a mount are valid."""
+    _check_catalog_name_shape(message_prefix, name)
     if not isinstance(configured_mount, dict):
         raise UserConfigurationError(f"{message_prefix}'mounts.{name}' must be a table")
     validate_table(
@@ -142,10 +193,7 @@ def _read_network_rule(
     message_prefix: str, name: str, configured_rule: dict[str, Any], mounts: dict[str, Mount]
 ) -> NetworkRule:
     """Return the network rule of a table, or raise UserConfigurationError if it is invalid."""
-    if not is_ascii_name(name):
-        raise UserConfigurationError(
-            f"{message_prefix}catalog name '{name}' must be {ASCII_NAME_SHAPE}"
-        )
+    _check_catalog_name_shape(message_prefix, name)
     if not isinstance(configured_rule, dict):
         raise UserConfigurationError(f"{message_prefix}'networks.{name}' must be a table")
     validate_table(
@@ -172,6 +220,55 @@ def _read_network_rule(
     _check_catalog_name_is_not_in(message_prefix, name, mounts, "mounts", "networks")
     return NetworkRule(
         hosts, frozenset(configured_rule.get("loopback_ports", ())), "open" in configured_rule
+    )
+
+
+def _read_variable_entry(
+    message_prefix: str,
+    name: str,
+    configured_entry: Any,
+    mounts: dict[str, Mount],
+    networks: dict[str, NetworkRule],
+) -> VariableEntry:
+    """Return the variable entry of a table, or raise UserConfigurationError if it is invalid."""
+    _check_catalog_name_shape(message_prefix, name)
+    if not isinstance(configured_entry, dict):
+        raise UserConfigurationError(f"{message_prefix}'variables.{name}' must be a table")
+    validate_table(
+        message_prefix,
+        configured_entry,
+        VARIABLE_ENTRY_SHAPES,
+        f"variables.{name}.",
+        error_type=UserConfigurationError,
+    )
+    if "set" not in configured_entry:
+        raise UserConfigurationError(f"{message_prefix}'variables.{name}.set' is required")
+    for variable, value in configured_entry["set"].items():
+        if not is_variable_name(variable):
+            raise UserConfigurationError(
+                f"{message_prefix}variable name '{variable}' in 'variables.{name}.set'"
+                f" must be {VARIABLE_NAME_SHAPE}"
+            )
+        if variable in RESERVED_VARIABLE_NAMES:
+            raise UserConfigurationError(
+                f"{message_prefix}variable name '{variable}' in 'variables.{name}.set'"
+                " is reserved by workgraph"
+            )
+        validate_table(
+            message_prefix,
+            {variable: value},
+            {variable: VARIABLE_VALUE_SHAPE},
+            f"variables.{name}.set.",
+            error_type=UserConfigurationError,
+        )
+    _check_catalog_name_is_not_in(message_prefix, name, mounts, "mounts", "variables")
+    _check_catalog_name_is_not_in(message_prefix, name, networks, "networks", "variables")
+    return VariableEntry(
+        variables={
+            variable: HostVariable(value["source"]) if isinstance(value, dict) else value
+            for variable, value in configured_entry["set"].items()
+        },
+        optional=configured_entry.get("optional", False),
     )
 
 
@@ -202,13 +299,11 @@ def _validate_groups(
     configured_groups: dict[str, Any],
     mounts: dict[str, Mount],
     networks: dict[str, NetworkRule],
+    variables: dict[str, VariableEntry],
 ) -> None:
     """Raise UserConfigurationError unless the groups are valid and form no cycle."""
     for name, members in configured_groups.items():
-        if not is_ascii_name(name):
-            raise UserConfigurationError(
-                f"{message_prefix}catalog name '{name}' must be {ASCII_NAME_SHAPE}"
-            )
+        _check_catalog_name_shape(message_prefix, name)
         validate_table(
             message_prefix,
             {name: members},
@@ -218,8 +313,11 @@ def _validate_groups(
         )
         _check_catalog_name_is_not_in(message_prefix, name, mounts, "mounts", "groups")
         _check_catalog_name_is_not_in(message_prefix, name, networks, "networks", "groups")
+        _check_catalog_name_is_not_in(message_prefix, name, variables, "variables", "groups")
         for member in members:
-            if member not in mounts and member not in networks and member not in configured_groups:
+            if not any(
+                member in table for table in (mounts, networks, variables, configured_groups)
+            ):
                 raise UserConfigurationError(
                     f"{message_prefix}group '{name}' lists '{member}', which is not in the catalog"
                 )
@@ -305,8 +403,12 @@ def load_user_configuration() -> UserConfiguration:
         name: _read_network_rule(message_prefix, name, configured_rule, mounts)
         for name, configured_rule in configuration.get("networks", {}).items()
     }
+    variables = {
+        name: _read_variable_entry(message_prefix, name, configured_entry, mounts, networks)
+        for name, configured_entry in configuration.get("variables", {}).items()
+    }
     groups = configuration.get("groups", {})
-    _validate_groups(message_prefix, groups, mounts, networks)
+    _validate_groups(message_prefix, groups, mounts, networks, variables)
     sandboxing = configuration.get("sandboxing", "none")
     if sandboxing == "podman" and "image" not in configured_podman:
         raise UserConfigurationError(
@@ -320,4 +422,5 @@ def load_user_configuration() -> UserConfiguration:
         mounts=mounts,
         groups=groups,
         networks=networks,
+        variables=variables,
     )

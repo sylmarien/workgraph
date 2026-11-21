@@ -4,6 +4,7 @@ import contextlib
 import json
 import os
 import re
+import shutil
 import signal
 import socket
 import subprocess
@@ -257,6 +258,45 @@ def test_an_interrupt_removes_the_container_of_an_agent_node_spawn(
         "plan",
     )
     assert read_project_state()["stopped"] == "interrupted"
+
+
+def test_the_removal_runs_podman_in_the_environment_of_the_podman_run_process(
+    project: Path, home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    podman_path = shutil.which("podman")
+    assert podman_path is not None
+    podman_log = tmp_path / "podman.log"
+    wrapper_directory = tmp_path / "wrapper"
+    wrapper_directory.mkdir()
+    podman_wrapper = wrapper_directory / "podman"
+    podman_wrapper.write_text(
+        f'#!/bin/sh\nprintf \'%s\\n\' "$*" >> {podman_log}\nexec {podman_path} "$@"\n'
+    )
+    podman_wrapper.chmod(0o755)
+    entry_path = f"{wrapper_directory}:{os.environ['PATH']}"
+    write_user_configuration(
+        home, "podman", {"variables": {"podman-path": {"set": {"PATH": entry_path}}}}
+    )
+    write_workflow(
+        project,
+        "hard",
+        {
+            "budget.time_hard": 3,
+            "nodes.wait": {
+                "command": "sleep 60",
+                "access": ["podman-path"],
+                "transitions": {"pass": "END", "fail": "END"},
+            },
+        },
+    )
+
+    assert main(["run", "hard", "input"]) == 2
+
+    capsys.readouterr()
+    podman_calls = podman_log.read_text().splitlines()
+    assert podman_calls[0].startswith("run ")
+    assert re.fullmatch(r"rm -f -t0 workgraph-[0-9a-f]{16}", podman_calls[-1])
+    assert list_run_containers(project) == []
 
 
 def test_the_hard_limit_removes_the_container(

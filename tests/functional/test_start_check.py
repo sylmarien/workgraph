@@ -9,6 +9,7 @@ import pytest
 from tests.helpers import (
     FIXTURES_DIR,
     build_outcome_response,
+    find_event,
     init_repository,
     install_script,
     mask_durations,
@@ -232,6 +233,88 @@ def test_a_start_check_message_refuses_the_run_and_keeps_the_ended_run_record(
     assert not (sources / "missing").exists()
 
 
+def test_a_missing_host_variable_refuses_the_run_and_keeps_the_ended_run_record(
+    project: Path,
+    home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.delenv("WG_MISSING", raising=False)
+    write_workflow(project, WORKFLOW_NAME, {"nodes.check.access": ["token"]})
+    assert main(["run", WORKFLOW_NAME, "input"]) == 0
+    captured = capsys.readouterr()
+    assert mask_durations(captured.out) == "check: pass\nEND · spent Ns\n"
+    assert captured.err == ""
+    record_bytes = read_record_bytes()
+    write_user_configuration(
+        home,
+        "podman",
+        {"variables": {"token": {"set": {"WG_TOKEN": {"source": "WG_MISSING"}}}}},
+    )
+    assert main(["run", WORKFLOW_NAME, "input"]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == f"{WORKFLOW_NAME}: node 'check': host variable WG_MISSING is not set\n"
+    assert read_record_bytes() == record_bytes
+
+
+@pytest.mark.parametrize(
+    ("access", "groups"),
+    [(["zeta", "alpha"], {}), (["pair"], {"pair": ["zeta", "alpha"]})],
+    ids=["direct", "through-a-group"],
+)
+def test_two_entries_that_set_one_variable_refuse_the_run(
+    project: Path,
+    home: Path,
+    capsys: pytest.CaptureFixture[str],
+    access: list[str],
+    groups: dict[str, list[str]],
+) -> None:
+    write_workflow(project, WORKFLOW_NAME, {"nodes.check.access": access})
+    assert main(["run", WORKFLOW_NAME, "input"]) == 0
+    captured = capsys.readouterr()
+    assert mask_durations(captured.out) == "check: pass\nEND · spent Ns\n"
+    assert captured.err == ""
+    record_bytes = read_record_bytes()
+    write_user_configuration(
+        home,
+        "podman",
+        {
+            "variables": {
+                "zeta": {"set": {"WG_SHARED": "zeta value"}},
+                "alpha": {"set": {"WG_SHARED": "alpha value"}},
+            },
+            "groups": groups,
+        },
+    )
+    assert main(["run", WORKFLOW_NAME, "input"]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == (
+        f"{WORKFLOW_NAME}: node 'check': variable WG_SHARED is set by 'zeta' and 'alpha'\n"
+    )
+    assert read_record_bytes() == record_bytes
+
+
+def test_one_entry_reached_twice_through_groups_passes_the_start_check(
+    project: Path, home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, WORKFLOW_NAME, {"nodes.check.access": ["left", "right"]})
+    write_user_configuration(
+        home,
+        "podman",
+        {
+            "variables": {"shared": {"set": {"WG_FIRST": "first value", "WG_SECOND": "second"}}},
+            "groups": {"left": ["shared"], "right": ["shared"]},
+        },
+    )
+    assert main(["run", WORKFLOW_NAME, "input"]) == 0
+    captured = capsys.readouterr()
+    assert mask_durations(captured.out) == "check: pass\nEND · spent Ns\n"
+    assert captured.err == ""
+    assert find_event(project, "check#1", "end")["outcome"] == "pass"
+
+
 AGENT_WORKFLOW_NAME = "agents"
 
 
@@ -422,6 +505,37 @@ def test_a_start_check_message_refuses_the_resume_and_keeps_the_stopped_run(
     assert captured.err == f"{WORKFLOW_NAME}: node 'check': {message.format(**path_values)}\n"
     assert read_record_bytes() == record_bytes
     assert not (sources / "missing").exists()
+
+
+def test_a_missing_host_variable_refuses_the_resume_and_keeps_the_stopped_run(
+    project: Path,
+    home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.delenv("WG_MISSING", raising=False)
+    write_workflow(
+        project,
+        WORKFLOW_NAME,
+        {"nodes.check.command": MISSING_COMMAND, "nodes.check.access": ["token"]},
+    )
+    assert main(["run", WORKFLOW_NAME, "input"]) == 2
+    captured = capsys.readouterr()
+    assert mask_durations(captured.out) == "check: failure\nfailure at check · spent Ns\n"
+    assert captured.err == (
+        f"node 'check': spawn failure: [Errno 2] No such file or directory: '{MISSING_COMMAND}'\n"
+    )
+    record_bytes = read_record_bytes()
+    write_user_configuration(
+        home,
+        "podman",
+        {"variables": {"token": {"set": {"WG_TOKEN": {"source": "WG_MISSING"}}}}},
+    )
+    assert main(["resume"]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == f"{WORKFLOW_NAME}: node 'check': host variable WG_MISSING is not set\n"
+    assert read_record_bytes() == record_bytes
 
 
 def test_a_run_working_tree_mount_and_a_mount_of_its_real_path_have_the_same_destination(

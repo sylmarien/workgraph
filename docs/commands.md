@@ -118,6 +118,7 @@
   `--graph` and with `--follow`. The lines are:
   - `run: <workflow> "<input>"`
   - `mount '<name>' skipped: <source> is missing`
+  - `variable <variable> of '<entry>' skipped: host variable <source> is not set`
   - `<node run>: started`, then `resumed <predecessor>` when the node run
     resumed an agent session. The predecessor is the node run whose end
     carried that session, or the session identifier when no end did.

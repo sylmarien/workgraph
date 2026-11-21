@@ -68,6 +68,31 @@ def test_a_skipped_mount_renders_its_name_and_its_source(
     )
 
 
+def test_a_skipped_variable_renders_its_entry_its_variable_and_its_source(
+    dev_project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run_event, *later_events = ENDED_EVENTS
+    write_record(
+        dev_project,
+        [
+            run_event,
+            build_event(
+                "variable_skipped", 0, entry="token", variable="WG_TOKEN", source="WG_MISSING"
+            ),
+            *later_events,
+        ],
+        {"checks"},
+    )
+    run_line, *later_lines = JOURNAL_ENDED_OUTPUT.splitlines(keepends=True)
+    assert main(["show-journal"]) == 0
+    assert capsys.readouterr().out == (
+        run_line
+        + "2026-08-31T12:00:00+02:00  variable WG_TOKEN of 'token' skipped:"
+        + " host variable WG_MISSING is not set\n"
+        + "".join(later_lines)
+    )
+
+
 def test_a_network_denial_renders_the_node_name_and_the_target(
     dev_project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

@@ -4,6 +4,7 @@ import contextlib
 import json
 import os
 import re
+import shutil
 import socket
 import stat
 import subprocess
@@ -35,6 +36,7 @@ from tests.helpers import (
     read_project_journal,
     read_project_output,
     read_project_state,
+    read_record_bytes,
     read_spawn_argv,
     read_spawn_prompts,
     set_up_agent_container_mounts,
@@ -118,6 +120,17 @@ try:
 except socket.gaierror:
     print("gaierror")
 """
+VARIABLE_ENTRY_WITH_A_LITERAL_AND_A_RENAMED_HOST_VARIABLE: dict[str, object] = {
+    "probe-variables": {
+        "set": {
+            "WG_LITERAL": "literal value",
+            "WG_RENAMED": {"source": "WG_HOST_SOURCE"},
+        }
+    }
+}
+COMMAND_NODE_ENVIRONMENT_NAMES_WITH_A_LITERAL_AND_A_RENAMED_VARIABLE = frozenset(
+    {"HOME", "PATH", "container", "HOSTNAME", "WG_LITERAL", "WG_RENAMED"}
+)
 
 
 def write_command_workflow(project: Path, command: str, access: list[str]) -> None:
@@ -174,9 +187,18 @@ def run_env_command_and_read_container_environment(
     capsys: pytest.CaptureFixture[str],
     networks: dict[str, object],
     access: list[str],
+    variables: dict[str, object] | None = None,
+    groups: dict[str, list[str]] | None = None,
 ) -> dict[str, str]:
-    """Run a command node `env` with the network rules and the access, and return its environment."""
-    write_user_configuration(home, "podman", {"networks": networks})
+    """Run a command node `env` with the access and return its environment.
+
+    The user configuration file holds the network rules, the variable entries, and the groups.
+    """
+    write_user_configuration(
+        home,
+        "podman",
+        {"networks": networks, "variables": variables or {}, "groups": groups or {}},
+    )
     write_command_workflow(project, "env", access)
     return parse_environment(assert_check_passes(capsys, project))
 
@@ -204,8 +226,9 @@ def run_claude_agent_and_read_container_environment(
     mounts: dict[str, dict[str, str]],
     networks: dict[str, object],
     access: list[str],
+    variables: dict[str, object] | None = None,
 ) -> dict[str, str]:
-    """Run the `agents` workflow with the mounts, the network rules, and the access.
+    """Run the `agents` workflow with the mounts, the network rules, the variable entries, and the access.
 
     Assert that the Claude agent node `plan` ends at END, and return the environment of its container.
     """
@@ -223,6 +246,7 @@ def run_claude_agent_and_read_container_environment(
             "harnesses": {"claude": ["sh", "-c", harness_script, "sh"]},
             "mounts": mounts,
             "networks": networks,
+            "variables": variables or {},
         },
     )
     write_workflow(project, "agents", {"defaults.access": access})
@@ -467,6 +491,52 @@ def test_an_optional_mount_with_a_missing_source_is_skipped_once_for_two_command
     )
 
 
+def test_an_optional_entry_with_a_missing_source_is_skipped_once_for_two_command_nodes(
+    project: Path,
+    home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.delenv("WG_MISSING", raising=False)
+    write_user_configuration(
+        home,
+        "podman",
+        {
+            "variables": {
+                "token": {
+                    "optional": True,
+                    "set": {"WG_TOKEN": {"source": "WG_MISSING"}, "WG_MODE": "read"},
+                }
+            }
+        },
+    )
+    write_workflow(
+        project,
+        "chain",
+        {
+            "nodes.first.command": "true",
+            "nodes.first.access": ["token"],
+            "nodes.second.command": "true",
+            "nodes.second.access": ["token"],
+        },
+        WORKFLOW_NAME,
+    )
+    assert main(["run", WORKFLOW_NAME, "input"]) == 0
+    captured = capsys.readouterr()
+    assert mask_durations(captured.out) == "first: pass\nsecond: pass\nEND · spent Ns\n"
+    assert captured.err == ""
+    assert find_event(project, "first#1", "end")["outcome"] == "pass"
+    assert find_event(project, "second#1", "end")["outcome"] == "pass"
+    journal = read_project_journal(project)
+    assert [event["event"] for event in journal[:3]] == ["run", "variable_skipped", "start"]
+    assert [event["event"] for event in journal].count("variable_skipped") == 1
+    skipped_event = journal[1]
+    assert set(skipped_event) == {"event", "time", "entry", "variable", "source"}
+    assert skipped_event["entry"] == "token"
+    assert skipped_event["variable"] == "WG_TOKEN"
+    assert skipped_event["source"] == "WG_MISSING"
+
+
 def test_a_resume_writes_the_mount_skipped_event_after_its_resume_event(
     project: Path, home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -496,6 +566,42 @@ def test_a_resume_writes_the_mount_skipped_event_after_its_resume_event(
     assert skipped_event["event"] == "mount_skipped"
     assert skipped_event["mount"] == "absent"
     assert skipped_event["source"] == str(missing_source)
+
+
+def test_a_resume_writes_the_variable_skipped_event_after_its_resume_event(
+    project: Path,
+    home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.delenv("WG_MISSING", raising=False)
+    write_command_workflow(project, MISSING_COMMAND, ["token"])
+    assert main(["run", WORKFLOW_NAME, "input"]) == 2
+    capsys.readouterr()
+    write_command_workflow(project, "true", ["token"])
+    write_user_configuration(
+        home,
+        "podman",
+        {
+            "variables": {
+                "token": {
+                    "optional": True,
+                    "set": {"WG_TOKEN": {"source": "WG_MISSING"}, "WG_MODE": "read"},
+                }
+            }
+        },
+    )
+    assert assert_check_passes(capsys, project, ("resume",), "check#2") == ""
+    journal = read_project_journal(project)
+    event_names = [event["event"] for event in journal]
+    assert event_names.count("variable_skipped") == 1
+    resume_index = event_names.index("resume")
+    assert event_names[resume_index:] == ["resume", "variable_skipped", "start", "end", "stop"]
+    skipped_event = journal[resume_index + 1]
+    assert set(skipped_event) == {"event", "time", "entry", "variable", "source"}
+    assert skipped_event["entry"] == "token"
+    assert skipped_event["variable"] == "WG_TOKEN"
+    assert skipped_event["source"] == "WG_MISSING"
 
 
 def test_nested_mounts_of_the_run_working_tree_leave_no_host_path_of_another_uid(
@@ -989,6 +1095,183 @@ def test_a_command_node_run_with_a_network_rule_receives_the_proxy_variables(
     assert container_environment["https_proxy"] == container_environment["HTTPS_PROXY"]
     assert container_environment["NO_PROXY"] == "localhost,127.0.0.1,::1"
     assert container_environment["no_proxy"] == container_environment["NO_PROXY"]
+
+
+def test_a_command_node_run_receives_a_literal_and_a_renamed_host_variable(
+    project: Path,
+    home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("WG_HOST_SOURCE", "host source value")
+    container_environment = run_env_command_and_read_container_environment(
+        project,
+        home,
+        capsys,
+        {},
+        ["probe-variables"],
+        VARIABLE_ENTRY_WITH_A_LITERAL_AND_A_RENAMED_HOST_VARIABLE,
+    )
+    assert (
+        set(container_environment)
+        == COMMAND_NODE_ENVIRONMENT_NAMES_WITH_A_LITERAL_AND_A_RENAMED_VARIABLE
+    )
+    assert container_environment["HOME"] == os.environ["HOME"]
+    assert container_environment["PATH"] == os.environ["PATH"]
+    assert container_environment["WG_LITERAL"] == "literal value"
+    assert container_environment["WG_RENAMED"] == "host source value"
+
+
+def test_a_command_node_run_receives_the_variables_of_an_entry_that_a_group_lists(
+    project: Path,
+    home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("WG_HOST_SOURCE", "host source value")
+    container_environment = run_env_command_and_read_container_environment(
+        project,
+        home,
+        capsys,
+        {},
+        ["probe-group"],
+        VARIABLE_ENTRY_WITH_A_LITERAL_AND_A_RENAMED_HOST_VARIABLE,
+        {"probe-group": ["probe-variables"]},
+    )
+    assert (
+        set(container_environment)
+        == COMMAND_NODE_ENVIRONMENT_NAMES_WITH_A_LITERAL_AND_A_RENAMED_VARIABLE
+    )
+    assert container_environment["HOME"] == os.environ["HOME"]
+    assert container_environment["PATH"] == os.environ["PATH"]
+    assert container_environment["WG_LITERAL"] == "literal value"
+    assert container_environment["WG_RENAMED"] == "host source value"
+
+
+def test_no_variable_value_reaches_the_run_record(
+    project: Path,
+    home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    literal_marker = "literal-marker-9f3a"
+    host_marker = "host-marker-4c7e"
+    monkeypatch.setenv("WG_HOST_SOURCE", host_marker)
+    write_user_configuration(
+        home,
+        "podman",
+        {
+            "variables": {
+                "probe-variables": {
+                    "set": {
+                        "WG_LITERAL": literal_marker,
+                        "WG_RENAMED": {"source": "WG_HOST_SOURCE"},
+                    }
+                }
+            }
+        },
+    )
+    write_command_workflow(
+        project, """sh -c 'test -n "$WG_LITERAL" && test -n "$WG_RENAMED"'""", ["probe-variables"]
+    )
+    assert assert_check_passes(capsys, project) == ""
+    record_bytes = read_record_bytes(project)
+    assert JOURNAL_FILE.name in record_bytes
+    for file_name, content in record_bytes.items():
+        for marker in (literal_marker, host_marker):
+            assert marker.encode() not in content, f"{file_name} holds {marker}"
+
+
+def test_an_entry_that_sets_path_replaces_the_container_path(
+    project: Path,
+    home: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    podman_path = shutil.which("podman")
+    assert podman_path is not None
+    entry_path = ":".join([str(Path(podman_path).parent), "/usr/bin", "/bin", "/marker/bin"])
+    container_environment = run_env_command_and_read_container_environment(
+        project,
+        home,
+        capsys,
+        {},
+        ["probe-path"],
+        {"probe-path": {"set": {"PATH": entry_path}}},
+    )
+    assert set(container_environment) == {"HOME", "PATH", "container", "HOSTNAME"}
+    assert container_environment["HOME"] == os.environ["HOME"]
+    assert container_environment["PATH"] == entry_path
+
+
+def test_an_optional_entry_gives_the_node_run_its_other_variables_and_not_the_skipped_one(
+    project: Path,
+    home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("WG_HOST_PRESENT", "host present value")
+    monkeypatch.delenv("WG_MISSING", raising=False)
+    container_environment = run_env_command_and_read_container_environment(
+        project,
+        home,
+        capsys,
+        {},
+        ["probe-variables"],
+        {
+            "probe-variables": {
+                "optional": True,
+                "set": {
+                    "WG_LITERAL": "literal value",
+                    "WG_PRESENT": {"source": "WG_HOST_PRESENT"},
+                    "WG_ABSENT": {"source": "WG_MISSING"},
+                },
+            }
+        },
+    )
+    assert set(container_environment) == {
+        "HOME",
+        "PATH",
+        "container",
+        "HOSTNAME",
+        "WG_LITERAL",
+        "WG_PRESENT",
+    }
+    assert container_environment["HOME"] == os.environ["HOME"]
+    assert container_environment["PATH"] == os.environ["PATH"]
+    assert container_environment["WG_LITERAL"] == "literal value"
+    assert container_environment["WG_PRESENT"] == "host present value"
+
+
+def test_a_host_variable_set_to_the_empty_string_reaches_the_container_as_an_empty_variable(
+    project: Path,
+    home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("WG_HOST_EMPTY", "")
+    container_environment = run_env_command_and_read_container_environment(
+        project,
+        home,
+        capsys,
+        {},
+        ["probe-variables"],
+        {
+            "probe-variables": {
+                "set": {
+                    "WG_LITERAL": "literal value",
+                    "WG_RENAMED": {"source": "WG_HOST_EMPTY"},
+                }
+            }
+        },
+    )
+    assert (
+        set(container_environment)
+        == COMMAND_NODE_ENVIRONMENT_NAMES_WITH_A_LITERAL_AND_A_RENAMED_VARIABLE
+    )
+    assert container_environment["HOME"] == os.environ["HOME"]
+    assert container_environment["PATH"] == os.environ["PATH"]
+    assert container_environment["WG_LITERAL"] == "literal value"
+    assert container_environment["WG_RENAMED"] == ""
 
 
 def test_a_denied_connect_gets_403_once_in_the_journal_and_the_listener_closes_with_the_spawn(
@@ -1665,6 +1948,44 @@ def test_a_claude_agent_node_run_with_a_network_rule_receives_the_proxy_variable
     assert container_environment["NO_PROXY"] == "localhost,127.0.0.1,::1"
     assert container_environment["no_proxy"] == container_environment["NO_PROXY"]
     assert container_environment["CLAUDE_CODE_PROXY_RESOLVES_HOSTS"] == "1"
+
+
+def test_a_claude_agent_node_container_receives_the_variables_of_its_entries(
+    project: Path,
+    home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_claude: None,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("WG_PROBE", "secret")
+    monkeypatch.setenv("WORKGRAPH_STORE", str(tmp_path))
+    monkeypatch.setenv("WG_HOST_SOURCE", "host source value")
+    init_repository(project)
+    harness_home = tmp_path / "claude-home"
+    container_environment = run_claude_agent_and_read_container_environment(
+        project,
+        home,
+        capsys,
+        set_up_agent_container_mounts("claude", harness_home),
+        {},
+        [*AGENT_CONTAINER_ACCESS, "probe-variables"],
+        VARIABLE_ENTRY_WITH_A_LITERAL_AND_A_RENAMED_HOST_VARIABLE,
+    )
+    assert set(container_environment) == {
+        "HOME",
+        "PATH",
+        "container",
+        "HOSTNAME",
+        "CLAUDE_CONFIG_DIR",
+        "WG_LITERAL",
+        "WG_RENAMED",
+    }
+    assert container_environment["HOME"] == os.environ["HOME"]
+    assert container_environment["PATH"] == os.environ["PATH"]
+    assert container_environment["CLAUDE_CONFIG_DIR"] == str(harness_home)
+    assert container_environment["WG_LITERAL"] == "literal value"
+    assert container_environment["WG_RENAMED"] == "host source value"
 
 
 def test_the_next_node_run_resumes_its_session_in_a_new_container_on_the_same_home_mount(

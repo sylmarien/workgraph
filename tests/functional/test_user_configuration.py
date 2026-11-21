@@ -382,6 +382,21 @@ def test_an_invalid_user_configuration_file_refuses_the_resume(
 
 VALID_MOUNT = {"source": "/srv/x", "mode": "ro"}
 VALID_NETWORK_RULE = {"hosts": ["example.com"]}
+VALID_VARIABLE_ENTRY = {"set": {"WG_MODE": "read"}}
+RESERVED_VARIABLE_NAMES = (
+    "HOME",
+    "CLAUDE_CONFIG_DIR",
+    "CODEX_HOME",
+    "PI_CODING_AGENT_DIR",
+    "HTTPS_PROXY",
+    "https_proxy",
+    "NO_PROXY",
+    "no_proxy",
+    "CLAUDE_CODE_PROXY_RESOLVES_HOSTS",
+    "WORKGRAPH_STORE",
+    "WORKGRAPH_HANDOFF",
+    "WORKGRAPH_INSTRUCTION",
+)
 HOSTS_SHAPE = (
     "a non-empty list of host or host:port strings, with host of ASCII letters, digits,"
     " '.', and '-', and port from 1 to 65535"
@@ -389,6 +404,10 @@ HOSTS_SHAPE = (
 LOOPBACK_PORTS_SHAPE = "a non-empty list of integers from 1 to 65535"
 CATALOG_NAME_SHAPE = "a non-empty string of ASCII letters, digits, '_', and '-'"
 GROUP_SHAPE = "a non-empty list of non-empty strings of ASCII letters, digits, '_', and '-'"
+VARIABLE_NAME_SHAPE = (
+    "a non-empty string of ASCII letters, digits, and '_' that does not start with a digit"
+)
+VARIABLE_VALUE_SHAPE = f"a string without a NUL character or a {{ source }} table whose source is {VARIABLE_NAME_SHAPE}"
 PATH_SHAPE = "an absolute path, ~, or a path that starts with ~/"
 SOURCE_SHAPE = 'an absolute path, ~, a path that starts with ~/, "@tree", or "@git"'
 SANDBOXING_SHAPE = '"podman" or "none"'
@@ -402,6 +421,14 @@ INCLUDE_SHAPE = (
 )
 NETWORK_WITHOUT_A_KEY_MESSAGE = "'networks.web' must hold 'hosts', 'loopback_ports', or 'open'"
 OPEN_WITH_HOSTS_MESSAGE = "'networks.web.open' is not allowed when 'networks.web.hosts' is set"
+VARIABLE_ENTRY_SET_SHAPE_MESSAGE = "'variables.token.set' must be a non-empty table"
+VARIABLE_ENTRY_WITHOUT_SET_MESSAGE = "'variables.token.set' is required"
+VARIABLE_ENTRY_OPTIONAL_SHAPE_MESSAGE = "'variables.token.optional' must be a boolean"
+VARIABLE_ENTRY_UNKNOWN_KEY_MESSAGE = "unknown key 'variables.token.owner'"
+VARIABLE_VALUE_MESSAGE = f"'variables.token.set.WG_MODE' must be {VARIABLE_VALUE_SHAPE}"
+VARIABLE_NAME_1A_MESSAGE = (
+    f"variable name '1A' in 'variables.token.set' must be {VARIABLE_NAME_SHAPE}"
+)
 # The pytest id of each case maps to the overrides of every_key and the message after `<path>: `.
 INVALID_SANDBOXING_KEY_CASES: dict[str, tuple[dict[str, object], str]] = {
     "podman-not-a-table": ({"podman": "image"}, "'podman' must be a table"),
@@ -693,6 +720,139 @@ INVALID_SANDBOXING_KEY_CASES: dict[str, tuple[dict[str, object], str]] = {
     "network-message-before-group-message": (
         {"networks.web.hosts": None, "groups.base": ["ghost"]},
         NETWORK_WITHOUT_A_KEY_MESSAGE,
+    ),
+    "variables-not-a-table": ({"variables": "token"}, "'variables' must be a table"),
+    "variable-entry-not-a-table": ({"variables.token": "x"}, "'variables.token' must be a table"),
+    "variable-entry-name-with-space": (
+        {"variables": {"bad name": VALID_VARIABLE_ENTRY}},
+        f"catalog name 'bad name' must be {CATALOG_NAME_SHAPE}",
+    ),
+    "variable-entry-name-checked-before-table": (
+        {"variables": {"bad name": "x"}},
+        f"catalog name 'bad name' must be {CATALOG_NAME_SHAPE}",
+    ),
+    "variable-entries-checked-in-file-order": (
+        {"variables": {"zeta": "x", "alpha": "x"}},
+        "'variables.zeta' must be a table",
+    ),
+    "variable-entry-unknown-key": (
+        {"variables.token": {**VALID_VARIABLE_ENTRY, "owner": "x"}},
+        VARIABLE_ENTRY_UNKNOWN_KEY_MESSAGE,
+    ),
+    "variable-entry-set-empty-table": (
+        {"variables.token.set": {}},
+        VARIABLE_ENTRY_SET_SHAPE_MESSAGE,
+    ),
+    "variable-entry-set-string": ({"variables.token.set": "x"}, VARIABLE_ENTRY_SET_SHAPE_MESSAGE),
+    "variable-entry-optional-string": (
+        {"variables.token.optional": "yes"},
+        VARIABLE_ENTRY_OPTIONAL_SHAPE_MESSAGE,
+    ),
+    "variable-entry-without-set": (
+        {"variables.token.set": None},
+        VARIABLE_ENTRY_WITHOUT_SET_MESSAGE,
+    ),
+    "variable-entry-unknown-key-before-set-required": (
+        {"variables.token": {"owner": "x"}},
+        VARIABLE_ENTRY_UNKNOWN_KEY_MESSAGE,
+    ),
+    "variable-entry-unknown-key-before-optional-shape": (
+        {"variables.token": {"owner": "x", "optional": "yes", **VALID_VARIABLE_ENTRY}},
+        VARIABLE_ENTRY_UNKNOWN_KEY_MESSAGE,
+    ),
+    "variable-entry-optional-shape-before-unknown-key": (
+        {"variables.token": {"optional": "yes", "owner": "x", **VALID_VARIABLE_ENTRY}},
+        VARIABLE_ENTRY_OPTIONAL_SHAPE_MESSAGE,
+    ),
+    "variable-entry-set-shape-before-optional-shape": (
+        {"variables.token": {"set": "x", "optional": "yes"}},
+        VARIABLE_ENTRY_SET_SHAPE_MESSAGE,
+    ),
+    "variable-entry-optional-shape-before-variable-name": (
+        {"variables.token": {"optional": "yes", "set": {"1A": "x"}}},
+        VARIABLE_ENTRY_OPTIONAL_SHAPE_MESSAGE,
+    ),
+    "variable-name-starting-with-a-digit": (
+        {"variables.token.set": {"1A": "x"}},
+        VARIABLE_NAME_1A_MESSAGE,
+    ),
+    "variable-name-with-a-dash": (
+        {"variables.token.set": {"A-B": "x"}},
+        f"variable name 'A-B' in 'variables.token.set' must be {VARIABLE_NAME_SHAPE}",
+    ),
+    "variable-name-empty": (
+        {"variables.token.set": {"": "x"}},
+        f"variable name '' in 'variables.token.set' must be {VARIABLE_NAME_SHAPE}",
+    ),
+    **{
+        f"variable-name-reserved-{reserved_name}": (
+            {"variables.token.set": {reserved_name: "x"}},
+            f"variable name '{reserved_name}' in 'variables.token.set' is reserved by workgraph",
+        )
+        for reserved_name in RESERVED_VARIABLE_NAMES
+    },
+    "variable-name-before-variable-value": (
+        {"variables.token.set": {"1A": False}},
+        VARIABLE_NAME_1A_MESSAGE,
+    ),
+    "variable-reservation-before-variable-value": (
+        {"variables.token.set": {"HOME": False}},
+        "variable name 'HOME' in 'variables.token.set' is reserved by workgraph",
+    ),
+    "variable-value-before-the-name-of-a-later-variable": (
+        {"variables.token.set": {"WG_MODE": False, "1A": "x"}},
+        VARIABLE_VALUE_MESSAGE,
+    ),
+    "variable-value-false": ({"variables.token.set": {"WG_MODE": False}}, VARIABLE_VALUE_MESSAGE),
+    "variable-value-integer": ({"variables.token.set": {"WG_MODE": 1}}, VARIABLE_VALUE_MESSAGE),
+    "variable-value-nul": ({"variables.token.set": {"WG_MODE": "a\0b"}}, VARIABLE_VALUE_MESSAGE),
+    "variable-value-empty-source": (
+        {"variables.token.set": {"WG_MODE": {"source": ""}}},
+        VARIABLE_VALUE_MESSAGE,
+    ),
+    "variable-value-source-with-a-dash": (
+        {"variables.token.set": {"WG_MODE": {"source": "A-B"}}},
+        VARIABLE_VALUE_MESSAGE,
+    ),
+    "variable-value-source-starting-with-a-digit": (
+        {"variables.token.set": {"WG_MODE": {"source": "1A"}}},
+        VARIABLE_VALUE_MESSAGE,
+    ),
+    "variable-value-source-integer": (
+        {"variables.token.set": {"WG_MODE": {"source": 1}}},
+        VARIABLE_VALUE_MESSAGE,
+    ),
+    "variable-value-source-with-another-key": (
+        {"variables.token.set": {"WG_MODE": {"source": "A", "other": "B"}}},
+        VARIABLE_VALUE_MESSAGE,
+    ),
+    "variable-value-table-without-source": (
+        {"variables.token.set": {"WG_MODE": {}}},
+        VARIABLE_VALUE_MESSAGE,
+    ),
+    "variable-entry-name-also-a-mount": (
+        {"variables": {"cache": VALID_VARIABLE_ENTRY}},
+        "catalog name 'cache' is defined in 'mounts' and 'variables'",
+    ),
+    "variable-entry-name-also-a-network-rule": (
+        {"variables": {"web": VALID_VARIABLE_ENTRY}},
+        "catalog name 'web' is defined in 'networks' and 'variables'",
+    ),
+    "variable-entry-name-also-a-group": (
+        {"variables": {"base": VALID_VARIABLE_ENTRY}},
+        "catalog name 'base' is defined in 'variables' and 'groups'",
+    ),
+    "variable-entry-set-checked-before-name-space": (
+        {"variables": {"cache": {"set": {"WG_MODE": False}}}},
+        f"'variables.cache.set.WG_MODE' must be {VARIABLE_VALUE_SHAPE}",
+    ),
+    "network-message-before-variable-message": (
+        {"networks.web.hosts": None, "variables.token.set": None},
+        NETWORK_WITHOUT_A_KEY_MESSAGE,
+    ),
+    "variable-message-before-group-message": (
+        {"variables.token.set": None, "groups.base": ["ghost"]},
+        VARIABLE_ENTRY_WITHOUT_SET_MESSAGE,
     ),
     "groups-not-a-table": ({"groups": "x"}, "'groups' must be a table"),
     "group-empty-list": ({"groups.base": []}, f"'groups.base' must be {GROUP_SHAPE}"),

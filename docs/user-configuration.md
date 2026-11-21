@@ -4,8 +4,9 @@ The user configuration file `~/.workgraph/config.toml` holds the settings of
 a user for every run. `~` is the home directory.
 
 The file holds the keys `harnesses`, `sandboxing`, `podman`, `mounts`,
-`networks`, and `groups`. `harnesses`, `podman`, `mounts`, `networks`, and
-`groups` are tables. The keys of `harnesses` are `claude`, `codex`, and `pi`.
+`networks`, `variables`, and `groups`. `harnesses`, `podman`, `mounts`,
+`networks`, `variables`, and `groups` are tables. The keys of `harnesses` are
+`claude`, `codex`, and `pi`.
 
 `workgraph run` and `workgraph resume` read the file once, before they take
 the lock. No other command reads it.
@@ -110,8 +111,9 @@ sandboxing = "podman"
   container holds the access of the node and what workgraph provides.
 - `"none"` runs every spawn on the host. This is the default.
 
-`[podman]`, `[mounts.<name>]`, `[networks.<name>]`, and `[groups]` have no
-effect with `"none"`. workgraph validates them in both modes.
+`[podman]`, `[mounts.<name>]`, `[networks.<name>]`, `[variables.<name>]`, and
+`[groups]` have no effect with `"none"`. workgraph validates them in both
+modes.
 
 ## Podman
 
@@ -252,6 +254,45 @@ holds at least one of the three keys.
 With sandboxing `"none"`, `loopback_ports` and `open` get the check of the user
 configuration file and have no effect.
 
+## Variable entries
+
+Each `[variables.<name>]` table defines a variable entry, a catalog entry that
+sets environment variables in a node run, each to a literal or to the value of
+a host variable. A host variable is a variable of workgraph's environment. A
+node lists the name in its `access` setting. The name is a non-empty string of
+ASCII letters, digits, `_`, and `-`.
+
+```toml
+[variables.github-read-token]
+optional = false
+
+[variables.github-read-token.set]
+GH_TOKEN = { source = "WG_GH_READ_TOKEN" }
+GH_TELEMETRY = "false"
+```
+
+A variable entry holds these keys:
+
+- `set` is required. It is a non-empty table. Each key is a variable name, and
+  each value gives the value of that variable.
+  - A variable name is a non-empty string of ASCII letters, digits, and `_`
+    that does not start with a digit. A reserved name is not valid.
+  - A value is a literal string without a NUL character, the empty string
+    included, or a table `{ source = "<host variable>" }` that holds no other
+    key. A literal sets the variable to the string. A source sets the variable
+    to the value of the host variable.
+  - A host variable name is a non-empty string of ASCII letters, digits, and
+    `_` that does not start with a digit.
+- `optional` is optional. It is `true` or `false` and defaults to `false`. It
+  applies to the host variables of the entry with sandboxing `"podman"`; see
+  [Sandboxing](sandboxing.md#access-check).
+
+These variable names are reserved, because workgraph sets each of them in some
+node run: `HOME`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `PI_CODING_AGENT_DIR`,
+`HTTPS_PROXY`, `https_proxy`, `NO_PROXY`, `no_proxy`,
+`CLAUDE_CODE_PROXY_RESOLVES_HOSTS`, `WORKGRAPH_STORE`, `WORKGRAPH_HANDOFF`, and
+`WORKGRAPH_INSTRUCTION`. `PATH` is not reserved.
+
 ## Groups
 
 The `[groups]` table defines groups. A group is a catalog entry that lists
@@ -264,10 +305,10 @@ system = ["usr", "etc-ssl", "etc-alternatives"]
 base = ["system", "notes"]
 ```
 
-- A member is a mount name, a network rule name, or a group name. A group can
-  list another group.
-- `[mounts]`, `[networks]`, and `[groups]` share one name space, so a name
-  defines a mount, a network rule, or a group.
+- A member is a mount name, a network rule name, a variable entry name, or a
+  group name. A group can list another group.
+- `[mounts]`, `[networks]`, `[variables]`, and `[groups]` share one name space,
+  so a name defines a mount, a network rule, a variable entry, or a group.
 - A group can list a member twice.
 - The start check expands the groups of the `access` of each node in place. It
   replaces each group name with its members in list order, and it expands each
@@ -278,8 +319,9 @@ base = ["system", "notes"]
 
 `run` and `resume` validate every configured harness, whether the run has an
 agent node of that harness or not. They validate `sandboxing`, `[podman]`,
-every `[mounts.<name>]`, every `[networks.<name>]`, and `[groups]` in both
-sandboxing modes. They validate every group, whether a node lists it or not.
+every `[mounts.<name>]`, every `[networks.<name>]`, every
+`[variables.<name>]`, and `[groups]` in both sandboxing modes. They validate
+every group, whether a node lists it or not.
 
 An invalid file makes `run` or `resume` print one message on stderr and exit
 with code 1. No node runs. The run record and the lock file stay unchanged.
@@ -288,7 +330,7 @@ with code 1. No node runs. The run record and the lock file stay unchanged.
 
 - `<path>: invalid TOML: <reason>` for a file that is not valid TOML.
 - `<path>: unknown key '<key>'` for a top-level key other than `harnesses`,
-  `sandboxing`, `podman`, `mounts`, `networks`, and `groups`.
+  `sandboxing`, `podman`, `mounts`, `networks`, `variables`, and `groups`.
 - `<path>: unknown key 'harnesses.<key>'` for a key of `harnesses` other than
   `claude`, `codex`, and `pi`.
 - `<path>: 'harnesses' must be a table` for a `harnesses` value that is not a
@@ -360,6 +402,29 @@ with code 1. No node runs. The run record and the lock file stay unchanged.
   `hosts` value that lists either host.
 - `<path>: catalog name '<name>' is defined in 'mounts' and 'networks'` for a
   name that both tables define.
+- `<path>: 'variables' must be a table` for a `variables` value that is not a
+  table.
+- `<path>: catalog name '<name>' must be a non-empty string of ASCII letters, digits, '_', and '-'`
+  for a variable entry name of another shape.
+- `<path>: 'variables.<name>' must be a table` for a variable entry value that
+  is not a table.
+- `<path>: unknown key 'variables.<name>.<key>'` for a key of a variable entry
+  other than `set` and `optional`.
+- `<path>: 'variables.<name>.set' must be a non-empty table` for a `set` value
+  that is not a non-empty table.
+- `<path>: 'variables.<name>.optional' must be a boolean` for an `optional`
+  value that is neither `true` nor `false`.
+- `<path>: 'variables.<name>.set' is required` for a variable entry without
+  `set`.
+- `<path>: variable name '<variable>' in 'variables.<name>.set' must be a non-empty string of ASCII letters, digits, and '_' that does not start with a digit`
+  for a variable name of another shape.
+- `<path>: variable name '<variable>' in 'variables.<name>.set' is reserved by workgraph`
+  for a reserved variable name.
+- `<path>: 'variables.<name>.set.<variable>' must be a string without a NUL character or a { source } table whose source is a non-empty string of ASCII letters, digits, and '_' that does not start with a digit`
+  for a value of another shape.
+- `<path>: catalog name '<name>' is defined in 'mounts' and 'variables'` for a
+  name that both tables define. The same message form covers `'networks' and
+  'variables'`.
 - `<path>: 'groups' must be a table` for a `groups` value that is not a table.
 - `<path>: catalog name '<name>' must be a non-empty string of ASCII letters, digits, '_', and '-'`
   for a group name of another shape.
@@ -367,7 +432,7 @@ with code 1. No node runs. The run record and the lock file stay unchanged.
   for a group value of another shape.
 - `<path>: catalog name '<name>' is defined in 'mounts' and 'groups'` for a
   name that both tables define. The same message form covers `'networks' and
-  'groups'`.
+  'groups'` and `'variables' and 'groups'`.
 - `<path>: group '<group>' lists '<name>', which is not in the catalog` for a
   member that no table of the catalog defines.
 - `<path>: groups form a cycle: <g1> → <g2> → … → <g1>` for a group that
@@ -378,8 +443,9 @@ with code 1. No node runs. The run record and the lock file stay unchanged.
 - `<path>: <reason>` for a file that exists and cannot be read. The reason is
   the error of the operating system, such as `Is a directory`.
 
-workgraph reports `'networks' must be a table` and `'groups' must be a table`
-with the other top-level key messages, as it does for `mounts`.
+workgraph reports `'networks' must be a table`, `'variables' must be a table`,
+and `'groups' must be a table` with the other top-level key messages, as it
+does for `mounts`.
 
 workgraph checks the network rules in file order. For each network rule, it
 checks the following in this order:
@@ -393,10 +459,25 @@ checks the following in this order:
 7. the name space
 
 It reports the network rule messages after the messages of `[mounts]` and before
-the messages of `[groups]`.
+the messages of `[variables]`.
+
+workgraph then checks the variable entries in file order. For each variable
+entry, it checks the following in this order:
+
+1. the name
+2. the value
+3. the keys and their shapes in table order
+4. the presence of `set`
+5. each variable of `set` in table order: its name, its reservation, then its
+   value
+6. the name space with `[mounts]`, then with `[networks]`
+
+It reports the variable entry messages after the messages of `[networks]` and
+before the messages of `[groups]`.
 
 workgraph then checks the groups in file order. For each group, it checks the
 name, the value, the name space with `[mounts]`, the name space with
-`[networks]`, and then each member in list order. After the last group, it
-checks the cycles. It reports the group messages after the messages of
-`[networks]` and before the `'podman.image' is required` message.
+`[networks]`, the name space with `[variables]`, and then each member in list
+order. After the last group, it checks the cycles. It reports the group
+messages after the messages of `[variables]` and before the
+`'podman.image' is required` message.

@@ -32,6 +32,12 @@ HOSTS_SHAPE = (
 )
 LOOPBACK_PORTS_SHAPE = "a non-empty list of integers from 1 to 65535"
 OPEN_SHAPE = "true"
+VARIABLE_NAME_PATTERN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+VARIABLE_NAME_SHAPE = (
+    "a non-empty string of ASCII letters, digits, and '_' that does not start with a digit"
+)
+VARIABLE_VALUE_SHAPE = f"a string without a NUL character or a {{ source }} table whose source is {VARIABLE_NAME_SHAPE}"
+NON_EMPTY_TABLE_SHAPE = "a non-empty table"
 
 
 def _is_non_empty_string(value: object) -> bool:
@@ -53,6 +59,22 @@ def _is_harness_command(value: object) -> bool:
 def is_ascii_name(value: object) -> bool:
     """Return whether the value is a non-empty string of ASCII letters, digits, '_', and '-'."""
     return isinstance(value, str) and ASCII_NAME_PATTERN.fullmatch(value) is not None
+
+
+def is_variable_name(value: object) -> bool:
+    """Return whether the value is a non-empty string of ASCII letters, digits, and '_' with no leading digit."""
+    return isinstance(value, str) and VARIABLE_NAME_PATTERN.fullmatch(value) is not None
+
+
+def _is_variable_value(value: object) -> bool:
+    if isinstance(value, dict):
+        return set(value) == {"source"} and is_variable_name(value["source"])
+    # subprocess.Popen rejects an environment value that holds a NUL character.
+    return isinstance(value, str) and "\0" not in value
+
+
+def _is_non_empty_table(value: object) -> bool:
+    return isinstance(value, dict) and len(value) > 0
 
 
 def _is_slot_list(value: object) -> bool:
@@ -138,6 +160,9 @@ SHAPE_CHECKS: dict[str, Callable[[object], bool]] = {
     HOSTS_SHAPE: _is_hosts_list,
     LOOPBACK_PORTS_SHAPE: _is_loopback_port_list,
     OPEN_SHAPE: lambda value: value is True,
+    VARIABLE_NAME_SHAPE: is_variable_name,
+    VARIABLE_VALUE_SHAPE: _is_variable_value,
+    NON_EMPTY_TABLE_SHAPE: _is_non_empty_table,
     SANDBOXING_SHAPE: lambda value: value in ("podman", "none"),
     SELINUX_SHAPE: lambda value: value in ("confined", "disabled"),
     MOUNT_MODE_SHAPE: lambda value: value in ("ro", "rw"),

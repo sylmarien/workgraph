@@ -14,7 +14,13 @@ from typing import NamedTuple, cast
 
 from workgraph.git import read_git_output, read_run_git_directory
 from workgraph.harness import find_harness
-from workgraph.user_configuration import Mount, NetworkRule, UserConfiguration
+from workgraph.user_configuration import (
+    Mount,
+    NetworkRule,
+    ResolvedVariableEntry,
+    UserConfiguration,
+    VariableEntry,
+)
 from workgraph.workflow import (
     NodeDefinition,
     WorkflowDefinition,
@@ -76,18 +82,29 @@ class RunGitSource(NamedTuple):
     missing_source_description: str | None
 
 
+class SkippedVariable(NamedTuple):
+    """A variable that an optional variable entry skips: the entry, the variable, and its host variable."""
+
+    entry: str
+    variable: str
+    source: str
+
+
 class StartCheckResult(NamedTuple):
-    """The mounts and the harness commands of the start check.
+    """The mounts, the harness commands, and the variable entries of the start check.
 
     The mounts are keyed by catalog name. The skipped mounts are the optional mounts with a
     missing source, as the user configuration file built them, in the order the check first meets
     them. The resolved harness commands are keyed by the harness that an agent node uses. Each
-    holds the real path of the executable, then the leading arguments of the harness command.
+    holds the real path of the executable, then the leading arguments of the harness command. The
+    resolved variables are keyed by catalog name.
     """
 
     resolved_mounts: dict[str, Mount]
     skipped_mounts: dict[str, Mount]
     resolved_harness_commands: dict[str, list[str]]
+    resolved_variables: dict[str, ResolvedVariableEntry]
+    skipped_variables: list[SkippedVariable]
 
 
 def check_podman_on_path() -> None:
@@ -96,21 +113,28 @@ def check_podman_on_path() -> None:
         raise SandboxingError('sandboxing "podman" needs podman on PATH')
 
 
-def _run_podman_quietly(*podman_arguments: str) -> int:
-    """Run podman with the arguments, with no stdin and no output, and return its exit code."""
+def _run_podman_quietly(*podman_arguments: str, env: dict[str, str] | None = None) -> int:
+    """Run podman in env with the arguments, with no stdin and no output, and return its exit code.
+
+    env defaults to workgraph's environment.
+    """
     return subprocess.run(
         ["podman", *podman_arguments],
         check=False,
+        env=env,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     ).returncode
 
 
-def remove_container(container_name: str) -> None:
-    """Force-remove the container with no grace period; a failed removal is no error."""
+def remove_container(container_name: str, env: dict[str, str] | None) -> None:
+    """Force-remove the container with podman in env and no grace period; a failed removal is no error.
+
+    env is the environment of the podman run process, so the removal reaches the same podman and store.
+    """
     with suppress(OSError):
-        _run_podman_quietly("rm", "-f", "-t0", container_name)
+        _run_podman_quietly("rm", "-f", "-t0", container_name, env=env)
 
 
 def run_start_check(
@@ -122,7 +146,8 @@ def run_start_check(
 ) -> StartCheckResult:
     """Raise SandboxingError unless the podman image exists and the access of every node can mount.
 
-    It returns the resolved mounts, the skipped mounts, and the resolved harness commands.
+    It returns the resolved mounts, the skipped mounts, the resolved harness commands, the resolved
+    variable entries, and the skipped variables.
     """
     image = cast(str, user_configuration.podman_image)
     if _run_podman_quietly("image", "exists", image) != 0:
@@ -143,12 +168,15 @@ def check_node_access(
 
     It expands the groups of each access, visits the nodes in file order and the names of each
     expanded access in list order. It returns the resolved mounts and the skipped mounts of those
-    nodes, and the resolved harness command of each harness that an agent node uses.
+    nodes, the resolved harness command of each harness that an agent node uses, and the resolved
+    variable entries of those nodes.
     """
     run_git_sources = _resolve_run_git_sources(target_directory)
     resolved_mounts: dict[str, Mount] = {}
     skipped_mounts: dict[str, Mount] = {}
     resolved_harness_commands: dict[str, list[str]] = {}
+    resolved_variables: dict[str, ResolvedVariableEntry] = {}
+    skipped_variables: list[SkippedVariable] = []
     for node_name, node_definition in workflow["nodes"].items():
         node_kind = find_node_kind(node_definition)
         if node_kind in ("agent", "command"):
@@ -159,8 +187,7 @@ def check_node_access(
             node_mounts = _check_node_mounts(
                 message_prefix,
                 access_names,
-                user_configuration.mounts,
-                user_configuration.networks,
+                user_configuration,
                 run_git_sources,
                 _get_script_node_paths(node_definition),
                 run_record_directory,
@@ -177,12 +204,64 @@ def check_node_access(
                     target_directory,
                     resolved_harness_commands,
                 )
+            _check_node_variables(
+                message_prefix,
+                access_names,
+                user_configuration.variables,
+                resolved_variables,
+                skipped_variables,
+            )
             resolved_mounts.update(node_mounts)
             for access_name in access_names:
                 mount = user_configuration.mounts.get(access_name)
                 if mount is not None and access_name not in node_mounts:
                     skipped_mounts.setdefault(access_name, mount)
-    return StartCheckResult(resolved_mounts, skipped_mounts, resolved_harness_commands)
+    return StartCheckResult(
+        resolved_mounts,
+        skipped_mounts,
+        resolved_harness_commands,
+        resolved_variables,
+        skipped_variables,
+    )
+
+
+def _check_node_variables(
+    message_prefix: str,
+    access_names: list[str],
+    variables: dict[str, VariableEntry],
+    resolved_variables: dict[str, ResolvedVariableEntry],
+    skipped_variables: list[SkippedVariable],
+) -> None:
+    """Raise SandboxingError for a variable that two variable entries of an access set, and for a missing host variable.
+
+    It keeps each variable entry of the access in resolved_variables, with each host variable
+    replaced by its value. An optional entry skips a missing host variable, and the check appends
+    it to skipped_variables once.
+    """
+    entry_name_by_variable: dict[str, str] = {}
+    for access_name in access_names:
+        entry = variables.get(access_name)
+        if entry is None:
+            continue
+        resolved_values: dict[str, str] = {}
+        for variable, value in entry.variables.items():
+            if variable in entry_name_by_variable:
+                raise SandboxingError(
+                    f"{message_prefix}variable {variable} is set by "
+                    f"'{entry_name_by_variable[variable]}' and '{access_name}'"
+                )
+            entry_name_by_variable[variable] = access_name
+            if isinstance(value, str):
+                resolved_values[variable] = value
+            elif value.name in os.environ:
+                resolved_values[variable] = os.environ[value.name]
+            elif not entry.optional:
+                raise SandboxingError(f"{message_prefix}host variable {value.name} is not set")
+            else:
+                skipped_variable = SkippedVariable(access_name, variable, value.name)
+                if skipped_variable not in skipped_variables:
+                    skipped_variables.append(skipped_variable)
+        resolved_variables[access_name] = ResolvedVariableEntry(resolved_values)
 
 
 def _check_agent_node_harness(
@@ -253,23 +332,26 @@ def _resolve_run_git_sources(target_directory: str) -> dict[str, RunGitSource]:
 def _check_node_mounts(
     message_prefix: str,
     access_names: list[str],
-    mounts: dict[str, Mount],
-    networks: dict[str, NetworkRule],
+    user_configuration: UserConfiguration,
     run_git_sources: dict[str, RunGitSource],
     script_node_paths: set[str],
     run_record_directory: str,
 ) -> dict[str, Mount]:
-    """Raise SandboxingError unless every access name of a node names a network rule or a mount that can mount.
+    """Raise SandboxingError unless every access name of a node names a network rule, variable entry, or mount.
 
-    It returns the resolved mounts of the access in access order, without the skipped mounts.
+    Each mount must be able to mount. It returns the resolved mounts of the access in access
+    order, without the skipped mounts.
     """
     access_name_by_destination: dict[str, str] = {}
     access_name_by_home: dict[str, str] = {}
     checked_mounts: dict[str, Mount] = {}
     for access_name in access_names:
-        if access_name in networks:
+        if (
+            access_name in user_configuration.networks
+            or access_name in user_configuration.variables
+        ):
             continue
-        mount = mounts.get(access_name)
+        mount = user_configuration.mounts.get(access_name)
         if mount is None:
             raise SandboxingError(
                 f"{message_prefix}access name '{access_name}' is not in the catalog"
@@ -541,25 +623,20 @@ def _list_node_run_file_variables(env: dict[str, str]) -> list[str]:
     return [name for name in NODE_RUN_FILE_VARIABLES if name in env]
 
 
-def _list_access_mounts(user_configuration: UserConfiguration, access: list[str]) -> list[Mount]:
-    """Return the mounts of the expanded access in order, without an expanded name that has no mount.
-
-    An expanded name that the user configuration has no mount for is a skipped mount or a network rule.
-    """
+def _list_access_entries[Entry](
+    user_configuration: UserConfiguration, access: list[str], catalog_table: dict[str, Entry]
+) -> list[Entry]:
+    """Return the entries of the expanded access in order, without an expanded name the table lacks."""
     return [
-        mount
+        entry
         for name in _expand_groups(access, user_configuration.groups)
-        if (mount := user_configuration.mounts.get(name)) is not None
+        if (entry := catalog_table.get(name)) is not None
     ]
 
 
 def merge_network_rules(user_configuration: UserConfiguration, access: list[str]) -> NetworkRule:
     """Return the union of the network rules of the expanded access, open when one of them is open."""
-    network_rules = [
-        network_rule
-        for name in _expand_groups(access, user_configuration.groups)
-        if (network_rule := user_configuration.networks.get(name)) is not None
-    ]
+    network_rules = _list_access_entries(user_configuration, access, user_configuration.networks)
     return NetworkRule(
         frozenset(host for network_rule in network_rules for host in network_rule.hosts),
         frozenset(port for network_rule in network_rules for port in network_rule.loopback_ports),
@@ -588,12 +665,25 @@ def list_home_variables(user_configuration: UserConfiguration, access: list[str]
     It leaves out a home mount at the default harness home of its harness.
     """
     home_variables: dict[str, str] = {}
-    for mount in _list_access_mounts(user_configuration, access):
+    for mount in _list_access_entries(user_configuration, access, user_configuration.mounts):
         if mount.home is not None:
             harness = find_harness(mount.home)
             if mount.destination != os.path.normpath(os.path.expanduser(harness.DEFAULT_HOME)):
                 home_variables[harness.HOME_VARIABLE] = mount.destination
     return home_variables
+
+
+def list_entry_variables(
+    user_configuration: UserConfiguration, access: list[str]
+) -> dict[str, str]:
+    """Map each variable of the resolved variable entries of the expanded access to its value."""
+    return {
+        variable: value
+        for entry in _list_access_entries(
+            user_configuration, access, user_configuration.resolved_variables
+        )
+        for variable, value in entry.variables.items()
+    }
 
 
 def find_home_mount_source(
@@ -606,7 +696,7 @@ def find_home_mount_source(
     return Path(
         next(
             mount.source
-            for mount in _list_access_mounts(user_configuration, access)
+            for mount in _list_access_entries(user_configuration, access, user_configuration.mounts)
             if mount.home == harness_name
         )
     )
@@ -632,7 +722,7 @@ def list_container_mounts(
     tmpfs is at the target directory unless a mount of the access has it or an ancestor as
     destination, or it is the host home path.
     """
-    access_mounts = _list_access_mounts(user_configuration, access)
+    access_mounts = _list_access_entries(user_configuration, access, user_configuration.mounts)
     access_destinations = [mount.destination for mount in access_mounts]
     access_container_mounts = [
         container_mount
@@ -725,6 +815,7 @@ def build_podman_argv(
     network_rule: NetworkRule,
     proxy_port: int | None,
     proxy_variables: dict[str, str],
+    entry_variables: dict[str, str],
 ) -> list[str]:
     """Return the podman run command that runs command_argv in a container with the mounts.
 
@@ -732,6 +823,8 @@ def build_podman_argv(
     The proxy port and the loopback ports of network_rule forward the loopback ports of the
     container to the same ports of the host.
     An open network_rule gives the container the pasta network with the internet and no --splice-only.
+    The command passes each variable of entry_variables other than PATH by name, after the other
+    variables, and passes no value.
     """
     return [
         "podman",
@@ -771,6 +864,7 @@ def build_podman_argv(
                 *home_variables,
                 *proxy_variables,
                 *_list_node_run_file_variables(env),
+                *(name for name in entry_variables if name != "PATH"),
             )
             for argument in ("--env", name)
         ),
