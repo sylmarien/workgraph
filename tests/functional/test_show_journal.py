@@ -93,6 +93,44 @@ def test_a_skipped_variable_renders_its_entry_its_variable_and_its_source(
     )
 
 
+@pytest.mark.parametrize(
+    ("node_run", "rendered_line"),
+    [
+        pytest.param(
+            "plan#1",
+            "leftover container workgraph-0123456789abcdef of plan#1 removed",
+            id="with-node-run",
+        ),
+        pytest.param(
+            None, "leftover container workgraph-0123456789abcdef removed", id="without-node-run"
+        ),
+    ],
+)
+def test_a_removed_container_renders_its_name_and_its_node_run_when_it_has_one(
+    dev_project: Path,
+    capsys: pytest.CaptureFixture[str],
+    node_run: str | None,
+    rendered_line: str,
+) -> None:
+    run_event, *later_events = ENDED_EVENTS
+    write_record(
+        dev_project,
+        [
+            run_event,
+            build_event(
+                "container_removed", 0, container="workgraph-0123456789abcdef", node_run=node_run
+            ),
+            *later_events,
+        ],
+        {"checks"},
+    )
+    run_line, *later_lines = JOURNAL_ENDED_OUTPUT.splitlines(keepends=True)
+    assert main(["show-journal"]) == 0
+    assert capsys.readouterr().out == (
+        run_line + f"2026-08-31T12:00:00+02:00  {rendered_line}\n" + "".join(later_lines)
+    )
+
+
 def test_a_network_denial_renders_the_node_name_and_the_target(
     dev_project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

@@ -1179,7 +1179,7 @@ def test_no_variable_value_reaches_the_run_record(
     assert JOURNAL_FILE.name in record_bytes
     for file_name, content in record_bytes.items():
         for marker in (literal_marker, host_marker):
-            assert marker.encode() not in content, f"{file_name} holds {marker}"
+            assert content is None or marker.encode() not in content, f"{file_name} holds {marker}"
 
 
 def test_an_entry_that_sets_path_replaces_the_container_path(

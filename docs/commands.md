@@ -11,6 +11,9 @@
   [user configuration file](user-configuration.md) before it takes the lock.
   With sandboxing `"podman"`, `run` applies the podman check before the lock
   and the start check inside the lock; see [Sandboxing](sandboxing.md#start-check).
+  With sandboxing `"podman"`, `run` then removes the leftover containers of the
+  directory inside the lock; see
+  [Sandboxing](sandboxing.md#leftover-containers).
 - `workgraph resume` — resume the stopped run in the current directory at the
   node where it stopped. `--decision accept|reject` delivers a decision to a
   parked run. `reject` requires `--feedback "<text>"`; `accept` does not
@@ -27,7 +30,9 @@
   [user configuration file](user-configuration.md) before it takes the lock.
   With sandboxing `"podman"`, `resume` applies the podman check before the
   lock and the start check inside the lock; see
-  [Sandboxing](sandboxing.md#start-check).
+  [Sandboxing](sandboxing.md#start-check). With sandboxing `"podman"`, `resume`
+  then removes the leftover containers of the directory inside the lock; see
+  [Sandboxing](sandboxing.md#leftover-containers).
 - `workgraph status` — report the run in the current directory. Without a
   run: `no run in <dir>` on stderr, exit 1. With a malformed run state:
   `malformed run state at <path>: <reason>` on stderr, exit 1. The first

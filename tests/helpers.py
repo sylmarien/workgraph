@@ -409,9 +409,13 @@ def read_project_journal(directory: Path = Path()) -> list[dict[str, Any]]:
     return [json.loads(line) for line in (directory / JOURNAL_FILE).read_text().splitlines()]
 
 
-def read_record_bytes(directory: Path = Path()) -> dict[str, bytes]:
-    """Read the bytes of every file of the directory's run record, by file name."""
-    return {path.name: path.read_bytes() for path in (directory / RUN_DIR).iterdir()}
+def read_record_bytes(directory: Path = Path()) -> dict[str, bytes | None]:
+    """Read the bytes of every file of the directory's run record by relative path, with None for a directory."""
+    run_record = directory / RUN_DIR
+    return {
+        str(path.relative_to(run_record)): None if path.is_dir() else path.read_bytes()
+        for path in run_record.rglob("*")
+    }
 
 
 def read_project_output(node_run_name: str, stream: str, directory: Path = Path()) -> str:
