@@ -16,6 +16,7 @@ agent = "wg_dispatch"
 model = "claude-sonnet-5-5"
 effort = "medium"
 outcomes = ["defect", "change"]
+access = ["system", "claude", "tree-ro", "git-ro", "github-read"]
 
 [nodes.dispatch.transitions]
 defect = "diagnose"
@@ -25,6 +26,7 @@ change = "design"
 agent = "wg_diagnose"
 effort = "xhigh"
 outcomes = ["done", "blocked"]
+access = ["system", "claude", "tree-rw", "git-ro", "github-issues", "uv"]
 
 [nodes.diagnose.transitions]
 done = "reset-tree"
@@ -40,6 +42,7 @@ reject = "diagnose"
 # Discards every uncommitted change and untracked file, even from before the run, but keeps ignored files and untracked files under .workgraph/.
 [nodes.reset-tree]
 command = "sh -c 'git reset --hard && git clean -fd -e .workgraph/'"
+access = ["system", "tree-rw", "git-rw"]
 
 [nodes.reset-tree.transitions]
 pass = "design"
@@ -50,6 +53,7 @@ agent = "wg_design"
 effort = "xhigh"
 store = "design"
 outcomes = ["done"]
+access = ["system", "claude", "tree-ro", "git-ro", "github-issues"]
 
 [nodes.design.transitions]
 done = "approve-design"
@@ -67,6 +71,7 @@ effort = "xhigh"
 store = "plan"
 read = ["design"]
 outcomes = ["done", "stale"]
+access = ["system", "claude", "tree-ro", "git-ro", "github-issues"]
 
 [nodes.plan.transitions]
 done = "validate-plan"
@@ -75,6 +80,7 @@ stale = "ESCALATE"
 [nodes.validate-plan]
 script = "wg_validate-plan"
 read = ["design", "plan"]
+access = ["system", "github-read"]
 
 [nodes.validate-plan.limits]
 visits = 3
@@ -89,6 +95,7 @@ agent = "wg_implement"
 model = "claude-opus-5-5"
 read = ["design", "plan"]
 outcomes = ["done", "blocked", "stale"]
+access = ["system", "claude", "tree-rw", "git-rw", "gitconfig", "github-read", "uv"]
 
 [nodes.implement.transitions]
 done = "test"
@@ -104,6 +111,7 @@ reject = "implement"
 
 [nodes.test]
 command = "sh -c '! git status --porcelain -- \":!.workgraph\" | grep . && uv run ruff check && uv run ruff format --check && uv run mypy && uv run pytest --cov'"
+access = ["system", "tree-rw", "git-ro", "uv"]
 
 [nodes.test.limits]
 visits = 5
@@ -118,6 +126,7 @@ agent = "wg_acceptance"
 read = ["design"]
 store = "acceptance"
 outcomes = ["pass", "fail", "stale"]
+access = ["system", "claude", "pi", "tree-ro", "git-ro", "github-read", "uv"]
 
 [nodes.acceptance.limits]
 visits = 5
@@ -131,6 +140,7 @@ stale = "ESCALATE"
 [nodes.validate-acceptance]
 script = "wg_validate-acceptance"
 read = ["design"]
+access = ["system", "tree-ro", "git-ro", "github-read"]
 
 [nodes.validate-acceptance.limits]
 visits = 3
@@ -151,6 +161,7 @@ fail = "review-loop"
 # Holds the review limit so the LIMIT diversion carries the review findings.
 [nodes.review-loop]
 command = "true"
+access = []
 
 [nodes.review-loop.limits]
 visits = 2
@@ -164,6 +175,7 @@ LIMIT = "summary"
 agent = "wg_spec-review"
 read = ["design"]
 outcomes = ["pass", "fail", "stale"]
+access = ["system", "claude", "tree-ro", "git-ro", "github-read"]
 
 [nodes.spec-review.transitions]
 stale = "ESCALATE"
@@ -172,6 +184,7 @@ stale = "ESCALATE"
 agent = "wg_standards-review"
 read = ["design"]
 outcomes = ["pass", "fail", "stale"]
+access = ["system", "claude", "tree-ro", "git-ro", "github-read"]
 
 [nodes.standards-review.transitions]
 stale = "ESCALATE"
@@ -180,6 +193,7 @@ stale = "ESCALATE"
 agent = "wg_overengineering-review"
 read = ["design"]
 outcomes = ["pass", "fail", "stale"]
+access = ["system", "claude", "tree-ro", "git-ro", "github-read"]
 
 [nodes.overengineering-review.transitions]
 stale = "ESCALATE"
@@ -188,6 +202,7 @@ stale = "ESCALATE"
 agent = "wg_test-review"
 read = ["design"]
 outcomes = ["pass", "fail", "stale"]
+access = ["system", "claude", "tree-ro", "git-ro", "github-read", "uv"]
 
 [nodes.test-review.transitions]
 stale = "ESCALATE"
@@ -197,6 +212,7 @@ agent = "wg_summarize-review"
 model = "claude-opus-5-5"
 effort = "low"
 outcomes = ["done"]
+access = ["claude"]
 
 [nodes.summary.transitions]
 done = "pr"
@@ -207,6 +223,7 @@ model = "claude-opus-5-5"
 effort = "low"
 read = ["design", "acceptance"]
 outcomes = ["done"]
+access = ["system", "claude", "tree-ro", "git-rw", "gitconfig", "github-pr"]
 
 [nodes.pr.transitions]
 done = "END"

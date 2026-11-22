@@ -187,6 +187,27 @@ The loader refuses the workflow with one of these messages:
 - `<workflow>: node '<node>': a map node cannot declare 'access'`, and the
   same message for a gate node.
 
+The bundled workflow `wg` declares the access below on its agent nodes, command
+nodes, and script nodes. `wg-eco` declares the same access as `wg`, and the
+[Documented catalog](sandboxing.md#documented-catalog) defines its names.
+
+| Node | Access |
+| --- | --- |
+| `dispatch` | `system`, `claude`, `tree-ro`, `git-ro`, `github-read` |
+| `diagnose` | `system`, `claude`, `tree-rw`, `git-ro`, `github-issues`, `uv` |
+| `reset-tree` | `system`, `tree-rw`, `git-rw` |
+| `design`, `plan` | `system`, `claude`, `tree-ro`, `git-ro`, `github-issues` |
+| `validate-plan` | `system`, `github-read` |
+| `validate-acceptance` | `system`, `tree-ro`, `git-ro`, `github-read` |
+| `implement` | `system`, `claude`, `tree-rw`, `git-rw`, `gitconfig`, `github-read`, `uv` |
+| `test` | `system`, `tree-rw`, `git-ro`, `uv` |
+| `acceptance` | `system`, `claude`, `pi`, `tree-ro`, `git-ro`, `github-read`, `uv` |
+| `review-loop` | `[]` |
+| `spec-review`, `standards-review`, `overengineering-review` | `system`, `claude`, `tree-ro`, `git-ro`, `github-read` |
+| `test-review` | `system`, `claude`, `tree-ro`, `git-ro`, `github-read`, `uv` |
+| `summary` | `claude` |
+| `pr` | `system`, `claude`, `tree-ro`, `git-rw`, `gitconfig`, `github-pr` |
+
 ## Agent sessions
 
 Every path back into an agent node resumes the agent session of the node's
