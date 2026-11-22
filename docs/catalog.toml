@@ -1,0 +1,142 @@
+# The catalog of the bundled workflows `wg` and `wg-eco`.
+# Copy the four tables into ~/.workgraph/config.toml, then set `sandboxing`
+# and `[podman]` there. See sandboxing.md#documented-catalog.
+
+[mounts.usr]
+source = "/usr"
+mode = "ro"
+
+[mounts.etc-ssl]
+source = "/etc/ssl"
+mode = "ro"
+
+[mounts.etc-alternatives]
+source = "/etc/alternatives"
+mode = "ro"
+
+[mounts.tree-ro]
+source = "@tree"
+mode = "ro"
+
+[mounts.tree-rw]
+source = "@tree"
+mode = "rw"
+
+[mounts.git-ro]
+source = "@git"
+mode = "ro"
+
+[mounts.git-rw]
+source = "@git"
+mode = "rw"
+
+[mounts.gitconfig]
+source = "~/.gitconfig"
+mode = "ro"
+
+# Create the source with `mkdir -p ~/.workgraph/claude-home`.
+# Log in with `CLAUDE_CONFIG_DIR=~/.workgraph/claude-home claude`, then `/login`.
+[mounts.claude-home]
+source = "~/.workgraph/claude-home"
+mode = "rw"
+home = "claude"
+
+[mounts.claude-install]
+source = "~/.local/share/claude/versions"
+mode = "ro"
+
+# Create the source with `mkdir -p ~/.workgraph/codex-home`.
+# Log in with `CODEX_HOME=~/.workgraph/codex-home codex login`.
+[mounts.codex-home]
+source = "~/.workgraph/codex-home"
+mode = "rw"
+home = "codex"
+
+[mounts.codex-install]
+source = "~/.codex/packages/standalone/releases"
+mode = "ro"
+
+# Create the source with `mkdir -p ~/.workgraph/pi-home`.
+# Log in with `PI_CODING_AGENT_DIR=~/.workgraph/pi-home pi`, then `/login`.
+[mounts.pi-home]
+source = "~/.workgraph/pi-home"
+mode = "rw"
+home = "pi"
+
+[mounts.pi-bin]
+source = "~/.pi/agent/bin"
+mode = "ro"
+
+[mounts.pi-install]
+source = "~/.pi/agent/install"
+mode = "ro"
+
+# This mount keeps the symbolic links of ~/.local/bin, so the Pi launcher finds
+# `install` and an acceptance run finds `pi` and `uv` through `PATH`.
+[mounts.local-bin]
+source = "~/.local/bin"
+mode = "ro"
+
+[mounts.uv-python]
+source = "~/.local/share/uv/python"
+mode = "ro"
+
+[mounts.uv-cache]
+source = "~/.cache/uv"
+mode = "rw"
+
+[networks.claude-hosts]
+hosts = ["api.anthropic.com", "platform.claude.com"]
+
+[networks.codex-hosts]
+hosts = ["chatgpt.com", "auth.openai.com"]
+
+[networks.pi-hosts]
+hosts = ["api.anthropic.com", "console.anthropic.com"]
+
+[networks.github-api]
+hosts = ["api.github.com"]
+
+[networks.github-web]
+hosts = ["github.com"]
+
+[networks.pypi]
+hosts = ["pypi.org", "files.pythonhosted.org"]
+
+# WG_GH_READ_TOKEN holds a fine-grained token with Issues read and Contents read.
+[variables.github-read-token.set]
+GH_TOKEN = { source = "WG_GH_READ_TOKEN" }
+GH_TELEMETRY = "false"
+
+# WG_GH_ISSUES_TOKEN holds a fine-grained token with Issues write and Contents read.
+[variables.github-issues-token.set]
+GH_TOKEN = { source = "WG_GH_ISSUES_TOKEN" }
+GH_TELEMETRY = "false"
+
+# WG_GH_PR_TOKEN holds a fine-grained token with Contents write and Pull requests write.
+# The empty GIT_CONFIG_VALUE_0 resets the credential helpers of the user's git config.
+# GIT_CONFIG_VALUE_1 makes git ask `gh` for the credential of https://github.com.
+# GIT_CONFIG_VALUE_2 and GIT_CONFIG_VALUE_3 rewrite an SSH URL of GitHub to HTTPS.
+[variables.github-pr-token.set]
+GH_TOKEN = { source = "WG_GH_PR_TOKEN" }
+GH_TELEMETRY = "false"
+GIT_CONFIG_COUNT = "4"
+GIT_CONFIG_KEY_0 = "credential.https://github.com.helper"
+GIT_CONFIG_VALUE_0 = ""
+GIT_CONFIG_KEY_1 = "credential.https://github.com.helper"
+GIT_CONFIG_VALUE_1 = "!gh auth git-credential"
+GIT_CONFIG_KEY_2 = "url.https://github.com/.insteadOf"
+GIT_CONFIG_VALUE_2 = "git@github.com:"
+GIT_CONFIG_KEY_3 = "url.https://github.com/.insteadOf"
+GIT_CONFIG_VALUE_3 = "ssh://git@github.com/"
+
+[groups]
+# A host without merged usr adds /bin, /lib, and /lib64 to `system`.
+system = ["usr", "etc-ssl", "etc-alternatives"]
+claude = ["claude-home", "claude-install", "claude-hosts"]
+codex = ["codex-home", "codex-install", "codex-hosts"]
+pi = ["pi-home", "pi-bin", "pi-install", "local-bin", "pi-hosts"]
+github-read = ["github-read-token", "github-api"]
+github-issues = ["github-issues-token", "github-api"]
+github-pr = ["github-pr-token", "github-api", "github-web"]
+uv = ["local-bin", "uv-python", "uv-cache", "pypi"]

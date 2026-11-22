@@ -665,6 +665,40 @@ With sandboxing `"none"`, workgraph runs no start check and writes no event.
   applies the image check and the access check after the decision check and
   the instruction check, and before it writes the `resume` event.
 
+## Documented catalog
+
+[catalog.toml](catalog.toml) defines the catalog entries that the bundled
+workflows `wg` and `wg-eco` reach. The workflows list these 13 names in their
+`access` settings:
+
+| Name | Entries that it reaches |
+|---|---|
+| `system` | group: `usr` (`/usr`, `ro`), `etc-ssl` (`/etc/ssl`, `ro`), `etc-alternatives` (`/etc/alternatives`, `ro`) |
+| `claude` | group: `claude-home` (`~/.workgraph/claude-home`, `rw`, Claude home), `claude-install` (`~/.local/share/claude/versions`, `ro`), `claude-hosts` (`api.anthropic.com`, `platform.claude.com`) |
+| `codex` | group: `codex-home` (`~/.workgraph/codex-home`, `rw`, Codex home), `codex-install` (`~/.codex/packages/standalone/releases`, `ro`), `codex-hosts` (`chatgpt.com`, `auth.openai.com`) |
+| `pi` | group: `pi-home` (`~/.workgraph/pi-home`, `rw`, Pi home), `pi-bin` (`~/.pi/agent/bin`, `ro`), `pi-install` (`~/.pi/agent/install`, `ro`), `local-bin` (`~/.local/bin`, `ro`), `pi-hosts` (`api.anthropic.com`, `console.anthropic.com`) |
+| `tree-ro` | mount: `@tree`, `ro` |
+| `tree-rw` | mount: `@tree`, `rw` |
+| `git-ro` | mount: `@git`, `ro` |
+| `git-rw` | mount: `@git`, `rw` |
+| `gitconfig` | mount: `~/.gitconfig`, `ro` |
+| `github-read` | group: `github-read-token` (`GH_TOKEN` from `WG_GH_READ_TOKEN`, `GH_TELEMETRY`), `github-api` (`api.github.com`) |
+| `github-issues` | group: `github-issues-token` (`GH_TOKEN` from `WG_GH_ISSUES_TOKEN`, `GH_TELEMETRY`), `github-api` (`api.github.com`) |
+| `github-pr` | group: `github-pr-token` (`GH_TOKEN` from `WG_GH_PR_TOKEN`, `GH_TELEMETRY`, and the nine `GIT_CONFIG_*` variables), `github-api` (`api.github.com`), `github-web` (`github.com`) |
+| `uv` | group: `local-bin` (`~/.local/bin`, `ro`), `uv-python` (`~/.local/share/uv/python`, `ro`), `uv-cache` (`~/.cache/uv`, `rw`), `pypi` (`pypi.org`, `files.pythonhosted.org`) |
+
+To run the bundled workflows under sandboxing `"podman"`:
+
+1. Copy the four tables of `catalog.toml` into the user configuration file.
+2. Set `sandboxing = "podman"` and the `[podman]` table with `image` in the user
+   configuration file.
+3. Create and log in to each harness home, with the commands in the comment
+   above `claude-home`, `codex-home`, and `pi-home`.
+4. Set the host variables `WG_GH_READ_TOKEN`, `WG_GH_ISSUES_TOKEN`, and
+   `WG_GH_PR_TOKEN` in the environment of workgraph. Each holds a fine-grained
+   GitHub token with the permissions that the comment above its variable entry
+   names.
+
 ## Limits
 
 - A source path, a destination path, or an entry path that holds a comma breaks
