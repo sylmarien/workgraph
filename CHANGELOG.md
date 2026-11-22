@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.18.0 (2026-11-22)
+
+### Features
+
+- Pass variable entries of the access to the container of a node run
+  ([`67408cb`](https://github.com/sylmarien/workgraph/commit/67408cb1ea461fb9e5177d35de4e7440b2020f83))
+
+
 ## v0.17.0 (2026-11-21)
 
 ### Features
