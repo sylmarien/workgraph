@@ -7,6 +7,7 @@ import pytest
 
 from tests.helpers import (
     ANY_SPENT_SECONDS,
+    PARKED_OUTPUT,
     PLANNER_DEFINITION,
     build_outcome_response,
     mask_durations,
@@ -22,9 +23,6 @@ from workgraph.cli import main
 from workgraph.run import (
     is_in_progress,
 )
-
-PARKED_OUTPUT = "approve: parked\nparked at approve: Ship it? · spent Ns\nNo review material.\n"
-
 
 PARKED_PLAN_OUTPUT = (
     "approve: parked\nparked at approve: Ship the plan? · spent Ns\nNo review material.\n"

@@ -33,6 +33,12 @@ def mask_durations(output: str) -> str:
     return DURATION_PATTERN.sub(r"N\1", output)
 
 
+# The masked stdout lines of the `gated` workflow from its parking at `approve` on.
+PARKED_OUTPUT = "approve: parked\nparked at approve: Ship it? · spent Ns\nNo review material.\n"
+# The masked stdout of `run gated`, which passes `check` and parks at `approve`.
+GATED_RUN_OUTPUT = "check: pass\n" + PARKED_OUTPUT
+
+
 def install_script(script_path: Path, target_path: Path) -> None:
     """Copy the script to the target path as an executable."""
     target_path.parent.mkdir(parents=True, exist_ok=True)

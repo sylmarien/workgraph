@@ -292,6 +292,35 @@ The line is colored on a terminal and plain when piped. Exit codes:
   to the spent time.
   `resume` enters the node.
 
+When `CODEX_THREAD_ID` is set and not empty, `run` and `resume` send one
+notice to that Codex thread after they write every other line, for every exit
+code above. workgraph runs
+`<harness command of Codex> queue --thread <CODEX_THREAD_ID> --message <notice>`
+with no shell, in the target directory, on the host with every sandboxing
+value. The [harness command](user-configuration.md#harnesses) comes from the
+user configuration file. workgraph discards the output of the process and waits
+at most 30 seconds for it. Then the command exits with its exit code.
+
+- The notice is `workgraph notice: <command> exited with code <exit code> in
+  <directory>`. `<command>` is `run` or `resume`, and `<directory>` is the
+  absolute path of the target directory. Example:
+  `workgraph notice: run exited with code 1 in /home/user/project`.
+- When the command printed a stop line, the notice ends with
+  `; stop line: <stop line>`, where `<stop line>` is the plain text of the
+  stop line. Example:
+  `workgraph notice: run exited with code 4 in /home/user/project; stop line: parked at approve: Ship it? · spent 4m05s`.
+- A failed call writes one line on stderr, after every other line of the
+  command:
+  - `warning: the Codex notice failed: <error text of the operating system>`
+    when the process cannot start.
+  - `warning: the Codex notice failed: codex queue exited with code <code>`
+    when the process exits with a non-zero code.
+  - `warning: the Codex notice failed: codex queue ran longer than 30 s` when
+    the process runs longer than 30 seconds. workgraph kills it.
+- A failed call changes neither the exit code nor the run record, and
+  workgraph does not retry it.
+- No other command sends a notice, and a usage error sends none.
+
 `workgraph resume` restarts a stopped run; a run that reached `END` cannot
 be resumed. What the resume does depends on the stop:
 

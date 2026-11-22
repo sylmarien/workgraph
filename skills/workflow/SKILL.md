@@ -18,8 +18,16 @@ passed verbatim as one argument.
    call. In Codex, request that the shell tool run outside the sandbox so
    nested agent harnesses can write to their homes. Make both requests for
    every resume too.
-   Keep the shell tool's session ID and poll it for output and the exit code
-   until the process stops.
+   In Codex, keep the shell tool's session ID. End the turn after the launch
+   steps, and do not poll the shell session. The launch steps are step 1,
+   step 2, and the steps that the `workflow-orca` or `workflow-tmux` skill
+   adds after the launch. workgraph queues a message to the thread when the
+   command exits. The message starts with `workgraph notice:` and names the
+   command, the exit code, and the directory. On that message, read the exit
+   code and the output from the shell session of that command, and report
+   the stop as step 3 states. When the tool call of the launch returns the
+   exit code, the command has already exited. Report the stop as step 3
+   states in the same turn, and report nothing for the notice of that exit.
    Never cd: `--directory` keeps workflow and agent file resolution in the
    session's directory while the run executes in the target.
 2. Print `Follow from another terminal: workgraph --directory <directory>
@@ -99,9 +107,13 @@ passed verbatim as one argument.
    the resume command, `--decision accept` and
    `--decision reject --feedback "<text>"` included. When the user gives
    no instruction, run the resume command as the exit code states.
-4. Run every resume like the run: launch it in the background, poll the
-   shell session in Codex, relay no progress lines, and report its stop by
-   exit code as step 3 states.
+4. Run every resume like the run: launch it in the background, relay no
+   progress lines, and report its stop by exit code as step 3 states. In
+   Codex, keep the shell tool's session ID, end the turn after the launch
+   steps, and do not poll the shell session. Report the stop on the
+   `workgraph notice:` message of the resume. When the tool call of the
+   launch returns the exit code, report the stop in the same turn, and
+   report nothing for the notice of that exit.
 
 After the follow line, write to the chat only when the run stops or the
 user asks a question about the run.

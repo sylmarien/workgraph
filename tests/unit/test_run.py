@@ -14,11 +14,14 @@ from typing import Any
 
 import pytest
 
+from tests.helpers import mask_durations, write_workflow
 from workgraph.harness import iter_jsonl_events
 from workgraph.run import (
     RUN_DIR,
     STATE_FILE,
+    Park,
     RecordError,
+    StoppedRunExists,
     build_node_run_file_path,
     cancel_spawn,
     cancel_spawns_in_progress,
@@ -27,10 +30,11 @@ from workgraph.run import (
     read_journal,
     read_state,
     read_stdout_lines,
+    resume_run,
     run_workflow,
     save_state,
 )
-from workgraph.workflow import END, Budget, WorkflowDefinition
+from workgraph.workflow import END, Budget, WorkflowDefinition, load_workflow
 
 
 def build_budgeted_workflow(budget: Budget) -> WorkflowDefinition:
@@ -414,3 +418,74 @@ def test_the_refusal_of_spawns_ends_with_the_fan_out(tmp_path: Path) -> None:
     run_workflow("fan", FAN_OUT_WORKFLOW, "input", tmp_path, discard_stopped_run=True)
 
     assert (tmp_path / "ran").exists()
+
+
+def test_run_workflow_reports_no_stop_line_when_it_refuses_a_stopped_run(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "gated")
+    with pytest.raises(Park):
+        run_workflow("gated", load_workflow("gated"), "x", project)
+    assert mask_durations(capsys.readouterr().out) == (
+        "check: pass\napprove: parked\nparked at approve: Ship it? · spent Ns\nNo review material.\n"
+    )
+    reported_stop_lines: list[str] = []
+
+    with pytest.raises(StoppedRunExists) as refusal:
+        run_workflow(
+            "gated",
+            load_workflow("gated"),
+            "x",
+            project,
+            report_stop_line=reported_stop_lines.append,
+        )
+
+    assert str(refusal.value) == (
+        "a run is stopped at approve; resume it, or pass --discard to start a new run"
+    )
+    assert reported_stop_lines == []
+    assert capsys.readouterr() == ("", "")
+
+
+def test_run_workflow_reports_the_plain_stop_line_once_before_the_review_material(
+    project: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_workflow(project, "gated")
+    monkeypatch.setenv("FORCE_COLOR", "1")
+    reported_stop_lines: list[str] = []
+    output_at_each_report: list[str] = []
+
+    def report_stop_line(stop_line: str) -> None:
+        reported_stop_lines.append(stop_line)
+        output_at_each_report.append(capsys.readouterr().out)
+
+    with pytest.raises(Park):
+        run_workflow(
+            "gated", load_workflow("gated"), "x", project, report_stop_line=report_stop_line
+        )
+
+    assert [mask_durations(stop_line) for stop_line in reported_stop_lines] == [
+        "parked at approve: Ship it? · spent Ns"
+    ]
+    assert len(output_at_each_report) == 1
+    assert mask_durations(output_at_each_report[0]) == (
+        "check: pass\n"
+        "approve: parked\n"
+        "\x1b[1;33mparked at approve: Ship it?\x1b[0m\x1b[1;38;5;248m · spent Ns\x1b[0m\n"
+    )
+    assert capsys.readouterr().out == "No review material.\n"
+
+
+def test_resume_run_reports_the_stop_line_of_the_resume(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "gated")
+    with pytest.raises(Park):
+        run_workflow("gated", load_workflow("gated"), "x", project)
+    capsys.readouterr()
+    reported_stop_lines: list[str] = []
+
+    resume_run(project, "accept", report_stop_line=reported_stop_lines.append)
+
+    assert [mask_durations(stop_line) for stop_line in reported_stop_lines] == ["END · spent Ns"]
+    assert mask_durations(capsys.readouterr().out) == "approve: accept\nEND · spent Ns\n"

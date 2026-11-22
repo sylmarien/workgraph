@@ -7,8 +7,10 @@ The file holds the keys `harnesses`, `sandboxing`, `podman`, `mounts`,
 `networks`, and `groups`. `harnesses`, `podman`, `mounts`, `networks`, and
 `groups` are tables. The keys of `harnesses` are `claude`, `codex`, and `pi`.
 
-`workgraph run` and `workgraph resume` read the file once, before they take
-the lock. No other command reads it.
+`workgraph run` and `workgraph resume` read the file before they take the lock.
+When `CODEX_THREAD_ID` is set and not empty, they read it a second time for the
+notice that they send to the Codex thread; see [Commands](commands.md). No
+other command reads it.
 
 ## Harnesses
 
@@ -33,6 +35,10 @@ A value is a string or a list of strings:
 
 A missing file, or a `[harnesses]` table that omits a harness, gives the
 harness name: `claude`, `codex`, or `pi`.
+
+The harness command of Codex also runs the notice that `run` and `resume`
+send to the Codex thread. An invalid file at the second read gives `codex`,
+and workgraph prints no second error line.
 
 ## Spawns
 

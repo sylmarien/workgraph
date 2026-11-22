@@ -136,6 +136,7 @@ _Avoid_: Tool setting, permission, capability
 
 **Harness command**:
 The executable and the leading arguments that every spawn of a harness runs before the harness arguments. The user configuration file sets it under `[harnesses]`. It defaults to the harness name.
+The harness command of Codex also runs the Codex notice of `run` and `resume`.
 _Avoid_: Launch command, harness executable
 
 **Sandboxing**:

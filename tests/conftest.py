@@ -21,9 +21,10 @@ def home(tmp_path: Path) -> Path:
 
 @pytest.fixture(autouse=True)
 def fixed_environment(home: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """Fix the color, terminal size, time zone, and home of every test."""
+    """Fix the color, terminal size, time zone, home, and CODEX_THREAD_ID of every test."""
     for name in ("NO_COLOR", "FORCE_COLOR", "COLORTERM"):
         monkeypatch.delenv(name, raising=False)
+    monkeypatch.delenv("CODEX_THREAD_ID", raising=False)
     monkeypatch.setenv("TERM", "xterm-256color")
     monkeypatch.setenv("COLUMNS", "80")
     monkeypatch.setenv("LINES", "24")

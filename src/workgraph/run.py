@@ -108,13 +108,17 @@ class NodeRunResult:
 
 @dataclass(frozen=True)
 class RunContext:
-    """The workflow, the mutable run state, the target directory, the hard limit, and the user configuration."""
+    """The workflow, the mutable run state, the target directory, the hard limit, and the user configuration.
+
+    report_stop_line, when set, receives the plain text of the stop line.
+    """
 
     workflow: WorkflowDefinition
     state: dict[str, Any]
     directory: Path
     hard_time_limit: float | None
     user_configuration: UserConfiguration
+    report_stop_line: Callable[[str], None] | None
 
 
 class RunInProgress(Exception):
@@ -155,6 +159,7 @@ def run_workflow(
     run_input: str,
     directory: Path,
     discard_stopped_run: bool = False,
+    report_stop_line: Callable[[str], None] | None = None,
 ) -> None:
     """Run the workflow from its start node until END or a stop.
 
@@ -173,6 +178,7 @@ def run_workflow(
     - JOURNAL_FILE as events happen
     - one output file per stream per node run
     Prints one progress line per node run and ends on the stop line.
+    report_stop_line receives the plain text of the stop line right after the command prints it.
     """
     state: dict[str, Any] = {
         "workflow": workflow_name,
@@ -205,6 +211,7 @@ def run_workflow(
             user_configuration,
             grace_entry=False,
             stop_node=state["node"],
+            report_stop_line=report_stop_line,
         )
 
 
@@ -410,6 +417,7 @@ def resume_run(
     add_time: float | None = None,
     add_cost: float | None = None,
     instruction: str | None = None,
+    report_stop_line: Callable[[str], None] | None = None,
 ) -> None:
     """Resume the stopped run from its saved state.
 
@@ -434,6 +442,7 @@ def resume_run(
     keeps the run record. A failed build of a prepared mount raises SandboxingError before the
     resume event.
     The resume appends to the run record.
+    report_stop_line receives the plain text of the stop line right after the command prints it.
     """
     user_configuration = _load_user_configuration_for_run()
     with _lock(directory):
@@ -460,7 +469,13 @@ def resume_run(
         _record_event(directory, current_node, decision, "resume", **resume_event)
         _append_mount_skipped_events(directory, skipped_mounts)
         _run_nodes(
-            workflow, state, directory, user_configuration, grace_entry=True, stop_node=current_node
+            workflow,
+            state,
+            directory,
+            user_configuration,
+            grace_entry=True,
+            stop_node=current_node,
+            report_stop_line=report_stop_line,
         )
 
 
@@ -590,6 +605,7 @@ def _run_nodes(
     user_configuration: UserConfiguration,
     grace_entry: bool,
     stop_node: str,
+    report_stop_line: Callable[[str], None] | None,
 ) -> None:
     nodes = workflow["nodes"]
     time_limits = compute_time_limits(workflow, state)
@@ -603,7 +619,7 @@ def _run_nodes(
     state.setdefault("node_runs", {})
     diverted_nodes: set[str] = set()
     run_context = RunContext(
-        workflow, state, directory, time_limits.get("hard"), user_configuration
+        workflow, state, directory, time_limits.get("hard"), user_configuration, report_stop_line
     )
     while current_node != END:
         node_definition = nodes[current_node]
@@ -904,7 +920,7 @@ def _stop_run(
     progress_word: str | None = None,
     stop_line_node: str | None = None,
 ) -> None:
-    """Write the state, record the stop with its progress line, then print the stop line.
+    """Write the state, record the stop with its progress line, then print the stop line and report its plain text.
 
     node_name is the node the run stops at; a run that reaches END names the last node run's node.
     The stop event and the stop line name stop_line_node, which defaults to node_name: an
@@ -936,7 +952,10 @@ def _stop_run(
         **({} if message is None else {"message": message}),
         **({} if question is None else {"question": question}),
     )
-    echo(format_stop_line(run_context.state, stop_reason, question, reported_node))
+    stop_line = format_stop_line(run_context.state, stop_reason, question, reported_node)
+    echo(stop_line)
+    if run_context.report_stop_line is not None:
+        run_context.report_stop_line(stop_line.plain)
 
 
 def _record_event(

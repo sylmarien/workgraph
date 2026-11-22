@@ -13,6 +13,7 @@ from rich.text import Text
 from termaid import render_rich
 from termaid.renderer.themes import THEMES
 
+from workgraph.codex_notice import send_codex_notice
 from workgraph.graph import follow_graph, show_graph
 from workgraph.harness import NodeFailure
 from workgraph.run import (
@@ -248,21 +249,33 @@ def _parse_cost_argument(argument: str) -> float:
         raise argparse.ArgumentTypeError(error) from error
 
 
+def _report_exit_code_with_codex_notice(
+    command_name: str,
+    directory: Path,
+    command_action: Callable[[Callable[[str], None]], None],
+) -> int:
+    stop_lines: list[str] = []
+    exit_code = _report_exit_code(lambda: command_action(stop_lines.append))
+    send_codex_notice(command_name, exit_code, directory, stop_lines[0] if stop_lines else None)
+    return exit_code
+
+
 def _run(args: argparse.Namespace) -> int:
-    def command_action() -> None:
+    def command_action(report_stop_line: Callable[[str], None]) -> None:
         run_workflow(
             args.workflow,
             load_workflow(args.workflow),
             args.input,
             args.directory,
             discard_stopped_run=args.discard,
+            report_stop_line=report_stop_line,
         )
 
-    return _report_exit_code(command_action)
+    return _report_exit_code_with_codex_notice("run", args.directory, command_action)
 
 
 def _resume(args: argparse.Namespace) -> int:
-    def command_action() -> None:
+    def command_action(report_stop_line: Callable[[str], None]) -> None:
         resume_run(
             args.directory,
             args.decision,
@@ -270,9 +283,10 @@ def _resume(args: argparse.Namespace) -> int:
             args.add_time,
             args.add_cost,
             instruction=args.instruction,
+            report_stop_line=report_stop_line,
         )
 
-    return _report_exit_code(command_action)
+    return _report_exit_code_with_codex_notice("resume", args.directory, command_action)
 
 
 def _print_status(args: argparse.Namespace) -> int:
