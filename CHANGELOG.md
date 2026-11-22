@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.19.0 (2026-11-22)
+
+### Features
+
+- Remove leftover containers before run and resume start a spawn
+  ([`35e7539`](https://github.com/sylmarien/workgraph/commit/35e75394b387484d74f6cd0af01e68e709f09e53))
+
+
 ## v0.18.0 (2026-11-22)
 
 ### Features
