@@ -35,7 +35,16 @@ from workgraph.validation import (
 if TYPE_CHECKING:
     from workgraph.sandboxing import PreparedDirectory
 
-TOP_LEVEL_KEYS = ("harnesses", "sandboxing", "podman", "mounts", "networks", "variables", "groups")
+TOP_LEVEL_KEYS = (
+    "harnesses",
+    "sandboxing",
+    "podman",
+    "mounts",
+    "networks",
+    "variables",
+    "containers",
+    "groups",
+)
 PODMAN_SHAPES = {"image": "a non-empty string", "selinux": SELINUX_SHAPE}
 MOUNT_SHAPES = {
     "source": MOUNT_SOURCE_SHAPE,
@@ -119,6 +128,13 @@ class ResolvedVariableEntry:
 
 
 @dataclass(frozen=True)
+class ContainerSetting:
+    """A container setting of the catalog: an option of the podman run command of a node run."""
+
+    unmask_proc: bool
+
+
+@dataclass(frozen=True)
 class UserConfiguration:
     """The harness commands, sandboxing mode, podman settings, mounts, groups, network rules, and variable entries.
 
@@ -133,6 +149,7 @@ class UserConfiguration:
     groups: dict[str, list[str]] = field(default_factory=dict)
     networks: dict[str, NetworkRule] = field(default_factory=dict)
     variables: dict[str, VariableEntry] = field(default_factory=dict)
+    containers: dict[str, ContainerSetting] = field(default_factory=dict)
     resolved_variables: dict[str, ResolvedVariableEntry] = field(default_factory=dict)
 
 
@@ -272,6 +289,32 @@ def _read_variable_entry(
     )
 
 
+def _read_container_setting(
+    message_prefix: str,
+    name: str,
+    configured_setting: Any,
+    other_tables: dict[str, dict[str, Any]],
+) -> ContainerSetting:
+    """Return the container setting of a table, or raise UserConfigurationError if it is invalid."""
+    _check_catalog_name_shape(message_prefix, name)
+    if not isinstance(configured_setting, dict):
+        raise UserConfigurationError(f"{message_prefix}'containers.{name}' must be a table")
+    validate_table(
+        message_prefix,
+        configured_setting,
+        {"unmask_proc": "a boolean"},
+        f"containers.{name}.",
+        error_type=UserConfigurationError,
+    )
+    if "unmask_proc" not in configured_setting:
+        raise UserConfigurationError(f"{message_prefix}'containers.{name}.unmask_proc' is required")
+    for other_table_name, other_table in other_tables.items():
+        _check_catalog_name_is_not_in(
+            message_prefix, name, other_table, other_table_name, "containers"
+        )
+    return ContainerSetting(configured_setting["unmask_proc"])
+
+
 def _find_group_cycle(groups: dict[str, list[str]]) -> list[str] | None:
     """Return the path of the first cycle of a depth-first walk in file order, or None."""
     finished: set[str] = set()
@@ -300,6 +343,7 @@ def _validate_groups(
     mounts: dict[str, Mount],
     networks: dict[str, NetworkRule],
     variables: dict[str, VariableEntry],
+    containers: dict[str, ContainerSetting],
 ) -> None:
     """Raise UserConfigurationError unless the groups are valid and form no cycle."""
     for name, members in configured_groups.items():
@@ -314,9 +358,11 @@ def _validate_groups(
         _check_catalog_name_is_not_in(message_prefix, name, mounts, "mounts", "groups")
         _check_catalog_name_is_not_in(message_prefix, name, networks, "networks", "groups")
         _check_catalog_name_is_not_in(message_prefix, name, variables, "variables", "groups")
+        _check_catalog_name_is_not_in(message_prefix, name, containers, "containers", "groups")
         for member in members:
             if not any(
-                member in table for table in (mounts, networks, variables, configured_groups)
+                member in table
+                for table in (mounts, networks, variables, containers, configured_groups)
             ):
                 raise UserConfigurationError(
                     f"{message_prefix}group '{name}' lists '{member}', which is not in the catalog"
@@ -407,8 +453,17 @@ def load_user_configuration() -> UserConfiguration:
         name: _read_variable_entry(message_prefix, name, configured_entry, mounts, networks)
         for name, configured_entry in configuration.get("variables", {}).items()
     }
+    containers = {
+        name: _read_container_setting(
+            message_prefix,
+            name,
+            configured_setting,
+            {"mounts": mounts, "networks": networks, "variables": variables},
+        )
+        for name, configured_setting in configuration.get("containers", {}).items()
+    }
     groups = configuration.get("groups", {})
-    _validate_groups(message_prefix, groups, mounts, networks, variables)
+    _validate_groups(message_prefix, groups, mounts, networks, variables, containers)
     sandboxing = configuration.get("sandboxing", "none")
     if sandboxing == "podman" and "image" not in configured_podman:
         raise UserConfigurationError(
@@ -423,4 +478,5 @@ def load_user_configuration() -> UserConfiguration:
         groups=groups,
         networks=networks,
         variables=variables,
+        containers=containers,
     )

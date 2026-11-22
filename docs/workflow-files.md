@@ -194,17 +194,17 @@ nodes, and script nodes. `wg-eco` declares the same access as `wg`, and the
 | Node | Access |
 | --- | --- |
 | `dispatch` | `system`, `claude`, `tree-ro`, `git-ro`, `github-read` |
-| `diagnose` | `system`, `claude`, `tree-rw`, `git-ro`, `github-issues`, `uv` |
+| `diagnose` | `system`, `claude`, `tree-rw`, `git-ro`, `github-issues`, `uv`, `podman` |
 | `reset-tree` | `system`, `tree-rw`, `git-rw` |
 | `design`, `plan` | `system`, `claude`, `tree-ro`, `git-ro`, `github-issues` |
 | `validate-plan` | `system`, `github-read` |
 | `validate-acceptance` | `system`, `tree-ro`, `git-ro`, `github-read` |
-| `implement` | `system`, `claude`, `tree-rw`, `git-rw`, `gitconfig`, `github-read`, `uv` |
-| `test` | `system`, `tree-rw`, `git-ro`, `uv` |
-| `acceptance` | `system`, `claude`, `pi`, `tree-ro`, `git-ro`, `github-read`, `uv` |
+| `implement` | `system`, `claude`, `tree-rw`, `git-rw`, `gitconfig`, `github-read`, `uv`, `podman` |
+| `test` | `system`, `tree-rw`, `git-ro`, `uv`, `podman` |
+| `acceptance` | `system`, `claude`, `pi`, `tree-ro`, `git-ro`, `github-read`, `uv`, `podman` |
 | `review-loop` | `[]` |
 | `spec-review`, `standards-review`, `overengineering-review` | `system`, `claude`, `tree-ro`, `git-ro`, `github-read` |
-| `test-review` | `system`, `claude`, `tree-ro`, `git-ro`, `github-read`, `uv` |
+| `test-review` | `system`, `claude`, `tree-ro`, `git-ro`, `github-read`, `uv`, `podman` |
 | `summary` | `claude` |
 | `pr` | `system`, `claude`, `tree-ro`, `git-rw`, `gitconfig`, `github-pr` |
 

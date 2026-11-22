@@ -7,6 +7,7 @@ import pytest
 
 from tests.helpers import (
     mask_durations,
+    read_container_name,
     read_project_journal,
     write_user_configuration,
     write_workflow,
@@ -109,14 +110,15 @@ def test_access_has_no_effect_with_sandboxing_none(
             "groups": {"everything": ["cache", "tree", "web"]},
         },
     )
-    # The command passes only on the host without a proxy: no container marker file,
-    # the test's variable, no HTTPS_PROXY, a write.
+    # The command passes only where the test runs, without a proxy: the container name of the
+    # test process, the test's variable, no HTTPS_PROXY, a write.
     write_workflow(
         project,
         "command_with_access",
         {
             "nodes.check.command": (
-                'sh -c \'test ! -e /run/.containerenv && test "$WG_PROBE" = secret'
+                'sh -c \'test "$(grep -o "workgraph-[0-9a-f]*" /etc/hosts | tail -n 1)" = "$WG_TEST_CONTAINER_NAME"'
+                ' && test "$WG_PROBE" = secret'
                 ' && test -z "${HTTPS_PROXY+x}" && touch on-host\''
             ),
             "nodes.check.access": [
@@ -132,6 +134,7 @@ def test_access_has_no_effect_with_sandboxing_none(
         WORKFLOW_NAME,
     )
     monkeypatch.setenv("WG_PROBE", "secret")
+    monkeypatch.setenv("WG_TEST_CONTAINER_NAME", read_container_name())
     monkeypatch.delenv("HTTPS_PROXY", raising=False)
     monkeypatch.delenv("https_proxy", raising=False)
     assert main(["run", WORKFLOW_NAME, "input"]) == 0

@@ -28,6 +28,12 @@ EMPTY_STATE_ERROR = (
 DURATION_PATTERN = re.compile(r"\b\d+( ?s)\b")
 
 
+def read_container_name() -> str:
+    """Return the last workgraph container name in /etc/hosts of the test process, or "" outside one."""
+    container_names: list[str] = re.findall(r"workgraph-[0-9a-f]*", Path("/etc/hosts").read_text())
+    return container_names[-1] if container_names else ""
+
+
 def mask_durations(output: str) -> str:
     """Replace the count of every duration with N, since a real run takes a variable time."""
     return DURATION_PATTERN.sub(r"N\1", output)

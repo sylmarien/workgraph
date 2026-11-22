@@ -10,4 +10,6 @@ selinux = "confined"
 
 [variables]
 
+[containers]
+
 [groups]

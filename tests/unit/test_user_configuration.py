@@ -6,6 +6,7 @@ import pytest
 
 from tests.helpers import write_user_configuration
 from workgraph.user_configuration import (
+    ContainerSetting,
     HostVariable,
     Mount,
     NetworkRule,
@@ -198,6 +199,25 @@ def test_load_user_configuration_reads_the_keys_of_a_network_rule(
     write_user_configuration(home, "podman", {"networks": {"web": configured_rule}})
 
     assert load_user_configuration().networks == {"web": expected_rule}
+
+
+@pytest.mark.parametrize("unmask_proc", [True, False])
+def test_load_user_configuration_reads_a_container_setting_and_a_group_that_lists_it(
+    home: Path, unmask_proc: bool
+) -> None:
+    write_user_configuration(
+        home,
+        "podman",
+        {
+            "containers": {"nested": {"unmask_proc": unmask_proc}},
+            "groups": {"podman": ["nested"]},
+        },
+    )
+
+    user_configuration = load_user_configuration()
+
+    assert user_configuration.containers == {"nested": ContainerSetting(unmask_proc)}
+    assert user_configuration.groups == {"podman": ["nested"]}
 
 
 def test_load_user_configuration_reads_a_variable_entry_with_a_literal_an_empty_literal_and_a_source_in_set_order(

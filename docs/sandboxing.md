@@ -21,8 +21,8 @@ podman run --rm --init --interactive --userns=keep-id --pull never
   --name workgraph-<16 random lowercase hex digits>
   --label workgraph.directory=<real path of the target directory>
   --label workgraph.node-run=<node>#<n>
-  [--security-opt label=disable] --network <network> --http-proxy=false
-  --workdir <real path of the target directory>
+  [--security-opt label=disable] [--security-opt unmask=/proc/*]
+  --network <network> --http-proxy=false --workdir <real path of the target directory>
   <mounts> <--env NAME for each variable> <image> <argv>
 ```
 
@@ -40,6 +40,9 @@ podman run --rm --init --interactive --userns=keep-id --pull never
   `check#1`.
 - `--security-opt label=disable` appears only when `selinux` in `[podman]` is
   `"disabled"`.
+- `--security-opt unmask=/proc/*` appears only when a container setting of the
+  expanded access has `unmask_proc = true`; see
+  [Nested containers](#nested-containers).
 - `<network>` is `none`, a pasta network, or the open network; see
   [Network](#network).
 - `--http-proxy=false` makes podman copy no proxy variable of the environment of
@@ -516,8 +519,8 @@ and a host without git, makes the source missing.
 
 The rules and messages are:
 
-- A name that none of `[mounts]`, `[networks]`, `[variables]`, and `[groups]`
-  defines fails with `access name '<name>' is not in the catalog`. The message
+- A name that none of `[mounts]`, `[networks]`, `[variables]`, `[containers]`,
+  and `[groups]` defines fails with `access name '<name>' is not in the catalog`. The message
   covers a name that `access` lists directly.
 - A path source that does not exist after `~` expansion fails with
   `mount '<name>': source <path> is missing`. A symbolic link to a missing
@@ -665,10 +668,42 @@ With sandboxing `"none"`, workgraph runs no start check and writes no event.
   applies the image check and the access check after the decision check and
   the instruction check, and before it writes the `resume` event.
 
+## Nested containers
+
+A node run that runs podman, such as the test suite of workgraph, runs
+containers inside its own container. A nested container runs with the same
+rootless podman and the image store of the host, read-only. It needs these
+parts of the access:
+
+- A container setting with `unmask_proc = true`. A nested container mounts a new
+  `proc`, and the kernel refuses that mount while parts of `/proc` are masked.
+- `/dev/net/tun`, because pasta creates its tap device with it.
+- `/etc/containers`, read-only, for `policy.json` and `registries.conf`.
+- The image store of the host, read-only, at
+  `/var/lib/host-containers-storage`, so that a nested container finds the
+  image without a pull.
+- `~/.config/containers` with `storage.conf` and `containers.conf` from
+  [nested-podman](nested-podman/), read-only.
+
+`storage.conf` adds the image store of the host as an additional image store.
+It sets `ignore_chown_errors`, because the container has no subordinate ids
+for the user, so podman maps only the uid of the user into a nested container.
+The nested image store lies in the home directory of the node run.
+
+`containers.conf` sets these keys:
+
+- `utsns = "host"`, because the seccomp profile of the container refuses
+  `sethostname`. Each nested container shares the host name of the container
+  of the node run.
+- `default_sysctls = []`, because `/proc/sys` of the container is read-only to
+  the user.
+- `cgroup_manager = "cgroupfs"` and `events_logger = "file"`, because the
+  container has no systemd.
+
 ## Documented catalog
 
 [catalog.toml](catalog.toml) defines the catalog entries that the bundled
-workflows `wg` and `wg-eco` reach. The workflows list these 13 names in their
+workflows `wg` and `wg-eco` reach. The workflows list these 14 names in their
 `access` settings:
 
 | Name | Entries that it reaches |
@@ -686,10 +721,11 @@ workflows `wg` and `wg-eco` reach. The workflows list these 13 names in their
 | `github-issues` | group: `github-issues-token` (`GH_TOKEN` from `WG_GH_ISSUES_TOKEN`, `GH_TELEMETRY`), `github-api` (`api.github.com`) |
 | `github-pr` | group: `github-pr-token` (`GH_TOKEN` from `WG_GH_PR_TOKEN`, `GH_TELEMETRY`, and the nine `GIT_CONFIG_*` variables), `github-api` (`api.github.com`), `github-web` (`github.com`) |
 | `uv` | group: `local-bin` (`~/.local/bin`, `ro`), `uv-python` (`~/.local/share/uv/python`, `ro`), `uv-cache` (`~/.cache/uv`, `rw`), `pypi` (`pypi.org`, `files.pythonhosted.org`) |
+| `podman` | group: `nested` (`unmask_proc = true`), `dev-tun` (`/dev/net/tun`, `rw`), `etc-containers` (`/etc/containers`, `ro`), `host-image-store` (`~/.local/share/containers/storage` at `/var/lib/host-containers-storage`, `ro`), `nested-podman-config` (`~/.workgraph/nested-podman` at `~/.config/containers`, `ro`) |
 
 To run the bundled workflows under sandboxing `"podman"`:
 
-1. Copy the four tables of `catalog.toml` into the user configuration file.
+1. Copy the five tables of `catalog.toml` into the user configuration file.
 2. Set `sandboxing = "podman"` and the `[podman]` table with `image` in the user
    configuration file.
 3. Create and log in to each harness home, with the commands in the comment
@@ -698,6 +734,8 @@ To run the bundled workflows under sandboxing `"podman"`:
    `WG_GH_PR_TOKEN` in the environment of workgraph. Each holds a fine-grained
    GitHub token with the permissions that the comment above its variable entry
    names.
+5. Copy the files of [nested-podman](nested-podman/) into
+   `~/.workgraph/nested-podman`.
 
 ## Limits
 

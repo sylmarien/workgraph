@@ -854,6 +854,51 @@ INVALID_SANDBOXING_KEY_CASES: dict[str, tuple[dict[str, object], str]] = {
         {"variables.token.set": None, "groups.base": ["ghost"]},
         VARIABLE_ENTRY_WITHOUT_SET_MESSAGE,
     ),
+    "containers-not-a-table": ({"containers": "nested"}, "'containers' must be a table"),
+    "container-setting-not-a-table": (
+        {"containers.nested": "x"},
+        "'containers.nested' must be a table",
+    ),
+    "container-setting-name-with-space": (
+        {"containers": {"bad name": {"unmask_proc": True}}},
+        f"catalog name 'bad name' must be {CATALOG_NAME_SHAPE}",
+    ),
+    "container-setting-unknown-key": (
+        {"containers.nested": {"unmask_proc": True, "privileged": True}},
+        "unknown key 'containers.nested.privileged'",
+    ),
+    "container-setting-unmask-proc-string": (
+        {"containers.nested.unmask_proc": "yes"},
+        "'containers.nested.unmask_proc' must be a boolean",
+    ),
+    "container-setting-without-unmask-proc": (
+        {"containers.nested": {}},
+        "'containers.nested.unmask_proc' is required",
+    ),
+    "container-setting-name-also-a-mount": (
+        {"containers": {"cache": {"unmask_proc": True}}},
+        "catalog name 'cache' is defined in 'mounts' and 'containers'",
+    ),
+    "container-setting-name-also-a-network-rule": (
+        {"containers": {"web": {"unmask_proc": True}}},
+        "catalog name 'web' is defined in 'networks' and 'containers'",
+    ),
+    "container-setting-name-also-a-variable-entry": (
+        {"containers": {"token": {"unmask_proc": True}}},
+        "catalog name 'token' is defined in 'variables' and 'containers'",
+    ),
+    "container-setting-name-also-a-group": (
+        {"containers": {"base": {"unmask_proc": True}}},
+        "catalog name 'base' is defined in 'containers' and 'groups'",
+    ),
+    "variable-message-before-container-message": (
+        {"variables.token.set": None, "containers.nested": {}},
+        VARIABLE_ENTRY_WITHOUT_SET_MESSAGE,
+    ),
+    "container-message-before-group-message": (
+        {"containers.nested": {}, "groups.base": ["ghost"]},
+        "'containers.nested.unmask_proc' is required",
+    ),
     "groups-not-a-table": ({"groups": "x"}, "'groups' must be a table"),
     "group-empty-list": ({"groups.base": []}, f"'groups.base' must be {GROUP_SHAPE}"),
     "group-integer-member": ({"groups.base": [1]}, f"'groups.base' must be {GROUP_SHAPE}"),
