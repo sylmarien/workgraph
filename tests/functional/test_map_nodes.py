@@ -23,6 +23,7 @@ from tests.helpers import (
     read_project_state,
     read_spawn_argv,
     read_spawn_prompts,
+    wait_until_process_group_ends,
     write_workflow,
 )
 from workgraph import run
@@ -241,16 +242,6 @@ def test_a_failed_fanned_out_command_fills_its_block_with_its_handoff(
         f"{project / RUN_DIR / 'typecheck#1.stdout'}\n"
         f"{project / RUN_DIR / 'typecheck#1.stderr'}"
     )
-
-
-def wait_until_process_group_ends(group_id: int) -> None:
-    """Poll until no process is left in the group; init reaps a killed descendant asynchronously."""
-    while True:
-        try:
-            os.killpg(group_id, 0)
-        except ProcessLookupError:
-            return
-        time.sleep(0.01)
 
 
 def send_signal_when_every_file_exists(ready_files: list[Path], signal_number: int) -> None:

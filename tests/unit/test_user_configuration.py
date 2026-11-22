@@ -22,6 +22,22 @@ def test_load_user_configuration_without_a_file_returns_the_harness_names_and_sa
         podman_image=None,
         podman_selinux="confined",
         mounts={},
+        spawn_holder="none",
+    )
+
+
+def test_load_user_configuration_reads_spawn_holder(home: Path) -> None:
+    write_user_configuration(home, "every_key", {"spawn_holder": "tmux"})
+
+    assert load_user_configuration() == UserConfiguration(
+        harness_commands={"claude": ["claude"], "codex": ["codex"], "pi": ["pi"]},
+        sandboxing="none",
+        podman_image="docker.io/library/debian:bookworm-slim",
+        podman_selinux="confined",
+        mounts={"cache": Mount("/srv/x", "/srv/x", read_only=True)},
+        groups={"base": ["cache"]},
+        networks={"web": NetworkRule(frozenset({("example.com", 443)}))},
+        spawn_holder="tmux",
     )
 
 

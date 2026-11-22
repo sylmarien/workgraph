@@ -1,4 +1,5 @@
 sandboxing = "podman"
+spawn_holder = "none"
 
 [harnesses]
 claude = "claude"

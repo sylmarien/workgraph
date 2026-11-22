@@ -290,6 +290,8 @@ INVALID_HARNESS_COMMAND_VALUES = {
     "integer": 3,
     "list-with-integer": ["x", 3],
 }
+SANDBOXING_SHAPE = '"podman" or "none"'
+SPAWN_HOLDER_SHAPE = '"none" or "tmux"'
 # A fixture name with its overrides, or the content of a file that does not parse as TOML.
 CaseConfiguration = tuple[str, dict[str, object]] | str | bytes
 # The pytest id of each case maps to the configuration and the message after `<path>: `.
@@ -312,6 +314,22 @@ INVALID_CONFIGURATION_CASES: dict[str, tuple[CaseConfiguration, str]] = {
         for harness in ["claude", "codex", "pi"]
         for value_name, value in INVALID_HARNESS_COMMAND_VALUES.items()
     },
+    "spawn-holder-unknown-value": (
+        ("every_key", {"spawn_holder": "screen"}),
+        f"'spawn_holder' must be {SPAWN_HOLDER_SHAPE}",
+    ),
+    "spawn-holder-integer": (
+        ("every_key", {"spawn_holder": 1}),
+        f"'spawn_holder' must be {SPAWN_HOLDER_SHAPE}",
+    ),
+    "sandboxing-message-before-spawn-holder-message": (
+        ("every_key", {"sandboxing": "docker", "spawn_holder": "screen"}),
+        f"'sandboxing' must be {SANDBOXING_SHAPE}",
+    ),
+    "spawn-holder-message-before-podman-message": (
+        ("every_key", {"spawn_holder": "screen", "podman": "image"}),
+        f"'spawn_holder' must be {SPAWN_HOLDER_SHAPE}",
+    ),
     "invalid-toml": ("[harnesses", f"invalid TOML: {read_toml_error_reason('[harnesses')}"),
     "invalid-utf-8": (
         b"\xff",
@@ -344,12 +362,14 @@ def test_an_invalid_user_configuration_file_refuses_the_run(
     assert main(["run", "agents", "issue #9"]) == 0
     capsys.readouterr()
     record_bytes = read_record_bytes()
+    LOCK_FILE.unlink()
     configuration_path = write_case_configuration(home, configuration)
     assert main(["run", "agents", "issue #9"]) == 1
     captured = capsys.readouterr()
     assert captured.out == ""
     assert captured.err == f"{configuration_path}: {message}\n"
     assert read_record_bytes() == record_bytes
+    assert not LOCK_FILE.exists()
     assert len(read_spawn_argv(project)) == 1
 
 
@@ -371,12 +391,14 @@ def test_an_invalid_user_configuration_file_refuses_the_resume(
     assert main(["run", "agents", "issue #9"]) == 2
     capsys.readouterr()
     record_bytes = read_record_bytes()
+    LOCK_FILE.unlink()
     configuration_path = write_case_configuration(home, configuration)
     assert main(["resume"]) == 1
     captured = capsys.readouterr()
     assert captured.out == ""
     assert captured.err == f"{configuration_path}: {message}\n"
     assert read_record_bytes() == record_bytes
+    assert not LOCK_FILE.exists()
     assert len(read_spawn_argv(project)) == 1
 
 
@@ -391,7 +413,6 @@ CATALOG_NAME_SHAPE = "a non-empty string of ASCII letters, digits, '_', and '-'"
 GROUP_SHAPE = "a non-empty list of non-empty strings of ASCII letters, digits, '_', and '-'"
 PATH_SHAPE = "an absolute path, ~, or a path that starts with ~/"
 SOURCE_SHAPE = 'an absolute path, ~, a path that starts with ~/, "@tree", or "@git"'
-SANDBOXING_SHAPE = '"podman" or "none"'
 SELINUX_SHAPE = '"confined" or "disabled"'
 MODE_SHAPE = '"ro" or "rw"'
 HOME_SHAPE = '"claude", "codex", or "pi"'

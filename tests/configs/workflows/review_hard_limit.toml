@@ -1,0 +1,18 @@
+start = "review"
+
+[budget]
+time_hard = 1
+
+[defaults]
+harness = "claude"
+model = "opus"
+effort = "high"
+access = []
+
+[nodes.review]
+agent = "reviewer"
+outcomes = ["done", "rework"]
+
+[nodes.review.transitions]
+done = "END"
+rework = "review"

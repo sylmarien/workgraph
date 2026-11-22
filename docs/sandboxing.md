@@ -71,8 +71,11 @@ own errors and writes them to the stderr file, so the node run ends with
 `fail`. The handoff of a failed node run names the node's command, not the
 podman command.
 
-The `podman` process runs with the environment of workgraph. For a command node
-run and a script node run, workgraph sets or removes the variables
+The `podman` process runs with the environment of workgraph. With
+`spawn_holder = "tmux"`, the `podman` process of an agent node run runs in a
+tmux pane with the environment of the tmux server; see
+[Spawn holder](user-configuration.md#spawn-holder). For a command node run and a
+script node run, workgraph sets or removes the variables
 `WORKGRAPH_STORE`, `WORKGRAPH_HANDOFF`, and `WORKGRAPH_INSTRUCTION` under the
 rules of a command node run on the host. An agent node run receives none of
 them, even when the environment of workgraph holds them.
@@ -265,7 +268,9 @@ journal. A failed build at `resume` writes no `resume` event.
 The container of an agent node run, a command node run, or a script node run
 receives only these variables:
 
-- `HOME` and `PATH`, with the values of the environment of workgraph.
+- `HOME` and `PATH`, with the values of the environment of workgraph. With
+  `spawn_holder = "tmux"`, an agent node run gets the values of the environment
+  of the tmux server; see [Spawn holder](user-configuration.md#spawn-holder).
 - The home variable of each kept home mount of the expanded access, set to the
   destination of the mount. The home variable is `CLAUDE_CONFIG_DIR` for a
   Claude home mount, `CODEX_HOME` for a Codex home mount, and
@@ -370,7 +375,9 @@ line.
 The hard time limit, an interrupt, and the cancellation of a fan-out each
 cancel a spawn. For the spawn of a `podman run` command, the cancellation kills
 the process group and the descendants of the `podman run` process and reaps it,
-as on the host. Then it runs `podman rm -f -t0 <name>`, with `<name>` the name of
+as on the host. For a spawn in a tmux pane, workgraph waits for the exit of the
+pane's process in place of the reap, then closes the pane (see
+[Spawn holder](user-configuration.md#spawn-holder)). Then it runs `podman rm -f -t0 <name>`, with `<name>` the name of
 the container, which removes the container.
 
 A failed `podman rm` raises no error.

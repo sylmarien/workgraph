@@ -32,7 +32,13 @@ for field in $response; do
     EXIT*) exit "${field#EXIT}" ;;
     SLEEP*) sleep "${field#SLEEP}" ;;
     DELETE*) rm "${field#DELETE}" ;;
+    AWAIT*) while [ ! -e "${field#AWAIT}" ]; do sleep 0.01; done ;;
+    STDERR*) printf '%s\n' "${field#STDERR}" >&2 ;;
     INTERRUPT) kill -INT "$PPID"; sleep 10 ;;
+    SIGKILL) kill -KILL "$$" ;;
+    IGNORESIGNALS) trap '' HUP TERM ;;
+    ENVIRONMENT) env > "$(basename "$0")-environment.txt" ;;
+    PID) echo "$$" > "$(basename "$0")-pid.txt" ;;
     *) printf '%s\n' "$field" ;;
   esac
 done

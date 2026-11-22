@@ -3,20 +3,25 @@
 import json
 import os
 import re
+import shutil
 import subprocess
+import time
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import pytest
 import tomlkit
 
+from workgraph.cli import main
 from workgraph.run import JOURNAL_FILE, RUN_DIR, STATE_FILE
 
 RunLockHolder = Callable[[Path], Callable[[], None]]
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
 WORKFLOW_CONFIGS_DIR = Path(__file__).parent / "configs" / "workflows"
+TMUX_EXECUTABLE: str = shutil.which("tmux") or "tmux"
 USER_CONFIGURATION_CONFIGS_DIR = Path(__file__).parent / "configs" / "user_configurations"
 # The paths of the fake executables and their records, which `reset-tree` must keep.
 BUNDLED_PROJECT_GITIGNORE = "/bin/\n/responses*\n/uv-exits\n/*-calls.txt\n/gh-api/\n"
@@ -162,6 +167,58 @@ def set_up_agent_container_mounts(
     }
 
 
+def parse_environment(env_output: str) -> dict[str, str]:
+    """Parse the `NAME=value` lines of an environment listing."""
+    return dict(line.split("=", 1) for line in env_output.splitlines())
+
+
+def run_claude_agent_and_read_container_environment(
+    project: Path,
+    home: Path,
+    capsys: pytest.CaptureFixture[str],
+    mounts: dict[str, dict[str, str]],
+    networks: dict[str, object],
+    access: list[str],
+    configuration_overrides: dict[str, object] | None = None,
+) -> dict[str, str]:
+    """Run the `agents` workflow with the mounts, the network rules, and the access.
+
+    The configuration overrides apply to the user configuration file after the mounts and the
+    network rules. Assert that the Claude agent node `plan` ends at END, and return the
+    environment of its container.
+    """
+    # The script exits 1 on the host, which has no `/run/.containerenv`. It reads the initial
+    # environment of its shell, since `env` also shows the `PWD` that the shell exports.
+    harness_script = (
+        "test -e /run/.containerenv || exit 1; "
+        "tr '\\0' '\\n' < /proc/$$/environ > env.txt; "
+        'exec claude "$@"'
+    )
+    write_user_configuration(
+        home,
+        "podman_harnesses",
+        {
+            "harnesses": {"claude": ["sh", "-c", harness_script, "sh"]},
+            "mounts": mounts,
+            "networks": networks,
+            **(configuration_overrides or {}),
+        },
+    )
+    write_workflow(project, "agents", {"defaults.access": access})
+    queue_responses(project, build_outcome_response("done"))
+    assert main(["run", "agents", "issue #9"]) == 0
+    captured = capsys.readouterr()
+    assert mask_durations(captured.out) == "plan: done\nEND · spent Ns\n"
+    assert captured.err == ""
+    assert read_project_output("plan#1", "stderr") == ""
+    end_event = find_event(project, "plan#1", "end")
+    assert end_event["outcome"] == "done"
+    assert end_event["target"] == "END"
+    assert end_event["handoff"] is None
+    assert read_spawn_prompts(project) == ["issue #9"]
+    return parse_environment((project / "env.txt").read_text())
+
+
 def list_run_containers(directory: Path) -> list[str]:
     """List the names of the containers that the runs in the directory created, stopped ones too."""
     completed_process = subprocess.run(
@@ -245,6 +302,46 @@ def queue_agent_responses(project: Path, response_key: str, *responses: str) -> 
     Pi system prompt, a Codex thread id, or a Pi session id.
     """
     (project / f"responses-{response_key}").write_text("\n".join(responses) + "\n")
+
+
+def queue_tmux_answers(project: Path, subcommand: str, *answers: str) -> None:
+    """Queue one shell line per upcoming call of the tmux subcommand; the fake tmux runs it in place of tmux."""
+    (project / f"tmux-answers-{subcommand}").write_text("\n".join(answers) + "\n")
+
+
+def run_private_tmux(*tmux_arguments: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+    """Run the real tmux against the default server of TMUX_TMPDIR and capture its text output."""
+    environment = {name: value for name, value in os.environ.items() if name != "TMUX"}
+    return subprocess.run(
+        [TMUX_EXECUTABLE, *tmux_arguments],
+        check=check,
+        capture_output=True,
+        text=True,
+        env=environment,
+    )
+
+
+def list_workgraph_panes(format_text: str) -> str:
+    """List the panes of the tmux session workgraph in the format; empty while the session is absent."""
+    return run_private_tmux(
+        "list-panes", "-s", "-t", "=workgraph", "-F", format_text, check=False
+    ).stdout
+
+
+def wait_until(condition: Callable[[], bool]) -> None:
+    """Poll the condition every 0.01 s until it holds; pytest-timeout bounds the wait."""
+    while not condition():
+        time.sleep(0.01)
+
+
+def wait_until_process_group_ends(group_id: int) -> None:
+    """Poll until no process is left in the group; init reaps a killed descendant asynchronously."""
+    while True:
+        try:
+            os.killpg(group_id, 0)
+        except ProcessLookupError:
+            return
+        time.sleep(0.01)
 
 
 def queue_uv_exits(project: Path, *exit_codes: int) -> None:

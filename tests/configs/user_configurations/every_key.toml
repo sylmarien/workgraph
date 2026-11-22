@@ -1,4 +1,5 @@
 sandboxing = "none"
+spawn_holder = "none"
 
 [harnesses]
 claude = "claude"

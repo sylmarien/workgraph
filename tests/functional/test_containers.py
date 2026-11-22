@@ -30,6 +30,7 @@ from tests.helpers import (
     install_script,
     list_run_containers,
     mask_durations,
+    parse_environment,
     queue_agent_responses,
     queue_responses,
     read_project_journal,
@@ -37,6 +38,7 @@ from tests.helpers import (
     read_project_state,
     read_spawn_argv,
     read_spawn_prompts,
+    run_claude_agent_and_read_container_environment,
     set_up_agent_container_mounts,
     stage_paths,
     write_script,
@@ -163,11 +165,6 @@ def run_network_probe(
     return assert_check_passes(capsys, project).splitlines()
 
 
-def parse_environment(env_output: str) -> dict[str, str]:
-    """Parse the `NAME=value` lines of an environment listing."""
-    return dict(line.split("=", 1) for line in env_output.splitlines())
-
-
 def run_env_command_and_read_container_environment(
     project: Path,
     home: Path,
@@ -195,49 +192,6 @@ def run_fan_and_read_stdout(project: Path, capsys: pytest.CaptureFixture[str]) -
         assert read_project_output(node_run_name, "stderr", project) == ""
         stdout_of_node_runs[node_run_name] = read_project_output(node_run_name, "stdout", project)
     return stdout_of_node_runs
-
-
-def run_claude_agent_and_read_container_environment(
-    project: Path,
-    home: Path,
-    capsys: pytest.CaptureFixture[str],
-    mounts: dict[str, dict[str, str]],
-    networks: dict[str, object],
-    access: list[str],
-) -> dict[str, str]:
-    """Run the `agents` workflow with the mounts, the network rules, and the access.
-
-    Assert that the Claude agent node `plan` ends at END, and return the environment of its container.
-    """
-    # The script exits 1 on the host, which has no `/run/.containerenv`. It reads the initial
-    # environment of its shell, since `env` also shows the `PWD` that the shell exports.
-    harness_script = (
-        "test -e /run/.containerenv || exit 1; "
-        "tr '\\0' '\\n' < /proc/$$/environ > env.txt; "
-        'exec claude "$@"'
-    )
-    write_user_configuration(
-        home,
-        "podman_harnesses",
-        {
-            "harnesses": {"claude": ["sh", "-c", harness_script, "sh"]},
-            "mounts": mounts,
-            "networks": networks,
-        },
-    )
-    write_workflow(project, "agents", {"defaults.access": access})
-    queue_responses(project, build_outcome_response("done"))
-    assert main(["run", "agents", "issue #9"]) == 0
-    captured = capsys.readouterr()
-    assert mask_durations(captured.out) == "plan: done\nEND · spent Ns\n"
-    assert captured.err == ""
-    assert read_project_output("plan#1", "stderr") == ""
-    end_event = find_event(project, "plan#1", "end")
-    assert end_event["outcome"] == "done"
-    assert end_event["target"] == "END"
-    assert end_event["handoff"] is None
-    assert read_spawn_prompts(project) == ["issue #9"]
-    return parse_environment((project / "env.txt").read_text())
 
 
 def build_mount(source: Path, mode: str, destination: str) -> dict[str, str]:

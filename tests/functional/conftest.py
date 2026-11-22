@@ -15,6 +15,7 @@ import pytest
 from tests.helpers import (
     BUNDLED_PROJECT_GITIGNORE,
     FIXTURES_DIR,
+    TMUX_EXECUTABLE,
     RunLockHolder,
     commit_index,
     init_repository,
@@ -65,15 +66,18 @@ def hold_run_lock() -> Iterator[RunLockHolder]:
 
 
 @pytest.fixture
-def podman_image_store(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Point rootless podman at the image store of the real user, which the fake HOME lacks."""
+def podman_image_store(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Point rootless podman at the image store and the configuration of the real user.
+
+    The configuration directory links only the `containers` directory, so tmux finds no tmux.conf.
+    """
     real_home = Path(pwd.getpwuid(os.getuid()).pw_dir)
-    for variable_name, store_directory in (
-        ("XDG_DATA_HOME", ".local/share"),
-        ("XDG_CONFIG_HOME", ".config"),
-    ):
-        if variable_name not in os.environ:
-            monkeypatch.setenv(variable_name, str(real_home / store_directory))
+    if "XDG_DATA_HOME" not in os.environ:
+        monkeypatch.setenv("XDG_DATA_HOME", str(real_home / ".local" / "share"))
+    configuration_directory = tmp_path / "xdg-config"
+    configuration_directory.mkdir()
+    (configuration_directory / "containers").symlink_to(real_home / ".config" / "containers")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(configuration_directory))
 
 
 def install_fake_executable(
@@ -112,6 +116,16 @@ def fake_pi(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 def fake_uv(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Put a fake uv on PATH that exits with the queued exit codes."""
     install_fake_executable(project, monkeypatch, FIXTURES_DIR / "scripts" / "fake_uv.sh", "uv")
+
+
+@pytest.fixture
+def tmux_wrapper(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Put a tmux on PATH that records its calls in the project and answers queued calls itself."""
+    monkeypatch.setenv("REAL_TMUX", TMUX_EXECUTABLE)
+    monkeypatch.setenv("TMUX_WRAPPER_DIRECTORY", str(project))
+    install_fake_executable(
+        project, monkeypatch, FIXTURES_DIR / "scripts" / "tmux_wrapper.sh", "tmux"
+    )
 
 
 @pytest.fixture

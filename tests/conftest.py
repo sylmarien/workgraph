@@ -1,5 +1,7 @@
 """Shared fixtures of the test suites."""
 
+import shutil
+import tempfile
 import time
 from collections.abc import Iterator
 from datetime import UTC, datetime, tzinfo
@@ -7,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.helpers import FROZEN_NOW
+from tests.helpers import FROZEN_NOW, run_private_tmux
 from workgraph import graph, run, show
 
 
@@ -33,6 +35,18 @@ def fixed_environment(home: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[N
     yield
     monkeypatch.undo()
     time.tzset()
+
+
+@pytest.fixture(autouse=True)
+def private_tmux_server(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Point tmux at a private server directory and the fake home, and end its server afterwards."""
+    tmux_directory = tempfile.mkdtemp(prefix="wg-tmux-", dir="/tmp")
+    monkeypatch.setenv("TMUX_TMPDIR", tmux_directory)
+    monkeypatch.delenv("TMUX", raising=False)
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    yield
+    run_private_tmux("kill-server", check=False)
+    shutil.rmtree(tmux_directory)
 
 
 @pytest.fixture

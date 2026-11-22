@@ -4,8 +4,8 @@ The user configuration file `~/.workgraph/config.toml` holds the settings of
 a user for every run. `~` is the home directory.
 
 The file holds the keys `harnesses`, `sandboxing`, `podman`, `mounts`,
-`networks`, and `groups`. `harnesses`, `podman`, `mounts`, `networks`, and
-`groups` are tables. The keys of `harnesses` are `claude`, `codex`, and `pi`.
+`networks`, `groups`, and `spawn_holder`. `harnesses`, `podman`, `mounts`,
+`networks`, and `groups` are tables. The keys of `harnesses` are `claude`, `codex`, and `pi`.
 
 `workgraph run` and `workgraph resume` read the file once, before they take
 the lock. No other command reads it.
@@ -96,6 +96,101 @@ on stderr and exits 2:
 ```
 node '<node>': spawn failure: [Errno 2] No such file or directory: '<executable>'
 ```
+
+With sandboxing `"none"` and `spawn_holder = "tmux"`, a missing executable ends
+the spawn with exit code 127. See [Spawn holder](#spawn-holder).
+
+## Spawn holder
+
+The key `spawn_holder` selects where the spawns of agent nodes run:
+
+```toml
+spawn_holder = "tmux"
+```
+
+- `"none"` runs every spawn as a child process of workgraph. This is the
+  default.
+- `"tmux"` runs each agent node spawn in a pane of the tmux session
+  `workgraph`.
+
+`"tmux"` covers the first spawn, the resumed spawn, the fresh spawn of a
+fallback, and fanned-out agent node runs. Command node spawns stay child
+processes of workgraph. `"tmux"` applies with both sandboxing values:
+
+- With sandboxing `"none"`, the pane's process runs the harness command.
+- With sandboxing `"podman"`, the pane's process runs the `podman run` command,
+  and the container runs the harness command. workgraph sets the home variables
+  and the proxy variables of the container for `podman run`. `HOME` and `PATH`
+  of the container come from the environment of the tmux server.
+
+A spawn in a pane has these properties:
+
+- workgraph runs the `tmux` executable that it finds on its `PATH`, with `TMUX`
+  removed from the environment. Every tmux command reaches the default server of
+  `TMUX_TMPDIR`.
+- The tmux session is `workgraph`. When it exists, workgraph creates the window
+  in it. Otherwise workgraph creates the session with the window as its first
+  window.
+- A `duplicate session: workgraph` error means that another process created the
+  session first. workgraph then creates its window in that session. A
+  `can't find session: workgraph` error means that the session closed between
+  the check and the window creation. workgraph then starts again from the check.
+  workgraph makes at most 5 attempts, 0.1 s apart.
+- The window name `<window name>` is `<target directory name>-<pid>`.
+  `<target directory name>` is the last component of the real path of the target
+  directory. `<pid>` is the process ID of the `run` or `resume` process. Parallel
+  runs get distinct window names.
+- workgraph creates the window when the `run` or `resume` process has no open
+  window. Otherwise it splits the most recently created open window of the
+  process and applies the `tiled` layout to it.
+- When tmux refuses a split with `no space for new pane`, workgraph creates
+  another window for the process and puts the pane there. workgraph names the
+  window `<window name>-<k>`. `k` starts at 2 and grows by 1 with each such
+  window of the process.
+- When the window of a split closed after workgraph chose it, workgraph creates
+  a new window named `<window name>` for the pane.
+- workgraph creates every session, window, and pane detached, so an attached
+  client keeps its current window and pane.
+- workgraph targets windows and panes by the IDs that tmux prints at creation.
+- The pane title is the node run name `<node>#<n>`. A resumed spawn gets the
+  pane title `<node>#<n>.resume`.
+- The launch file `.workgraph/run/<node run>.launch` holds the commands of the
+  pane. The pane runs `/bin/sh` on it. The file exists while the spawn runs.
+- The pane starts in the target directory.
+- The spawn gets the environment of the tmux server, not the environment of
+  workgraph. With sandboxing `"none"`, the harness command resolves through the
+  `PATH` of that environment. With sandboxing `"podman"`, `env` and `podman`
+  resolve through it.
+- The pane is blank. The spawn writes its stdout and stderr to the node run
+  output files.
+- workgraph waits for the pane's process to exit, then reads its exit status
+  from tmux. A process that a signal `N` ends gives the exit code `-N`, as a
+  child process does. workgraph then closes the pane and removes the launch file.
+  tmux closes the window with its last pane, and the session with its last
+  window.
+- The hard limit, an interrupt, and the cancellation of a fan-out each cancel a
+  spawn in a pane. workgraph kills the process group and every descendant of the
+  pane's process with SIGKILL, waits for the exit of the pane's process, closes
+  the pane, and removes the launch file. With sandboxing `"podman"`, workgraph
+  then removes the container. The messages and the exit codes are the
+  same as with `spawn_holder = "none"`. The hard limit prints
+  `node '<node>': hard time limit of <n> s reached` and exits 2. An interrupt
+  exits 130 and records the stop reason `interrupted`.
+
+A node run that fails in a pane prints one of these messages on stderr, and the
+run exits 2:
+
+- `node '<node>': agent exited with code 127` for a harness executable that does
+  not exist, with sandboxing `"none"`. `/bin/sh` exits 127, and the stderr file
+  of the node run holds its message.
+- `node '<node>': spawn failure: [Errno 2] No such file or directory: 'tmux'` for
+  a `PATH` without `tmux`.
+- `node '<node>': spawn failure: <last line of tmux stderr>` for a tmux command
+  that fails.
+- `node '<node>': spawn failure: can't find session: workgraph` for a session
+  that closes before the window creation of each of the 5 attempts.
+- `node '<node>': spawn failure: tmux pane closed` for a pane that closes before
+  workgraph reads the exit status.
 
 ## Sandboxing
 
@@ -277,9 +372,9 @@ base = ["system", "notes"]
 ## Validation
 
 `run` and `resume` validate every configured harness, whether the run has an
-agent node of that harness or not. They validate `sandboxing`, `[podman]`,
-every `[mounts.<name>]`, every `[networks.<name>]`, and `[groups]` in both
-sandboxing modes. They validate every group, whether a node lists it or not.
+agent node of that harness or not. They validate `sandboxing`, `spawn_holder`,
+`[podman]`, every `[mounts.<name>]`, every `[networks.<name>]`, and `[groups]`
+in both sandboxing modes. They validate every group, whether a node lists it or not.
 
 An invalid file makes `run` or `resume` print one message on stderr and exit
 with code 1. No node runs. The run record and the lock file stay unchanged.
@@ -288,7 +383,7 @@ with code 1. No node runs. The run record and the lock file stay unchanged.
 
 - `<path>: invalid TOML: <reason>` for a file that is not valid TOML.
 - `<path>: unknown key '<key>'` for a top-level key other than `harnesses`,
-  `sandboxing`, `podman`, `mounts`, `networks`, and `groups`.
+  `sandboxing`, `podman`, `mounts`, `networks`, `groups`, and `spawn_holder`.
 - `<path>: unknown key 'harnesses.<key>'` for a key of `harnesses` other than
   `claude`, `codex`, and `pi`.
 - `<path>: 'harnesses' must be a table` for a `harnesses` value that is not a
@@ -296,6 +391,8 @@ with code 1. No node runs. The run record and the lock file stay unchanged.
 - `<path>: 'harnesses.<harness>' must be a non-empty string or a non-empty list of non-empty strings`
   for a harness value that is neither.
 - `<path>: 'sandboxing' must be "podman" or "none"` for a `sandboxing` value
+  that is neither.
+- `<path>: 'spawn_holder' must be "none" or "tmux"` for a `spawn_holder` value
   that is neither.
 - `<path>: 'podman' must be a table` for a `podman` value that is not a table.
 - `<path>: unknown key 'podman.<key>'` for a key of `podman` other than
@@ -378,8 +475,9 @@ with code 1. No node runs. The run record and the lock file stay unchanged.
 - `<path>: <reason>` for a file that exists and cannot be read. The reason is
   the error of the operating system, such as `Is a directory`.
 
-workgraph reports `'networks' must be a table` and `'groups' must be a table`
-with the other top-level key messages, as it does for `mounts`.
+workgraph reports `'networks' must be a table`, `'groups' must be a table`,
+and the `'spawn_holder'` message with the other top-level key messages in file
+order, as it does for `mounts`.
 
 workgraph checks the network rules in file order. For each network rule, it
 checks the following in this order:

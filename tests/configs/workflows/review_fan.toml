@@ -1,0 +1,23 @@
+start = "checks"
+
+[defaults]
+harness = "claude"
+model = "opus"
+effort = "high"
+access = []
+
+[nodes.checks]
+map = ["review", "lint"]
+resolve = "all"
+
+[nodes.checks.transitions]
+pass = "END"
+fail = "END"
+
+[nodes.review]
+agent = "reviewer"
+outcomes = ["pass", "fail"]
+
+[nodes.lint]
+agent = "linter"
+outcomes = ["pass", "fail"]
