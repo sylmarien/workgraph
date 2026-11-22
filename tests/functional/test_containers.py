@@ -33,6 +33,7 @@ from tests.helpers import (
     mask_durations,
     queue_agent_responses,
     queue_responses,
+    read_container_name,
     read_project_journal,
     read_project_output,
     read_project_state,
@@ -62,9 +63,10 @@ RUN_GIT_COMMIT_AND_TOUCH_COMMAND = (
     "sh -c 'git -c user.name=probe -c user.email=probe@example.com commit --allow-empty -m probe"
     " && touch README'"
 )
-# The harness runs only on the host, with the environment of workgraph.
+# The harness runs only where the test runs, with the environment of workgraph.
 HOST_ONLY_HARNESS_SCRIPT = (
-    'test ! -e /run/.containerenv && test "$WG_PROBE" = secret && exec claude "$@"'
+    'test "$(grep -o "workgraph-[0-9a-f]*" /etc/hosts | tail -n 1)" = "$WG_TEST_CONTAINER_NAME"'
+    ' && test "$WG_PROBE" = secret && exec claude "$@"'
 )
 # One line per fact, so the stdout file of the script node run shows each of them.
 PRINT_DELIVERY_SCRIPT = """\
@@ -94,6 +96,10 @@ for target in ["alpha.invalid:443", "beta.invalid:443", "beta.invalid:443"]:
 # The helper prepends the line `TARGETS = [(host, port), ...]`. The output holds one line for the
 # proxy variables, one line for the proxy listener when `HTTPS_PROXY` is set, one line per target,
 # and one line for a name lookup.
+# A node run behind a proxy has no route, so a container it starts cannot reach the internet.
+skip_behind_a_proxy = pytest.mark.skipif(
+    "HTTPS_PROXY" in os.environ, reason="the test process reaches the internet only through a proxy"
+)
 NETWORK_PROBE_SCRIPT = """\
 import os
 import socket
@@ -1475,6 +1481,7 @@ def test_a_node_run_with_hosts_and_loopback_ports_receives_the_proxy_variables_a
     ]
 
 
+@skip_behind_a_proxy
 def test_a_node_run_with_an_open_rule_reaches_the_internet_directly_and_has_no_proxy_variable(
     project: Path,
     home: Path,
@@ -1495,6 +1502,7 @@ def test_a_node_run_with_an_open_rule_reaches_the_internet_directly_and_has_no_p
     ]
 
 
+@skip_behind_a_proxy
 def test_a_node_run_with_an_open_rule_and_loopback_ports_reaches_the_host_loopback_port_and_the_internet(
     project: Path,
     home: Path,
@@ -1521,6 +1529,7 @@ def test_a_node_run_with_an_open_rule_and_loopback_ports_reaches_the_host_loopba
     ]
 
 
+@skip_behind_a_proxy
 def test_an_open_rule_and_a_rule_with_hosts_give_no_proxy_variable_and_no_network_denied_event(
     project: Path,
     home: Path,
@@ -1697,6 +1706,45 @@ def test_a_command_node_run_after_a_resume_reads_the_instruction(
     assert end_event["outcome"] == "pass"
     assert end_event["handoff"] is None
     assert read_project_output("design#1", "prompt") == "issue #9\n\nInstruction from the human:\nI"
+
+
+@pytest.mark.parametrize(
+    ("access", "expected_outcome"),
+    [
+        (["nested-group"], "pass"),
+        (["masked"], "fail"),
+        ([], "fail"),
+    ],
+    ids=["unmask-proc-through-a-group", "unmask-proc-false", "no-container-setting"],
+)
+def test_only_a_container_setting_that_unmasks_proc_lets_a_command_node_run_mount_a_new_proc(
+    project: Path,
+    home: Path,
+    capsys: pytest.CaptureFixture[str],
+    access: list[str],
+    expected_outcome: str,
+) -> None:
+    write_user_configuration(
+        home,
+        "podman",
+        {
+            "containers": {"nested": {"unmask_proc": True}, "masked": {"unmask_proc": False}},
+            "groups": {"nested-group": ["nested"]},
+        },
+    )
+    write_workflow(
+        project,
+        "command_with_access",
+        {
+            "nodes.check.command": "unshare --user --map-root-user --pid --fork --mount-proc true",
+            "nodes.check.access": access,
+        },
+        "accessing",
+    )
+    assert main(["run", "accessing", "input"]) == 0
+    captured = capsys.readouterr()
+    assert mask_durations(captured.out) == f"check: {expected_outcome}\nEND · spent Ns\n"
+    assert captured.err == ""
 
 
 def test_a_command_node_run_without_access_sees_an_empty_target_directory(
@@ -1999,8 +2047,9 @@ def test_the_next_node_run_resumes_its_session_in_a_new_container_on_the_same_ho
     harness_home = tmp_path / "claude-home"
     # Each spawn records its container and the container that wrote the probe file before it.
     harness_script = (
-        'echo "$HOSTNAME,$(cat "$CLAUDE_CONFIG_DIR/probe" 2>/dev/null)" >> seen.txt; '
-        'echo "$HOSTNAME" > "$CLAUDE_CONFIG_DIR/probe"; '
+        'echo "$(grep -o "workgraph-[0-9a-f]*" /etc/hosts | tail -n 1),'
+        '$(cat "$CLAUDE_CONFIG_DIR/probe" 2>/dev/null)" >> seen.txt; '
+        'echo "$(grep -o "workgraph-[0-9a-f]*" /etc/hosts | tail -n 1)" > "$CLAUDE_CONFIG_DIR/probe"; '
         'exec claude "$@"'
     )
     write_user_configuration(
@@ -2031,14 +2080,14 @@ def test_the_next_node_run_resumes_its_session_in_a_new_container_on_the_same_ho
     first_argv, second_argv = read_spawn_argv(project)
     assert "--resume" not in first_argv
     assert find_flag_value(second_argv, "--resume") == "plan-1"
-    (first_hostname, first_probe), (second_hostname, second_probe) = (
+    (first_container_name, first_probe), (second_container_name, second_probe) = (
         line.split(",") for line in (project / "seen.txt").read_text().splitlines()
     )
-    assert first_hostname != ""
-    assert second_hostname != first_hostname
+    assert first_container_name != ""
+    assert second_container_name != first_container_name
     assert first_probe == ""
-    assert second_probe == first_hostname
-    assert (harness_home / "probe").read_text() == f"{second_hostname}\n"
+    assert second_probe == first_container_name
+    assert (harness_home / "probe").read_text() == f"{second_container_name}\n"
 
 
 def test_a_fallback_spawns_in_its_own_container_and_no_container_remains(
@@ -2051,7 +2100,8 @@ def test_a_fallback_spawns_in_its_own_container_and_no_container_remains(
     init_repository(project)
     # Each spawn records its container name and whether it finds the podman container file.
     harness_script = (
-        'echo "$HOSTNAME,$(test -e /run/.containerenv && echo container)" >> seen.txt; '
+        'echo "$(grep -o "workgraph-[0-9a-f]*" /etc/hosts | tail -n 1),'
+        '$(test -e /run/.containerenv && echo container)" >> seen.txt; '
         'exec claude "$@"'
     )
     write_user_configuration(
@@ -2089,12 +2139,12 @@ def test_a_fallback_spawns_in_its_own_container_and_no_container_remains(
     assert "--resume" not in fresh_argv
     for stream in ("stderr", "resume.stderr"):
         assert read_project_output("plan#2", stream) == ""
-    hostnames, container_markers = zip(
+    container_names, container_markers = zip(
         *(line.split(",") for line in (project / "seen.txt").read_text().splitlines()),
         strict=True,
     )
     assert container_markers == ("container", "container", "container")
-    assert len(set(hostnames)) == 3
+    assert len(set(container_names)) == 3
     assert list_run_containers(project) == []
     assert list((project / RUN_DIR).glob("*.home")) == []
 
@@ -2108,7 +2158,7 @@ def test_fanned_out_agent_node_runs_run_in_their_own_containers(
 ) -> None:
     init_repository(project)
     # Each spawn records its container.
-    harness_script = 'echo "$HOSTNAME" >> seen.txt; exec claude "$@"'
+    harness_script = 'echo "$(grep -o "workgraph-[0-9a-f]*" /etc/hosts | tail -n 1)" >> seen.txt; exec claude "$@"'
     write_user_configuration(
         home,
         "podman_harnesses",
@@ -2314,6 +2364,7 @@ def test_an_agent_node_spawns_on_the_host_with_sandboxing_none(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     monkeypatch.setenv("WG_PROBE", "secret")
+    monkeypatch.setenv("WG_TEST_CONTAINER_NAME", read_container_name())
     write_user_configuration(
         home,
         "podman_harnesses",

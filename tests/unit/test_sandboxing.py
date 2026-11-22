@@ -26,6 +26,7 @@ from workgraph.sandboxing import (
     build_podman_argv,
     build_prepared_mounts,
     check_node_access,
+    is_proc_unmasked,
     list_container_mounts,
     list_entry_variables,
     list_home_variables,
@@ -33,6 +34,7 @@ from workgraph.sandboxing import (
     merge_network_rules,
 )
 from workgraph.user_configuration import (
+    ContainerSetting,
     HostVariable,
     Mount,
     NetworkRule,
@@ -672,6 +674,77 @@ def test_merge_network_rules_unions_the_rules_of_the_expanded_access(
     )
 
     assert merge_network_rules(user_configuration, access) == expected_rule
+
+
+@pytest.mark.parametrize(
+    ("access", "expected_unmasked"),
+    [
+        (["nested"], True),
+        (["podman"], True),
+        (["masked", "nested"], True),
+        (["masked"], False),
+        (["cache"], False),
+        ([], False),
+    ],
+    ids=[
+        "setting",
+        "group",
+        "a-false-and-a-true-setting",
+        "false-setting",
+        "a-mount-only",
+        "empty",
+    ],
+)
+def test_is_proc_unmasked_holds_when_a_container_setting_of_the_expanded_access_unmasks_proc(
+    access: list[str], expected_unmasked: bool
+) -> None:
+    user_configuration = replace(
+        build_user_configuration({"cache": build_mount(Path("/srv/cache"))}),
+        containers={"nested": ContainerSetting(True), "masked": ContainerSetting(False)},
+        groups={"podman": ["cache", "nested"]},
+    )
+
+    assert is_proc_unmasked(user_configuration, access) is expected_unmasked
+
+
+@pytest.mark.parametrize(
+    ("selinux", "unmask_proc", "expected_options"),
+    [
+        ("confined", False, []),
+        ("confined", True, ["unmask=/proc/*"]),
+        ("disabled", True, ["label=disable", "unmask=/proc/*"]),
+    ],
+    ids=["masked", "unmasked", "unmasked-with-selinux-disabled"],
+)
+def test_build_podman_argv_passes_the_security_options_before_the_network(
+    selinux: str, unmask_proc: bool, expected_options: list[str]
+) -> None:
+    argv = build_podman_argv(
+        "container",
+        "node#1",
+        replace(build_user_configuration({}), podman_selinux=selinux),
+        "/work",
+        [],
+        {},
+        {},
+        ["true"],
+        interactive=False,
+        network_rule=NetworkRule(frozenset()),
+        proxy_port=None,
+        proxy_variables={},
+        entry_variables={},
+        unmask_proc=unmask_proc,
+    )
+
+    security_options = [
+        argv[index + 1] for index, argument in enumerate(argv) if argument == "--security-opt"
+    ]
+    assert security_options == expected_options
+    assert all(
+        index < argv.index("--network")
+        for index, argument in enumerate(argv)
+        if argument == "--security-opt"
+    )
 
 
 PROXY_VARIABLES_FOR_PORT_4567 = [
@@ -2174,6 +2247,7 @@ def test_list_container_mounts_puts_the_prepared_directory_then_its_bound_entrie
         proxy_port=None,
         proxy_variables={},
         entry_variables={},
+        unmask_proc=False,
     )
 
     prepared_mode = ",ro=true" if read_only else ""
@@ -2254,6 +2328,7 @@ def test_build_podman_argv_passes_the_network_and_the_proxy_variables_after_the_
         proxy_port=proxy_port,
         proxy_variables=proxy_variables,
         entry_variables={},
+        unmask_proc=False,
     )
 
     assert [argv[index + 1] for index, argument in enumerate(argv) if argument == "--network"] == [
@@ -2292,6 +2367,7 @@ def test_build_podman_argv_passes_each_entry_variable_by_name_after_the_other_va
         proxy_port=4567,
         proxy_variables=dict(PROXY_VARIABLES_FOR_PORT_4567),
         entry_variables=entry_variables,
+        unmask_proc=False,
     )
 
     assert [argv[index + 1] for index, argument in enumerate(argv) if argument == "--env"] == [

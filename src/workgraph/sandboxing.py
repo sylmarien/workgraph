@@ -384,7 +384,9 @@ def _check_node_mounts(
     script_node_paths: set[str],
     run_record_directory: str,
 ) -> dict[str, Mount]:
-    """Raise SandboxingError unless every access name of a node names a network rule, variable entry, or mount.
+    """Raise SandboxingError unless every access name of a node names a catalog entry.
+
+    A catalog entry is a network rule, a variable entry, a container setting, or a mount.
 
     Each mount must be able to mount. It returns the resolved mounts of the access in access
     order, without the skipped mounts.
@@ -396,6 +398,7 @@ def _check_node_mounts(
         if (
             access_name in user_configuration.networks
             or access_name in user_configuration.variables
+            or access_name in user_configuration.containers
         ):
             continue
         mount = user_configuration.mounts.get(access_name)
@@ -691,6 +694,16 @@ def merge_network_rules(user_configuration: UserConfiguration, access: list[str]
     )
 
 
+def is_proc_unmasked(user_configuration: UserConfiguration, access: list[str]) -> bool:
+    """Return whether a container setting of the expanded access unmasks /proc."""
+    return any(
+        container_setting.unmask_proc
+        for container_setting in _list_access_entries(
+            user_configuration, access, user_configuration.containers
+        )
+    )
+
+
 def list_proxy_variables(proxy_port: int, harness_name: str | None) -> dict[str, str]:
     """Return the proxy variables of a node run behind the proxy at the proxy port."""
     proxy_url = f"http://127.0.0.1:{proxy_port}"
@@ -863,6 +876,7 @@ def build_podman_argv(
     proxy_port: int | None,
     proxy_variables: dict[str, str],
     entry_variables: dict[str, str],
+    unmask_proc: bool,
 ) -> list[str]:
     """Return the podman run command that runs command_argv in a container with the mounts.
 
@@ -872,6 +886,8 @@ def build_podman_argv(
     An open network_rule gives the container the pasta network with the internet and no --splice-only.
     The command passes each variable of entry_variables other than PATH by name, after the other
     variables, and passes no value.
+    unmask_proc removes the masks and the read-only paths of /proc, so the container can run
+    containers of its own.
     """
     return [
         "podman",
@@ -893,6 +909,7 @@ def build_podman_argv(
             if user_configuration.podman_selinux == "disabled"
             else []
         ),
+        *(["--security-opt", "unmask=/proc/*"] if unmask_proc else []),
         "--network",
         _format_container_network(network_rule, proxy_port),
         "--http-proxy=false",

@@ -1,5 +1,5 @@
 # The catalog of the bundled workflows `wg` and `wg-eco`.
-# Copy the four tables into ~/.workgraph/config.toml, then set `sandboxing`
+# Copy the five tables into ~/.workgraph/config.toml, then set `sandboxing`
 # and `[podman]` there. See sandboxing.md#documented-catalog.
 
 [mounts.usr]
@@ -85,6 +85,27 @@ mode = "ro"
 source = "~/.cache/uv"
 mode = "rw"
 
+# The mounts of nested containers; see sandboxing.md#nested-containers.
+[mounts.dev-tun]
+source = "/dev/net/tun"
+mode = "rw"
+
+[mounts.etc-containers]
+source = "/etc/containers"
+mode = "ro"
+
+# The source is the graphroot that `podman info --format '{{.Store.GraphRoot}}'` prints.
+[mounts.host-image-store]
+source = "~/.local/share/containers/storage"
+destination = "/var/lib/host-containers-storage"
+mode = "ro"
+
+# Copy the files of docs/nested-podman into the source.
+[mounts.nested-podman-config]
+source = "~/.workgraph/nested-podman"
+destination = "~/.config/containers"
+mode = "ro"
+
 [networks.claude-hosts]
 hosts = ["api.anthropic.com", "platform.claude.com"]
 
@@ -130,6 +151,9 @@ GIT_CONFIG_VALUE_2 = "git@github.com:"
 GIT_CONFIG_KEY_3 = "url.https://github.com/.insteadOf"
 GIT_CONFIG_VALUE_3 = "ssh://git@github.com/"
 
+[containers.nested]
+unmask_proc = true
+
 [groups]
 # A host without merged usr adds /bin, /lib, and /lib64 to `system`.
 system = ["usr", "etc-ssl", "etc-alternatives"]
@@ -140,3 +164,4 @@ github-read = ["github-read-token", "github-api"]
 github-issues = ["github-issues-token", "github-api"]
 github-pr = ["github-pr-token", "github-api", "github-web"]
 uv = ["local-bin", "uv-python", "uv-cache", "pypi"]
+podman = ["nested", "dev-tun", "etc-containers", "host-image-store", "nested-podman-config"]

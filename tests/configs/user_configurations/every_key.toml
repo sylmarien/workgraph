@@ -24,5 +24,8 @@ optional = false
 WG_TOKEN = { source = "WG_HOST_TOKEN" }
 WG_MODE = "read"
 
+[containers.nested]
+unmask_proc = true
+
 [groups]
 base = ["cache"]

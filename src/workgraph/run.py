@@ -43,6 +43,7 @@ from workgraph.sandboxing import (
     check_podman_on_path,
     create_home_directory,
     find_home_mount_source,
+    is_proc_unmasked,
     list_container_mounts,
     list_entry_variables,
     list_home_variables,
@@ -1436,6 +1437,7 @@ def _spawn_in_container(
             proxy_port=proxy_port,
             proxy_variables=proxy_variables,
             entry_variables=entry_variables,
+            unmask_proc=is_proc_unmasked(run_context.user_configuration, access),
         )
         create_home_directory(home_directory, container_mounts)
         return _spawn(

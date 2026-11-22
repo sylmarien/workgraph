@@ -4,8 +4,8 @@ The user configuration file `~/.workgraph/config.toml` holds the settings of
 a user for every run. `~` is the home directory.
 
 The file holds the keys `harnesses`, `sandboxing`, `podman`, `mounts`,
-`networks`, `variables`, and `groups`. `harnesses`, `podman`, `mounts`,
-`networks`, `variables`, and `groups` are tables. The keys of `harnesses` are
+`networks`, `variables`, `containers`, and `groups`. `harnesses`, `podman`,
+`mounts`, `networks`, `variables`, `containers`, and `groups` are tables. The keys of `harnesses` are
 `claude`, `codex`, and `pi`.
 
 `workgraph run` and `workgraph resume` read the file once, before they take
@@ -111,8 +111,8 @@ sandboxing = "podman"
   container holds the access of the node and what workgraph provides.
 - `"none"` runs every spawn on the host. This is the default.
 
-`[podman]`, `[mounts.<name>]`, `[networks.<name>]`, `[variables.<name>]`, and
-`[groups]` have no effect with `"none"`. workgraph validates them in both
+`[podman]`, `[mounts.<name>]`, `[networks.<name>]`, `[variables.<name>]`,
+`[containers.<name>]`, and `[groups]` have no effect with `"none"`. workgraph validates them in both
 modes.
 
 ## Podman
@@ -293,6 +293,24 @@ node run: `HOME`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `PI_CODING_AGENT_DIR`,
 `CLAUDE_CODE_PROXY_RESOLVES_HOSTS`, `WORKGRAPH_STORE`, `WORKGRAPH_HANDOFF`, and
 `WORKGRAPH_INSTRUCTION`. `PATH` is not reserved.
 
+## Container settings
+
+Each `[containers.<name>]` table defines a container setting, a catalog entry
+that sets an option of the `podman run` command of a node run. A node lists the
+name in its `access` setting. The name is a non-empty string of ASCII letters,
+digits, `_`, and `-`.
+
+```toml
+[containers.nested]
+unmask_proc = true
+```
+
+- `unmask_proc` is required. It is `true` or `false`. With `true`, the container
+  runs with `--security-opt unmask=/proc/*`: podman masks no path of `/proc` and
+  mounts no path of `/proc` read-only. A container needs it to run containers
+  of its own, because the kernel refuses a new `proc` mount while parts of
+  `/proc` are masked. See [Sandboxing](sandboxing.md#nested-containers).
+
 ## Groups
 
 The `[groups]` table defines groups. A group is a catalog entry that lists
@@ -305,10 +323,11 @@ system = ["usr", "etc-ssl", "etc-alternatives"]
 base = ["system", "notes"]
 ```
 
-- A member is a mount name, a network rule name, a variable entry name, or a
-  group name. A group can list another group.
-- `[mounts]`, `[networks]`, `[variables]`, and `[groups]` share one name space,
-  so a name defines a mount, a network rule, a variable entry, or a group.
+- A member is a mount name, a network rule name, a variable entry name, a
+  container setting name, or a group name. A group can list another group.
+- `[mounts]`, `[networks]`, `[variables]`, `[containers]`, and `[groups]` share
+  one name space, so a name defines a mount, a network rule, a variable entry,
+  a container setting, or a group.
 - A group can list a member twice.
 - The start check expands the groups of the `access` of each node in place. It
   replaces each group name with its members in list order, and it expands each
@@ -320,7 +339,8 @@ base = ["system", "notes"]
 `run` and `resume` validate every configured harness, whether the run has an
 agent node of that harness or not. They validate `sandboxing`, `[podman]`,
 every `[mounts.<name>]`, every `[networks.<name>]`, every
-`[variables.<name>]`, and `[groups]` in both sandboxing modes. They validate
+`[variables.<name>]`, every `[containers.<name>]`, and `[groups]` in both
+sandboxing modes. They validate
 every group, whether a node lists it or not.
 
 An invalid file makes `run` or `resume` print one message on stderr and exit
@@ -425,6 +445,21 @@ with code 1. No node runs. The run record and the lock file stay unchanged.
 - `<path>: catalog name '<name>' is defined in 'mounts' and 'variables'` for a
   name that both tables define. The same message form covers `'networks' and
   'variables'`.
+- `<path>: 'containers' must be a table` for a `containers` value that is not a
+  table.
+- `<path>: catalog name '<name>' must be a non-empty string of ASCII letters, digits, '_', and '-'`
+  for a container setting name of another shape.
+- `<path>: 'containers.<name>' must be a table` for a container setting value
+  that is not a table.
+- `<path>: unknown key 'containers.<name>.<key>'` for a key other than
+  `unmask_proc`.
+- `<path>: 'containers.<name>.unmask_proc' must be a boolean` for an
+  `unmask_proc` value of another shape.
+- `<path>: 'containers.<name>.unmask_proc' is required` for a container setting
+  without `unmask_proc`.
+- `<path>: catalog name '<name>' is defined in 'mounts' and 'containers'` for a
+  name that both tables define. The same message form covers `'networks' and
+  'containers'` and `'variables' and 'containers'`.
 - `<path>: 'groups' must be a table` for a `groups` value that is not a table.
 - `<path>: catalog name '<name>' must be a non-empty string of ASCII letters, digits, '_', and '-'`
   for a group name of another shape.
@@ -432,7 +467,7 @@ with code 1. No node runs. The run record and the lock file stay unchanged.
   for a group value of another shape.
 - `<path>: catalog name '<name>' is defined in 'mounts' and 'groups'` for a
   name that both tables define. The same message form covers `'networks' and
-  'groups'` and `'variables' and 'groups'`.
+  'groups'`, `'variables' and 'groups'`, and `'containers' and 'groups'`.
 - `<path>: group '<group>' lists '<name>', which is not in the catalog` for a
   member that no table of the catalog defines.
 - `<path>: groups form a cycle: <g1> → <g2> → … → <g1>` for a group that
@@ -444,8 +479,8 @@ with code 1. No node runs. The run record and the lock file stay unchanged.
   the error of the operating system, such as `Is a directory`.
 
 workgraph reports `'networks' must be a table`, `'variables' must be a table`,
-and `'groups' must be a table` with the other top-level key messages, as it
-does for `mounts`.
+`'containers' must be a table`, and `'groups' must be a table` with the other
+top-level key messages, as it does for `mounts`.
 
 workgraph checks the network rules in file order. For each network rule, it
 checks the following in this order:
@@ -473,11 +508,17 @@ entry, it checks the following in this order:
 6. the name space with `[mounts]`, then with `[networks]`
 
 It reports the variable entry messages after the messages of `[networks]` and
-before the messages of `[groups]`.
+before the messages of `[containers]`.
+
+workgraph then checks the container settings in file order. For each container
+setting, it checks the name, the value, the keys and their shapes in table
+order, the presence of `unmask_proc`, and then the name space with `[mounts]`,
+`[networks]`, and `[variables]`. It reports the container setting messages
+after the messages of `[variables]` and before the messages of `[groups]`.
 
 workgraph then checks the groups in file order. For each group, it checks the
 name, the value, the name space with `[mounts]`, the name space with
-`[networks]`, the name space with `[variables]`, and then each member in list
-order. After the last group, it checks the cycles. It reports the group
-messages after the messages of `[variables]` and before the
+`[networks]`, the name space with `[variables]`, the name space with
+`[containers]`, and then each member in list order. After the last group, it checks the cycles. It reports the group
+messages after the messages of `[containers]` and before the
 `'podman.image' is required` message.
