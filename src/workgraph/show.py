@@ -556,6 +556,9 @@ class _JournalRenderer:
                     f"variable {event['variable']} of '{event['entry']}' skipped:"
                     f" host variable {event['source']} is not set"
                 )
+            case "container_removed":
+                node_run_text = f" of {event['node_run']}" if event["node_run"] is not None else ""
+                event_text = Text(f"leftover container {event['container']}{node_run_text} removed")
             case "network_denied":
                 event_text = Text(
                     f"node '{parse_node_name(event['node'])}': network denied {event['host']}:{event['port']}"

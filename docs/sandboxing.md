@@ -394,6 +394,69 @@ podman reads also applies to the removal.
 
 A failed `podman rm` raises no error.
 
+## Leftover containers
+
+A leftover container is a container of a node run that outlives the `run` or
+`resume` that started it, for example after a `kill -9` of the `workgraph run`
+process. With sandboxing `"podman"`, `run` and `resume` remove every leftover
+container of the target directory before the first spawn. With `"none"`, they
+run no `podman ps` and remove no container.
+
+The removal runs two podman commands in the environment of workgraph:
+
+1. `podman ps --all --filter label=workgraph.directory=<real path of the target directory> --format json`
+   lists the containers, stopped ones included, with no stdin. The filter
+   matches the label value exactly, so a container of another directory stays.
+2. `podman rm -f -t0 <container>` removes each listed container, in listing
+   order. `<container>` is the first entry of the `Names` field.
+
+The lock rules out a live run in the directory, so every listed container is a
+leftover container, also a container without the label `workgraph.node-run`.
+workgraph runs no other liveness check.
+
+The removal has this place:
+
+- `run` removes the leftover containers after the start check and before it
+  wipes the run record.
+- `resume` removes them after the start check and after the grants of time and
+  cost, and before it builds the prepared mounts and writes the `resume` event.
+  A `resume` that a limit refuses removes no container.
+
+`run` and `resume` append one `container_removed` event to the journal for each
+removed container, in removal order. `run` appends them after the `run` event,
+the `mount_skipped` events, and the `variable_skipped` events. `resume` appends
+them after the `resume` event, the `mount_skipped` events, and the
+`variable_skipped` events. The event holds `container`, the name of the
+container, and `node_run`, the value of its `workgraph.node-run` label, or
+`null` when the container has no such label. `show-journal` renders it as
+`leftover container <container> of <node_run> removed`, and as
+`leftover container <container> removed` when `node_run` is `null`. The event
+prints no progress line.
+
+When `podman ps` exits with a non-zero code, the command prints the following
+message on stderr and exits with code 1, with `<code>` the exit code of
+`podman ps`:
+
+```
+cannot list leftover containers: podman ps exited with code <code>
+```
+
+When `podman rm` exits with a non-zero code, the command prints the following
+message on stderr and exits with code 1, with `<container>` the name of the
+container and `<code>` the exit code of `podman rm`. workgraph removes no
+further container.
+
+```
+cannot remove leftover container <container>: podman rm exited with code <code>
+```
+
+`podman rm -f` exits with code 0 for a container that no longer exists, so a
+container that exits between the listing and its removal causes no failure.
+
+After either failure, the command starts no spawn, leaves the run record
+unchanged, and writes no `container_removed` event, also for a container that it
+removed before the failure.
+
 ## Start check
 
 With sandboxing `"podman"`, `run` and `resume` check the podman installation and
@@ -641,6 +704,11 @@ With sandboxing `"none"`, workgraph runs no start check and writes no event.
   earlier spawn. The harness then finds no session, the resumed spawn exits
   non-zero, and the fallback starts a fresh session. workgraph does not detect
   the switch.
+- The label `workgraph.directory` holds the real path of the target directory at
+  the spawn. A `run` or `resume` in a directory that moved after a kill does not
+  find the [leftover containers](#leftover-containers) of the old path.
+  `podman rm -f -t0 --filter label=workgraph.directory=<old real path>` removes
+  them.
 
 ### SELinux
 

@@ -382,6 +382,16 @@ The journal at `.workgraph/run/journal.jsonl` holds the facts that `show-node`,
   the `resume` event and the `mount_skipped` events. A variable that several
   nodes skip gets one event. The events follow the order in which the start
   check first meets the variables. The event prints no progress line.
+- `container_removed` carries `container`, the name of a removed leftover
+  container, and `node_run`, the value of its `workgraph.node-run` label, or
+  `null` when the container has no such label. `run` and `resume` write one
+  event per removed container, in removal order. `run` writes them after the
+  `run` event, the `mount_skipped` events, and the `variable_skipped` events,
+  and `resume` writes them after the `resume` event, the `mount_skipped`
+  events, and the `variable_skipped` events. `show-journal` renders it as
+  `leftover container <container> of <node_run> removed`, and as
+  `leftover container <container> removed` when `node_run` is `null`. The event
+  prints no progress line.
 - `network_denied` carries `node`, the node run name, `host`, the lowercase
   host of the request, and `port`. The proxy writes one event per distinct
   `host:port` per listener. `show-journal` renders it as

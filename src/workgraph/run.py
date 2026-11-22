@@ -36,6 +36,7 @@ from workgraph.harness import (
 from workgraph.proxy import start_connect_proxy
 from workgraph.sandboxing import (
     NODE_RUN_FILE_VARIABLES,
+    LeftoverContainer,
     SkippedVariable,
     build_podman_argv,
     build_prepared_mounts,
@@ -48,6 +49,7 @@ from workgraph.sandboxing import (
     list_proxy_variables,
     merge_network_rules,
     remove_container,
+    remove_leftover_containers,
     run_start_check,
 )
 from workgraph.user_configuration import Mount, UserConfiguration, load_user_configuration
@@ -177,8 +179,9 @@ def run_workflow(
     state file raises RecordError and the record stays. An invalid user configuration
     file raises UserConfigurationError before the lock. With sandboxing "podman", a missing
     podman on PATH raises SandboxingError before the lock, and a failed start check raises
-    SandboxingError before the wipe and keeps the record. A failed build of a prepared mount
-    raises SandboxingError after the wipe, before the run event.
+    SandboxingError before the wipe and keeps the record, and a failed listing or removal of
+    a leftover container does the same. A failed build of a prepared mount raises
+    SandboxingError after the wipe, before the run event.
     Writes the run record under RUN_DIR:
     - STATE_FILE before and after each node run
     - JOURNAL_FILE as events happen
@@ -202,14 +205,16 @@ def run_workflow(
         user_configuration, skipped_mounts, skipped_variables = _check_start_when_sandboxed(
             workflow_name, workflow, user_configuration, directory
         )
+        removed_containers = _remove_leftover_containers_when_sandboxed(
+            user_configuration, directory
+        )
         _wipe_run_record(directory)
         (directory / RUN_DIR).mkdir()
         build_prepared_mounts(user_configuration.mounts)
         _append_journal_event(
             directory, "run", workflow=workflow_name, input=run_input, start=workflow["start"]
         )
-        _append_mount_skipped_events(directory, skipped_mounts)
-        _append_variable_skipped_events(directory, skipped_variables)
+        _append_sandboxing_events(directory, skipped_mounts, skipped_variables, removed_containers)
         _run_nodes(
             workflow,
             state,
@@ -279,16 +284,27 @@ def _check_start_when_sandboxed(
     )
 
 
-def _append_mount_skipped_events(directory: Path, skipped_mounts: dict[str, Mount]) -> None:
-    """Append one mount_skipped event per skipped mount to the journal."""
+def _remove_leftover_containers_when_sandboxed(
+    user_configuration: UserConfiguration, directory: Path
+) -> list[LeftoverContainer]:
+    """Remove the leftover containers of directory when the user configuration selects podman.
+
+    With sandboxing "none", it removes no container and returns an empty list.
+    """
+    if user_configuration.sandboxing != "podman":
+        return []
+    return remove_leftover_containers(os.path.realpath(directory))
+
+
+def _append_sandboxing_events(
+    directory: Path,
+    skipped_mounts: dict[str, Mount],
+    skipped_variables: list[SkippedVariable],
+    removed_containers: list[LeftoverContainer],
+) -> None:
+    """Append the mount_skipped, variable_skipped, and container_removed events, in that order."""
     for mount_name, mount in skipped_mounts.items():
         _append_journal_event(directory, "mount_skipped", mount=mount_name, source=mount.source)
-
-
-def _append_variable_skipped_events(
-    directory: Path, skipped_variables: list[SkippedVariable]
-) -> None:
-    """Append one variable_skipped event per skipped variable to the journal."""
     for skipped_variable in skipped_variables:
         _append_journal_event(
             directory,
@@ -296,6 +312,13 @@ def _append_variable_skipped_events(
             entry=skipped_variable.entry,
             variable=skipped_variable.variable,
             source=skipped_variable.source,
+        )
+    for removed_container in removed_containers:
+        _append_journal_event(
+            directory,
+            "container_removed",
+            container=removed_container.name,
+            node_run=removed_container.node_run,
         )
 
 
@@ -460,8 +483,8 @@ def resume_run(
     UserConfigurationError for an invalid user configuration file before the lock.
     With sandboxing "podman", a missing podman on PATH raises SandboxingError before the
     lock, and a failed start check raises SandboxingError before the resume event and
-    keeps the run record. A failed build of a prepared mount raises SandboxingError before the
-    resume event.
+    keeps the run record, and a failed listing or removal of a leftover container does the
+    same. A failed build of a prepared mount raises SandboxingError before the resume event.
     The resume appends to the run record.
     """
     user_configuration = _load_user_configuration_for_run()
@@ -483,12 +506,14 @@ def resume_run(
         if instruction is not None:
             state["instruction"] = instruction
             resume_event["instruction"] = instruction
+        removed_containers = _remove_leftover_containers_when_sandboxed(
+            user_configuration, directory
+        )
         build_prepared_mounts(user_configuration.mounts)
         # The resume drops the stop it resumes from.
         state.update(stopped=None, reason=None)
         _record_event(directory, current_node, decision, "resume", **resume_event)
-        _append_mount_skipped_events(directory, skipped_mounts)
-        _append_variable_skipped_events(directory, skipped_variables)
+        _append_sandboxing_events(directory, skipped_mounts, skipped_variables, removed_containers)
         _run_nodes(
             workflow, state, directory, user_configuration, grace_entry=True, stop_node=current_node
         )

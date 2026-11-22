@@ -1,6 +1,7 @@
 """Sandboxing with podman: the start check of a run and the container of a node run."""
 
 import glob
+import json
 import os
 import re
 import shutil
@@ -90,6 +91,13 @@ class SkippedVariable(NamedTuple):
     source: str
 
 
+class LeftoverContainer(NamedTuple):
+    """A container that a killed run left: its name and the node run in its label, or None."""
+
+    name: str
+    node_run: str | None
+
+
 class StartCheckResult(NamedTuple):
     """The mounts, the harness commands, and the variable entries of the start check.
 
@@ -135,6 +143,45 @@ def remove_container(container_name: str, env: dict[str, str] | None) -> None:
     """
     with suppress(OSError):
         _run_podman_quietly("rm", "-f", "-t0", container_name, env=env)
+
+
+def remove_leftover_containers(target_directory: str) -> list[LeftoverContainer]:
+    """Force-remove the containers labelled with the target directory and return them in removal order.
+
+    Raise SandboxingError when podman ps exits non-zero, and at the first podman rm that exits
+    non-zero, which removes no further container.
+    """
+    listing = subprocess.run(
+        [
+            "podman",
+            "ps",
+            "--all",
+            "--filter",
+            f"label=workgraph.directory={target_directory}",
+            "--format",
+            "json",
+        ],
+        check=False,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    )
+    if listing.returncode != 0:
+        raise SandboxingError(
+            f"cannot list leftover containers: podman ps exited with code {listing.returncode}"
+        )
+    leftover_containers = [
+        LeftoverContainer(entry["Names"][0], entry["Labels"].get("workgraph.node-run"))
+        for entry in json.loads(listing.stdout)
+    ]
+    for leftover_container in leftover_containers:
+        removal_exit_code = _run_podman_quietly("rm", "-f", "-t0", leftover_container.name)
+        if removal_exit_code != 0:
+            raise SandboxingError(
+                f"cannot remove leftover container {leftover_container.name}: "
+                f"podman rm exited with code {removal_exit_code}"
+            )
+    return leftover_containers
 
 
 def run_start_check(
