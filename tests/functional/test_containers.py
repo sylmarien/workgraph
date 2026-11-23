@@ -17,6 +17,7 @@ import pytest
 
 from tests.helpers import (
     AGENT_CONTAINER_ACCESS,
+    CONTAINER_NAME_SUBSTITUTION,
     FIXTURES_DIR,
     add_linked_worktree,
     build_claude_session_event,
@@ -65,7 +66,7 @@ RUN_GIT_COMMIT_AND_TOUCH_COMMAND = (
 )
 # The harness runs only where the test runs, with the environment of workgraph.
 HOST_ONLY_HARNESS_SCRIPT = (
-    'test "$(grep -o "workgraph-[0-9a-f]*" /etc/hosts | tail -n 1)" = "$WG_TEST_CONTAINER_NAME"'
+    f'test "{CONTAINER_NAME_SUBSTITUTION}" = "$WG_TEST_CONTAINER_NAME"'
     ' && test "$WG_PROBE" = secret && exec claude "$@"'
 )
 # One line per fact, so the stdout file of the script node run shows each of them.
@@ -93,13 +94,12 @@ for target in ["alpha.invalid:443", "beta.invalid:443", "beta.invalid:443"]:
         status_line = connection.makefile("rb").readline().decode()
     print(target, status_line.split()[1])
 """
-# The helper prepends the line `TARGETS = [(host, port), ...]`. The output holds one line for the
-# proxy variables, one line for the proxy listener when `HTTPS_PROXY` is set, one line per target,
-# and one line for a name lookup.
-# A node run behind a proxy has no route, so a container it starts cannot reach the internet.
 skip_behind_a_proxy = pytest.mark.skipif(
     "HTTPS_PROXY" in os.environ, reason="the test process reaches the internet only through a proxy"
 )
+# The helper prepends the line `TARGETS = [(host, port), ...]`. The output holds one line for the
+# proxy variables, one line for the proxy listener when `HTTPS_PROXY` is set, one line per target,
+# and one line for a name lookup.
 NETWORK_PROBE_SCRIPT = """\
 import os
 import socket
@@ -2047,9 +2047,9 @@ def test_the_next_node_run_resumes_its_session_in_a_new_container_on_the_same_ho
     harness_home = tmp_path / "claude-home"
     # Each spawn records its container and the container that wrote the probe file before it.
     harness_script = (
-        'echo "$(grep -o "workgraph-[0-9a-f]*" /etc/hosts | tail -n 1),'
+        f'echo "{CONTAINER_NAME_SUBSTITUTION},'
         '$(cat "$CLAUDE_CONFIG_DIR/probe" 2>/dev/null)" >> seen.txt; '
-        'echo "$(grep -o "workgraph-[0-9a-f]*" /etc/hosts | tail -n 1)" > "$CLAUDE_CONFIG_DIR/probe"; '
+        f'echo "{CONTAINER_NAME_SUBSTITUTION}" > "$CLAUDE_CONFIG_DIR/probe"; '
         'exec claude "$@"'
     )
     write_user_configuration(
@@ -2100,7 +2100,7 @@ def test_a_fallback_spawns_in_its_own_container_and_no_container_remains(
     init_repository(project)
     # Each spawn records its container name and whether it finds the podman container file.
     harness_script = (
-        'echo "$(grep -o "workgraph-[0-9a-f]*" /etc/hosts | tail -n 1),'
+        f'echo "{CONTAINER_NAME_SUBSTITUTION},'
         '$(test -e /run/.containerenv && echo container)" >> seen.txt; '
         'exec claude "$@"'
     )
@@ -2158,7 +2158,7 @@ def test_fanned_out_agent_node_runs_run_in_their_own_containers(
 ) -> None:
     init_repository(project)
     # Each spawn records its container.
-    harness_script = 'echo "$(grep -o "workgraph-[0-9a-f]*" /etc/hosts | tail -n 1)" >> seen.txt; exec claude "$@"'
+    harness_script = f'echo "{CONTAINER_NAME_SUBSTITUTION}" >> seen.txt; exec claude "$@"'
     write_user_configuration(
         home,
         "podman_harnesses",

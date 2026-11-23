@@ -147,11 +147,11 @@ The isolation Codex applies to its own commands, set by the Codex harness settin
 _Avoid_: Sandbox
 
 **Catalog**:
-The catalog entries of the user configuration file. Mounts, network rules, variable entries, and groups share one name space.
+The catalog entries of the user configuration file. Mounts, network rules, variable entries, container settings, and groups share one name space.
 _Avoid_: Container definition, environment, profile
 
 **Catalog entry**:
-One named item of the catalog: a mount, a network rule, a variable entry, or a group.
+One named item of the catalog: a mount, a network rule, a variable entry, a container setting, or a group.
 _Avoid_: Grant, permission
 
 **Access**:
@@ -188,6 +188,10 @@ _Avoid_: Allowlist, firewall rule
 **Variable entry**:
 A catalog entry that sets environment variables in a node run, each to a literal or to the value of a host variable.
 _Avoid_: Environment entry, env
+
+**Container setting**:
+A catalog entry that adds an option to the `podman run` command of a node run: `unmask_proc` unmasks `/proc`, so the node run can start a nested container.
+_Avoid_: Container option, podman flag
 
 **Group**:
 A catalog entry that lists other catalog names. A node that lists a group gets every entry it lists.

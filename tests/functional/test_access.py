@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from tests.helpers import (
+    CONTAINER_NAME_SUBSTITUTION,
     mask_durations,
     read_container_name,
     read_project_journal,
@@ -117,7 +118,7 @@ def test_access_has_no_effect_with_sandboxing_none(
         "command_with_access",
         {
             "nodes.check.command": (
-                'sh -c \'test "$(grep -o "workgraph-[0-9a-f]*" /etc/hosts | tail -n 1)" = "$WG_TEST_CONTAINER_NAME"'
+                f'sh -c \'test "{CONTAINER_NAME_SUBSTITUTION}" = "$WG_TEST_CONTAINER_NAME"'
                 ' && test "$WG_PROBE" = secret'
                 ' && test -z "${HTTPS_PROXY+x}" && touch on-host\''
             ),
