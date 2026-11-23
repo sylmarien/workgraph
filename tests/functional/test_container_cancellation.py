@@ -260,20 +260,34 @@ def test_an_interrupt_removes_the_container_of_an_agent_node_spawn(
     assert read_project_state()["stopped"] == "interrupted"
 
 
+def write_logging_podman_wrapper(directory: Path, podman_path: str, log_file: Path) -> None:
+    """Write a `podman` wrapper in the directory that logs its arguments to the file, then runs podman."""
+    directory.mkdir()
+    podman_wrapper = directory / "podman"
+    podman_wrapper.write_text(
+        f'#!/bin/sh\nprintf \'%s\\n\' "$*" >> {log_file}\nexec {podman_path} "$@"\n'
+    )
+    podman_wrapper.chmod(0o755)
+
+
 def test_the_removal_runs_podman_in_the_environment_of_the_podman_run_process(
-    project: Path, home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    project: Path,
+    home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     podman_path = shutil.which("podman")
     assert podman_path is not None
-    podman_log = tmp_path / "podman.log"
-    wrapper_directory = tmp_path / "wrapper"
-    wrapper_directory.mkdir()
-    podman_wrapper = wrapper_directory / "podman"
-    podman_wrapper.write_text(
-        f'#!/bin/sh\nprintf \'%s\\n\' "$*" >> {podman_log}\nexec {podman_path} "$@"\n'
-    )
-    podman_wrapper.chmod(0o755)
-    entry_path = f"{wrapper_directory}:{os.environ['PATH']}"
+    original_path = os.environ["PATH"]
+    workgraph_log = tmp_path / "workgraph.log"
+    workgraph_wrapper_directory = tmp_path / "workgraph-wrapper"
+    write_logging_podman_wrapper(workgraph_wrapper_directory, podman_path, workgraph_log)
+    monkeypatch.setenv("PATH", f"{workgraph_wrapper_directory}{os.pathsep}{original_path}")
+    entry_log = tmp_path / "entry.log"
+    entry_wrapper_directory = tmp_path / "entry-wrapper"
+    write_logging_podman_wrapper(entry_wrapper_directory, podman_path, entry_log)
+    entry_path = f"{entry_wrapper_directory}{os.pathsep}{original_path}"
     write_user_configuration(
         home, "podman", {"variables": {"podman-path": {"set": {"PATH": entry_path}}}}
     )
@@ -293,9 +307,10 @@ def test_the_removal_runs_podman_in_the_environment_of_the_podman_run_process(
     assert main(["run", "hard", "input"]) == 2
 
     capsys.readouterr()
-    podman_calls = podman_log.read_text().splitlines()
-    assert podman_calls[0].startswith("run ")
+    podman_calls = workgraph_log.read_text().splitlines()
+    assert any(podman_call.startswith("run ") for podman_call in podman_calls)
     assert re.fullmatch(r"rm -f -t0 workgraph-[0-9a-f]{16}", podman_calls[-1])
+    assert not entry_log.exists()
     assert list_run_containers(project) == []
 
 

@@ -41,6 +41,7 @@ from workgraph.sandboxing.sandboxing import (
     build_podman_argv,
     build_prepared_mounts,
     check_podman_on_path,
+    create_env_file,
     create_home_directory,
     find_home_mount_source,
     is_proc_unmasked,
@@ -1292,8 +1293,13 @@ def _start_spawn(
     env: dict[str, str] | None,
     prompt: str | None,
     container_name: str | None,
+    pass_fds: tuple[int, ...] = (),
 ) -> subprocess.Popen[bytes]:
-    """Open the node run files and start the command; raise KeyboardInterrupt for a refused spawn."""
+    """Open the node run files and start the command; raise KeyboardInterrupt for a refused spawn.
+
+    It closes each descriptor of pass_fds in workgraph, also when the start fails or workgraph
+    refuses the spawn.
+    """
     try:
         argv = _split_command(node_run_name, command)
         prompt_path = build_node_run_file_path(directory, node_run_name, "prompt")
@@ -1319,12 +1325,16 @@ def _start_spawn(
                 stdout=stdout,
                 stderr=stderr,
                 start_new_session=True,
+                pass_fds=pass_fds,
             )
             _SPAWNS_IN_PROGRESS[process] = (
                 None if container_name is None else SpawnContainer(container_name, env)
             )
     except (OSError, ValueError, IndexError) as error:
         raise _build_spawn_failure(node_run_name, error) from error
+    finally:
+        for descriptor in pass_fds:
+            os.close(descriptor)
     return process
 
 
@@ -1337,11 +1347,13 @@ def _spawn(
     env: dict[str, str] | None = None,
     prompt: str | None = None,
     container_name: str | None = None,
+    pass_fds: tuple[int, ...] = (),
 ) -> subprocess.Popen[bytes]:
     """Run the command in its own process group in directory; write its output to the node run's files.
 
     The command reads the prompt on stdin when _spawn receives one, and no stdin otherwise.
     The command runs in env, which defaults to workgraph's environment.
+    The command receives the descriptors of pass_fds, and workgraph closes them.
     A spawn of podman run receives the name of its container, which a cancellation removes with
     podman in env.
     _spawn cancels the spawn when the spent time reaches the hard limit, and when an interrupt
@@ -1349,7 +1361,7 @@ def _spawn(
     cancelled or refused.
     """
     timeout = None if hard_time_limit is None else hard_time_limit - spent_time
-    process = _start_spawn(node_run_name, command, directory, env, prompt, container_name)
+    process = _start_spawn(node_run_name, command, directory, env, prompt, container_name, pass_fds)
     try:
         process.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -1423,6 +1435,8 @@ def _spawn_in_container(
         if proxy is not None:
             proxy_port = proxy.port
             proxy_variables = list_proxy_variables(proxy.port, harness_name)
+        create_home_directory(home_directory, container_mounts)
+        env_file_descriptor = create_env_file(entry_variables)
         podman_argv = build_podman_argv(
             container_name,
             node_run_name,
@@ -1437,18 +1451,19 @@ def _spawn_in_container(
             proxy_port=proxy_port,
             proxy_variables=proxy_variables,
             entry_variables=entry_variables,
+            env_file_descriptor=env_file_descriptor,
             unmask_proc=is_proc_unmasked(run_context.user_configuration, access),
         )
-        create_home_directory(home_directory, container_mounts)
         return _spawn(
             node_run_name,
             podman_argv,
             run_context.directory,
             run_context.hard_time_limit,
             spent_time,
-            {**env, **home_variables, **proxy_variables, **entry_variables},
+            {**env, **home_variables, **proxy_variables},
             prompt,
             container_name,
+            pass_fds=() if env_file_descriptor is None else (env_file_descriptor,),
         )
     finally:
         if proxy is not None:

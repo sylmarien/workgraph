@@ -296,6 +296,29 @@ def test_two_entries_that_set_one_variable_refuse_the_run(
     assert read_record_bytes() == record_bytes
 
 
+def test_a_variable_value_with_a_line_break_fails_the_start_check(
+    project: Path, home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, WORKFLOW_NAME, {"nodes.check.access": ["probe"]})
+    assert main(["run", WORKFLOW_NAME, "input"]) == 0
+    captured = capsys.readouterr()
+    assert mask_durations(captured.out) == "check: pass\nEND · spent Ns\n"
+    assert captured.err == ""
+    record_bytes = read_record_bytes()
+    write_user_configuration(
+        home,
+        "podman",
+        {"variables": {"probe": {"set": {"WG_X": "line1\nWG_HOST_SECRET"}}}},
+    )
+    assert main(["run", WORKFLOW_NAME, "input"]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == (
+        f"{WORKFLOW_NAME}: node 'check': variable WG_X of 'probe' holds a line break\n"
+    )
+    assert read_record_bytes() == record_bytes
+
+
 def test_one_entry_reached_twice_through_groups_passes_the_start_check(
     project: Path, home: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

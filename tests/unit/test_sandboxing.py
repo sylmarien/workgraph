@@ -13,6 +13,7 @@ from tests.helpers import (
     add_linked_worktree,
     commit_index,
     init_repository,
+    list_env_file_memfd_descriptors,
     write_script,
     write_user_configuration,
     write_workflow,
@@ -26,6 +27,7 @@ from workgraph.sandboxing.sandboxing import (
     build_podman_argv,
     build_prepared_mounts,
     check_node_access,
+    create_env_file,
     is_proc_unmasked,
     list_container_mounts,
     list_entry_variables,
@@ -628,6 +630,156 @@ def test_the_variable_rules_run_after_the_mount_point_rule_and_the_harness_rules
 
 
 @pytest.mark.parametrize(
+    "variable_value",
+    ["line1\nWG_HOST_SECRET", "a\rb", HostVariable("WG_HOST_SOURCE")],
+    ids=["newline-literal", "carriage-return-literal", "newline-host-variable"],
+)
+def test_a_variable_value_with_a_line_break_fails_the_access_check(
+    project: Path, monkeypatch: pytest.MonkeyPatch, variable_value: str | HostVariable
+) -> None:
+    monkeypatch.setenv("WG_HOST_SOURCE", "a\nb")
+    user_configuration = build_user_configuration(
+        {}, variables={"probe": VariableEntry({"WG_X": variable_value})}
+    )
+    workflow = write_then_load_workflow(
+        project, "command_with_access", {"nodes.check.access": ["probe"]}
+    )
+
+    with pytest.raises(SandboxingError) as error:
+        check_node_access(
+            WORKFLOW_NAME,
+            workflow,
+            user_configuration,
+            os.path.realpath(project),
+            str(project / ".workgraph" / "run"),
+        )
+
+    assert str(error.value) == (
+        f"{WORKFLOW_NAME}: node 'check': variable WG_X of 'probe' holds a line break"
+    )
+
+
+def test_a_variable_line_of_65535_bytes_passes_the_access_check(project: Path) -> None:
+    user_configuration = build_user_configuration(
+        {}, variables={"probe": VariableEntry({"WG_X": "a" * 65530})}
+    )
+    workflow = write_then_load_workflow(
+        project, "command_with_access", {"nodes.check.access": ["probe"]}
+    )
+
+    start_check_result = check_node_access(
+        WORKFLOW_NAME,
+        workflow,
+        user_configuration,
+        os.path.realpath(project),
+        str(project / ".workgraph" / "run"),
+    )
+
+    assert start_check_result.resolved_variables == {
+        "probe": ResolvedVariableEntry({"WG_X": "a" * 65530})
+    }
+    assert start_check_result.skipped_variables == []
+    assert start_check_result.resolved_mounts == {}
+    assert start_check_result.skipped_mounts == {}
+
+
+def test_a_variable_line_of_65536_bytes_fails_the_access_check(project: Path) -> None:
+    user_configuration = build_user_configuration(
+        {}, variables={"probe": VariableEntry({"WG_X": "a" * 65531})}
+    )
+    workflow = write_then_load_workflow(
+        project, "command_with_access", {"nodes.check.access": ["probe"]}
+    )
+
+    with pytest.raises(SandboxingError) as error:
+        check_node_access(
+            WORKFLOW_NAME,
+            workflow,
+            user_configuration,
+            os.path.realpath(project),
+            str(project / ".workgraph" / "run"),
+        )
+
+    assert str(error.value) == (
+        f"{WORKFLOW_NAME}: node 'check': variable WG_X of 'probe' is longer than 65535 bytes"
+    )
+
+
+def test_the_length_rule_counts_the_utf8_bytes_of_the_variable_line(project: Path) -> None:
+    user_configuration = build_user_configuration(
+        {}, variables={"probe": VariableEntry({"WG_X": "é" * 32766})}
+    )
+    workflow = write_then_load_workflow(
+        project, "command_with_access", {"nodes.check.access": ["probe"]}
+    )
+
+    with pytest.raises(SandboxingError) as error:
+        check_node_access(
+            WORKFLOW_NAME,
+            workflow,
+            user_configuration,
+            os.path.realpath(project),
+            str(project / ".workgraph" / "run"),
+        )
+
+    assert str(error.value) == (
+        f"{WORKFLOW_NAME}: node 'check': variable WG_X of 'probe' is longer than 65535 bytes"
+    )
+
+
+def test_a_value_with_a_line_break_and_a_long_line_fails_with_the_line_break_message(
+    project: Path,
+) -> None:
+    user_configuration = build_user_configuration(
+        {}, variables={"probe": VariableEntry({"WG_X": "line1\n" + "a" * 65535})}
+    )
+    workflow = write_then_load_workflow(
+        project, "command_with_access", {"nodes.check.access": ["probe"]}
+    )
+
+    with pytest.raises(SandboxingError) as error:
+        check_node_access(
+            WORKFLOW_NAME,
+            workflow,
+            user_configuration,
+            os.path.realpath(project),
+            str(project / ".workgraph" / "run"),
+        )
+
+    assert str(error.value) == (
+        f"{WORKFLOW_NAME}: node 'check': variable WG_X of 'probe' holds a line break"
+    )
+
+
+def test_a_skipped_variable_of_an_optional_entry_passes_rule_3(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("WG_MISSING", raising=False)
+    entry = VariableEntry(
+        {"WG_KEPT": "kept value", "WG_SKIPPED": HostVariable("WG_MISSING")}, optional=True
+    )
+    user_configuration = build_user_configuration({}, variables={"probe": entry})
+    workflow = write_then_load_workflow(
+        project, "command_with_access", {"nodes.check.access": ["probe"]}
+    )
+
+    start_check_result = check_node_access(
+        WORKFLOW_NAME,
+        workflow,
+        user_configuration,
+        os.path.realpath(project),
+        str(project / ".workgraph" / "run"),
+    )
+
+    assert start_check_result.resolved_variables == {
+        "probe": ResolvedVariableEntry({"WG_KEPT": "kept value"})
+    }
+    assert start_check_result.skipped_variables == [
+        SkippedVariable("probe", "WG_SKIPPED", "WG_MISSING")
+    ]
+
+
+@pytest.mark.parametrize(
     ("access", "expected_rule"),
     [
         (["web"], NetworkRule(frozenset({("example.com", 443)}))),
@@ -733,6 +885,7 @@ def test_build_podman_argv_passes_the_security_options_before_the_network(
         proxy_port=None,
         proxy_variables={},
         entry_variables={},
+        env_file_descriptor=None,
         unmask_proc=unmask_proc,
     )
 
@@ -791,6 +944,7 @@ def test_build_podman_argv_quotes_a_mount_field_that_holds_a_comma_or_a_double_q
         proxy_port=None,
         proxy_variables={},
         entry_variables={},
+        env_file_descriptor=None,
         unmask_proc=False,
     )
 
@@ -2244,6 +2398,30 @@ def test_list_entry_variables_maps_the_variables_of_the_expanded_access_in_acces
     ]
 
 
+def test_create_env_file_writes_one_line_per_entry_variable_to_a_memfd() -> None:
+    descriptor = create_env_file(
+        {"WG_FIRST": ' lead=#"quoted" trail ', "WG_EMPTY": "", "PATH": "/marker/bin"}
+    )
+
+    assert descriptor is not None
+    try:
+        assert os.readlink(f"/proc/self/fd/{descriptor}").startswith("/memfd:workgraph-env-file")
+        assert os.pread(descriptor, 4096, 0) == (
+            b'WG_FIRST= lead=#"quoted" trail \nWG_EMPTY=\nPATH=/marker/bin\n'
+        )
+    finally:
+        os.close(descriptor)
+
+
+def test_create_env_file_creates_no_memfd_without_entry_variables() -> None:
+    descriptors_before = list_env_file_memfd_descriptors()
+
+    descriptor = create_env_file({})
+
+    assert descriptor is None
+    assert list_env_file_memfd_descriptors() == descriptors_before
+
+
 @pytest.mark.parametrize("read_only", [True, False])
 def test_list_container_mounts_puts_the_prepared_directory_then_its_bound_entries_in_sorted_order(
     tmp_path: Path, home: Path, read_only: bool
@@ -2299,6 +2477,7 @@ def test_list_container_mounts_puts_the_prepared_directory_then_its_bound_entrie
         proxy_port=None,
         proxy_variables={},
         entry_variables={},
+        env_file_descriptor=None,
         unmask_proc=False,
     )
 
@@ -2380,6 +2559,7 @@ def test_build_podman_argv_passes_the_network_and_the_proxy_variables_after_the_
         proxy_port=proxy_port,
         proxy_variables=proxy_variables,
         entry_variables={},
+        env_file_descriptor=None,
         unmask_proc=False,
     )
 
@@ -2394,17 +2574,47 @@ def test_build_podman_argv_passes_the_network_and_the_proxy_variables_after_the_
         *proxy_variables,
         "WORKGRAPH_STORE",
     ]
+    assert "--env-file" not in argv
 
 
-def test_build_podman_argv_passes_each_entry_variable_by_name_after_the_other_variables_and_no_value() -> (
-    None
-):
-    entry_variables = {
-        "WG_FIRST": "marker-value-one",
-        "PATH": "/marker/bin",
-        "WG_SECOND": "marker-value-two",
-    }
-
+@pytest.mark.parametrize(
+    ("entry_variables", "expected_environment_names"),
+    [
+        (
+            {
+                "WG_FIRST": "marker-value-one",
+                "PATH": "/marker/bin",
+                "WG_SECOND": "marker-value-two",
+            },
+            [
+                "HOME",
+                "CLAUDE_CONFIG_DIR",
+                "HTTPS_PROXY",
+                "https_proxy",
+                "NO_PROXY",
+                "no_proxy",
+                "WORKGRAPH_STORE",
+            ],
+        ),
+        (
+            {"WG_FIRST": "marker-value-one"},
+            [
+                "HOME",
+                "PATH",
+                "CLAUDE_CONFIG_DIR",
+                "HTTPS_PROXY",
+                "https_proxy",
+                "NO_PROXY",
+                "no_proxy",
+                "WORKGRAPH_STORE",
+            ],
+        ),
+    ],
+    ids=["entry-path", "no-entry-path"],
+)
+def test_build_podman_argv_passes_the_entry_variables_through_the_env_file_after_the_env_options(
+    entry_variables: dict[str, str], expected_environment_names: list[str]
+) -> None:
     argv = build_podman_argv(
         "container",
         "node#1",
@@ -2419,24 +2629,23 @@ def test_build_podman_argv_passes_each_entry_variable_by_name_after_the_other_va
         proxy_port=4567,
         proxy_variables=dict(PROXY_VARIABLES_FOR_PORT_4567),
         entry_variables=entry_variables,
+        env_file_descriptor=7,
         unmask_proc=False,
     )
 
-    assert [argv[index + 1] for index, argument in enumerate(argv) if argument == "--env"] == [
-        "HOME",
-        "PATH",
-        "CLAUDE_CONFIG_DIR",
-        "HTTPS_PROXY",
-        "https_proxy",
-        "NO_PROXY",
-        "no_proxy",
+    assert [
+        argv[index + 1] for index, argument in enumerate(argv) if argument == "--env"
+    ] == expected_environment_names
+    assert argv[-6:] == [
+        "--env",
         "WORKGRAPH_STORE",
-        "WG_FIRST",
-        "WG_SECOND",
+        "--env-file",
+        "/dev/fd/7",
+        "docker.io/library/debian:bookworm-slim",
+        "true",
     ]
     for value in entry_variables.values():
         assert not [item for item in argv if value in item]
-    assert argv[-2:] == ["docker.io/library/debian:bookworm-slim", "true"]
 
 
 @pytest.mark.parametrize("copy", [True, False], ids=["copied-file-source", "bound-file-source"])
