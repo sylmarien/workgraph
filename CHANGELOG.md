@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.21.0 (2026-11-23)
+
+### Features
+
+- Resolve files and configuration from the target, invocation, and home levels
+  ([`6278d21`](https://github.com/sylmarien/workgraph/commit/6278d21d3e32fbd12295d32718cb11a5ad5147a1))
+
+
 ## v0.20.1 (2026-11-23)
 
 ### Bug Fixes
