@@ -747,6 +747,58 @@ def test_build_podman_argv_passes_the_security_options_before_the_network(
     )
 
 
+@pytest.mark.parametrize(
+    ("container_mount", "expected_mount_option"),
+    [
+        (
+            ContainerMount("/home/user/a,b", "/probe", read_only=True),
+            'type=bind,"source=/home/user/a,b",destination=/probe,ro=true',
+        ),
+        (
+            ContainerMount("/data", '/pro"be', read_only=False),
+            'type=bind,source=/data,"destination=/pro""be"',
+        ),
+        (
+            ContainerMount('/home/user/q"uo,te', '/pro,be"x', read_only=False),
+            'type=bind,"source=/home/user/q""uo,te","destination=/pro,be""x"',
+        ),
+        (
+            ContainerMount(None, "/work,dir", read_only=False),
+            'type=tmpfs,"destination=/work,dir",U=true',
+        ),
+    ],
+    ids=[
+        "read-only-source-with-a-comma",
+        "read-write-destination-with-a-double-quote",
+        "source-and-destination-with-a-comma-and-a-double-quote",
+        "tmpfs-destination-with-a-comma",
+    ],
+)
+def test_build_podman_argv_quotes_a_mount_field_that_holds_a_comma_or_a_double_quote(
+    container_mount: ContainerMount, expected_mount_option: str
+) -> None:
+    argv = build_podman_argv(
+        "container",
+        "node#1",
+        build_user_configuration({}),
+        "/work",
+        [container_mount],
+        {},
+        {},
+        ["true"],
+        interactive=False,
+        network_rule=NetworkRule(frozenset()),
+        proxy_port=None,
+        proxy_variables={},
+        entry_variables={},
+        unmask_proc=False,
+    )
+
+    assert [argv[index + 1] for index, argument in enumerate(argv) if argument == "--mount"] == [
+        expected_mount_option
+    ]
+
+
 PROXY_VARIABLES_FOR_PORT_4567 = [
     ("HTTPS_PROXY", "http://127.0.0.1:4567"),
     ("https_proxy", "http://127.0.0.1:4567"),

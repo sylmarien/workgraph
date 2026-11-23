@@ -324,6 +324,21 @@ def test_a_write_to_a_read_write_mount_reaches_the_source(
     assert os.stat(source / "probe").st_uid == os.getuid()
 
 
+def test_a_mount_whose_source_and_destination_hold_a_comma_and_a_double_quote_gives_the_node_run_its_files(
+    project: Path, home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    source = tmp_path / 'q"uo,te'
+    source.mkdir()
+    (source / "file").write_text("probe")
+    write_user_configuration(
+        home,
+        "podman",
+        {"mounts": {"data": build_mount(source, "ro", '/pro,be"x')}},
+    )
+    write_command_workflow(project, "cat '/pro,be\"x/file'", ["data"])
+    assert assert_check_passes(capsys, project) == "probe"
+
+
 def commit_readme(repository: Path) -> None:
     """Commit a tracked `README` in the repository."""
     (repository / "README").write_text("readme\n")

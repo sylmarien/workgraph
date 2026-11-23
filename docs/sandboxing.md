@@ -140,6 +140,10 @@ A mount is `--mount type=bind,source=<source>,destination=<destination>`. A
 read-only mount adds `,ro=true`. The tmpfs is
 `--mount type=tmpfs,destination=<target directory>,U=true`.
 
+A field that holds a comma or a double quote goes in double quotes. The quotes
+hold the whole `key=value` text, such as `"source=/a,b"`. workgraph doubles
+each double quote inside the quotes.
+
 The tmpfs rule:
 
 - The tmpfs mounts unless a mount of the access has the target directory or one
@@ -754,8 +758,6 @@ To run the bundled workflows under sandboxing `"podman"`:
   configuration file and the definitions of the target level. The next `run` or
   `resume` reads them; see
   [Levels and merge](configuration.md#levels-and-merge).
-- A source path, a destination path, or an entry path that holds a comma breaks
-  the `--mount` value. The start check does not refuse such a path.
 - A `resume` keeps the paths that a prepared directory holds. An `exclude` that
   the user adds before a `resume` takes effect at the next `run`.
 - A value of a variable entry also reaches the environment of the `podman`
