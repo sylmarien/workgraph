@@ -34,7 +34,7 @@ A private helper that is worth a test of its own loses its leading underscore an
 
 ## Configuration files
 
-A test reads each workflow file and user configuration file from `tests/configs/`. Overrides change the keys that the scenario needs. A test of a file that does not parse as TOML writes the file text itself.
+A test reads each workflow file and configuration file from `tests/configs/`. Overrides change the keys that the scenario needs. A test of a file that does not parse as TOML writes the file text itself.
 
 ## Coverage
 

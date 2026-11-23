@@ -1,0 +1,25 @@
+[harnesses]
+claude = "target-claude"
+
+[podman]
+image = "target-image"
+
+[mounts.cache]
+source = "/srv/target-cache"
+mode = "ro"
+
+[mounts.target-notes]
+source = "/srv/target-notes"
+mode = "ro"
+
+[networks.web]
+loopback_ports = [8080]
+
+[variables.token.set]
+WG_TARGET = "target"
+
+[containers.nested]
+unmask_proc = false
+
+[groups]
+base = ["target-notes"]

@@ -102,7 +102,7 @@ class StartCheckResult(NamedTuple):
     """The mounts, the harness commands, and the variable entries of the start check.
 
     The mounts are keyed by catalog name. The skipped mounts are the optional mounts with a
-    missing source, as the user configuration file built them, in the order the check first meets
+    missing source, as the configuration files built them, in the order the check first meets
     them. The resolved harness commands are keyed by the harness that an agent node uses. Each
     holds the real path of the executable, then the leading arguments of the harness command. The
     resolved variables are keyed by catalog name.
@@ -773,7 +773,7 @@ def list_container_mounts(
 
     It expands the groups of the access and mounts the expanded names in order. A prepared mount
     mounts its prepared directory, then each of its bound entries in the order of its entries.
-    It leaves out an expanded name that the user configuration has no mount for, a skipped mount.
+    It leaves out an expanded name that the configuration files have no mount for, a skipped mount.
     The home directory is read-write at the host home path unless a mount of the access has that
     destination. The read-only paths are the paths that the node run file variables of env name,
     the interpreter paths and the script path of a script node, then the outcome schema path. The

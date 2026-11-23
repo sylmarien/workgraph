@@ -122,13 +122,13 @@ uv tool install workgraph
 `uv tool upgrade workgraph` upgrades it. Requires Python 3.12+. An agent
 node additionally requires the CLI of its harness on `PATH`: `claude` for
 `harness = "claude"`, `codex` for `harness = "codex"`, `pi` for
-`harness = "pi"`. Alternatively, it requires the harness command that the
-[user configuration file](docs/user-configuration.md) sets.
+`harness = "pi"`. Alternatively, it requires the harness command that a
+[configuration file](docs/configuration.md) sets.
 
 workgraph requires Claude Code 2.1.280 or later, Codex CLI 0.156.1 or
 later, and Pi 0.84.3 or later.
 
-`sandboxing = "podman"` in the [user configuration file](docs/user-configuration.md)
+`sandboxing = "podman"` in a [configuration file](docs/configuration.md)
 additionally requires rootless podman on `PATH`. The tests ran on podman 5.7.0.
 
 ## Example
@@ -176,7 +176,7 @@ run.
 - [Commands](docs/commands.md)
 - [Workflow files](docs/workflow-files.md)
 - [Agent definitions](docs/agent-definitions.md)
-- [User configuration file](docs/user-configuration.md)
+- [Configuration files](docs/configuration.md)
 - [Sandboxing](docs/sandboxing.md)
 
 ## Development

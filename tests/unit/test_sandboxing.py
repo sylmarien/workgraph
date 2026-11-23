@@ -54,7 +54,7 @@ def write_then_load_workflow(
 ) -> WorkflowDefinition:
     """Write the workflow file of tests/configs with the overrides under the project and load it."""
     write_workflow(project, name, overrides, WORKFLOW_NAME)
-    return load_workflow(WORKFLOW_NAME)
+    return load_workflow(WORKFLOW_NAME, project)
 
 
 def build_mount(source: Path, destination: str | None = None) -> Mount:
@@ -122,7 +122,7 @@ def test_destinations_with_one_normalized_path_clash_and_the_message_names_the_f
             }
         },
     )
-    user_configuration = load_user_configuration()
+    user_configuration = load_user_configuration(project)
     workflow = write_then_load_workflow(
         project, "command_with_access", {"nodes.check.access": ["beta", "alpha"]}
     )

@@ -1,7 +1,9 @@
-"""The user configuration file: the settings of a user for every run."""
+"""The configuration files of the target, invocation, and home levels: the settings of a run."""
 
 import os
 import tomllib
+from collections import ChainMap
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -31,20 +33,14 @@ from workgraph.validation import (
     parse_host_entry,
     validate_table,
 )
+from workgraph.workflow import list_levels
 
 if TYPE_CHECKING:
     from workgraph.sandboxing import PreparedDirectory
 
-TOP_LEVEL_KEYS = (
-    "harnesses",
-    "sandboxing",
-    "podman",
-    "mounts",
-    "networks",
-    "variables",
-    "containers",
-    "groups",
-)
+CATALOG_TABLE_NAMES = ("mounts", "networks", "variables", "containers", "groups")
+TOP_LEVEL_KEYS = ("harnesses", "sandboxing", "podman", *CATALOG_TABLE_NAMES)
+MergedTable = dict[str, tuple[int, Any]]
 PODMAN_SHAPES = {"image": "a non-empty string", "selinux": SELINUX_SHAPE}
 MOUNT_SHAPES = {
     "source": MOUNT_SOURCE_SHAPE,
@@ -74,7 +70,7 @@ RESERVED_VARIABLE_NAMES = (
 
 
 class UserConfigurationError(Exception):
-    """The user configuration file is invalid; run and resume refuse to start."""
+    """A configuration file or the merged configuration is invalid; run and resume refuse to start."""
 
 
 @dataclass(frozen=True)
@@ -136,7 +132,7 @@ class ContainerSetting:
 
 @dataclass(frozen=True)
 class UserConfiguration:
-    """The harness commands, sandboxing mode, podman settings, and catalog entries of the user configuration file.
+    """The harness commands, sandboxing mode, podman settings, and catalog entries of the merged configuration files.
 
     The start check fills the resolved variable entries.
     """
@@ -191,25 +187,60 @@ def _validate_mount(message_prefix: str, name: str, configured_mount: dict[str, 
         )
 
 
+def _convert_mount(configured_mount: dict[str, Any]) -> Mount:
+    """Return the mount of a valid table, with ~ expanded in the source and the destination."""
+    source = os.path.expanduser(configured_mount["source"])
+    destination = os.path.expanduser(configured_mount.get("destination", source))
+    configured_include = configured_mount.get("include")
+    configured_exclude = configured_mount.get("exclude")
+    return Mount(
+        source=source,
+        destination=os.path.normpath(destination),
+        read_only=configured_mount["mode"] == "ro",
+        optional=configured_mount.get("optional", False),
+        home=configured_mount.get("home"),
+        include=None
+        if configured_include is None
+        else tuple(
+            item if isinstance(item, str) else (item["pattern"], item["copy"])
+            for item in configured_include
+        ),
+        exclude=None if configured_exclude is None else tuple(configured_exclude),
+        copy=configured_mount.get("copy"),
+    )
+
+
 def _check_catalog_name_is_not_in(
-    message_prefix: str,
+    configuration_paths: list[Path],
     name: str,
-    other_table: dict[str, Any],
+    level_index: int,
+    other_table: MergedTable,
     other_table_name: str,
     table_name: str,
 ) -> None:
-    """Raise UserConfigurationError when the other table of the catalog also defines the name."""
+    """Raise UserConfigurationError when the other merged table also defines the name.
+
+    The message names the file of the stronger of the two entries.
+    """
     if name in other_table:
+        named_path = configuration_paths[min(level_index, other_table[name][0])]
         raise UserConfigurationError(
-            f"{message_prefix}catalog name '{name}' is defined in"
+            f"{named_path}: catalog name '{name}' is defined in"
             f" '{other_table_name}' and '{table_name}'"
         )
 
 
-def _read_network_rule(
-    message_prefix: str, name: str, configured_rule: dict[str, Any], mounts: dict[str, Mount]
-) -> NetworkRule:
-    """Return the network rule of a table, or raise UserConfigurationError if it is invalid."""
+def _convert_network_rule(configured_rule: dict[str, Any]) -> NetworkRule:
+    """Return the network rule of a valid table."""
+    return NetworkRule(
+        frozenset(filter(None, map(parse_host_entry, configured_rule.get("hosts", [])))),
+        frozenset(configured_rule.get("loopback_ports", ())),
+        "open" in configured_rule,
+    )
+
+
+def _validate_network_rule(message_prefix: str, name: str, configured_rule: dict[str, Any]) -> None:
+    """Raise UserConfigurationError unless the name and the table of a network rule are valid."""
     _check_catalog_name_shape(message_prefix, name)
     if not isinstance(configured_rule, dict):
         raise UserConfigurationError(f"{message_prefix}'networks.{name}' must be a table")
@@ -229,25 +260,28 @@ def _read_network_rule(
             f"{message_prefix}'networks.{name}.open' is not allowed"
             f" when 'networks.{name}.hosts' is set"
         )
-    hosts = frozenset(filter(None, map(parse_host_entry, configured_rule.get("hosts", []))))
-    if any(host in ("localhost", "127.0.0.1") for host, _port in hosts):
+    if any(
+        host in ("localhost", "127.0.0.1")
+        for host, _port in _convert_network_rule(configured_rule).hosts
+    ):
         raise UserConfigurationError(
             f"{message_prefix}'networks.{name}.hosts' must not list localhost or 127.0.0.1"
         )
-    _check_catalog_name_is_not_in(message_prefix, name, mounts, "mounts", "networks")
-    return NetworkRule(
-        hosts, frozenset(configured_rule.get("loopback_ports", ())), "open" in configured_rule
+
+
+def _convert_variable_entry(configured_entry: dict[str, Any]) -> VariableEntry:
+    """Return the variable entry of a valid table."""
+    return VariableEntry(
+        variables={
+            variable: HostVariable(value["source"]) if isinstance(value, dict) else value
+            for variable, value in configured_entry["set"].items()
+        },
+        optional=configured_entry.get("optional", False),
     )
 
 
-def _read_variable_entry(
-    message_prefix: str,
-    name: str,
-    configured_entry: Any,
-    mounts: dict[str, Mount],
-    networks: dict[str, NetworkRule],
-) -> VariableEntry:
-    """Return the variable entry of a table, or raise UserConfigurationError if it is invalid."""
+def _validate_variable_entry(message_prefix: str, name: str, configured_entry: Any) -> None:
+    """Raise UserConfigurationError unless the name and the table of a variable entry are valid."""
     _check_catalog_name_shape(message_prefix, name)
     if not isinstance(configured_entry, dict):
         raise UserConfigurationError(f"{message_prefix}'variables.{name}' must be a table")
@@ -278,26 +312,15 @@ def _read_variable_entry(
             f"variables.{name}.set.",
             error_type=UserConfigurationError,
         )
-    _check_catalog_name_is_not_in(message_prefix, name, mounts, "mounts", "variables")
-    _check_catalog_name_is_not_in(message_prefix, name, networks, "networks", "variables")
-    return VariableEntry(
-        variables={
-            variable: HostVariable(value["source"]) if isinstance(value, dict) else value
-            for variable, value in configured_entry["set"].items()
-        },
-        optional=configured_entry.get("optional", False),
-    )
 
 
-def _read_container_setting(
-    message_prefix: str,
-    name: str,
-    configured_setting: Any,
-    mounts: dict[str, Mount],
-    networks: dict[str, NetworkRule],
-    variables: dict[str, VariableEntry],
-) -> ContainerSetting:
-    """Return the container setting of a table, or raise UserConfigurationError if it is invalid."""
+def _convert_container_setting(configured_setting: dict[str, Any]) -> ContainerSetting:
+    """Return the container setting of a valid table."""
+    return ContainerSetting(configured_setting["unmask_proc"])
+
+
+def _validate_container_setting(message_prefix: str, name: str, configured_setting: Any) -> None:
+    """Raise UserConfigurationError unless the name and the table of a container setting are valid."""
     _check_catalog_name_shape(message_prefix, name)
     if not isinstance(configured_setting, dict):
         raise UserConfigurationError(f"{message_prefix}'containers.{name}' must be a table")
@@ -310,10 +333,6 @@ def _read_container_setting(
     )
     if "unmask_proc" not in configured_setting:
         raise UserConfigurationError(f"{message_prefix}'containers.{name}.unmask_proc' is required")
-    _check_catalog_name_is_not_in(message_prefix, name, mounts, "mounts", "containers")
-    _check_catalog_name_is_not_in(message_prefix, name, networks, "networks", "containers")
-    _check_catalog_name_is_not_in(message_prefix, name, variables, "variables", "containers")
-    return ContainerSetting(configured_setting["unmask_proc"])
 
 
 def _find_group_cycle(groups: dict[str, list[str]]) -> list[str] | None:
@@ -338,15 +357,8 @@ def _find_group_cycle(groups: dict[str, list[str]]) -> list[str] | None:
     return None
 
 
-def _validate_groups(
-    message_prefix: str,
-    configured_groups: dict[str, Any],
-    mounts: dict[str, Mount],
-    networks: dict[str, NetworkRule],
-    variables: dict[str, VariableEntry],
-    containers: dict[str, ContainerSetting],
-) -> None:
-    """Raise UserConfigurationError unless the groups are valid and form no cycle."""
+def _validate_groups(message_prefix: str, configured_groups: dict[str, Any]) -> None:
+    """Raise UserConfigurationError unless each group has a valid name and shape."""
     for name, members in configured_groups.items():
         _check_catalog_name_shape(message_prefix, name)
         validate_table(
@@ -356,34 +368,67 @@ def _validate_groups(
             "groups.",
             error_type=UserConfigurationError,
         )
-        _check_catalog_name_is_not_in(message_prefix, name, mounts, "mounts", "groups")
-        _check_catalog_name_is_not_in(message_prefix, name, networks, "networks", "groups")
-        _check_catalog_name_is_not_in(message_prefix, name, variables, "variables", "groups")
-        _check_catalog_name_is_not_in(message_prefix, name, containers, "containers", "groups")
-        for member in members:
-            if not any(
-                member in table
-                for table in (mounts, networks, variables, containers, configured_groups)
-            ):
-                raise UserConfigurationError(
-                    f"{message_prefix}group '{name}' lists '{member}', which is not in the catalog"
+
+
+def _check_group_members(
+    configuration_path: Path, name: str, members: list[str], merged_tables: dict[str, MergedTable]
+) -> None:
+    """Raise UserConfigurationError when a group lists a name that no merged table defines."""
+    for member in members:
+        if not any(member in table for table in merged_tables.values()):
+            raise UserConfigurationError(
+                f"{configuration_path}: group '{name}' lists '{member}',"
+                " which is not in the catalog"
+            )
+
+
+def _check_merged_tables(
+    configuration_paths: list[Path], merged_tables: dict[str, MergedTable]
+) -> None:
+    """Raise UserConfigurationError when two merged tables define a name or a group lists an undefined name.
+
+    The check runs table by table, and a group's name space precedes its members.
+    """
+    earlier_tables: dict[str, MergedTable] = {}
+    for table_name, table in merged_tables.items():
+        for name, (level_index, entry) in table.items():
+            for earlier_table_name, earlier_table in earlier_tables.items():
+                _check_catalog_name_is_not_in(
+                    configuration_paths,
+                    name,
+                    level_index,
+                    earlier_table,
+                    earlier_table_name,
+                    table_name,
                 )
-    cycle = _find_group_cycle(configured_groups)
+            if table_name == "groups":
+                _check_group_members(configuration_paths[level_index], name, entry, merged_tables)
+        earlier_tables[table_name] = table
+
+
+def _check_group_cycle(configuration_paths: list[Path], merged_groups: MergedTable) -> None:
+    """Raise UserConfigurationError when the merged groups form a cycle.
+
+    The message names the file of the first group of the cycle.
+    """
+    cycle = _find_group_cycle(_convert_entries(merged_groups, list))
     if cycle:
-        raise UserConfigurationError(f"{message_prefix}groups form a cycle: {' → '.join(cycle)}")
+        raise UserConfigurationError(
+            f"{configuration_paths[merged_groups[cycle[0]][0]]}: groups form a cycle:"
+            f" {' → '.join(cycle)}"
+        )
 
 
-def load_user_configuration() -> UserConfiguration:
-    """Read ~/.workgraph/config.toml and return the user configuration.
+def _read_configuration_file(path: Path) -> dict[str, Any]:
+    """Return the table of a configuration file, or {} when it is missing.
 
     Raises UserConfigurationError on the first error of the file.
     """
-    path = Path.home() / ".workgraph" / "config.toml"
     try:
         with path.open("rb") as file:
             configuration = tomllib.load(file)
     except FileNotFoundError:
-        configuration = {}
+        return {}
     except OSError as error:
         raise UserConfigurationError(f"{path}: {error.strerror}") from error
     except (tomllib.TOMLDecodeError, UnicodeDecodeError) as error:
@@ -401,14 +446,82 @@ def load_user_configuration() -> UserConfiguration:
         {**dict.fromkeys(TOP_LEVEL_KEYS, "a table"), "sandboxing": SANDBOXING_SHAPE},
         error_type=UserConfigurationError,
     )
-    configured_commands = configuration.get("harnesses", {})
     validate_table(
         message_prefix,
-        configured_commands,
+        configuration.get("harnesses", {}),
         dict.fromkeys(HARNESS_NAMES, HARNESS_COMMAND_SHAPE),
         "harnesses.",
         error_type=UserConfigurationError,
     )
+    validate_table(
+        message_prefix,
+        configuration.get("podman", {}),
+        PODMAN_SHAPES,
+        "podman.",
+        error_type=UserConfigurationError,
+    )
+    for name, configured_mount in configuration.get("mounts", {}).items():
+        _validate_mount(message_prefix, name, configured_mount)
+    for name, configured_rule in configuration.get("networks", {}).items():
+        _validate_network_rule(message_prefix, name, configured_rule)
+    for name, configured_entry in configuration.get("variables", {}).items():
+        _validate_variable_entry(message_prefix, name, configured_entry)
+    for name, configured_setting in configuration.get("containers", {}).items():
+        _validate_container_setting(message_prefix, name, configured_setting)
+    _validate_groups(message_prefix, configuration.get("groups", {}))
+    return configuration
+
+
+def _merge_keys(configurations: list[dict[str, Any]], table_name: str) -> ChainMap[str, Any]:
+    """Return the keys of the table, each taking the value of the strongest configuration."""
+    return ChainMap(*(configuration.get(table_name, {}) for configuration in configurations))
+
+
+def _merge_tables(configurations: list[dict[str, Any]], table_name: str) -> MergedTable:
+    """Return each entry of the table with the level index of its file, the strongest file first."""
+    merged: MergedTable = {}
+    for level_index, configuration in enumerate(configurations):
+        for name, entry in configuration.get(table_name, {}).items():
+            merged.setdefault(name, (level_index, entry))
+    return merged
+
+
+def _convert_entries[Converted](
+    merged_table: MergedTable, convert_entry: Callable[[Any], Converted]
+) -> dict[str, Converted]:
+    """Return the entries of the merged table, converted and without the level index."""
+    return {name: convert_entry(entry) for name, (_level_index, entry) in merged_table.items()}
+
+
+def load_user_configuration(target_directory: Path) -> UserConfiguration:
+    """Read config.toml of the target, invocation, and home levels and return the merged configuration.
+
+    A missing file sets no key. Raises UserConfigurationError on the first error of the files,
+    strongest level first, or else on the first error of the merged result.
+    """
+    configuration_paths = [
+        level_directory / "config.toml" for _label, level_directory in list_levels(target_directory)
+    ]
+    configurations = [_read_configuration_file(path) for path in configuration_paths]
+    merged_tables = {
+        table_name: _merge_tables(configurations, table_name) for table_name in CATALOG_TABLE_NAMES
+    }
+    _check_merged_tables(configuration_paths, merged_tables)
+    _check_group_cycle(configuration_paths, merged_tables["groups"])
+    sandboxing_path, sandboxing = next(
+        (
+            (path, configuration["sandboxing"])
+            for path, configuration in zip(configuration_paths, configurations, strict=True)
+            if "sandboxing" in configuration
+        ),
+        (None, "none"),
+    )
+    configured_podman = _merge_keys(configurations, "podman")
+    if sandboxing == "podman" and "image" not in configured_podman:
+        raise UserConfigurationError(
+            f"{sandboxing_path}: 'podman.image' is required when 'sandboxing' is \"podman\""
+        )
+    configured_commands = _merge_keys(configurations, "harnesses")
     harness_commands = {}
     for name in HARNESS_NAMES:
         configured_command = configured_commands.get(name, name)
@@ -416,65 +529,14 @@ def load_user_configuration() -> UserConfiguration:
             [configured_command] if isinstance(configured_command, str) else configured_command
         )
         harness_commands[name] = [os.path.expanduser(executable), *leading_arguments]
-    configured_podman = configuration.get("podman", {})
-    validate_table(
-        message_prefix,
-        configured_podman,
-        PODMAN_SHAPES,
-        "podman.",
-        error_type=UserConfigurationError,
-    )
-    mounts = {}
-    for name, configured_mount in configuration.get("mounts", {}).items():
-        _validate_mount(message_prefix, name, configured_mount)
-        source = os.path.expanduser(configured_mount["source"])
-        destination = os.path.expanduser(configured_mount.get("destination", source))
-        configured_include = configured_mount.get("include")
-        configured_exclude = configured_mount.get("exclude")
-        mounts[name] = Mount(
-            source=source,
-            destination=os.path.normpath(destination),
-            read_only=configured_mount["mode"] == "ro",
-            optional=configured_mount.get("optional", False),
-            home=configured_mount.get("home"),
-            include=None
-            if configured_include is None
-            else tuple(
-                item if isinstance(item, str) else (item["pattern"], item["copy"])
-                for item in configured_include
-            ),
-            exclude=None if configured_exclude is None else tuple(configured_exclude),
-            copy=configured_mount.get("copy"),
-        )
-    networks = {
-        name: _read_network_rule(message_prefix, name, configured_rule, mounts)
-        for name, configured_rule in configuration.get("networks", {}).items()
-    }
-    variables = {
-        name: _read_variable_entry(message_prefix, name, configured_entry, mounts, networks)
-        for name, configured_entry in configuration.get("variables", {}).items()
-    }
-    containers = {
-        name: _read_container_setting(
-            message_prefix, name, configured_setting, mounts, networks, variables
-        )
-        for name, configured_setting in configuration.get("containers", {}).items()
-    }
-    groups = configuration.get("groups", {})
-    _validate_groups(message_prefix, groups, mounts, networks, variables, containers)
-    sandboxing = configuration.get("sandboxing", "none")
-    if sandboxing == "podman" and "image" not in configured_podman:
-        raise UserConfigurationError(
-            f"{message_prefix}'podman.image' is required when 'sandboxing' is \"podman\""
-        )
     return UserConfiguration(
         harness_commands=harness_commands,
         sandboxing=sandboxing,
         podman_image=configured_podman.get("image"),
         podman_selinux=configured_podman.get("selinux", "confined"),
-        mounts=mounts,
-        groups=groups,
-        networks=networks,
-        variables=variables,
-        containers=containers,
+        mounts=_convert_entries(merged_tables["mounts"], _convert_mount),
+        groups=_convert_entries(merged_tables["groups"], list),
+        networks=_convert_entries(merged_tables["networks"], _convert_network_rule),
+        variables=_convert_entries(merged_tables["variables"], _convert_variable_entry),
+        containers=_convert_entries(merged_tables["containers"], _convert_container_setting),
     )

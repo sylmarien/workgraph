@@ -1,5 +1,6 @@
 """Tests for the command-line entry point."""
 
+import os
 import signal
 import subprocess
 import sys
@@ -8,8 +9,13 @@ from pathlib import Path
 
 import pytest
 
-from tests.helpers import write_workflow, write_workflow_text
+from tests.helpers import write_bundled_workflow, write_workflow, write_workflow_text
 from workgraph.cli import main
+
+
+def build_workflow_file_path(base_directory: Path, workflow_name: str) -> str:
+    """Return the real path of a workflow file written under the base directory."""
+    return os.path.realpath(base_directory / ".workgraph" / "workflows" / f"{workflow_name}.toml")
 
 
 @pytest.fixture
@@ -129,7 +135,7 @@ def test_viz_mermaid_prints_mermaid_source(
     assert "    check -->|pass| END" in output
 
 
-def test_viz_ignores_the_directory_flag(
+def test_viz_falls_back_to_the_invocation_level(
     build_workflow_project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     elsewhere = build_workflow_project.parent / "elsewhere"
@@ -147,29 +153,77 @@ def test_nonexistent_directory_is_a_usage_error(
     assert "not a directory" in capsys.readouterr().err
 
 
-def test_viz_reports_errors_and_returns_one(
-    build_workflow_project: Path, capsys: pytest.CaptureFixture[str]
+def test_help_lists_the_commands_and_describes_the_directory_flag(
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
-    assert main(["viz", "ghost"]) == 1
-    assert "workflow 'ghost' not found" in capsys.readouterr().err
+    with pytest.raises(SystemExit) as excinfo:
+        main(["--help"])
+    assert excinfo.value.code == 0
+    captured = capsys.readouterr()
+    assert captured.out == (
+        "usage: workgraph [-h] [--version] [--directory DIRECTORY]\n"
+        "                 {run,resume,status,show-node,show-journal,viz,list-workflows}\n"
+        "                 ...\n"
+        "\n"
+        "Graph workflow orchestrator.\n"
+        "\n"
+        "positional arguments:\n"
+        "  {run,resume,status,show-node,show-journal,viz,list-workflows}\n"
+        "    run                 Run a workflow.\n"
+        "    resume              Resume a stopped run, or deliver a decision to a\n"
+        "                        parked one.\n"
+        "    status              Report the state of the run in the directory.\n"
+        "    show-node           Review one node run of the run in the directory.\n"
+        "    show-journal        List the events of the run in the directory.\n"
+        "    viz                 Print a workflow graph.\n"
+        "    list-workflows      List the workflows run resolves, with their labels,\n"
+        "                        paths, and descriptions.\n"
+        "\n"
+        "options:\n"
+        "  -h, --help            show this help message and exit\n"
+        "  --version             show program's version number and exit\n"
+        "  --directory DIRECTORY\n"
+        "                        Directory that the run executes in, stores its run\n"
+        "                        record in, and resolves files from first.\n"
+    )
+    assert captured.err == ""
+
+
+def test_viz_of_a_missing_workflow_names_the_three_levels(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    target = project.parent / "target"
+    target.mkdir()
+    assert main(["--directory", str(target), "viz", "missing"]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == (
+        "workflow 'missing' not found in a .workgraph/workflows directory of the target"
+        " directory, the invocation directory, or the home directory, nor among the bundled"
+        " workflows\n"
+    )
 
 
 def test_list_workflows_prints_the_bundled_workflows(
-    project: Path, capsys: pytest.CaptureFixture[str]
+    project: Path, bundled_definitions: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    first_path = write_bundled_workflow(
+        bundled_definitions, "described", {"description": "First bundled."}, workflow_name="first"
+    )
+    second_path = write_bundled_workflow(
+        bundled_definitions, "described", {"description": "Second bundled."}, workflow_name="second"
+    )
     assert main(["list-workflows"]) == 0
-    lines = capsys.readouterr().out.splitlines()
-    header_indexes = [index for index, line in enumerate(lines) if not line.startswith("    ")]
-    assert [lines[index] for index in header_indexes] == [
-        "wg  bundled",
-        "wg-eco  bundled",
+    assert capsys.readouterr().out.splitlines() == [
+        f"first  bundled  {os.path.realpath(first_path)}",
+        "    First bundled.",
+        f"second  bundled  {os.path.realpath(second_path)}",
+        "    Second bundled.",
     ]
-    for index in header_indexes:
-        assert lines[index + 1].startswith("    ")
 
 
 def test_list_workflows_prints_errors_descriptions_and_bare_headers(
-    project: Path, home: Path, capsys: pytest.CaptureFixture[str]
+    project: Path, home: Path, bundled_definitions: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     write_workflow_text(project, "build", "start = \n")
     write_workflow(
@@ -177,17 +231,19 @@ def test_list_workflows_prints_errors_descriptions_and_bare_headers(
     )
     write_workflow(home, "minimal", workflow_name="wg_codex")
     write_workflow(home, "minimal", workflow_name="wg-eco")
+    write_bundled_workflow(bundled_definitions, "minimal", workflow_name="wg")
+    write_bundled_workflow(bundled_definitions, "minimal", workflow_name="wg-eco")
     assert main(["list-workflows"]) == 0
     lines = capsys.readouterr().out.splitlines()
     assert len(lines) == 7
-    assert lines[0] == "build  project"
+    assert lines[0] == f"build  target  {build_workflow_file_path(project, 'build')}"
     assert lines[1].startswith("    error: build: invalid TOML: ")
     assert lines[2:] == [
-        "wg  project",
+        f"wg  target  {build_workflow_file_path(project, 'wg')}",
         "    First line.",
         "    Second line.",
-        "wg-eco  home",
-        "wg_codex  home",
+        f"wg-eco  home  {build_workflow_file_path(home, 'wg-eco')}",
+        f"wg_codex  home  {build_workflow_file_path(home, 'wg_codex')}",
     ]
 
 
@@ -202,18 +258,22 @@ def test_list_workflows_strips_blank_lines_around_the_description(
     )
     assert main(["list-workflows"]) == 0
     assert capsys.readouterr().out.splitlines()[:3] == [
-        "wg  project",
+        f"wg  target  {build_workflow_file_path(project, 'wg')}",
         "    First line.",
         "    Second line.",
     ]
 
 
 def test_list_workflows_prints_only_the_header_for_a_blank_description(
-    project: Path, capsys: pytest.CaptureFixture[str]
+    project: Path, bundled_definitions: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     write_workflow(project, "described", {"description": "  \n\n"}, workflow_name="wg")
+    bundled_path = write_bundled_workflow(bundled_definitions, "minimal", workflow_name="wg-eco")
     assert main(["list-workflows"]) == 0
-    assert capsys.readouterr().out.splitlines()[:2] == ["wg  project", "wg-eco  bundled"]
+    assert capsys.readouterr().out.splitlines() == [
+        f"wg  target  {build_workflow_file_path(project, 'wg')}",
+        f"wg-eco  bundled  {os.path.realpath(bundled_path)}",
+    ]
 
 
 def test_list_workflows_reports_a_failed_validation_rule_and_returns_zero(
@@ -222,20 +282,48 @@ def test_list_workflows_reports_a_failed_validation_rule_and_returns_zero(
     write_workflow(project, "minimal", {"start": None}, workflow_name="bad")
     assert main(["list-workflows"]) == 0
     assert capsys.readouterr().out.splitlines()[:2] == [
-        "bad  project",
+        f"bad  target  {build_workflow_file_path(project, 'bad')}",
         "    error: bad: missing top-level 'start'",
     ]
 
 
-def test_list_workflows_ignores_the_directory_flag(
+def test_list_workflows_lists_a_workflow_of_the_current_directory_once_as_target(
     build_workflow_project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    elsewhere = build_workflow_project.parent / "elsewhere"
-    elsewhere.mkdir()
     assert main(["list-workflows"]) == 0
-    output = capsys.readouterr().out
-    assert main(["--directory", str(elsewhere), "list-workflows"]) == 0
-    assert capsys.readouterr().out == output
+    header_lines = [
+        line for line in capsys.readouterr().out.splitlines() if not line.startswith("    ")
+    ]
+    assert [line for line in header_lines if line.startswith("minimal")] == [
+        f"minimal  target  {build_workflow_file_path(build_workflow_project, 'minimal')}"
+    ]
+
+
+def test_list_workflows_prints_the_label_and_the_real_path_of_the_file_run_uses(
+    project: Path, home: Path, bundled_definitions: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    target = project.parent / "target"
+    levels = [
+        ("target", target, "Target description."),
+        ("invocation", project, "Invocation description."),
+        ("home", home, "Home description."),
+    ]
+    for _, base_directory, description in levels:
+        write_workflow(
+            base_directory, "described", {"description": description}, workflow_name="demo"
+        )
+    bundled_path = write_bundled_workflow(bundled_definitions, "minimal", workflow_name="wg")
+    wg_header = f"wg  bundled  {os.path.realpath(bundled_path)}"
+    for label, base_directory, description in levels:
+        assert main(["--directory", str(target), "list-workflows"]) == 0
+        captured = capsys.readouterr()
+        assert captured.err == ""
+        assert captured.out.splitlines() == [
+            f"demo  {label}  {build_workflow_file_path(base_directory, 'demo')}",
+            f"    {description}",
+            wg_header,
+        ]
+        (base_directory / ".workgraph" / "workflows" / "demo.toml").unlink()
 
 
 def test_list_workflows_prints_plain_text_when_piped(
@@ -245,14 +333,22 @@ def test_list_workflows_prints_plain_text_when_piped(
     assert "\x1b" not in capsys.readouterr().out
 
 
-def test_list_workflows_styles_only_the_source_on_a_terminal(
-    project: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+def test_list_workflows_styles_the_label_and_the_path_on_a_terminal(
+    project: Path,
+    bundled_definitions: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    bundled_path = write_bundled_workflow(
+        bundled_definitions, "described", {"description": "Bundled."}, workflow_name="wg"
+    )
     monkeypatch.setenv("FORCE_COLOR", "1")
     assert main(["list-workflows"]) == 0
-    output = capsys.readouterr().out
-    assert "wg  \x1b[38;5;248mbundled\x1b[0m" in output
-    assert not any("\x1b" in line for line in output.splitlines() if line.startswith("    "))
+    lines = capsys.readouterr().out.splitlines()
+    assert lines == [
+        f"wg  \x1b[38;5;248mbundled  {os.path.realpath(bundled_path)}\x1b[0m",
+        "    Bundled.",
+    ]
 
 
 def test_an_ignored_sighup_stays_ignored(project: Path) -> None:

@@ -108,23 +108,27 @@ The specification of the agent an agent node runs, written in the harness's nati
 _Avoid_: Agent spec, agent config
 
 **Definition**:
-A workflow file or an agent definition: one file under `workflows/` or `agents/`. It resolves from the invocation directory, then the home directory, then the bundled definitions.
+A workflow file or an agent definition: one file under `workflows/` or `agents/`. It resolves from the target level, the invocation level, and the home level, then from the bundled definitions.
 _Avoid_: Asset, resource, artifact
+
+**Level**:
+One of the three `.workgraph` directories that workgraph resolves files from, in order of strength: the target level (`<target directory>/.workgraph/`), the invocation level (`<current directory>/.workgraph/`), and the home level (`~/.workgraph/`). A stronger level shadows a weaker one.
+_Avoid_: Scope, layer, tier
 
 **Plugin bundle**:
 One version of the workgraph plugin, as the harness's plugin manager cached it. It supplies the skills; the CLI supplies the definitions.
 _Avoid_: Package, distribution, plugin copy
 
 **Home definitions**:
-The `~/.workgraph` directory holding a user's own definitions. A definition there shadows a bundled one of the same name and yields to one in the invocation directory.
+The home level, `~/.workgraph`, holding a user's own definitions. A definition there shadows a bundled one of the same name and yields to one of the target level or the invocation level.
 _Avoid_: Global config, user install, home installation
 
 **Bundled definitions**:
 The workflow and agent definitions the package ships. The CLI reads them from its own package directory. `uv` replaces them on upgrade.
 _Avoid_: Default definitions
 
-**User configuration file**:
-The file `~/.workgraph/config.toml` that holds a user's settings for every run. `run` and `resume` read and validate it before the first node run.
+**Configuration file**:
+The `config.toml` of a level. The target configuration file, the invocation configuration file, and the home configuration file hold the settings of a run. `run` and `resume` read, merge, and validate the configuration files before the first node run.
 _Avoid_: Global config, settings file
 
 **Harness**:
@@ -135,11 +139,11 @@ An agent setting that one harness owns: `allowed_tools` (Claude), `sandbox`, `we
 _Avoid_: Tool setting, permission, capability
 
 **Harness command**:
-The executable and the leading arguments that every spawn of a harness runs before the harness arguments. The user configuration file sets it under `[harnesses]`. It defaults to the harness name.
+The executable and the leading arguments that every spawn of a harness runs before the harness arguments. The configuration files set it under `[harnesses]`. It defaults to the harness name.
 _Avoid_: Launch command, harness executable
 
 **Sandboxing**:
-workgraph's isolation of every spawn of a run, selected by `sandboxing` in the user configuration file: `"podman"` runs each spawn in a container, `"none"` runs it on the host.
+workgraph's isolation of every spawn of a run, selected by `sandboxing` in the configuration files: `"podman"` runs each spawn in a container, `"none"` runs it on the host.
 _Avoid_: Sandbox, containerization
 
 **Codex sandbox**:
@@ -147,7 +151,7 @@ The isolation Codex applies to its own commands, set by the Codex harness settin
 _Avoid_: Sandbox
 
 **Catalog**:
-The catalog entries of the user configuration file. Mounts, network rules, variable entries, container settings, and groups share one name space.
+The catalog entries of the configuration files. Mounts, network rules, variable entries, container settings, and groups share one name space.
 _Avoid_: Container definition, environment, profile
 
 **Catalog entry**:

@@ -1,15 +1,16 @@
 # Workflow files
 
 A workflow lives in `.workgraph/workflows/<name>.toml`; the filename is the
-workflow name. `workgraph` searches the invocation directory, then the home
-directory, then the workflows bundled in the package, and takes the first
-match. A project workflow therefore shadows a personal one of the same name,
-and both shadow a bundled one. The package bundles two workflows that
+workflow name. `workgraph` searches the target level, the invocation level, and
+the home level, then the workflows bundled in the package, and takes the first
+match; [`--directory`](commands.md) names the target directory. A workflow of a
+stronger level therefore shadows a workflow of the same name at a weaker level,
+and every level shadows a bundled one. The package bundles two workflows that
 declare the same graph:
 
 - `wg` runs every agent node on Claude Code. It requires `claude` on `PATH`,
-  or the harness command that the
-  [user configuration file](user-configuration.md) sets for `claude`.
+  or the harness command that a
+  [configuration file](configuration.md) sets for `claude`.
 - `wg-eco` runs every agent node on Claude Code. It runs `dispatch`,
   `implement`, `summary`, and `pr` on Sonnet and the other agent nodes on
   Opus.
@@ -153,12 +154,12 @@ configuration.
 A node declares `access = ["<name>", ...]` to list the catalog names that its
 node runs receive. The `[mounts.<name>]` tables, the `[networks.<name>]`
 tables, the `[variables.<name>]` tables, the `[containers.<name>]` tables, and
-the `[groups]` table of the user configuration file define the catalog; see
-[Mounts](user-configuration.md#mounts),
-[Network rules](user-configuration.md#network-rules),
-[Variable entries](user-configuration.md#variable-entries),
-[Container settings](user-configuration.md#container-settings), and
-[Groups](user-configuration.md#groups). A name may be a group, and the node
+the `[groups]` table of the configuration files define the catalog; see
+[Mounts](configuration.md#mounts),
+[Network rules](configuration.md#network-rules),
+[Variable entries](configuration.md#variable-entries),
+[Container settings](configuration.md#container-settings), and
+[Groups](configuration.md#groups). A name may be a group, and the node
 gets every mount, network rule, variable entry, and container setting that the
 group lists, through its nested groups too.
 
@@ -292,8 +293,8 @@ blocks, the handoff, then the instruction block.
 ## Scripts
 
 A command node declares `script = "<name>"` in place of `command`. The key
-names a Python file. workgraph looks for `scripts/<name>.py` in `.workgraph`
-of the invocation directory, then in `~/.workgraph`, then among the bundled
+names a Python file. workgraph looks for `scripts/<name>.py` in the target
+level, the invocation level, and the home level, then among the bundled
 scripts, and takes the first match. The package bundles the scripts
 `wg_validate-plan` and `wg_validate-acceptance`. The bundled workflows run
 `wg_validate-plan` at their `validate-plan` node to check the plan against the

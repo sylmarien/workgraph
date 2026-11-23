@@ -34,7 +34,6 @@ TIME_KEYS = ("time_soft", "time_hard")
 BUDGET_KEYS = (*TIME_KEYS, "cost")
 DURATION_PATTERN = re.compile(r"(\d+(?:\.\d+)?)([smh]?)")
 DURATION_UNITS = {"": 1, "s": 1, "m": 60, "h": 3600}
-DEFINITION_SOURCES: tuple[str, str, str] = ("project", "home", "bundled")
 SETTING_SHAPES = {
     "harness": "a string",
     "model": "a string",
@@ -130,9 +129,9 @@ class WorkflowDefinition(TypedDict):
     budget: Budget
 
 
-def load_workflow(workflow_name: str) -> WorkflowDefinition:
-    """Find the workflow by name, parse it, validate every load-time rule, and normalize it."""
-    path = _find_workflow_file(workflow_name)
+def load_workflow(workflow_name: str, target_directory: Path) -> WorkflowDefinition:
+    """Find the workflow by name in the levels of the target directory, parse it, validate it, and normalize it."""
+    path = _find_workflow_file(workflow_name, target_directory)
     with path.open("rb") as file:
         try:
             workflow = tomllib.load(file)
@@ -140,8 +139,8 @@ def load_workflow(workflow_name: str) -> WorkflowDefinition:
             raise WorkflowError(f"{workflow_name}: invalid TOML: {error}") from error
     _validate_shapes(workflow_name, workflow)
     _validate_workflow(workflow_name, workflow)
-    _validate_agent_definitions(workflow_name, workflow["nodes"])
-    _resolve_script_paths(workflow_name, workflow["nodes"])
+    _validate_agent_definitions(workflow_name, workflow["nodes"], target_directory)
+    _resolve_script_paths(workflow_name, workflow["nodes"], target_directory)
     workflow.setdefault("defaults", {})
     workflow.setdefault("budget", {})
     for node_definition in workflow["nodes"].values():
@@ -233,80 +232,90 @@ def render_mermaid(workflow: WorkflowDefinition) -> str:
     return "\n".join(lines)
 
 
-def list_definition_directories() -> tuple[Path, Path, Path]:
-    """Return where definitions resolve from, in order: invocation directory, home, package."""
-    return (
-        Path.cwd() / ".workgraph",
-        Path.home() / ".workgraph",
-        Path(__file__).parent / "definitions",
-    )
+def list_levels(target_directory: Path) -> list[tuple[str, Path]]:
+    """Return the label and directory of each level, strongest first, once per real path."""
+    candidate_levels = [
+        ("target", target_directory.absolute() / ".workgraph"),
+        ("invocation", Path.cwd() / ".workgraph"),
+        ("home", Path.home() / ".workgraph"),
+    ]
+    levels_by_real_path: dict[Path, tuple[str, Path]] = {}
+    for label, directory in candidate_levels:
+        levels_by_real_path.setdefault(directory.resolve(), (label, directory))
+    return list(levels_by_real_path.values())
 
 
-def _find_definition_file(relative_path: str) -> Path | None:
-    for definition_directory in list_definition_directories():
+def list_definition_directories(target_directory: Path) -> list[tuple[str, Path]]:
+    """Return the label and directory that definitions resolve from: the levels, then the package."""
+    return [*list_levels(target_directory), ("bundled", Path(__file__).parent / "definitions")]
+
+
+def _find_definition_file(relative_path: str, target_directory: Path) -> Path | None:
+    for _, definition_directory in list_definition_directories(target_directory):
         path = definition_directory / relative_path
         if path.is_file():
             return path
     return None
 
 
-def find_agent_definition_file(agent_name: str) -> Path | None:
-    """Return the first agents/<agent_name>.md file across the definition directories, or None."""
-    return _find_definition_file(f"agents/{agent_name}.md")
+def find_agent_definition_file(agent_name: str, target_directory: Path) -> Path | None:
+    """Return the first agents/<agent_name>.md file in the definition directories, or None."""
+    return _find_definition_file(f"agents/{agent_name}.md", target_directory)
 
 
-def find_script_file(script_name: str) -> Path | None:
-    """Return the first scripts/<script_name>.py file across the definition directories, or None."""
-    return _find_definition_file(f"scripts/{script_name}.py")
+def find_script_file(script_name: str, target_directory: Path) -> Path | None:
+    """Return the first scripts/<script_name>.py file in the definition directories, or None."""
+    return _find_definition_file(f"scripts/{script_name}.py", target_directory)
 
 
 def describe_missing_agent_definition(node_name: str, agent_name: str) -> str:
     """Return the message for an agent node whose definition no directory holds."""
     return (
         f"node '{node_name}': agent definition '{agent_name}' not found in .workgraph/agents"
-        " of the invocation directory or the home directory, nor among the bundled agents"
+        " of the target directory, the invocation directory, or the home directory,"
+        " nor among the bundled agents"
     )
 
 
 @dataclass(frozen=True)
 class ListedWorkflow:
-    """A resolvable workflow: its name, the source of the file `run` uses, and its description or load error."""
+    """A resolvable workflow: its name, the label and path of the file `run` uses, and its description or load error."""
 
     name: str
-    source: str
+    label: str
+    path: Path
     description: str | None
     error: str | None
 
 
-def list_workflows() -> list[ListedWorkflow]:
+def list_workflows(target_directory: Path) -> list[ListedWorkflow]:
     """Return every workflow name `run` resolves, sorted, each loaded from the file `run` uses."""
-    sources_by_name: dict[str, str] = {}
-    for source, definition_directory in zip(
-        DEFINITION_SOURCES, list_definition_directories(), strict=True
-    ):
+    files_by_name: dict[str, tuple[str, Path]] = {}
+    for label, definition_directory in list_definition_directories(target_directory):
         for path in (definition_directory / "workflows").glob("*.toml"):
             workflow_name = path.name.removesuffix(".toml")
             if workflow_name and path.is_file():
-                sources_by_name.setdefault(workflow_name, source)
+                files_by_name.setdefault(workflow_name, (label, path.resolve()))
     listed_workflows = []
-    for name, source in sorted(sources_by_name.items()):
+    for name, (label, path) in sorted(files_by_name.items()):
         try:
-            description = load_workflow(name).get("description")
+            description = load_workflow(name, target_directory).get("description")
         except WorkflowError as error:
-            listed_workflows.append(ListedWorkflow(name, source, None, str(error)))
+            listed_workflows.append(ListedWorkflow(name, label, path, None, str(error)))
         else:
-            listed_workflows.append(ListedWorkflow(name, source, description, None))
+            listed_workflows.append(ListedWorkflow(name, label, path, description, None))
     return listed_workflows
 
 
-def _find_workflow_file(workflow_name: str) -> Path:
-    for definition_directory in list_definition_directories():
+def _find_workflow_file(workflow_name: str, target_directory: Path) -> Path:
+    for _, definition_directory in list_definition_directories(target_directory):
         path = definition_directory / "workflows" / f"{workflow_name}.toml"
         if path.is_file():
             return path
     raise WorkflowError(
         f"workflow '{workflow_name}' not found in a .workgraph/workflows directory of the"
-        " invocation directory or the home directory, nor among the bundled workflows"
+        " target directory, the invocation directory, or the home directory,"
+        " nor among the bundled workflows"
     )
 
 
@@ -346,26 +355,33 @@ def _validate_shapes(workflow_name: str, workflow: dict[str, Any]) -> None:
         )
 
 
-def _validate_agent_definitions(workflow_name: str, nodes: dict[str, Any]) -> None:
+def _validate_agent_definitions(
+    workflow_name: str, nodes: dict[str, Any], target_directory: Path
+) -> None:
     for node_name, node_definition in nodes.items():
         agent_name = node_definition.get("agent")
-        if agent_name is not None and find_agent_definition_file(agent_name) is None:
+        if (
+            agent_name is not None
+            and find_agent_definition_file(agent_name, target_directory) is None
+        ):
             message = describe_missing_agent_definition(node_name, agent_name)
             raise WorkflowError(f"{workflow_name}: {message}")
 
 
-def _resolve_script_paths(workflow_name: str, nodes: dict[str, Any]) -> None:
+def _resolve_script_paths(
+    workflow_name: str, nodes: dict[str, Any], target_directory: Path
+) -> None:
     """Set script_path, the absolute path of the script, on every node with a script."""
     for node_name, node_definition in nodes.items():
         script_name = node_definition.get("script")
         if script_name is None:
             continue
-        script_file = find_script_file(script_name)
+        script_file = find_script_file(script_name, target_directory)
         if script_file is None:
             raise WorkflowError(
                 f"{workflow_name}: node '{node_name}': 'script': script '{script_name}' not found"
-                " in .workgraph/scripts of the invocation directory or the home directory,"
-                " nor among the bundled scripts"
+                " in .workgraph/scripts of the target directory, the invocation directory,"
+                " or the home directory, nor among the bundled scripts"
             )
         node_definition["script_path"] = str(script_file.absolute())
 

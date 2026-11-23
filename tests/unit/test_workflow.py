@@ -10,6 +10,8 @@ from tests.helpers import (
     WORKFLOW_CONFIGS_DIR,
     build_missing_agent_definition_message,
     remove_agent,
+    write_bundled_script,
+    write_bundled_workflow,
     write_script,
     write_workflow,
     write_workflow_text,
@@ -22,6 +24,7 @@ from workgraph.workflow import (
     WorkflowError,
     find_node_kind,
     find_script_file,
+    list_levels,
     list_workflows,
     load_workflow,
     parse_cost,
@@ -43,18 +46,18 @@ flowchart TD
 
 def test_valid_workflow_renders_expected_mermaid(project: Path) -> None:
     write_workflow(project, "valid")
-    assert render_mermaid(load_workflow("valid")) == VALID_MERMAID
+    assert render_mermaid(load_workflow("valid", Path())) == VALID_MERMAID
 
 
 @pytest.mark.parametrize("harness_name", HARNESS_NAMES)
 def test_every_accepted_harness_loads(project: Path, harness_name: str) -> None:
     write_workflow(project, "valid", {"defaults.harness": harness_name})
-    assert load_workflow("valid")["defaults"]["harness"] == harness_name
+    assert load_workflow("valid", Path())["defaults"]["harness"] == harness_name
 
 
 def test_a_node_selects_a_harness_over_the_default(project: Path) -> None:
     write_workflow(project, "codex_settings", {"defaults.harness": "claude"})
-    assert load_workflow("codex_settings")["nodes"]["plan"]["harness"] == "codex"
+    assert load_workflow("codex_settings", Path())["nodes"]["plan"]["harness"] == "codex"
 
 
 @pytest.mark.parametrize("trust", [True, False])
@@ -68,7 +71,7 @@ def test_a_codex_trust_setting_loads_in_defaults_and_on_a_node(
         write_workflow(
             project, "codex_settings", {"defaults.trust": trust, "nodes.plan.trust": None}
         )
-    workflow = load_workflow("codex_settings")
+    workflow = load_workflow("codex_settings", Path())
     assert (workflow["nodes"]["plan"] if on_node else workflow["defaults"])["trust"] is trust
 
 
@@ -104,7 +107,7 @@ def test_agent_rejects_another_harness_setting(
         overrides |= {"defaults.harness": harness, "nodes.plan.harness": None}
     write_workflow(project, name, overrides)
     with pytest.raises(WorkflowError) as error:
-        load_workflow(name)
+        load_workflow(name, Path())
     assert str(error.value) == (
         f"{name}: node 'plan': '{setting}' belongs to harness '{owner}', "
         f"but the node uses '{harness}'"
@@ -122,7 +125,7 @@ flowchart TD
 
 def test_map_workflow_renders_fan_out_edges(project: Path) -> None:
     write_workflow(project, "fan")
-    assert render_mermaid(load_workflow("fan")) == FAN_MERMAID
+    assert render_mermaid(load_workflow("fan", Path())) == FAN_MERMAID
 
 
 GATED_MERMAID = """\
@@ -137,7 +140,7 @@ flowchart TD
 
 def test_gate_workflow_renders_a_hexagon(project: Path) -> None:
     write_workflow(project, "gated")
-    assert render_mermaid(load_workflow("gated")) == GATED_MERMAID
+    assert render_mermaid(load_workflow("gated", Path())) == GATED_MERMAID
 
 
 AGENT_KEYS = ("outcomes", "model", "allowed_tools", "sandbox", "web_search", "trust", "tools")
@@ -159,7 +162,7 @@ def test_non_agent_node_rejects_agent_keys(
         project, name, {f"nodes.{node_name}.{other}": None for other in node_keys if other != key}
     )
     with pytest.raises(WorkflowError) as error:
-        load_workflow(name)
+        load_workflow(name, Path())
     assert str(error.value) == f"{name}: node '{node_name}': a {kind} node cannot declare '{key}'"
 
 
@@ -179,7 +182,7 @@ def test_store_and_read_load_on_agent_and_command_nodes(
     project: Path, name: str, node_name: str, store: str | None, read: list[str] | None
 ) -> None:
     write_workflow(project, name)
-    node_definition = load_workflow(name)["nodes"][node_name]
+    node_definition = load_workflow(name, Path())["nodes"][node_name]
     assert node_definition.get("store") == store
     assert node_definition.get("read") == read
 
@@ -188,7 +191,7 @@ def test_access_loads_empty_or_with_a_repeated_name_on_command_and_agent_nodes_a
     project: Path,
 ) -> None:
     write_workflow(project, "accessing")
-    workflow = load_workflow("accessing")
+    workflow = load_workflow("accessing", Path())
     assert workflow["defaults"]["access"] == ["cache", "cache", "data"]
     nodes = workflow["nodes"]
     assert nodes["plan"]["access"] == ["source", "scratch"]
@@ -235,24 +238,64 @@ def test_start_node_is_marked_even_when_declared_second(
     project: Path,
 ) -> None:
     write_workflow(project, "start_declared_second")
-    mermaid = render_mermaid(load_workflow("start_declared_second"))
+    mermaid = render_mermaid(load_workflow("start_declared_second", Path()))
     assert mermaid.splitlines()[1] == "    second([second])"
+
+
+def test_list_levels_returns_the_target_the_invocation_and_the_home_level(
+    tmp_path: Path, project: Path, home: Path
+) -> None:
+    assert list_levels(tmp_path / "target") == [
+        ("target", tmp_path / "target" / ".workgraph"),
+        ("invocation", project / ".workgraph"),
+        ("home", home / ".workgraph"),
+    ]
+
+
+def test_list_levels_counts_the_current_directory_once_without_a_target_directory(
+    project: Path, home: Path
+) -> None:
+    assert list_levels(Path(".")) == [
+        ("target", project / ".workgraph"),
+        ("home", home / ".workgraph"),
+    ]
+
+
+def test_list_levels_counts_the_home_directory_once_when_it_is_the_current_directory(
+    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(home)
+    assert list_levels(tmp_path / "target") == [
+        ("target", tmp_path / "target" / ".workgraph"),
+        ("invocation", home / ".workgraph"),
+    ]
+
+
+def test_list_levels_counts_a_symlink_of_the_current_directory_once(
+    tmp_path: Path, project: Path, home: Path
+) -> None:
+    link = tmp_path / "link"
+    link.symlink_to(project)
+    assert list_levels(link) == [
+        ("target", link / ".workgraph"),
+        ("home", home / ".workgraph"),
+    ]
 
 
 def test_project_workflow_shadows_global(project: Path, home: Path) -> None:
     write_workflow(project, "minimal")
     write_workflow(home, "spin", workflow_name="minimal")
-    assert load_workflow("minimal")["start"] == "check"
+    assert load_workflow("minimal", Path())["start"] == "check"
 
 
 def test_global_workflow_loads_without_project_one(project: Path, home: Path) -> None:
     write_workflow(home, "minimal")
-    assert load_workflow("minimal")["start"] == "check"
+    assert load_workflow("minimal", Path())["start"] == "check"
 
 
 def test_global_workflow_shadows_bundled(project: Path, home: Path) -> None:
     write_workflow(home, "minimal", workflow_name="wg")
-    assert load_workflow("wg")["start"] == "check"
+    assert load_workflow("wg", Path())["start"] == "check"
 
 
 def test_a_script_node_loads_with_the_path_of_its_script(project: Path) -> None:
@@ -262,7 +305,7 @@ def test_a_script_node_loads_with_the_path_of_its_script(project: Path) -> None:
         "minimal",
         {"nodes.check": {"script": "probe", "transitions": {"pass": "END", "fail": "check"}}},
     )
-    node_definition = load_workflow("minimal")["nodes"]["check"]
+    node_definition = load_workflow("minimal", Path())["nodes"]["check"]
     assert node_definition == {
         "script": "probe",
         "script_path": str(project / ".workgraph" / "scripts" / "probe.py"),
@@ -275,57 +318,47 @@ def test_a_script_node_loads_with_the_path_of_its_script(project: Path) -> None:
 def test_a_fanned_out_script_node_loads_with_the_path_of_its_script(project: Path) -> None:
     write_script(project, "probe", "")
     write_workflow(project, "fan", {"nodes.lint": {"script": "probe"}})
-    node_definition = load_workflow("fan")["nodes"]["lint"]
+    node_definition = load_workflow("fan", Path())["nodes"]["lint"]
     assert node_definition["script_path"] == str(project / ".workgraph" / "scripts" / "probe.py")
 
 
-@pytest.fixture
-def bundled_definitions(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """Point the bundled definitions at a directory of the test."""
-    monkeypatch.setattr("workgraph.workflow.__file__", str(tmp_path / "package" / "workflow.py"))
-    return tmp_path / "package" / "definitions"
-
-
-def write_bundled_script(bundled_definitions: Path, script_name: str) -> Path:
-    """Write an empty script into the bundled definitions and return its path."""
-    (bundled_definitions / "scripts").mkdir(parents=True)
-    path = bundled_definitions / "scripts" / f"{script_name}.py"
-    path.write_text("")
-    return path
-
-
 @pytest.mark.parametrize(
-    ("directories_with_script", "directory_of_found_script"),
+    ("levels_with_script", "level_of_found_script"),
     [
-        (("project", "home"), "project"),
+        (("target", "invocation"), "target"),
+        (("invocation", "home"), "invocation"),
         (("home", "bundled"), "home"),
         (("bundled",), "bundled"),
     ],
 )
-def test_script_lookup_takes_the_first_directory_that_holds_it(
+def test_script_lookup_takes_the_strongest_level_that_holds_it(
+    tmp_path: Path,
     project: Path,
     home: Path,
     bundled_definitions: Path,
-    directories_with_script: tuple[str, ...],
-    directory_of_found_script: str,
+    levels_with_script: tuple[str, ...],
+    level_of_found_script: str,
 ) -> None:
-    for directory in directories_with_script:
-        if directory == "bundled":
+    target_directory = tmp_path / "target"
+    base_directories = {"target": target_directory, "invocation": project, "home": home}
+    for level in levels_with_script:
+        if level == "bundled":
             write_bundled_script(bundled_definitions, "probe")
         else:
-            write_script(project if directory == "project" else home, "probe", "")
+            write_script(base_directories[level], "probe", "")
     expected = {
-        "project": project / ".workgraph" / "scripts" / "probe.py",
+        "target": target_directory / ".workgraph" / "scripts" / "probe.py",
+        "invocation": project / ".workgraph" / "scripts" / "probe.py",
         "home": home / ".workgraph" / "scripts" / "probe.py",
         "bundled": bundled_definitions / "scripts" / "probe.py",
-    }[directory_of_found_script]
-    assert find_script_file("probe") == expected
+    }[level_of_found_script]
+    assert find_script_file("probe", target_directory) == expected
 
 
 def test_script_lookup_finds_nothing_when_no_directory_holds_it(
-    project: Path, bundled_definitions: Path
+    tmp_path: Path, project: Path, bundled_definitions: Path
 ) -> None:
-    assert find_script_file("probe") is None
+    assert find_script_file("probe", tmp_path / "target") is None
 
 
 @pytest.mark.parametrize(
@@ -335,19 +368,19 @@ def test_script_lookup_finds_nothing_when_no_directory_holds_it(
 )
 def test_workflow_description_loads(project: Path, description: str) -> None:
     write_workflow(project, "described", {"description": description})
-    assert load_workflow("described")["description"] == description
+    assert load_workflow("described", Path())["description"] == description
 
 
 def test_workflow_without_description_loads_without_one(project: Path) -> None:
     write_workflow(project, "minimal")
-    assert "description" not in load_workflow("minimal")
+    assert "description" not in load_workflow("minimal", Path())
 
 
 @pytest.mark.parametrize("description", [3, True, ["text"], {"text": "text"}])
 def test_non_string_description_is_an_error(project: Path, description: object) -> None:
     write_workflow(project, "described", {"description": description})
     with pytest.raises(WorkflowError) as excinfo:
-        load_workflow("described")
+        load_workflow("described", Path())
     assert str(excinfo.value) == "described: 'description' must be a string"
 
 
@@ -359,61 +392,88 @@ def test_workflow_is_not_searched_in_parent_directories(
     subdirectory.mkdir(parents=True)
     monkeypatch.chdir(subdirectory)
     with pytest.raises(WorkflowError, match="workflow 'minimal' not found"):
-        load_workflow("minimal")
+        load_workflow("minimal", Path())
 
 
 def test_unknown_workflow_is_an_error(project: Path) -> None:
     with pytest.raises(WorkflowError, match="workflow 'ghost' not found"):
-        load_workflow("ghost")
+        load_workflow("ghost", Path())
 
 
-def test_list_workflows_lists_the_bundled_workflows(project: Path, home: Path) -> None:
-    assert list_workflows() == [
-        ListedWorkflow("wg", "bundled", load_workflow("wg")["description"], None),
-        ListedWorkflow("wg-eco", "bundled", load_workflow("wg-eco")["description"], None),
+def build_workflow_path(base_directory: Path, workflow_name: str) -> Path:
+    """Return the real path of a workflow file under .workgraph/workflows of the base directory."""
+    return (base_directory / ".workgraph" / "workflows" / f"{workflow_name}.toml").resolve()
+
+
+def test_list_workflows_lists_the_bundled_workflows(
+    project: Path, home: Path, bundled_definitions: Path
+) -> None:
+    first_path = write_bundled_workflow(
+        bundled_definitions, "described", {"description": "First bundled."}, workflow_name="first"
+    )
+    second_path = write_bundled_workflow(
+        bundled_definitions, "described", {"description": "Second bundled."}, workflow_name="second"
+    )
+    assert list_workflows(Path()) == [
+        ListedWorkflow("first", "bundled", first_path.resolve(), "First bundled.", None),
+        ListedWorkflow("second", "bundled", second_path.resolve(), "Second bundled.", None),
     ]
 
 
-def list_sources_by_name() -> dict[str, str]:
-    """Return the source of each listed workflow, keyed by its name, in listing order."""
-    return {listed_workflow.name: listed_workflow.source for listed_workflow in list_workflows()}
+def list_labels_by_name() -> dict[str, str]:
+    """Return the label of each listed workflow, keyed by its name, in listing order."""
+    return {
+        listed_workflow.name: listed_workflow.label for listed_workflow in list_workflows(Path())
+    }
 
 
-def test_list_workflows_names_the_project_and_home_sources(project: Path, home: Path) -> None:
+def test_list_workflows_names_the_target_and_home_labels(
+    project: Path, home: Path, bundled_definitions: Path
+) -> None:
     write_workflow(project, "minimal", workflow_name="zeta")
     write_workflow(home, "minimal", workflow_name="alpha")
-    assert list(list_sources_by_name().items()) == [
+    write_bundled_workflow(bundled_definitions, "minimal", workflow_name="middle")
+    assert list(list_labels_by_name().items()) == [
         ("alpha", "home"),
-        ("wg", "bundled"),
-        ("wg-eco", "bundled"),
-        ("zeta", "project"),
+        ("middle", "bundled"),
+        ("zeta", "target"),
     ]
 
 
-def test_list_workflows_describes_the_file_run_uses(project: Path, home: Path) -> None:
+def test_list_workflows_describes_the_file_run_uses(
+    project: Path, home: Path, bundled_definitions: Path
+) -> None:
     write_workflow(project, "described", {"description": "project"}, workflow_name="wg")
     write_workflow(home, "described", {"description": "home"}, workflow_name="wg")
-    assert list_workflows()[0] == ListedWorkflow("wg", "project", "project", None)
-    assert list(list_sources_by_name()) == ["wg", "wg-eco"]
+    write_bundled_workflow(
+        bundled_definitions, "described", {"description": "bundled"}, workflow_name="wg"
+    )
+    assert list_workflows(Path()) == [
+        ListedWorkflow("wg", "target", build_workflow_path(project, "wg"), "project", None)
+    ]
 
 
 def test_list_workflows_shadows_the_bundled_file_with_the_home_one(
-    project: Path, home: Path
+    project: Path, home: Path, bundled_definitions: Path
 ) -> None:
     write_workflow(home, "minimal", workflow_name="wg")
-    assert list_sources_by_name() == {"wg": "home", "wg-eco": "bundled"}
+    write_bundled_workflow(bundled_definitions, "minimal", workflow_name="wg")
+    write_bundled_workflow(bundled_definitions, "minimal", workflow_name="wg-eco")
+    assert list_labels_by_name() == {"wg": "home", "wg-eco": "bundled"}
 
 
 def test_list_workflows_without_description_has_neither_description_nor_error(
     project: Path, home: Path
 ) -> None:
     write_workflow(project, "minimal")
-    assert list_workflows()[0] == ListedWorkflow("minimal", "project", None, None)
+    assert list_workflows(Path())[0] == ListedWorkflow(
+        "minimal", "target", build_workflow_path(project, "minimal"), None, None
+    )
 
 
 def test_list_workflows_reports_invalid_toml(project: Path, home: Path) -> None:
     write_workflow_text(project, "build", "start = \n")
-    listed_workflow = list_workflows()[0]
+    listed_workflow = list_workflows(Path())[0]
     assert listed_workflow.name == "build"
     assert listed_workflow.description is None
     assert listed_workflow.error is not None
@@ -422,27 +482,32 @@ def test_list_workflows_reports_invalid_toml(project: Path, home: Path) -> None:
 
 def test_list_workflows_reports_a_failed_validation_rule(project: Path, home: Path) -> None:
     write_workflow(project, "minimal", {"start": None})
-    assert list_workflows()[0] == ListedWorkflow(
-        "minimal", "project", None, "minimal: missing top-level 'start'"
+    assert list_workflows(Path())[0] == ListedWorkflow(
+        "minimal",
+        "target",
+        build_workflow_path(project, "minimal"),
+        None,
+        "minimal: missing top-level 'start'",
     )
 
 
 def test_list_workflows_ignores_directories_other_extensions_and_a_bare_extension(
-    project: Path, home: Path
+    project: Path, home: Path, bundled_definitions: Path
 ) -> None:
+    write_workflow(project, "minimal")
     minimal_toml = (WORKFLOW_CONFIGS_DIR / "minimal.toml").read_text()
     workflows_directory = project / ".workgraph" / "workflows"
-    (workflows_directory / "nested").mkdir(parents=True)
+    (workflows_directory / "nested").mkdir()
     (workflows_directory / "nested" / "inner.toml").write_text(minimal_toml)
     (workflows_directory / "folder.toml").mkdir()
     (workflows_directory / "notes.txt").write_text(minimal_toml)
     (workflows_directory / ".toml").write_text(minimal_toml)
-    assert list(list_sources_by_name()) == ["wg", "wg-eco"]
+    assert list(list_labels_by_name()) == ["minimal"]
 
 
 def test_loaded_workflow_holds_empty_optional_tables(project: Path) -> None:
     write_workflow(project, "fan")
-    workflow = load_workflow("fan")
+    workflow = load_workflow("fan", Path())
     assert workflow["defaults"] == {}
     assert workflow["budget"] == {}
     assert workflow["nodes"]["lint"] == {"command": "true", "limits": {}, "transitions": {}}
@@ -450,14 +515,14 @@ def test_loaded_workflow_holds_empty_optional_tables(project: Path) -> None:
 
 def test_budget_limits_load_as_seconds(project: Path) -> None:
     write_workflow(project, "budgeted", {"budget.cost": None})
-    assert load_workflow("budgeted")["budget"] == {"time_soft": 1800.0, "time_hard": 2700.0}
+    assert load_workflow("budgeted", Path())["budget"] == {"time_soft": 1800.0, "time_hard": 2700.0}
 
 
 def test_cost_limit_loads_as_usd_with_or_without_time_limits(
     project: Path,
 ) -> None:
     write_workflow(project, "budgeted")
-    assert load_workflow("budgeted")["budget"] == {
+    assert load_workflow("budgeted", Path())["budget"] == {
         "time_soft": 1800.0,
         "time_hard": 2700.0,
         "cost": 5.0,
@@ -467,7 +532,7 @@ def test_cost_limit_loads_as_usd_with_or_without_time_limits(
         "budgeted",
         {"budget.time_soft": None, "budget.time_hard": None, "budget.cost": 0.5},
     )
-    assert load_workflow("budgeted")["budget"] == {"cost": 0.5}
+    assert load_workflow("budgeted", Path())["budget"] == {"cost": 0.5}
 
 
 def test_one_budget_limit_loads_alone(project: Path) -> None:
@@ -476,7 +541,7 @@ def test_one_budget_limit_loads_alone(project: Path) -> None:
         "budgeted",
         {"budget.time_soft": None, "budget.time_hard": "1h", "budget.cost": None},
     )
-    assert load_workflow("budgeted")["budget"] == {"time_hard": 3600.0}
+    assert load_workflow("budgeted", Path())["budget"] == {"time_hard": 3600.0}
 
 
 @pytest.mark.parametrize(
@@ -532,8 +597,8 @@ SLOT_LIST_SHAPE = (
 EXACTLY_ONE_KIND_MESSAGE = "declare exactly one of 'agent', 'command', 'script', 'map', or 'gate'"
 PASS_AND_FAIL_TO_END = {"pass": "END", "fail": "END"}
 MISSING_SCRIPT_MESSAGE = (
-    "'script': script 'ghost' not found in .workgraph/scripts of the invocation directory"
-    " or the home directory, nor among the bundled scripts"
+    "'script': script 'ghost' not found in .workgraph/scripts of the target directory,"
+    " the invocation directory, or the home directory, nor among the bundled scripts"
 )
 
 INVALID_WORKFLOWS = [
@@ -1231,12 +1296,12 @@ def test_an_outcome_may_route_to_escalate(
     project: Path, name: str, node_name: str, overrides: dict[str, object]
 ) -> None:
     write_workflow(project, name, overrides)
-    assert "ESCALATE" in load_workflow(name)["nodes"][node_name]["transitions"].values()
+    assert "ESCALATE" in load_workflow(name, Path())["nodes"][node_name]["transitions"].values()
 
 
 def test_a_fanned_out_node_with_escalate_transitions_loads(project: Path) -> None:
     write_workflow(project, "escalating_fan")
-    nodes = load_workflow("escalating_fan")["nodes"]
+    nodes = load_workflow("escalating_fan", Path())["nodes"]
     assert nodes["review"]["transitions"] == {"stale": "ESCALATE"}
     assert nodes["lint"]["transitions"] == {}
 
@@ -1247,7 +1312,7 @@ def test_invalid_workflow_names_node_and_rule(
 ) -> None:
     write_workflow(project, name, overrides)
     with pytest.raises(WorkflowError) as excinfo:
-        load_workflow(name)
+        load_workflow(name, Path())
     assert message in str(excinfo.value)
     assert str(excinfo.value).startswith(f"{name}:")
 
@@ -1255,7 +1320,7 @@ def test_invalid_workflow_names_node_and_rule(
 def test_invalid_toml_names_the_file_and_the_rule(project: Path) -> None:
     write_workflow_text(project, "bad", "start =\n")
     with pytest.raises(WorkflowError) as excinfo:
-        load_workflow("bad")
+        load_workflow("bad", Path())
     assert str(excinfo.value).startswith("bad: invalid TOML")
 
 
@@ -1269,7 +1334,7 @@ def test_missing_agent_definition_is_a_load_error(
     write_workflow(project, name)
     remove_agent(project, agent_name)
     with pytest.raises(WorkflowError) as excinfo:
-        load_workflow(name)
+        load_workflow(name, Path())
     assert str(excinfo.value) == (
         f"{name}: {build_missing_agent_definition_message(node_name, agent_name)}"
     )

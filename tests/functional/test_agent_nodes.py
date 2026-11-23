@@ -1,6 +1,7 @@
 """Tests for agent node runs: spawn argv, agent definition resolution, and failure kinds."""
 
 import json
+import os
 import tomllib
 from pathlib import Path
 
@@ -271,7 +272,11 @@ def test_a_missing_agent_definition_is_the_load_error_of_list_workflows(
     write_workflow(project, "agents")
     remove_agent(project, "planner")
     assert main(["list-workflows"]) == 0
-    assert f"agents  project\n    error: {MISSING_PLANNER_MESSAGE}\n" in capsys.readouterr().out
+    workflow_file = os.path.realpath(project / ".workgraph" / "workflows" / "agents.toml")
+    assert (
+        f"agents  target  {workflow_file}\n    error: {MISSING_PLANNER_MESSAGE}\n"
+        in capsys.readouterr().out
+    )
 
 
 def test_a_missing_agent_definition_refuses_status_on_a_stopped_run(

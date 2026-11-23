@@ -1,6 +1,6 @@
 # The catalog of the bundled workflows `wg` and `wg-eco`.
-# Copy the five tables into ~/.workgraph/config.toml, then set `sandboxing`
-# and `[podman]` there. See sandboxing.md#documented-catalog.
+# Copy the five tables into a configuration file, such as ~/.workgraph/config.toml,
+# then set `sandboxing` and `[podman]` there. See sandboxing.md#documented-catalog.
 
 [mounts.usr]
 source = "/usr"

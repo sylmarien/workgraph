@@ -122,7 +122,7 @@ class NodeRunResult:
 
 @dataclass(frozen=True)
 class RunContext:
-    """The workflow, the mutable run state, the target directory, the hard limit, and the user configuration."""
+    """The workflow, the mutable run state, the target directory, the hard limit, and the merged configuration."""
 
     workflow: WorkflowDefinition
     state: dict[str, Any]
@@ -172,12 +172,12 @@ def run_workflow(
 ) -> None:
     """Run the workflow from its start node until END or a stop.
 
-    Reads the user configuration file, then takes the lock on
-    LOCK_FILE in directory and holds it for the whole run;
+    Reads the configuration files of the target, invocation, and home levels, then takes the
+    lock on LOCK_FILE in directory and holds it for the whole run;
     one run per directory. Inside the lock, a run wipes the previous run record when
     that run reached END or has no state file, or when discard_stopped_run is true.
     Otherwise run_workflow raises StoppedRunExists and keeps the record; a malformed
-    state file raises RecordError and the record stays. An invalid user configuration
+    state file raises RecordError and the record stays. An invalid configuration
     file raises UserConfigurationError before the lock. With sandboxing "podman", a missing
     podman on PATH raises SandboxingError before the lock, and a failed start check raises
     SandboxingError before the wipe and keeps the record, and a failed listing or removal of
@@ -195,7 +195,7 @@ def run_workflow(
         "node": workflow["start"],
         "visits": {},
     }
-    user_configuration = _load_user_configuration_for_run()
+    user_configuration = _load_user_configuration_for_run(directory)
     with _lock(directory):
         previous_state = None if discard_stopped_run else read_state(directory)
         if previous_state is not None and previous_state["node"] != END:
@@ -240,9 +240,9 @@ def _wipe_run_record(directory: Path) -> None:
     shutil.rmtree(directory / RUN_DIR, onexc=retry_with_writable_parent)
 
 
-def _load_user_configuration_for_run() -> UserConfiguration:
-    """Read the user configuration file, then check podman on PATH when it selects podman."""
-    user_configuration = load_user_configuration()
+def _load_user_configuration_for_run(directory: Path) -> UserConfiguration:
+    """Merge the configuration files of the levels, then check podman on PATH with sandboxing "podman"."""
+    user_configuration = load_user_configuration(directory)
     if user_configuration.sandboxing == "podman":
         check_podman_on_path()
     return user_configuration
@@ -254,11 +254,11 @@ def _check_start_when_sandboxed(
     user_configuration: UserConfiguration,
     directory: Path,
 ) -> tuple[UserConfiguration, dict[str, Mount], list[SkippedVariable]]:
-    """Run the start check when the user configuration selects podman.
+    """Run the start check when the configuration files select podman.
 
-    It returns the user configuration with the resolved mounts, the resolved variable entries, and
+    It returns the merged configuration with the resolved mounts, the resolved variable entries, and
     the resolved harness commands of the start check, the skipped mounts, and the skipped variables.
-    With sandboxing "none", it returns the user configuration as given, no skipped mount, and no
+    With sandboxing "none", it returns the merged configuration as given, no skipped mount, and no
     skipped variable.
     """
     if user_configuration.sandboxing != "podman":
@@ -288,7 +288,7 @@ def _check_start_when_sandboxed(
 def _remove_leftover_containers_when_sandboxed(
     user_configuration: UserConfiguration, directory: Path
 ) -> list[LeftoverContainer]:
-    """Remove the leftover containers of directory when the user configuration selects podman.
+    """Remove the leftover containers of directory when the configuration files select podman.
 
     With sandboxing "none", it removes no container and returns an empty list.
     """
@@ -466,9 +466,9 @@ def resume_run(
 ) -> None:
     """Resume the stopped run from its saved state.
 
-    The resume reads the user configuration file, then takes the
-    lock on LOCK_FILE before it reads the state, so it acts on the state the last run or
-    resume left. After a failure, an escalation, a budget
+    The resume reads the configuration files of the target, invocation, and home levels, then
+    takes the lock on LOCK_FILE before it reads the state, so it acts on the state the last
+    run or resume left. After a failure, an escalation, a budget
     stop, or an interrupt, the run enters the stopped node with the undelivered
     handoff. After a park, the run follows the gate's
     transition for the decision instead: accept forwards the pending handoff,
@@ -481,17 +481,17 @@ def resume_run(
     DecisionError when the flags do not fit the run, when instruction goes with a
     decision whose transition targets END, or when a spent amount is
     at or past an effective limit after the grants. resume_run raises
-    UserConfigurationError for an invalid user configuration file before the lock.
+    UserConfigurationError for an invalid configuration file before the lock.
     With sandboxing "podman", a missing podman on PATH raises SandboxingError before the
     lock, and a failed start check raises SandboxingError before the resume event and
     keeps the run record, and a failed listing or removal of a leftover container does the
     same. A failed build of a prepared mount raises SandboxingError before the resume event.
     The resume appends to the run record.
     """
-    user_configuration = _load_user_configuration_for_run()
+    user_configuration = _load_user_configuration_for_run(directory)
     with _lock(directory):
         state = load_state(directory)
-        workflow = load_workflow(state["workflow"])
+        workflow = load_workflow(state["workflow"], directory)
         current_node = state["node"]
         stop_reason = state.get("stopped")
         _check_decision(current_node, stop_reason == "gate", decision, feedback)
@@ -1977,9 +1977,9 @@ def _run_agent(
     resumed spawn's cost and time count toward the run.
     """
     agent_node_name = parse_node_name(node_run_name)
-    # The definition resolves from the invocation directory (the process cwd);
-    # only the spawned agent executes in the target directory.
-    agent_definition = _load_agent_definition(agent_node_name, node_definition["agent"])
+    agent_definition = _load_agent_definition(
+        agent_node_name, node_definition["agent"], run_context.directory
+    )
     settings = resolve_agent_settings(node_definition, run_context.workflow["defaults"])
     harness = find_harness(settings["harness"])
     invocation = _build_agent_invocation(
@@ -2053,8 +2053,10 @@ def _run_agent(
         raise
 
 
-def _load_agent_definition(agent_node_name: str, agent_name: str) -> dict[str, str]:
-    path = find_agent_definition_file(agent_name)
+def _load_agent_definition(
+    agent_node_name: str, agent_name: str, target_directory: Path
+) -> dict[str, str]:
+    path = find_agent_definition_file(agent_name, target_directory)
     if path is None:
         raise NodeFailure(describe_missing_agent_definition(agent_node_name, agent_name))
     return _parse_agent_definition(path.read_text())
