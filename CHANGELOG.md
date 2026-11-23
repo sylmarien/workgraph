@@ -2,6 +2,25 @@
 
 <!-- version list -->
 
+## v0.20.0 (2026-11-23)
+
+### Documentation
+
+- Give the pull request token of the catalog Issues read
+  ([`4dafdab`](https://github.com/sylmarien/workgraph/commit/4dafdabffc22114bf30ba830ab3cee93165f684f))
+
+- Name the container settings in the glossary and the catalog pages
+  ([`04bbb18`](https://github.com/sylmarien/workgraph/commit/04bbb18f4b6ff4bcd177e6c9ad4524602d0f3baf))
+
+### Features
+
+- Declare the access of the bundled workflows with a documented catalog
+  ([`a638ff8`](https://github.com/sylmarien/workgraph/commit/a638ff8fca737ecf22e25bbf6c6f3d63b298402e))
+
+- Run nested containers in the test nodes of the bundled workflows
+  ([`72ffe92`](https://github.com/sylmarien/workgraph/commit/72ffe92adb95000684f7dfc230c267bef3fa3db9))
+
+
 ## v0.19.0 (2026-11-22)
 
 ### Features
