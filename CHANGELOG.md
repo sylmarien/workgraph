@@ -2,6 +2,19 @@
 
 <!-- version list -->
 
+## v0.20.1 (2026-11-23)
+
+### Bug Fixes
+
+- Name docs/sandboxing.md among the reference pages in AGENTS.md
+  ([`1bd9c64`](https://github.com/sylmarien/workgraph/commit/1bd9c649d06ac4848cb5ac27a2e17a1cdbc97a25))
+
+### Documentation
+
+- List the permissions of the GitHub tokens in the sandboxing setup
+  ([`96d6ba4`](https://github.com/sylmarien/workgraph/commit/96d6ba4f92df46f0322212de9c06fd65884d24b9))
+
+
 ## v0.20.0 (2026-11-23)
 
 ### Documentation
