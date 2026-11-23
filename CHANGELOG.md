@@ -2,6 +2,19 @@
 
 <!-- version list -->
 
+## v1.0.0 (2026-11-23)
+
+### Features
+
+- Pass entry variables to the container through an env file
+  ([`91d7f4c`](https://github.com/sylmarien/workgraph/commit/91d7f4c02518d31ba4d5a481baeb6954c58b2292))
+
+### Breaking Changes
+
+- A variable entry whose value holds a line break, or whose line `<variable>=<value>` exceeds 65535
+  bytes, now fails the start check. The user must change the user configuration file.
+
+
 ## v0.22.0 (2026-11-23)
 
 ### Features
