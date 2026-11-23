@@ -384,9 +384,7 @@ def _check_node_mounts(
     script_node_paths: set[str],
     run_record_directory: str,
 ) -> dict[str, Mount]:
-    """Raise SandboxingError unless every access name of a node names a catalog entry.
-
-    A catalog entry is a network rule, a variable entry, a container setting, or a mount.
+    """Raise SandboxingError unless every access name of a node names a catalog entry other than a group.
 
     Each mount must be able to mount. It returns the resolved mounts of the access in access
     order, without the skipped mounts.

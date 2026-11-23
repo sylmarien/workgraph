@@ -152,13 +152,15 @@ configuration.
 
 A node declares `access = ["<name>", ...]` to list the catalog names that its
 node runs receive. The `[mounts.<name>]` tables, the `[networks.<name>]`
-tables, the `[variables.<name>]` tables, and the `[groups]` table of the user
-configuration file define the catalog; see [Mounts](user-configuration.md#mounts),
+tables, the `[variables.<name>]` tables, the `[containers.<name>]` tables, and
+the `[groups]` table of the user configuration file define the catalog; see
+[Mounts](user-configuration.md#mounts),
 [Network rules](user-configuration.md#network-rules),
-[Variable entries](user-configuration.md#variable-entries), and
+[Variable entries](user-configuration.md#variable-entries),
+[Container settings](user-configuration.md#container-settings), and
 [Groups](user-configuration.md#groups). A name may be a group, and the node
-gets every mount, network rule, and variable entry that the group lists,
-through its nested groups too.
+gets every mount, network rule, variable entry, and container setting that the
+group lists, through its nested groups too.
 
 ```toml
 [defaults]

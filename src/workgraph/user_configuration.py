@@ -136,7 +136,7 @@ class ContainerSetting:
 
 @dataclass(frozen=True)
 class UserConfiguration:
-    """The harness commands, sandboxing mode, podman settings, mounts, groups, network rules, and variable entries.
+    """The harness commands, sandboxing mode, podman settings, and catalog entries of the user configuration file.
 
     The start check fills the resolved variable entries.
     """
@@ -293,7 +293,9 @@ def _read_container_setting(
     message_prefix: str,
     name: str,
     configured_setting: Any,
-    other_tables: dict[str, dict[str, Any]],
+    mounts: dict[str, Mount],
+    networks: dict[str, NetworkRule],
+    variables: dict[str, VariableEntry],
 ) -> ContainerSetting:
     """Return the container setting of a table, or raise UserConfigurationError if it is invalid."""
     _check_catalog_name_shape(message_prefix, name)
@@ -308,10 +310,9 @@ def _read_container_setting(
     )
     if "unmask_proc" not in configured_setting:
         raise UserConfigurationError(f"{message_prefix}'containers.{name}.unmask_proc' is required")
-    for other_table_name, other_table in other_tables.items():
-        _check_catalog_name_is_not_in(
-            message_prefix, name, other_table, other_table_name, "containers"
-        )
+    _check_catalog_name_is_not_in(message_prefix, name, mounts, "mounts", "containers")
+    _check_catalog_name_is_not_in(message_prefix, name, networks, "networks", "containers")
+    _check_catalog_name_is_not_in(message_prefix, name, variables, "variables", "containers")
     return ContainerSetting(configured_setting["unmask_proc"])
 
 
@@ -455,10 +456,7 @@ def load_user_configuration() -> UserConfiguration:
     }
     containers = {
         name: _read_container_setting(
-            message_prefix,
-            name,
-            configured_setting,
-            {"mounts": mounts, "networks": networks, "variables": variables},
+            message_prefix, name, configured_setting, mounts, networks, variables
         )
         for name, configured_setting in configuration.get("containers", {}).items()
     }
