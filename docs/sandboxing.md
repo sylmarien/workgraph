@@ -25,7 +25,7 @@ podman run --rm --init --interactive --userns=keep-id --pull never
   --label workgraph.node-run=<node>#<n>
   [--security-opt label=disable] [--security-opt unmask=/proc/*]
   --network <network> --http-proxy=false --workdir <real path of the target directory>
-  <mounts> <--env NAME for each variable> <image> <argv>
+  <mounts> <--env NAME for each variable> [--env-file /dev/fd/<n>] <image> <argv>
 ```
 
 - `--rm` removes the container when its process exits.
@@ -53,6 +53,10 @@ podman run --rm --init --interactive --userns=keep-id --pull never
   directory.
 - `<mounts>` are the mounts of [What workgraph provides](#what-workgraph-provides).
 - `<--env NAME for each variable>` are the variables of
+  [Environment](#environment) other than the variables of the variable entries.
+- `--env-file /dev/fd/<n>` appears only for a node run that receives at least
+  one variable from its variable entries. `<n>` is the descriptor of the memfd
+  that holds the variables of the variable entries; see
   [Environment](#environment).
 - `<image>` is `image` in `[podman]`.
 - `<argv>` is, for an agent node, the real path of the harness executable, the
@@ -76,12 +80,12 @@ own errors and writes them to the stderr file, so the node run ends with
 `fail`. The handoff of a failed node run names the node's command, not the
 podman command.
 
-The `podman` process runs with the environment of workgraph and the variables
-of the variable entries of the access. For a command node run and a script node
-run, workgraph sets or removes the variables `WORKGRAPH_STORE`,
-`WORKGRAPH_HANDOFF`, and `WORKGRAPH_INSTRUCTION` under the rules of a command
-node run on the host. An agent node run receives none of them, even when the
-environment of workgraph holds them.
+The `podman` process runs with the environment of workgraph, the home
+variables, and the proxy variables. No value of a variable entry reaches it. For
+a command node run and a script node run, workgraph sets or removes the
+variables `WORKGRAPH_STORE`, `WORKGRAPH_HANDOFF`, and `WORKGRAPH_INSTRUCTION`
+under the rules of a command node run on the host. An agent node run receives
+none of them, even when the environment of workgraph holds them.
 
 A map node run and a gate node run spawn no container. Each fanned-out node run
 of a map node runs in its own container.
@@ -308,11 +312,23 @@ receives only these variables:
 podman also sets `container` and `HOSTNAME`. No other variable of the
 environment of workgraph reaches the container.
 
-workgraph passes each variable as `--env NAME` with no value. The `--env`
-options of the variable entries follow the other `--env` options, in access
-order and `set` order. `PATH` keeps its single `--env PATH`. The `podman`
-process holds each value in its environment, so no value appears in the podman
-argv, the journal, or the run record.
+workgraph passes `HOME`, `PATH`, the home variables, the proxy variables, and
+the variables `WORKGRAPH_STORE`, `WORKGRAPH_HANDOFF`, and
+`WORKGRAPH_INSTRUCTION` that the node run receives as `--env NAME` with no
+value. The `podman` process holds their values in its environment.
+
+workgraph passes the variables of the variable entries in an env file. The env
+file is a memfd that the `podman run` command reads with
+`--env-file /dev/fd/<n>`. It holds one line `<variable>=<value>` per variable,
+in access order and `set` order, and each line ends with a newline. A node run
+that receives no variable from its variable entries gets no env file.
+
+workgraph omits `--env PATH` when a variable entry sets `PATH`, so the
+container gets the `PATH` of the entry. Otherwise it passes `--env PATH`, and a
+skipped `PATH` gives the container the `PATH` of the environment of workgraph.
+
+No value of a variable entry appears in the podman argv, the journal, or the run
+record.
 
 With sandboxing `"none"`, every spawn inherits the environment of workgraph, and
 a variable entry has no effect.
@@ -398,8 +414,7 @@ cancel a spawn. For the spawn of a `podman run` command, the cancellation kills
 the process group and the descendants of the `podman run` process and reaps it,
 as on the host. Then it runs `podman rm -f -t0 <name>`, with `<name>` the name of
 the container, which removes the container. `podman rm` runs in the environment
-of the `podman run` process, so a variable entry that sets a variable that
-podman reads also applies to the removal.
+of the `podman run` process.
 
 A failed `podman rm` raises no error.
 
@@ -643,6 +658,15 @@ order. It applies these rules to each variable, in this order:
    fails with `host variable <host variable> is not set`. A variable entry with
    `optional = true` skips that variable instead and keeps its other variables.
    A host variable set to the empty string counts as set.
+3. The check applies this rule to the resolved value of the variable, a literal
+   or the value of its host variable. A value that holds a line feed or a
+   carriage return fails with
+   `variable <variable> of '<entry>' holds a line break`. Otherwise, a line
+   `<variable>=<value>` longer than 65535 bytes fails with
+   `variable <variable> of '<entry>' is longer than 65535 bytes`. The check
+   counts the bytes of `os.fsencode` of `<variable>=<value>`, which is the UTF-8
+   length of a valid text. A variable that rule 2 skips has no value and passes
+   rule 3.
 
 A variable entry that the expanded access reaches twice, directly or through
 groups, passes rule 1. The check reads the host variables from the environment
@@ -760,10 +784,6 @@ To run the bundled workflows under sandboxing `"podman"`:
   [Levels and merge](configuration.md#levels-and-merge).
 - A `resume` keeps the paths that a prepared directory holds. An `exclude` that
   the user adds before a `resume` takes effect at the next `run`.
-- A value of a variable entry also reaches the environment of the `podman`
-  process. A variable that podman reads, such as `PATH`, `XDG_RUNTIME_DIR`,
-  `XDG_CONFIG_HOME`, or `CONTAINERS_CONF`, changes which podman runs or how it
-  runs. `PATH` also resolves the podman helpers, such as pasta.
 - The [network](#network) of a node run with hosts has these limits:
   - The allowlist limits destinations by name and port, not by content. The
     proxy inspects no TLS.

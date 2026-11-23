@@ -31,6 +31,7 @@ from workgraph.workflow import (
 )
 
 NODE_RUN_FILE_VARIABLES = ("WORKGRAPH_STORE", "WORKGRAPH_HANDOFF", "WORKGRAPH_INSTRUCTION")
+MAX_ENV_FILE_LINE_BYTES = 65535
 
 
 class SandboxingError(Exception):
@@ -281,6 +282,9 @@ def _check_node_variables(
 ) -> None:
     """Raise SandboxingError for a variable that two variable entries of an access set, and for a missing host variable.
 
+    It also raises it for a resolved value that holds a line break, and for a variable line
+    `<variable>=<value>` longer than MAX_ENV_FILE_LINE_BYTES bytes, which are the two tests of rule 3
+    of the variable rules.
     It keeps each variable entry of the access in resolved_variables, with each host variable
     replaced by its value. An optional entry skips a missing host variable, and the check appends
     it to skipped_variables once.
@@ -299,15 +303,26 @@ def _check_node_variables(
                 )
             entry_name_by_variable[variable] = access_name
             if isinstance(value, str):
-                resolved_values[variable] = value
+                resolved_value = value
             elif value.name in os.environ:
-                resolved_values[variable] = os.environ[value.name]
+                resolved_value = os.environ[value.name]
             elif not entry.optional:
                 raise SandboxingError(f"{message_prefix}host variable {value.name} is not set")
             else:
                 skipped_variable = SkippedVariable(access_name, variable, value.name)
                 if skipped_variable not in skipped_variables:
                     skipped_variables.append(skipped_variable)
+                continue
+            if "\n" in resolved_value or "\r" in resolved_value:
+                raise SandboxingError(
+                    f"{message_prefix}variable {variable} of '{access_name}' holds a line break"
+                )
+            if len(os.fsencode(f"{variable}={resolved_value}")) > MAX_ENV_FILE_LINE_BYTES:
+                raise SandboxingError(
+                    f"{message_prefix}variable {variable} of '{access_name}' "
+                    f"is longer than {MAX_ENV_FILE_LINE_BYTES} bytes"
+                )
+            resolved_values[variable] = resolved_value
         resolved_variables[access_name] = ResolvedVariableEntry(resolved_values)
 
 
@@ -744,6 +759,23 @@ def list_entry_variables(
     }
 
 
+def create_env_file(entry_variables: dict[str, str]) -> int | None:
+    """Write a line `<variable>=<value>` per variable of entry_variables to a memfd and return its descriptor.
+
+    It returns None and creates no memfd when entry_variables is empty.
+    """
+    if not entry_variables:
+        return None
+    descriptor = os.memfd_create("workgraph-env-file")
+    os.write(
+        descriptor,
+        b"".join(
+            os.fsencode(f"{variable}={value}\n") for variable, value in entry_variables.items()
+        ),
+    )
+    return descriptor
+
+
 def find_home_mount_source(
     user_configuration: UserConfiguration, access: list[str], harness_name: str
 ) -> Path:
@@ -874,6 +906,7 @@ def build_podman_argv(
     proxy_port: int | None,
     proxy_variables: dict[str, str],
     entry_variables: dict[str, str],
+    env_file_descriptor: int | None,
     unmask_proc: bool,
 ) -> list[str]:
     """Return the podman run command that runs command_argv in a container with the mounts.
@@ -882,8 +915,9 @@ def build_podman_argv(
     The proxy port and the loopback ports of network_rule forward the loopback ports of the
     container to the same ports of the host.
     An open network_rule gives the container the pasta network with the internet and no --splice-only.
-    The command passes each variable of entry_variables other than PATH by name, after the other
-    variables, and passes no value.
+    The command passes no --env for a variable of entry_variables, and omits --env PATH when
+    entry_variables holds PATH. It passes --env-file /dev/fd/<env_file_descriptor>, which holds
+    the entry variables, after the --env options unless env_file_descriptor is None.
     unmask_proc removes the masks and the read-only paths of /proc, so the container can run
     containers of its own.
     """
@@ -922,14 +956,14 @@ def build_podman_argv(
             argument
             for name in (
                 "HOME",
-                "PATH",
+                *([] if "PATH" in entry_variables else ["PATH"]),
                 *home_variables,
                 *proxy_variables,
                 *_list_node_run_file_variables(env),
-                *(name for name in entry_variables if name != "PATH"),
             )
             for argument in ("--env", name)
         ),
+        *([] if env_file_descriptor is None else ["--env-file", f"/dev/fd/{env_file_descriptor}"]),
         cast(str, user_configuration.podman_image),
         *command_argv,
     ]

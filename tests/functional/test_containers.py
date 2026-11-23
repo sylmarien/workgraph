@@ -4,7 +4,6 @@ import contextlib
 import json
 import os
 import re
-import shutil
 import socket
 import stat
 import subprocess
@@ -30,6 +29,7 @@ from tests.helpers import (
     find_flag_value,
     init_repository,
     install_script,
+    list_env_file_memfd_descriptors,
     list_run_containers,
     mask_durations,
     queue_agent_responses,
@@ -1203,25 +1203,81 @@ def test_no_variable_value_reaches_the_run_record(
             assert content is None or marker.encode() not in content, f"{file_name} holds {marker}"
 
 
-def test_an_entry_that_sets_path_replaces_the_container_path(
+def test_an_entry_that_sets_containers_conf_reaches_the_container_and_not_podman(
     project: Path,
     home: Path,
+    tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    podman_path = shutil.which("podman")
-    assert podman_path is not None
-    entry_path = ":".join([str(Path(podman_path).parent), "/usr/bin", "/bin", "/marker/bin"])
+    missing_configuration_file = str(tmp_path / "missing.conf")
     container_environment = run_env_command_and_read_container_environment(
         project,
         home,
         capsys,
         {},
-        ["probe-path"],
-        {"probe-path": {"set": {"PATH": entry_path}}},
+        ["probe-conf"],
+        {"probe-conf": {"set": {"CONTAINERS_CONF": missing_configuration_file}}},
     )
-    assert set(container_environment) == {"HOME", "PATH", "container", "HOSTNAME"}
+    assert set(container_environment) == {
+        "HOME",
+        "PATH",
+        "container",
+        "HOSTNAME",
+        "CONTAINERS_CONF",
+    }
     assert container_environment["HOME"] == os.environ["HOME"]
-    assert container_environment["PATH"] == entry_path
+    assert container_environment["PATH"] == os.environ["PATH"]
+    assert container_environment["CONTAINERS_CONF"] == missing_configuration_file
+
+
+def test_an_entry_that_sets_path_replaces_the_container_path_and_not_the_path_of_podman(
+    project: Path,
+    home: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    write_user_configuration(
+        home,
+        "podman",
+        {
+            "networks": {"alpha": {"hosts": ["alpha.invalid"]}},
+            "variables": {"probe-path": {"set": {"PATH": "/marker/bin"}}},
+        },
+    )
+    write_command_workflow(project, "/usr/bin/env", ["alpha", "probe-path"])
+    container_environment = parse_environment(assert_check_passes(capsys, project))
+    assert set(container_environment) == {
+        "HOME",
+        "PATH",
+        "container",
+        "HOSTNAME",
+        "HTTPS_PROXY",
+        "https_proxy",
+        "NO_PROXY",
+        "no_proxy",
+    }
+    assert container_environment["HOME"] == os.environ["HOME"]
+    assert container_environment["PATH"] == "/marker/bin"
+
+
+def test_an_entry_value_reaches_the_container_verbatim_and_workgraph_closes_the_env_file(
+    project: Path,
+    home: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    verbatim_value = ' lead=#"quoted" trail '
+    container_environment = run_env_command_and_read_container_environment(
+        project,
+        home,
+        capsys,
+        {},
+        ["probe-verbatim"],
+        {"probe-verbatim": {"set": {"WG_VERBATIM": verbatim_value}}},
+    )
+    assert set(container_environment) == {"HOME", "PATH", "container", "HOSTNAME", "WG_VERBATIM"}
+    assert container_environment["HOME"] == os.environ["HOME"]
+    assert container_environment["PATH"] == os.environ["PATH"]
+    assert container_environment["WG_VERBATIM"] == verbatim_value
+    assert list_env_file_memfd_descriptors() == set()
 
 
 def test_an_optional_entry_gives_the_node_run_its_other_variables_and_not_the_skipped_one(
@@ -2113,10 +2169,11 @@ def test_a_fallback_spawns_in_its_own_container_and_no_container_remains(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     init_repository(project)
-    # Each spawn records its container name and whether it finds the podman container file.
+    # Each spawn records its container name, whether it finds the podman container file, and
+    # the value of the variable of an entry.
     harness_script = (
         f'echo "{CONTAINER_NAME_SUBSTITUTION},'
-        '$(test -e /run/.containerenv && echo container)" >> seen.txt; '
+        '$(test -e /run/.containerenv && echo container),$WG_LITERAL" >> seen.txt; '
         'exec claude "$@"'
     )
     write_user_configuration(
@@ -2125,9 +2182,12 @@ def test_a_fallback_spawns_in_its_own_container_and_no_container_remains(
         {
             "harnesses": {"claude": ["sh", "-c", harness_script, "sh"]},
             "mounts": set_up_agent_container_mounts("claude", tmp_path / "claude-home"),
+            "variables": {"probe-literal": {"set": {"WG_LITERAL": "literal value"}}},
         },
     )
-    write_workflow(project, "rework", {"defaults.access": AGENT_CONTAINER_ACCESS})
+    write_workflow(
+        project, "rework", {"defaults.access": [*AGENT_CONTAINER_ACCESS, "probe-literal"]}
+    )
     queue_responses(
         project,
         build_outcome_response("rework", session="plan-1"),
@@ -2154,11 +2214,12 @@ def test_a_fallback_spawns_in_its_own_container_and_no_container_remains(
     assert "--resume" not in fresh_argv
     for stream in ("stderr", "resume.stderr"):
         assert read_project_output("plan#2", stream) == ""
-    container_names, container_markers = zip(
+    container_names, container_markers, literal_values = zip(
         *(line.split(",") for line in (project / "seen.txt").read_text().splitlines()),
         strict=True,
     )
     assert container_markers == ("container", "container", "container")
+    assert literal_values == ("literal value", "literal value", "literal value")
     assert len(set(container_names)) == 3
     assert list_run_containers(project) == []
     assert list((project / RUN_DIR).glob("*.home")) == []

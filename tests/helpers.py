@@ -189,6 +189,19 @@ def list_run_containers(directory: Path) -> list[str]:
     return completed_process.stdout.split()
 
 
+def list_env_file_memfd_descriptors() -> set[str]:
+    """List the open descriptors of the test process that hold a workgraph env file memfd."""
+    descriptors = set()
+    for descriptor in os.listdir("/proc/self/fd"):
+        try:
+            link = os.readlink(f"/proc/self/fd/{descriptor}")
+        except FileNotFoundError:
+            continue
+        if link.startswith("/memfd:workgraph-env-file"):
+            descriptors.add(descriptor)
+    return descriptors
+
+
 def remove_agent(base_directory: Path, agent_name: str) -> None:
     """Delete an agent definition from .workgraph/agents under the base directory."""
     (base_directory / ".workgraph" / "agents" / f"{agent_name}.md").unlink()
