@@ -949,12 +949,18 @@ def _format_container_network(network_rule: NetworkRule, proxy_port: int | None)
     return f"pasta:{','.join(options)}" if options else "pasta"
 
 
+def _quote_mount_field(field: str) -> str:
+    if "," in field or '"' in field:
+        return '"' + field.replace('"', '""') + '"'
+    return field
+
+
 def _format_mount_option(container_mount: ContainerMount) -> str:
-    # shortcut: a path with a comma breaks the --mount value, quote the fields when a user needs one
+    destination = f"destination={container_mount.destination}"
     if container_mount.source is None:
-        return f"type=tmpfs,destination={container_mount.destination},U=true"
-    read_only = ",ro=true" if container_mount.read_only else ""
-    return (
-        f"type=bind,source={container_mount.source},"
-        f"destination={container_mount.destination}{read_only}"
-    )
+        fields = ["type=tmpfs", destination, "U=true"]
+    else:
+        fields = ["type=bind", f"source={container_mount.source}", destination]
+        if container_mount.read_only:
+            fields.append("ro=true")
+    return ",".join(_quote_mount_field(field) for field in fields)
