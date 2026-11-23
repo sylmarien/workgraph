@@ -25,8 +25,8 @@ from tests.helpers import (
     find_flag_value,
     read_transcript,
 )
-from workgraph import claude, codex, pi
-from workgraph.harness import AgentInvocation, NodeFailure
+from workgraph.harness import claude, codex, pi
+from workgraph.harness.harness import AgentInvocation, NodeFailure
 
 
 def build_invocation(**fields: Any) -> AgentInvocation:

@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import NamedTuple, cast
 
 from workgraph.git import read_git_output, read_run_git_directory
-from workgraph.harness import find_harness
+from workgraph.harness.harness import find_harness
 from workgraph.user_configuration import (
     Mount,
     NetworkRule,

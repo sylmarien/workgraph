@@ -37,9 +37,9 @@ from tests.helpers import (
     write_state,
     write_workflow,
 )
-from workgraph import show
 from workgraph.cli import main
 from workgraph.run import JOURNAL_FILE, LOCK_FILE, RUN_DIR, STATE_FILE
+from workgraph.view import show
 
 
 def test_lists_every_event_with_its_local_time(

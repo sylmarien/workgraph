@@ -25,7 +25,7 @@ from rich.console import Console
 from rich.text import Text
 
 from workgraph.git import read_head, read_run_git_directory, read_working_tree_git_directory
-from workgraph.harness import (
+from workgraph.harness.harness import (
     AgentInvocation,
     Harness,
     NodeFailure,
@@ -33,8 +33,8 @@ from workgraph.harness import (
     read_last_value,
     split_at_newlines,
 )
-from workgraph.proxy import start_connect_proxy
-from workgraph.sandboxing import (
+from workgraph.sandboxing.proxy import start_connect_proxy
+from workgraph.sandboxing.sandboxing import (
     NODE_RUN_FILE_VARIABLES,
     LeftoverContainer,
     SkippedVariable,

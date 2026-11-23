@@ -6,7 +6,7 @@ import threading
 
 import pytest
 
-from workgraph.proxy import is_refused_address, start_connect_proxy
+from workgraph.sandboxing.proxy import is_refused_address, start_connect_proxy
 
 SOCKET_TIMEOUT_SECONDS = 5
 
@@ -41,7 +41,7 @@ def send_connect(port: int, request_line: str) -> str:
 @pytest.fixture
 def loopback_upstream(monkeypatch: pytest.MonkeyPatch) -> str:
     """Make the proxy accept a loopback upstream, the one address that every test host has."""
-    monkeypatch.setattr("workgraph.proxy.is_refused_address", lambda resolved_ip: False)
+    monkeypatch.setattr("workgraph.sandboxing.proxy.is_refused_address", lambda resolved_ip: False)
     return "127.0.0.1"
 
 

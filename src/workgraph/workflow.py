@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, NoReturn, NotRequired, Required, TypedDict, cast
 
-from workgraph.harness import HARNESS_NAMES
+from workgraph.harness.harness import HARNESS_NAMES
 from workgraph.validation import (
     ACCESS_SHAPE,
     ASCII_NAME_SHAPE,

@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from workgraph import codex
+from workgraph.harness import codex
 
 
 @pytest.mark.parametrize(

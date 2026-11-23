@@ -10,8 +10,8 @@ from typing import Any
 
 from rich.text import Text
 
-from workgraph import claude
-from workgraph.harness import Harness, find_harness, split_lines
+from workgraph.harness import claude
+from workgraph.harness.harness import Harness, find_harness, split_lines
 from workgraph.run import (
     GREY,
     JOURNAL_FILE,

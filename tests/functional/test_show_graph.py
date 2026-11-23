@@ -39,9 +39,9 @@ from tests.helpers import (
     write_state,
     write_workflow,
 )
-from workgraph import graph, show
 from workgraph.cli import main
 from workgraph.run import LOCK_FILE, STATE_FILE
+from workgraph.view import graph, show
 
 GRAPH_ENDED_OUTPUT = """run: observed "issue #5" · spent 1h02m · $2.47 · END
 
