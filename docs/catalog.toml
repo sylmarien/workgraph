@@ -134,7 +134,7 @@ GH_TELEMETRY = "false"
 GH_TOKEN = { source = "WG_GH_ISSUES_TOKEN" }
 GH_TELEMETRY = "false"
 
-# WG_GH_PR_TOKEN holds a fine-grained token with Contents write and Pull requests write.
+# WG_GH_PR_TOKEN holds a fine-grained token with Contents write, Pull requests write, and Issues read.
 # The empty GIT_CONFIG_VALUE_0 resets the credential helpers of the user's git config.
 # GIT_CONFIG_VALUE_1 makes git ask `gh` for the credential of https://github.com.
 # GIT_CONFIG_VALUE_2 and GIT_CONFIG_VALUE_3 rewrite an SSH URL of GitHub to HTTPS.
