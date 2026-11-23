@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.22.0 (2026-11-23)
+
+### Features
+
+- Quote --mount fields that hold a comma or a double quote
+  ([`dc015b1`](https://github.com/sylmarien/workgraph/commit/dc015b170d88af54ad357ddee405ccd2bd4c14d7))
+
+
 ## v0.21.1 (2026-11-23)
 
 ### Bug Fixes
