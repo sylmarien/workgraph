@@ -732,8 +732,16 @@ To run the bundled workflows under sandboxing `"podman"`:
    above `claude-home`, `codex-home`, and `pi-home`.
 4. Set the host variables `WG_GH_READ_TOKEN`, `WG_GH_ISSUES_TOKEN`, and
    `WG_GH_PR_TOKEN` in the environment of workgraph. Each holds a fine-grained
-   GitHub token with the permissions that the comment above its variable entry
-   names.
+   GitHub token with these repository permissions:
+
+   | Host variable | Group | Nodes | Use | Permissions |
+   |---|---|---|---|---|
+   | `WG_GH_READ_TOKEN` | `github-read` | `dispatch`, `validate-plan`, `implement`, `acceptance`, `validate-acceptance`, and the four reviews | read the issue and its comments | Issues read, Contents read |
+   | `WG_GH_ISSUES_TOKEN` | `github-issues` | `diagnose`, `design`, `plan` | read the issue, post and edit its comments, and edit its body | Issues write, Contents read |
+   | `WG_GH_PR_TOKEN` | `github-pr` | `pr` | read the issue, push the branch, open or edit the pull request, and post or edit its acceptance comment | Contents write, Pull requests write, Issues read |
+
+   A push that changes a file under `.github/workflows/` also needs Workflows
+   write on `WG_GH_PR_TOKEN`.
 5. Copy the files of [nested-podman](nested-podman/) into
    `~/.workgraph/nested-podman`.
 
