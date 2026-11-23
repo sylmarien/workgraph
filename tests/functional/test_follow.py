@@ -35,9 +35,9 @@ from tests.helpers import (
     find_event_index,
     write_record,
 )
-from workgraph import show
 from workgraph.cli import main
 from workgraph.run import JOURNAL_FILE, RUN_DIR, build_node_run_file_path, is_in_progress
+from workgraph.view import show
 
 
 def append_output(

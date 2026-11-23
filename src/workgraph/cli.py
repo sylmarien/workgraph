@@ -13,8 +13,7 @@ from rich.text import Text
 from termaid import render_rich
 from termaid.renderer.themes import THEMES
 
-from workgraph.graph import follow_graph, show_graph
-from workgraph.harness import NodeFailure
+from workgraph.harness.harness import NodeFailure
 from workgraph.run import (
     GREY,
     BudgetStop,
@@ -37,8 +36,10 @@ from workgraph.run import (
     resume_run,
     run_workflow,
 )
-from workgraph.sandboxing import SandboxingError
-from workgraph.show import (
+from workgraph.sandboxing.sandboxing import SandboxingError
+from workgraph.user_configuration import UserConfigurationError
+from workgraph.view.graph import follow_graph, show_graph
+from workgraph.view.show import (
     Line,
     StderrLine,
     follow_journal,
@@ -46,7 +47,6 @@ from workgraph.show import (
     show_journal,
     show_node,
 )
-from workgraph.user_configuration import UserConfigurationError
 from workgraph.workflow import (
     END,
     WorkflowError,

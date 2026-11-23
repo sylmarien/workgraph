@@ -17,7 +17,7 @@ from tests.helpers import (
     write_user_configuration,
     write_workflow,
 )
-from workgraph.sandboxing import (
+from workgraph.sandboxing.sandboxing import (
     ContainerMount,
     PreparedDirectory,
     PreparedEntry,

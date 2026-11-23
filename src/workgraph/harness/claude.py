@@ -7,7 +7,7 @@ from typing import Any
 
 from rich.text import Text
 
-from workgraph.harness import (
+from workgraph.harness.harness import (
     AgentInvocation,
     NodeFailure,
     iter_jsonl_events,

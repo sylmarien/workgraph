@@ -25,9 +25,9 @@ from tests.helpers import (
     write_record,
     write_workflow,
 )
-from workgraph import show
 from workgraph.cli import main
 from workgraph.run import JOURNAL_FILE, LOCK_FILE, RUN_DIR
+from workgraph.view import show
 
 CHECKS_HANDOFF = "test:\nGreen."
 

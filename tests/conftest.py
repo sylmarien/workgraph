@@ -8,7 +8,8 @@ from pathlib import Path
 import pytest
 
 from tests.helpers import FROZEN_NOW
-from workgraph import graph, run, show
+from workgraph import run
+from workgraph.view import graph, show
 
 
 @pytest.fixture

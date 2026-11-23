@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from workgraph.harness import HARNESS_NAMES
+from workgraph.harness.harness import HARNESS_NAMES
 from workgraph.validation import (
     ASCII_NAME_SHAPE,
     EXCLUDE_SHAPE,
@@ -36,7 +36,7 @@ from workgraph.validation import (
 from workgraph.workflow import list_levels
 
 if TYPE_CHECKING:
-    from workgraph.sandboxing import PreparedDirectory
+    from workgraph.sandboxing.sandboxing import PreparedDirectory
 
 CATALOG_TABLE_NAMES = ("mounts", "networks", "variables", "containers", "groups")
 TOP_LEVEL_KEYS = ("harnesses", "sandboxing", "podman", *CATALOG_TABLE_NAMES)

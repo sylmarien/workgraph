@@ -16,7 +16,7 @@ from tests.helpers import (
     write_workflow,
     write_workflow_text,
 )
-from workgraph.harness import HARNESS_NAMES
+from workgraph.harness.harness import HARNESS_NAMES
 from workgraph.workflow import (
     AgentSettings,
     ListedWorkflow,

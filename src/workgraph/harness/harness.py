@@ -167,7 +167,7 @@ def read_narration(agent_message_text: str) -> str | None:
 def find_harness(harness_name: str) -> Harness:
     """Return the harness module the name selects."""
     # The harness modules import this module, so the import waits for the call.
-    from workgraph import claude, codex, pi
+    from workgraph.harness import claude, codex, pi
 
     harnesses: dict[str, Harness] = {"claude": claude, "codex": codex, "pi": pi}
     return harnesses[harness_name]

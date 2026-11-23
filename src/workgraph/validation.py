@@ -4,7 +4,7 @@ import re
 from collections.abc import Callable
 from typing import Any, TypeGuard, cast
 
-from workgraph.harness import HARNESS_NAMES
+from workgraph.harness.harness import HARNESS_NAMES
 
 NAME_LIST_SHAPE = "a non-empty list of distinct non-empty strings"
 HARNESS_COMMAND_SHAPE = "a non-empty string or a non-empty list of non-empty strings"

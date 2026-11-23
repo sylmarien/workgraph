@@ -14,7 +14,7 @@ from typing import Any
 
 import pytest
 
-from workgraph.harness import iter_jsonl_events
+from workgraph.harness.harness import iter_jsonl_events
 from workgraph.run import (
     RUN_DIR,
     STATE_FILE,

@@ -10,9 +10,9 @@ from pathlib import Path
 
 from rich.text import Text
 
-from workgraph import show
 from workgraph.run import GREY, format_duration, parse_node_name
-from workgraph.show import (
+from workgraph.view import show
+from workgraph.view.show import (
     DECISION_STYLE,
     Event,
     _RunRecord,
