@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.21.1 (2026-11-23)
+
+### Bug Fixes
+
+- Group the harness, view, and sandboxing modules into subpackages
+  ([`044a98e`](https://github.com/sylmarien/workgraph/commit/044a98ece83aa1df1f7aba1847bef12fda5188ae))
+
+
 ## v0.21.0 (2026-11-23)
 
 ### Features
