@@ -1,0 +1,33 @@
+sandboxing = "podman"
+
+[harnesses]
+claude = "home-claude"
+codex = "home-codex"
+
+[podman]
+image = "home-image"
+selinux = "disabled"
+
+[mounts.cache]
+source = "/srv/home-cache"
+mode = "rw"
+optional = true
+
+[mounts.home-notes]
+source = "/srv/home-notes"
+mode = "ro"
+
+[networks.web]
+hosts = ["home.example.com"]
+
+[variables.token]
+optional = true
+
+[variables.token.set]
+WG_HOME = "home"
+
+[containers.nested]
+unmask_proc = true
+
+[groups]
+base = ["cache", "home-notes"]

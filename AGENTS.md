@@ -2,7 +2,7 @@
 
 workgraph orchestrates development workflows declared as graphs. The
 reference pages are `docs/commands.md`, `docs/workflow-files.md`,
-`docs/agent-definitions.md`, `docs/user-configuration.md`, and
+`docs/agent-definitions.md`, `docs/configuration.md`, and
 `docs/sandboxing.md`.
 The domain language lives in `CONTEXT.md`.
 

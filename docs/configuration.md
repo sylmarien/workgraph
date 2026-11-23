@@ -1,15 +1,62 @@
-# User configuration file
+# Configuration files
 
-The user configuration file `~/.workgraph/config.toml` holds the settings of
-a user for every run. `~` is the home directory.
+The configuration file of a level is its `config.toml`. The three configuration
+files are:
 
-The file holds the keys `harnesses`, `sandboxing`, `podman`, `mounts`,
-`networks`, `variables`, `containers`, and `groups`. `harnesses`, `podman`,
-`mounts`, `networks`, `variables`, `containers`, and `groups` are tables. The keys of `harnesses` are
-`claude`, `codex`, and `pi`.
+- The target configuration file, `<target directory>/.workgraph/config.toml`.
+- The invocation configuration file, `<current directory>/.workgraph/config.toml`.
+- The home configuration file, `~/.workgraph/config.toml`. `~` is the home
+  directory.
 
-`workgraph run` and `workgraph resume` read the file once, before they take
-the lock. No other command reads it.
+The files hold the settings of a run. A file holds the keys `harnesses`,
+`sandboxing`, `podman`, `mounts`, `networks`, `variables`, `containers`, and
+`groups`. `harnesses`, `podman`, `mounts`, `networks`, `variables`,
+`containers`, and `groups` are tables. The keys of `harnesses` are `claude`,
+`codex`, and `pi`.
+
+`workgraph run` and `workgraph resume` read the files once, before they take
+the lock. No other command reads them.
+
+## Levels and merge
+
+The levels, strongest first:
+
+1. `target`: `<target directory>/.workgraph/`. The target directory is the
+   directory that `--directory` names, or the current directory without the
+   flag; see [Commands](commands.md).
+2. `invocation`: `<current directory>/.workgraph/`.
+3. `home`: `~/.workgraph/`.
+
+A directory whose real path equals the real path of a stronger level's directory
+counts once, under the label of the stronger level. Without `--directory`, the
+target level and the invocation level are one level. workgraph reads no
+`config.toml` from the bundled definitions.
+
+A configuration file at any level may set any key. A missing file sets no key.
+The files merge as follows:
+
+- `sandboxing` takes the value of the strongest file that sets it. Without a
+  value, it is `"none"`.
+- `[harnesses]` and `[podman]` merge key by key. Each key takes the value of the
+  strongest file that sets it. A key that no file sets takes its default.
+- `[mounts]`, `[networks]`, `[variables]`, `[containers]`, and `[groups]` merge
+  entry by name. An entry of a stronger file replaces the entry of the same name
+  in the same table as a whole. A key that the stronger entry omits takes its
+  default.
+
+A merged table lists the entries of the strongest file in file order, then the
+entries of each weaker file that no stronger file names, in file order. The
+order of a merged table sets the order of the merged checks; see
+[Validation](#validation).
+
+The merged tables share one name space across the levels. A group of one file
+lists the catalog entries of any file.
+
+A node run with an `rw` mount of the run working tree can write the target
+configuration file and the definitions of the target level. The next `run` or
+`resume` reads them. The target configuration file may set any key, so such a
+node run can change the settings of the next run; see
+[Limits](sandboxing.md#limits).
 
 ## Harnesses
 
@@ -32,15 +79,15 @@ A value is a string or a list of strings:
 - workgraph expands a leading `~` in the executable. It leaves every later
   list item unchanged.
 
-A missing file, or a `[harnesses]` table that omits a harness, gives the
-harness name: `claude`, `codex`, or `pi`.
+A harness that no configuration file sets gives the harness name: `claude`,
+`codex`, or `pi`.
 
 ## Spawns
 
 Every spawn of an agent node runs the harness command of the node's harness,
 followed by the harness arguments. This covers the first spawn, the resumed
 spawn, the fresh spawn of a fallback, and fanned-out agent node runs. The
-harness arguments are the same as without the file.
+harness arguments are the same as without a configuration file.
 
 The stdin of every spawn holds the prompt. A harness command that wraps the
 harness forwards its stdin to the harness.
@@ -251,8 +298,8 @@ holds at least one of the three keys.
 - `open` is `true`. No other value is valid.
 - `open` and `hosts` do not appear in the same network rule.
 
-With sandboxing `"none"`, `loopback_ports` and `open` get the check of the user
-configuration file and have no effect.
+With sandboxing `"none"`, `loopback_ports` and `open` get the checks of the
+configuration files and have no effect.
 
 ## Variable entries
 
@@ -327,7 +374,8 @@ base = ["system", "notes"]
   container setting name, or a group name. A group can list another group.
 - `[mounts]`, `[networks]`, `[variables]`, `[containers]`, and `[groups]` share
   one name space, so a name defines a mount, a network rule, a variable entry,
-  a container setting, or a group.
+  a container setting, or a group. The name space spans the merged tables of
+  every level.
 - A group can list a member twice.
 - The start check expands the groups of the `access` of each node in place. It
   replaces each group name with its members in list order, and it expands each
@@ -343,14 +391,29 @@ every `[mounts.<name>]`, every `[networks.<name>]`, every
 sandboxing modes. They validate
 every group, whether a node lists it or not.
 
-An invalid file makes `run` or `resume` print one message on stderr and exit
-with code 1. No node runs. The run record and the lock file stay unchanged.
+An invalid configuration file or an invalid merged result makes `run` or
+`resume` print one message on stderr and exit with code 1. No node runs. The run record and the lock file stay unchanged.
 
-`<path>` in a message is the absolute path of the file. The messages are:
+workgraph validates in two phases and reports the first error:
+
+1. The [file checks](#file-checks) run on each configuration file on its own,
+   in level order: the target configuration file, the invocation configuration
+   file, then the home configuration file.
+2. The [merged checks](#merged-checks) run on the merged result.
+
+`<path>` in a message is the absolute path of the file.
+
+### File checks
+
+The file checks cover the read and TOML errors, the top-level keys and their
+shapes, `[harnesses]`, `[podman]`, and every entry of `[mounts]`, `[networks]`,
+`[variables]`, `[containers]`, and `[groups]`, except the name space and the
+group members. A message names the file that holds the key. The messages are:
 
 - `<path>: invalid TOML: <reason>` for a file that is not valid TOML.
 - `<path>: unknown key '<key>'` for a top-level key other than `harnesses`,
-  `sandboxing`, `podman`, `mounts`, `networks`, `variables`, and `groups`.
+  `sandboxing`, `podman`, `mounts`, `networks`, `variables`, `containers`, and
+  `groups`.
 - `<path>: unknown key 'harnesses.<key>'` for a key of `harnesses` other than
   `claude`, `codex`, and `pi`.
 - `<path>: 'harnesses' must be a table` for a `harnesses` value that is not a
@@ -420,8 +483,6 @@ with code 1. No node runs. The run record and the lock file stay unchanged.
   for a network rule with both keys.
 - `<path>: 'networks.<name>.hosts' must not list localhost or 127.0.0.1` for a
   `hosts` value that lists either host.
-- `<path>: catalog name '<name>' is defined in 'mounts' and 'networks'` for a
-  name that both tables define.
 - `<path>: 'variables' must be a table` for a `variables` value that is not a
   table.
 - `<path>: catalog name '<name>' must be a non-empty string of ASCII letters, digits, '_', and '-'`
@@ -442,9 +503,6 @@ with code 1. No node runs. The run record and the lock file stay unchanged.
   for a reserved variable name.
 - `<path>: 'variables.<name>.set.<variable>' must be a string without a NUL character or a { source } table whose source is a non-empty string of ASCII letters, digits, and '_' that does not start with a digit`
   for a value of another shape.
-- `<path>: catalog name '<name>' is defined in 'mounts' and 'variables'` for a
-  name that both tables define. The same message form covers `'networks' and
-  'variables'`.
 - `<path>: 'containers' must be a table` for a `containers` value that is not a
   table.
 - `<path>: catalog name '<name>' must be a non-empty string of ASCII letters, digits, '_', and '-'`
@@ -457,24 +515,11 @@ with code 1. No node runs. The run record and the lock file stay unchanged.
   `unmask_proc` value of another shape.
 - `<path>: 'containers.<name>.unmask_proc' is required` for a container setting
   without `unmask_proc`.
-- `<path>: catalog name '<name>' is defined in 'mounts' and 'containers'` for a
-  name that both tables define. The same message form covers `'networks' and
-  'containers'` and `'variables' and 'containers'`.
 - `<path>: 'groups' must be a table` for a `groups` value that is not a table.
 - `<path>: catalog name '<name>' must be a non-empty string of ASCII letters, digits, '_', and '-'`
   for a group name of another shape.
 - `<path>: 'groups.<name>' must be a non-empty list of non-empty strings of ASCII letters, digits, '_', and '-'`
   for a group value of another shape.
-- `<path>: catalog name '<name>' is defined in 'mounts' and 'groups'` for a
-  name that both tables define. The same message form covers `'networks' and
-  'groups'`, `'variables' and 'groups'`, and `'containers' and 'groups'`.
-- `<path>: group '<group>' lists '<name>', which is not in the catalog` for a
-  member that no table of the catalog defines.
-- `<path>: groups form a cycle: <g1> → <g2> → … → <g1>` for a group that
-  reaches itself through its members.
-- `<path>: 'podman.image' is required when 'sandboxing' is "podman"` for
-  sandboxing `"podman"` without `image`. workgraph reports this message only
-  after every other message.
 - `<path>: <reason>` for a file that exists and cannot be read. The reason is
   the error of the operating system, such as `Is a directory`.
 
@@ -491,7 +536,6 @@ checks the following in this order:
 4. the presence of one of the three keys
 5. `open` with `hosts`
 6. the refusal of `localhost` and `127.0.0.1`
-7. the name space
 
 It reports the network rule messages after the messages of `[mounts]` and before
 the messages of `[variables]`.
@@ -505,20 +549,55 @@ entry, it checks the following in this order:
 4. the presence of `set`
 5. each variable of `set` in table order: its name, its reservation, then its
    value
-6. the name space with `[mounts]`, then with `[networks]`
 
 It reports the variable entry messages after the messages of `[networks]` and
 before the messages of `[containers]`.
 
 workgraph then checks the container settings in file order. For each container
 setting, it checks the name, the value, the keys and their shapes in table
-order, the presence of `unmask_proc`, and then the name space with `[mounts]`,
-`[networks]`, and `[variables]`. It reports the container setting messages
-after the messages of `[variables]` and before the messages of `[groups]`.
+order, and the presence of `unmask_proc`. It reports the container setting
+messages after the messages of `[variables]` and before the messages of
+`[groups]`.
 
 workgraph then checks the groups in file order. For each group, it checks the
-name, the value, the name space with `[mounts]`, the name space with
-`[networks]`, the name space with `[variables]`, the name space with
-`[containers]`, and then each member in list order. After the last group, it checks the cycles. It reports the group
-messages after the messages of `[containers]` and before the
-`'podman.image' is required` message.
+name and the value. It reports the group messages after the messages of
+`[containers]`.
+
+### Merged checks
+
+The merged checks run on the merged tables, in merged order, after the file
+checks of every file pass. They run in this order:
+
+1. The name space of each network rule: the name is not a mount.
+2. The name space of each variable entry: the name is not a mount, then not a
+   network rule.
+3. The name space of each container setting: the name is not a mount, a network
+   rule, or a variable entry.
+4. For each group, its name space: the name is not a mount, a network rule, a
+   variable entry, or a container setting. Then each member in list order: a
+   member is a mount, a network rule, a variable entry, a container setting, or a
+   group.
+5. The cycles of the groups.
+6. The `podman.image` requirement.
+
+The messages are:
+
+- `<path>: catalog name '<name>' is defined in 'mounts' and 'networks'` for a
+  name that both tables define. The same message form covers `'mounts' and
+  'variables'`, `'networks' and 'variables'`, `'mounts' and 'containers'`,
+  `'networks' and 'containers'`, `'variables' and 'containers'`, and each pair
+  of one of these tables with `'groups'`.
+- `<path>: group '<group>' lists '<name>', which is not in the catalog` for a
+  member that no merged table defines.
+- `<path>: groups form a cycle: <g1> → <g2> → … → <g1>` for a group that
+  reaches itself through its members.
+- `<path>: 'podman.image' is required when 'sandboxing' is "podman"` for
+  sandboxing `"podman"` without `image` in any file.
+
+A merged check names one file:
+
+- For a name that two tables define, the file of the entry of the stronger
+  level, or the one file that holds both entries.
+- For a group member that no table defines, the file of the group.
+- For a cycle, the file of the first group of the reported cycle.
+- For a missing `podman.image`, the file whose `sandboxing` value applies.

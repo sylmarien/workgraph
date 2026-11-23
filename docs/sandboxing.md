@@ -1,11 +1,13 @@
 # Sandboxing
 
 Sandboxing isolates the spawns of a run. The key `sandboxing` of the
-[user configuration file](user-configuration.md#sandboxing) selects it:
-`"podman"` runs every spawn in a rootless podman container, and `"none"` runs
-every spawn on the host. A node lists the mounts, the network rules, the
-variable entries, and the groups of the catalog in its `access` setting, and its
-container receives every mount that the access reaches.
+configuration files of the target level, the invocation level, and the home level
+selects it; see [Levels and merge](configuration.md#levels-and-merge) and
+[Sandboxing](configuration.md#sandboxing). `"podman"` runs every spawn in a
+rootless podman container, and `"none"` runs every spawn on the host. A node
+lists the mounts, the network rules, the variable entries, and the groups of the
+catalog in its `access` setting, and its container receives every mount that the
+access reaches.
 
 ## Container
 
@@ -169,7 +171,7 @@ destination, workgraph creates no home directory.
 ## Prepared mounts
 
 A mount with `include`, `exclude`, or `copy` is a prepared mount; see
-[Mounts](user-configuration.md#mounts). With sandboxing `"podman"`, the
+[Mounts](configuration.md#mounts). With sandboxing `"podman"`, the
 [access check](#access-check) computes the entries of each kept prepared
 mount and its created directories, the directories that workgraph creates in
 its prepared directory. The prepared directory of the mount `<name>` is
@@ -314,7 +316,7 @@ a variable entry has no effect.
 ## Network
 
 The allowlist of a node run is the union of the `host:port` pairs of the
-[network rules](user-configuration.md#network-rules) of its expanded access. The
+[network rules](configuration.md#network-rules) of its expanded access. The
 loopback ports of a node run are the union of the `loopback_ports` of the
 network rules of its expanded access. An open rule is a network rule with
 `open = true`. A node run with hosts is a node run whose expanded access reaches
@@ -471,7 +473,7 @@ spawn and leaves the run record unchanged.
 ### Podman check
 
 The podman check tests that `podman` resolves through `PATH`. It runs after
-`run` or `resume` reads the user configuration file and before it takes the
+`run` or `resume` reads the configuration files and before it takes the
 lock. When `podman` does not resolve, the command prints the following message
 and creates no lock file:
 
@@ -725,8 +727,9 @@ workflows `wg` and `wg-eco` reach. The workflows list these 14 names in their
 
 To run the bundled workflows under sandboxing `"podman"`:
 
-1. Copy the five tables of `catalog.toml` into the user configuration file.
-2. Set `sandboxing = "podman"` and the `[podman]` table with `image` in the user
+1. Copy the five tables of `catalog.toml` into a configuration file, such as the
+   home configuration file `~/.workgraph/config.toml`.
+2. Set `sandboxing = "podman"` and the `[podman]` table with `image` in a
    configuration file.
 3. Create and log in to each harness home, with the commands in the comment
    above `claude-home`, `codex-home`, and `pi-home`.
@@ -747,6 +750,10 @@ To run the bundled workflows under sandboxing `"podman"`:
 
 ## Limits
 
+- A node run with an `rw` mount of the run working tree can write the target
+  configuration file and the definitions of the target level. The next `run` or
+  `resume` reads them; see
+  [Levels and merge](configuration.md#levels-and-merge).
 - A source path, a destination path, or an entry path that holds a comma breaks
   the `--mount` value. The start check does not refuse such a path.
 - A `resume` keeps the paths that a prepared directory holds. An `exclude` that

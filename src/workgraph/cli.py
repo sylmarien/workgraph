@@ -81,7 +81,7 @@ def main(argv: list[str] | None = None) -> int:
         case "viz":
             return _print_viz(args)
         case "list-workflows":
-            return _print_workflows()
+            return _print_workflows(args)
         case _:
             parser.print_help()
             return 0
@@ -94,8 +94,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--directory",
         type=_parse_directory_argument,
         default=Path("."),
-        help="Directory the run executes in and stores its state in;"
-        " workflow and agent files still resolve from the invocation directory.",
+        help="Directory that the run executes in, stores its run record in, and resolves files from first.",
     )
     subparsers = parser.add_subparsers(dest="command")
     _add_run_parser(subparsers)
@@ -106,7 +105,7 @@ def _build_parser() -> argparse.ArgumentParser:
     _add_viz_parser(subparsers)
     subparsers.add_parser(
         "list-workflows",
-        help="List the workflows run resolves, with their sources and descriptions.",
+        help="List the workflows run resolves, with their labels, paths, and descriptions.",
     )
     return parser
 
@@ -252,7 +251,7 @@ def _run(args: argparse.Namespace) -> int:
     def command_action() -> None:
         run_workflow(
             args.workflow,
-            load_workflow(args.workflow),
+            load_workflow(args.workflow, args.directory),
             args.input,
             args.directory,
             discard_stopped_run=args.discard,
@@ -287,7 +286,7 @@ def _print_status(args: argparse.Namespace) -> int:
         if state["node"] == END:
             echo(format_stop_line(state, "end"))
             return
-        workflow = load_workflow(state["workflow"])
+        workflow = load_workflow(state["workflow"], args.directory)
         last_event = journal[-1] if journal else {}
         stopped = last_event.get("event") == "stop"
         stop_reason = last_event["reason"] if stopped else "interrupted"
@@ -395,7 +394,7 @@ def _report_exit_code(command_action: Callable[[], None]) -> int:
 
 def _print_viz(args: argparse.Namespace) -> int:
     try:
-        workflow = load_workflow(args.workflow)
+        workflow = load_workflow(args.workflow, args.directory)
     except WorkflowError as error:
         print(error, file=sys.stderr)
         return 1
@@ -421,10 +420,14 @@ def _print_viz(args: argparse.Namespace) -> int:
     return 0
 
 
-def _print_workflows() -> int:
+def _print_workflows(args: argparse.Namespace) -> int:
     lines: list[Line] = []
-    for listed_workflow in list_workflows():
-        lines.append(Text(f"{listed_workflow.name}  ").append(listed_workflow.source, GREY))
+    for listed_workflow in list_workflows(args.directory):
+        lines.append(
+            Text(f"{listed_workflow.name}  ").append(
+                f"{listed_workflow.label}  {listed_workflow.path}", GREY
+            )
+        )
         if listed_workflow.error is not None:
             body = [f"error: {listed_workflow.error}"]
         else:

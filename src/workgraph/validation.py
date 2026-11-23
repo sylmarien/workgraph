@@ -1,4 +1,4 @@
-"""The shapes of the values of the workflow file and the user configuration file, and their check."""
+"""The shapes of the values of the workflow file and the configuration files, and their check."""
 
 import re
 from collections.abc import Callable

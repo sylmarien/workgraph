@@ -1,0 +1,20 @@
+start = "plan"
+
+[defaults]
+harness = "claude"
+model = "opus"
+effort = "high"
+
+[nodes.plan]
+agent = "planner"
+outcomes = ["done"]
+
+[nodes.plan.transitions]
+done = "report"
+
+[nodes.report]
+script = "report"
+
+[nodes.report.transitions]
+pass = "END"
+fail = "END"

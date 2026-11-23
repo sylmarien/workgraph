@@ -37,6 +37,7 @@ from tests.helpers import (
     read_spawn_prompts,
     write_agent,
     write_record,
+    write_script,
     write_workflow,
 )
 from workgraph import run
@@ -545,6 +546,103 @@ def test_directory_agents_resolve_from_invocation_and_run_in_the_target(
     assert main(["--directory", str(target_directory), "run", "agents", "input"]) == 0
     [argv] = read_spawn_argv(target_directory)
     assert "You are the planner." in find_flag_value(argv, "--agents")
+
+
+def test_directory_takes_the_workflow_the_agent_definition_and_the_script_from_the_target_level(
+    project: Path,
+    home: Path,
+    target_directory: Path,
+    fake_claude: None,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    levels: list[tuple[str, Path, dict[str, object] | None]] = [
+        ("target", target_directory, None),
+        ("invocation", project, {"defaults.model": "sonnet"}),
+        ("home", home, {"defaults.model": "haiku"}),
+    ]
+    for level, base_directory, overrides in levels:
+        write_workflow(base_directory, "agent_then_script", overrides, workflow_name="demo")
+        write_agent(base_directory, "planner", f"You are the planner of the {level} level.")
+        write_script(base_directory, "report", f"print('report of the {level} level')\n")
+    queue_responses(target_directory, build_outcome_response("done"))
+    assert main(["--directory", str(target_directory), "run", "demo", "input"]) == 0
+    captured = capsys.readouterr()
+    assert mask_durations(captured.out) == "plan: done\nreport: pass\nEND · spent Ns\n"
+    assert captured.err == ""
+    [argv] = read_spawn_argv(target_directory)
+    assert find_flag_value(argv, "--model") == "opus"
+    assert json.loads(find_flag_value(argv, "--agents")) == {
+        "planner": {"description": "planner", "prompt": "You are the planner of the target level."}
+    }
+    assert (
+        read_project_output("report#1", "stdout", target_directory)
+        == "report of the target level\n"
+    )
+    assert read_project_state(target_directory) == {
+        "workflow": "demo",
+        "input": "input",
+        "node": "END",
+        "visits": {"plan": 1, "report": 1},
+        "node_runs": {"plan": 1, "report": 1},
+        "spent_time": ANY_SPENT_SECONDS,
+        "spent_cost": 0,
+    }
+
+
+def test_status_viz_and_resume_resolve_from_the_target_level_in_another_directory(
+    project: Path,
+    target_directory: Path,
+    fake_claude: None,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    write_workflow(target_directory, "gated_agents", workflow_name="demo")
+    queue_responses(
+        target_directory, build_outcome_response("done"), build_outcome_response("done")
+    )
+    outside = project.parent / "outside"
+    outside.mkdir()
+    monkeypatch.chdir(outside)
+    assert main(["--directory", str(target_directory), "run", "demo", "input"]) == 4
+    captured = capsys.readouterr()
+    assert mask_durations(captured.out) == (
+        "plan: done\napprove: parked\nparked at approve: Ship the plan? · spent Ns\n"
+        "No review material.\n"
+    )
+    assert captured.err == ""
+    assert main(["--directory", str(target_directory), "status"]) == 0
+    captured = capsys.readouterr()
+    assert mask_durations(captured.out) == (
+        "parked at approve: Ship the plan? · spent Ns\nNo review material.\nspent time: N s\n"
+    )
+    assert captured.err == ""
+    assert main(["--directory", str(target_directory), "viz", "--mermaid", "demo"]) == 0
+    captured = capsys.readouterr()
+    assert captured.out == (
+        "flowchart TD\n"
+        "    plan([plan])\n"
+        "    plan -->|done| approve\n"
+        "    plan -->|LIMIT| approve\n"
+        "    approve{{approve}}\n"
+        "    approve -->|accept| build\n"
+        "    approve -->|reject| plan\n"
+        "    build -->|done| END\n"
+        "    build -->|rework| plan\n"
+    )
+    assert captured.err == ""
+    assert main(["--directory", str(target_directory), "resume", "--decision", "accept"]) == 0
+    captured = capsys.readouterr()
+    assert mask_durations(captured.out) == "approve: accept\nbuild: done\nEND · spent Ns\n"
+    assert captured.err == ""
+    assert read_project_state(target_directory) == {
+        "workflow": "demo",
+        "input": "input",
+        "node": "END",
+        "visits": {"plan": 1},
+        "node_runs": {"plan": 1, "build": 1},
+        "spent_time": ANY_SPENT_SECONDS,
+        "spent_cost": 0,
+    }
 
 
 def test_directory_resume_reads_target_state_and_invocation_workflow(

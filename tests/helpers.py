@@ -124,12 +124,12 @@ def write_script(base_directory: Path, script_name: str, script_text: str) -> No
     (directory / f"{script_name}.py").write_text(script_text)
 
 
-def write_user_configuration_text(home: Path, configuration: str | bytes) -> Path:
-    """Write the user configuration file under the home directory and return its path.
+def write_user_configuration_text(base_directory: Path, configuration: str | bytes) -> Path:
+    """Write the configuration file into .workgraph under the base directory and return its path.
 
     Only a test of a file that does not parse as TOML writes the text itself.
     """
-    path = home / ".workgraph" / "config.toml"
+    path = base_directory / ".workgraph" / "config.toml"
     path.parent.mkdir(parents=True, exist_ok=True)
     if isinstance(configuration, str):
         path.write_text(configuration)
@@ -139,9 +139,9 @@ def write_user_configuration_text(home: Path, configuration: str | bytes) -> Pat
 
 
 def write_user_configuration(
-    home: Path, name: str, overrides: dict[str, object] | None = None
+    base_directory: Path, name: str, overrides: dict[str, object] | None = None
 ) -> Path:
-    """Write the user configuration file of tests/configs with the overrides and return its path.
+    """Write the configuration file of tests/configs under the base directory and return its path.
 
     The overrides follow the rules of write_workflow.
     """
@@ -149,7 +149,7 @@ def write_user_configuration(
         (USER_CONFIGURATION_CONFIGS_DIR / f"{name}.toml").read_text()
     )
     _apply_overrides(configuration_document, overrides or {})
-    return write_user_configuration_text(home, configuration_document.as_string())
+    return write_user_configuration_text(base_directory, configuration_document.as_string())
 
 
 PODMAN_IMAGE = "docker.io/library/debian:bookworm-slim"
@@ -198,7 +198,8 @@ def build_missing_agent_definition_message(node_name: str, agent_name: str) -> s
     """Build the message for an agent node whose definition no directory holds."""
     return (
         f"node '{node_name}': agent definition '{agent_name}' not found in .workgraph/agents "
-        "of the invocation directory or the home directory, nor among the bundled agents"
+        "of the target directory, the invocation directory, or the home directory, "
+        "nor among the bundled agents"
     )
 
 
@@ -219,6 +220,39 @@ def _apply_overrides(document: tomlkit.TOMLDocument, overrides: dict[str, object
             table[last_key] = value
 
 
+def _build_workflow_document(
+    name: str, overrides: dict[str, object] | None
+) -> tomlkit.TOMLDocument:
+    """Parse the scenario file of tests/configs and apply the overrides."""
+    workflow_document = tomlkit.parse((WORKFLOW_CONFIGS_DIR / f"{name}.toml").read_text())
+    _apply_overrides(workflow_document, overrides or {})
+    return workflow_document
+
+
+def write_bundled_workflow(
+    bundled_definitions: Path,
+    name: str,
+    overrides: dict[str, object] | None = None,
+    workflow_name: str | None = None,
+) -> Path:
+    """Write the scenario file with the overrides into the bundled definitions and return its path.
+
+    The overrides follow the rules of write_workflow. The workflow must not name an agent.
+    """
+    path = bundled_definitions / "workflows" / f"{workflow_name or name}.toml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(_build_workflow_document(name, overrides).as_string())
+    return path
+
+
+def write_bundled_script(bundled_definitions: Path, script_name: str) -> Path:
+    """Write an empty script into the bundled definitions and return its path."""
+    path = bundled_definitions / "scripts" / f"{script_name}.py"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("")
+    return path
+
+
 def write_workflow(
     base_directory: Path,
     name: str,
@@ -229,8 +263,7 @@ def write_workflow(
 
     Each override key is a dotted key path that must exist; a None value deletes the key.
     """
-    workflow_document = tomlkit.parse((WORKFLOW_CONFIGS_DIR / f"{name}.toml").read_text())
-    _apply_overrides(workflow_document, overrides or {})
+    workflow_document = _build_workflow_document(name, overrides)
     write_workflow_text(base_directory, workflow_name or name, workflow_document.as_string())
     nodes = workflow_document["nodes"]
     # A scenario of an invalid workflow may override the nodes or a node with a scalar.

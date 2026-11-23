@@ -1057,6 +1057,112 @@ def test_podman_sandboxing_without_an_image_refuses_the_run(
     assert len(read_spawn_argv(project)) == 1
 
 
+# The fixture name and the overrides of the configuration file of a level.
+LevelConfiguration = tuple[str, dict[str, object]]
+HOME_MOUNT_MODE_ERROR_CONFIGURATION: LevelConfiguration = (
+    "every_key",
+    {"mounts.cache": {"source": "/srv/cache", "mode": "rx"}},
+)
+HOME_MOUNT_MODE_ERROR_MESSAGE = f"'mounts.cache.mode' must be {MODE_SHAPE}"
+# The pytest id of each case maps to the configuration of each level that holds a file, the level
+# of the file that the message names, and the message after `<path>: `.
+CONFIGURATION_ACROSS_LEVELS_CASES: dict[str, tuple[dict[str, LevelConfiguration], str, str]] = {
+    "home-shape-error": (
+        {"home": HOME_MOUNT_MODE_ERROR_CONFIGURATION},
+        "home",
+        HOME_MOUNT_MODE_ERROR_MESSAGE,
+    ),
+    "target-shape-error-first": (
+        {
+            "home": HOME_MOUNT_MODE_ERROR_CONFIGURATION,
+            "target": ("every_key", {"mounts.cache.mode": None}),
+        },
+        "target",
+        "'mounts.cache.mode' is required",
+    ),
+    "home-shape-error-before-target-member": (
+        {
+            "home": HOME_MOUNT_MODE_ERROR_CONFIGURATION,
+            "target": ("every_key", {"groups.base": ["missing"]}),
+        },
+        "home",
+        HOME_MOUNT_MODE_ERROR_MESSAGE,
+    ),
+    "target-mount-and-home-network-of-one-name": (
+        {
+            "target": ("every_key", {}),
+            "home": (
+                "every_key",
+                {"mounts.cache": None, "networks": {"cache": VALID_NETWORK_RULE}},
+            ),
+        },
+        "target",
+        "catalog name 'cache' is defined in 'mounts' and 'networks'",
+    ),
+    "home-mount-and-target-network-of-one-name": (
+        {
+            "target": (
+                "every_key",
+                {"mounts.cache": None, "networks": {"cache": VALID_NETWORK_RULE}},
+            ),
+            "home": ("every_key", {}),
+        },
+        "target",
+        "catalog name 'cache' is defined in 'mounts' and 'networks'",
+    ),
+    "target-group-with-a-missing-member": (
+        {"target": ("every_key", {"groups": {"g": ["missing"]}})},
+        "target",
+        "group 'g' lists 'missing', which is not in the catalog",
+    ),
+    "cycle-across-levels": (
+        {
+            "home": ("every_key", {"groups": {"a": ["b"]}}),
+            "target": ("every_key", {"groups": {"b": ["a"]}}),
+        },
+        "target",
+        "groups form a cycle: b → a → b",
+    ),
+    "invocation-podman-without-image": (
+        {"invocation": ("podman", {"podman": None})},
+        "invocation",
+        "'podman.image' is required when 'sandboxing' is \"podman\"",
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    ("level_configurations", "named_level", "message"),
+    CONFIGURATION_ACROSS_LEVELS_CASES.values(),
+    ids=CONFIGURATION_ACROSS_LEVELS_CASES.keys(),
+)
+def test_an_invalid_configuration_across_levels_refuses_the_run(
+    project: Path,
+    home: Path,
+    fake_claude: None,
+    capsys: pytest.CaptureFixture[str],
+    level_configurations: dict[str, LevelConfiguration],
+    named_level: str,
+    message: str,
+) -> None:
+    target = project.parent / "target"
+    target.mkdir()
+    level_directories = {"target": target, "invocation": project, "home": home}
+    write_agents_project(project, "claude")
+    queue_responses(target, DONE_RESPONSES["claude"])
+    configuration_paths = {
+        level: write_user_configuration(level_directories[level], *level_configuration)
+        for level, level_configuration in level_configurations.items()
+    }
+    assert main(["--directory", str(target), "run", "agents", "issue #9"]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == f"{configuration_paths[named_level]}: {message}\n"
+    assert not (target / RUN_DIR).exists()
+    assert not (target / LOCK_FILE).exists()
+    assert not (target / "claude-calls.txt").exists()
+
+
 @pytest.mark.parametrize(
     "sandboxing_value",
     ["none", None],

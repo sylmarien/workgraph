@@ -122,8 +122,8 @@ then eight sections.
 
 The semver category states what the user does after upgrading:
 
-- `major`: the user must change a workflow file, an agent definition, the
-  user configuration file, or a command line.
+- `major`: the user must change a workflow file, an agent definition, a
+  configuration file, or a command line.
 - `minor`: the change adds behavior and the user changes nothing.
 - `patch`: every other change.
 

@@ -8,7 +8,8 @@
   on stderr, exits 1, and keeps the record. A malformed state file makes `run`
   refuse the same way, with the `malformed run state at <path>: <reason>` line.
   `--discard` wipes that record and starts a new run. `run` reads the
-  [user configuration file](user-configuration.md) before it takes the lock.
+  [configuration files](configuration.md) of the target level, the invocation
+  level, and the home level before it takes the lock.
   With sandboxing `"podman"`, `run` applies the podman check before the lock
   and the start check inside the lock; see [Sandboxing](sandboxing.md#start-check).
   With sandboxing `"podman"`, `run` then removes the leftover containers of the
@@ -27,7 +28,8 @@
   `--instruction` when the transition of the decision targets `END`: it prints
   `the <decision> transition of gate '<gate>' targets END; drop --instruction`
   on stderr, exits 1, and changes nothing. `resume` reads the
-  [user configuration file](user-configuration.md) before it takes the lock.
+  [configuration files](configuration.md) of the target level, the invocation
+  level, and the home level before it takes the lock.
   With sandboxing `"podman"`, `resume` applies the podman check before the
   lock and the start check inside the lock; see
   [Sandboxing](sandboxing.md#start-check). With sandboxing `"podman"`, `resume`
@@ -212,14 +214,15 @@
   ascii styles widen the diagram to the terminal width. `--theme <name>` picks
   one of termaid's color themes; `--help` lists them.
 - `workgraph list-workflows` — list every workflow `run` resolves, sorted by
-  name. Each entry starts with a header line: the name, two spaces, and the
-  source. The body lines follow, indented by four spaces, and hold the
-  workflow's `description` without its surrounding whitespace. The source is
-  `project` for the invocation directory, `home` for the home directory, and
-  `bundled` for the package. A name appears once, and its entry describes the
-  file `run` uses. A file that fails to load appears with the body line
-  `error: <message>`. The command exits 0, including when an entry shows an
-  error.
+  name. Each entry starts with a header line: `<name>  <label>  <path>`, the
+  fields separated by two spaces. The body lines follow, indented by four
+  spaces, and hold the workflow's `description` without its surrounding
+  whitespace. The label is `target`, `invocation`, or `home` for the level that
+  holds the file, and `bundled` for the package. The path is the real path of
+  the file that `run` uses. On a terminal, the label and the path print in
+  grey. A name appears once, and its entry describes the file `run` uses. A
+  file that fails to load appears with the body line `error: <message>`. The
+  command exits 0, including when an entry shows an error.
 
 A follow polls the run record every 0.5 s and never writes to it. For a
 stopped run without `--until-end`, or for an ended node run, it prints the
@@ -231,11 +234,22 @@ same output as the command without `--follow`. It exits 0 at its end, and
   the record.
 
 Every subcommand takes `--directory <dir>` ahead of it:
-`workgraph --directory <dir> run <workflow> "<input>"`. The flag separates
-resolution from execution:
+`workgraph --directory <dir> run <workflow> "<input>"`. The directory `<dir>`
+is the target directory; without the flag, it is the current directory. The
+flag names the directory that the run executes in, stores its run record in,
+and resolves files from first:
 
-- `workgraph` resolves the workflow TOML and the agent definitions from the
-  invocation directory.
+- `run`, `resume`, `status`, `viz`, and `list-workflows` resolve a workflow, an
+  agent definition, and a script from the strongest level that holds the file,
+  then from the bundled definitions. The levels, strongest first:
+  1. `target`: `<dir>/.workgraph/`.
+  2. `invocation`: `<current directory>/.workgraph/`.
+  3. `home`: `~/.workgraph/`.
+
+  A directory whose real path equals the real path of a stronger level's
+  directory counts once, under the label of the stronger level. Without the
+  flag, the target level and the invocation level are one level with the label
+  `target`.
 - Nodes execute in `<dir>`, and the run record is stored there:
   - `.workgraph/run/state.json`: the run state.
   - `.workgraph/run/journal.jsonl`: the journal, one JSON event per line.
@@ -254,13 +268,10 @@ resolution from execution:
   The run holds a lock on `.workgraph/run.lock` while it is in progress. The
   file stays on disk after the run.
 - `resume` reads the state from `<dir>` and re-resolves the workflow from the
-  invocation directory, so a run resumes from the directory it was started
-  from.
-- `viz` and `list-workflows` accept the flag and ignore it: they only resolve
-  files.
+  levels of `<dir>`.
 
-Without the flag, both directories are the current directory. `workgraph`
-can therefore run one directory's workflows in another directory.
+With the flag, `workgraph` can run the workflows of the invocation level in
+another directory.
 
 A run prints one line per node run: `<node>: <outcome>`, `<node>: failure`, or
 `<map>: escalation` for a map node run that ends with the escalation of a
@@ -277,7 +288,7 @@ The line is colored on a terminal and plain when piped. Exit codes:
 
 - `0` — the run reached `END`.
 - `1` — usage error, invalid workflow, an invalid
-  [user configuration file](user-configuration.md#validation), a run already
+  [configuration file](configuration.md#validation), a run already
   in progress, a stopped run in the directory, nothing to resume, or a
   malformed run state.
 - `2` — failure: a node run ended without an outcome. The error names the
