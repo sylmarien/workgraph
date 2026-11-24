@@ -1,0 +1,10 @@
+{"type": "system", "subtype": "init", "session_id": "T-1", "tools": ["Bash", "Read", "Task"], "agent_mode": "medium"}
+{"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": "issue #5"}]}, "parent_tool_use_id": null, "session_id": "T-1"}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "Reading run.py.\nDone."}], "stop_reason": "end_turn"}, "parent_tool_use_id": null, "session_id": "T-1"}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "toolu_01", "name": "Bash", "input": {"command": "ls"}}], "stop_reason": "tool_use"}, "parent_tool_use_id": null, "session_id": "T-1"}
+{"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_01", "content": "run.py\n"}]}, "parent_tool_use_id": null, "session_id": "T-1"}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "toolu_02", "name": "Task", "input": {"description": "Read run.py", "prompt": "Summarize run.py."}}], "stop_reason": "tool_use"}, "parent_tool_use_id": null, "session_id": "T-1"}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "toolu_03", "name": "Read", "input": {"file_path": "src/workgraph/run.py"}}, {"type": "text", "text": "run.py runs the nodes."}], "stop_reason": "tool_use"}, "parent_tool_use_id": "toolu_02", "session_id": "T-1"}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "{\"note\": \"prose that is a JSON object\"}"}], "stop_reason": "end_turn"}, "parent_tool_use_id": null, "session_id": "T-1"}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "{\"outcome\": \"done\", \"handoff\": \"Plan.\\nTwo steps.\"}"}], "stop_reason": "end_turn"}, "parent_tool_use_id": null, "session_id": "T-1"}
+{"type": "result", "subtype": "success", "is_error": false, "result": "{\"outcome\": \"done\", \"handoff\": \"Plan.\\nTwo steps.\"}", "session_id": "T-1"}

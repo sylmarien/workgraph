@@ -1,6 +1,7 @@
 """Tests for cost accounting, the cost budget, and cost grants."""
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -8,6 +9,7 @@ import pytest
 from tests.helpers import (
     ANY_SPENT_SECONDS,
     PLANNER_DEFINITION,
+    build_amp_response,
     build_claude_session_event,
     build_codex_event,
     build_codex_response,
@@ -22,9 +24,11 @@ from tests.helpers import (
     mask_durations,
     queue_agent_responses,
     queue_responses,
+    queue_usage_responses,
     read_project_journal,
     read_project_state,
     read_spawn_prompts,
+    read_usage_queries,
     set_up_cost_run,
     write_agent,
     write_workflow,
@@ -338,6 +342,60 @@ def test_a_failed_codex_node_run_counts_its_estimated_cost(
     assert read_project_state()["spent_cost"] == pytest.approx(0.22)
     [end_event] = [event for event in read_project_journal() if event["event"] == "end"]
     assert end_event["cost"] == pytest.approx(0.22)
+
+
+def test_an_amp_node_run_adds_the_credits_and_the_estimate_of_its_spawn(
+    project: Path, fake_amp: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(
+        project,
+        "agents",
+        {"defaults.harness": "amp", "defaults.model": "medium", "defaults.effort": "high"},
+    )
+    write_agent(project, "planner", PLANNER_DEFINITION)
+    queue_responses(project, build_amp_response("done"))
+    queue_usage_responses(
+        project,
+        "Cost: $0.10\\nYour personal Anthropic was used for some inference, with an estimated "
+        "token list price of $0.02.",
+    )
+    assert main(["run", "agents", "issue #9"]) == 0
+    assert mask_durations(capsys.readouterr().out) == "plan: done\nEND · spent Ns · $0.12\n"
+    assert read_project_state()["spent_cost"] == pytest.approx(0.12)
+    assert main(["show-node", "plan#1"]) == 0
+    assert "cost     $0.12  spent $0.12" in capsys.readouterr().out.splitlines()
+
+
+def test_an_amp_usage_query_covers_the_spawn_window_of_its_session(
+    project: Path, fake_amp: None
+) -> None:
+    write_workflow(project, "agents", {"defaults.harness": "amp"})
+    write_agent(project, "planner", PLANNER_DEFINITION)
+    queue_responses(project, build_amp_response("done", session="T-7"))
+    assert main(["run", "agents", "issue #9"]) == 0
+    first_query, second_query = read_usage_queries(project)
+    assert first_query == second_query
+    assert re.fullmatch(
+        r"threads usage T-7 --details --start \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ"
+        r" --end \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ",
+        first_query,
+    )
+
+
+def test_an_amp_spawn_whose_usage_is_unavailable_counts_zero_with_a_warning(
+    project: Path, fake_amp: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "agents", {"defaults.harness": "amp"})
+    write_agent(project, "planner", PLANNER_DEFINITION)
+    queue_responses(project, build_amp_response("done"))
+    queue_usage_responses(project, "Usage information is currently unavailable for this thread.")
+    assert main(["run", "agents", "issue #9"]) == 0
+    captured = capsys.readouterr()
+    assert captured.err == (
+        "warning: node run 'plan#1': the harness reports no usage for session T-1;"
+        " the spawn counts $0\n"
+    )
+    assert read_project_state()["spent_cost"] == 0.0
 
 
 def test_a_pi_node_run_sums_the_costs_pi_reports_per_model_call_compaction_and_cache_warm(

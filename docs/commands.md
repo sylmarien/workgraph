@@ -73,8 +73,8 @@
     delivered slots, and the delivered handoff.
   - `stdout` and `stderr`: the node run output. Agent stdout renders as a
     transcript; `--raw` prints the harness's JSONL lines instead. Each row of
-    a sub-agent of a Claude node run starts with two spaces, at any depth.
-    This holds for a sub-agent of Claude Code 2.1.211, a nested sub-agent of
+    a sub-agent of a Claude or Amp node run starts with two spaces, at any
+    depth. This holds for a sub-agent of Claude Code 2.1.211, a nested sub-agent of
     2.1.219, and a forked skill and its sub-agents of 2.1.275. A Codex node
     run renders each web search of Codex CLI 0.156.0 as
     `▸ web_search: <query>`. After a fallback each section holds the resumed

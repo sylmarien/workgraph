@@ -17,7 +17,7 @@ from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext, suppress
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, NamedTuple, NoReturn, cast
 
@@ -1804,6 +1804,35 @@ def _read_output_cost(
         return read_failure.cost
 
 
+def _read_usage_cost(
+    run_context: RunContext,
+    harness: Harness,
+    invocation: AgentInvocation,
+    harness_command: list[str],
+    node_run_name: str,
+    spawn_started: datetime,
+    spawn_ended: datetime,
+) -> float:
+    """Return the cost the harness reports for the spawn's session, or 0 when the spawn named none.
+
+    The window covers whole seconds, and its end is exclusive.
+    """
+    session = harness.read_session(read_stdout_lines(run_context.directory, node_run_name))
+    if session is None:
+        return 0.0
+    window_start = spawn_started.replace(microsecond=0)
+    window_end = spawn_ended.replace(microsecond=0) + timedelta(seconds=1)
+    cost = harness.read_usage_cost(invocation, harness_command, session, window_start, window_end)
+    if cost is None:
+        print(
+            f"warning: node run '{node_run_name}': the harness reports no usage for session {session}; "
+            "the spawn counts $0",
+            file=sys.stderr,
+        )
+        return 0.0
+    return cost
+
+
 def _build_agent_invocation(
     agent_node_name: str,
     agent_definition: dict[str, str],
@@ -1964,10 +1993,16 @@ def _read_outcome_and_handoff(
     node_definition: NodeDefinition,
     node_run_name: str,
     resumed_cost: float,
+    spawn_usage_cost: float,
 ) -> NodeRunResult:
     """Return the outcome, the handoff, the cost, and the agent session of a finished spawn."""
     stdout_lines = read_stdout_lines(run_context.directory, node_run_name)
-    structured_output, cost = harness.read_result(invocation, stdout_lines)
+    try:
+        structured_output, cost = harness.read_result(invocation, stdout_lines)
+    except NodeFailure as error:
+        error.cost += spawn_usage_cost
+        raise
+    cost += spawn_usage_cost
     session = harness.read_session(stdout_lines)
     if session is not None:
         _store_spawn_session_cost(run_context.state, invocation, session, cost)
@@ -2031,14 +2066,25 @@ def _run_agent(
         else None,
     )
     resumed_cost = 0.0
+    harness_command = run_context.user_configuration.harness_commands[settings["harness"]]
     started_monotonic = time.monotonic()
+    spawn_started = datetime.now(UTC)
     try:
         exit_code = _spawn_agent(
             run_context, settings["harness"], invocation, node_run_name, node_definition, spent_time
         )
+        spawn_ended = datetime.now(UTC)
         if invocation.session is not None and exit_code != 0:
             resumed_cost = _read_output_cost(
                 harness, invocation, run_context.directory, node_run_name
+            ) + _read_usage_cost(
+                run_context,
+                harness,
+                invocation,
+                harness_command,
+                node_run_name,
+                spawn_started,
+                spawn_ended,
             )
             _record_fallback(
                 run_context.directory,
@@ -2048,6 +2094,7 @@ def _run_agent(
             invocation = _build_fallback_invocation(
                 invocation, delivered_slots, handoff, run_context.state
             )
+            spawn_started = datetime.now(UTC)
             exit_code = _spawn_agent(
                 run_context,
                 settings["harness"],
@@ -2056,10 +2103,21 @@ def _run_agent(
                 node_definition,
                 spent_time + time.monotonic() - started_monotonic,
             )
+            spawn_ended = datetime.now(UTC)
+        spawn_usage_cost = _read_usage_cost(
+            run_context,
+            harness,
+            invocation,
+            harness_command,
+            node_run_name,
+            spawn_started,
+            spawn_ended,
+        )
         if exit_code != 0:
             raise NodeFailure(
                 f"node '{invocation.agent_node_name}': agent exited with code {exit_code}",
-                _read_output_cost(harness, invocation, run_context.directory, node_run_name),
+                _read_output_cost(harness, invocation, run_context.directory, node_run_name)
+                + spawn_usage_cost,
             )
         return _read_outcome_and_handoff(
             run_context,
@@ -2068,6 +2126,7 @@ def _run_agent(
             node_definition,
             node_run_name,
             resumed_cost,
+            spawn_usage_cost,
         )
     except NodeFailure as error:
         _add_cost_and_session_to_failure(

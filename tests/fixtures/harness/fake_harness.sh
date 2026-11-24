@@ -1,4 +1,15 @@
 #!/bin/sh
+# A usage query of an Amp thread logs its argv to its own file and reads its answer from usage-responses, or $0 when the queue is empty.
+if [ "$1" = threads ] && [ "$2" = usage ]; then
+  { flock 9; printf '%s\n' "$*" >&9; } 9>> usage-calls.txt
+  usage='Cost: $0.00'
+  if [ -s usage-responses ]; then
+    IFS= read -r usage < usage-responses
+    sed -i 1d usage-responses
+  fi
+  printf '%b\n' "$usage"
+  exit 0
+fi
 # Append the call record, the argv then the stdin, to the log while holding a lock on the log.
 { flock 9; printf '%s\0' "$@" '===stdin' >&9; cat >&9; printf '\0===\0' >&9; } 9>> "$(basename "$0")-calls.txt"
 # The response key is the Claude agent, the Codex thread a spawn resumes, the first word of a
@@ -31,6 +42,7 @@ IFS=$(printf '\t')
 for field in $response; do
   case "$field" in
     EXIT*) exit "${field#EXIT}" ;;
+    STDERR*) printf '%s\n' "${field#STDERR}" >&2 ;;
     SLEEP*) sleep "${field#SLEEP}" ;;
     DELETE*) rm "${field#DELETE}" ;;
     INTERRUPT) kill -INT "$PPID"; sleep 10 ;;

@@ -79,16 +79,21 @@ def test_a_codex_trust_setting_loads_in_defaults_and_on_a_node(
     [
         ("claude_settings", "allowed_tools", "'claude' or 'copilot'", "codex", ()),
         ("claude_settings", "allowed_tools", "'claude' or 'copilot'", "pi", ()),
+        ("claude_settings", "allowed_tools", "'claude' or 'copilot'", "amp", ()),
         ("codex_settings", "sandbox", "'codex'", "claude", ("web_search", "trust")),
         ("codex_settings", "sandbox", "'codex'", "pi", ("web_search", "trust")),
         ("codex_settings", "sandbox", "'codex'", "copilot", ("web_search", "trust")),
+        ("codex_settings", "sandbox", "'codex'", "amp", ("web_search", "trust")),
         ("codex_settings", "web_search", "'codex'", "claude", ("sandbox", "trust")),
         ("codex_settings", "web_search", "'codex'", "pi", ("sandbox", "trust")),
         ("codex_settings", "web_search", "'codex'", "copilot", ("sandbox", "trust")),
+        ("codex_settings", "web_search", "'codex'", "amp", ("sandbox", "trust")),
         ("codex_settings", "trust", "'codex' or 'copilot'", "claude", ("sandbox", "web_search")),
         ("codex_settings", "trust", "'codex' or 'copilot'", "pi", ("sandbox", "web_search")),
+        ("codex_settings", "trust", "'codex' or 'copilot'", "amp", ("sandbox", "web_search")),
         ("pi_settings", "tools", "'pi' or 'copilot'", "claude", ()),
         ("pi_settings", "tools", "'pi' or 'copilot'", "codex", ()),
+        ("pi_settings", "tools", "'pi' or 'copilot'", "amp", ()),
     ],
 )
 @pytest.mark.parametrize("harness_on_node", [False, True])
@@ -767,8 +772,9 @@ INVALID_WORKFLOWS = [
     ),
     pytest.param(
         "agents",
-        {"defaults.harness": "gemini"},
-        "node 'plan': harness 'gemini' is not supported; accepted: 'claude', 'codex', 'pi'",
+        {"defaults.harness": "bogus"},
+        "node 'plan': harness 'bogus' is not supported; accepted: "
+        "'claude', 'codex', 'pi', 'copilot', 'amp'",
         id="unsupported-harness",
     ),
     pytest.param(

@@ -2,17 +2,19 @@
 
 import json
 import math
+import os
 import textwrap
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Protocol
 
 from rich.text import Text
 
 # The accepted harness names; find_harness maps each to the module that implements Harness.
-HARNESS_NAMES: tuple[str, ...] = ("claude", "codex", "pi", "copilot")
+HARNESS_NAMES: tuple[str, ...] = ("claude", "codex", "pi", "copilot", "amp")
 
 # The instruction that makes an agent without a structured output end with the outcome JSON.
 OUTCOME_INSTRUCTION = (
@@ -89,9 +91,12 @@ class AgentInvocation:
 class Harness(Protocol):
     """What workgraph needs of a harness to run an agent node and render its output."""
 
-    # The variable that names the harness home, and the harness home without it.
-    HOME_VARIABLE: str
+    # The harness home when no variable names another one.
     DEFAULT_HOME: str
+
+    @property
+    def HOME_VARIABLE(self) -> str | None:
+        """The variable that names the harness home; None when no variable names it."""
 
     def build_argv(self, invocation: AgentInvocation) -> AbstractContextManager[list[str]]:
         """Yield the argv that runs the agent; a file the argv names exists for the with block.
@@ -108,6 +113,21 @@ class Harness(Protocol):
         read_result raises NodeFailure when the output holds no result or the agent reported
         an error; the failure carries the cost. The cost is finite and 0 or more, both in the
         returned tuple and in every NodeFailure.
+        """
+
+    def read_usage_cost(
+        self,
+        invocation: AgentInvocation,
+        command: Sequence[str],
+        session: str,
+        window_start: datetime,
+        window_end: datetime,
+    ) -> float | None:
+        """Return the USD cost that the harness reports for a session in a time window, outside its output.
+
+        command is the harness command. window_start is inclusive and window_end exclusive. A
+        harness that reports its cost in its output returns 0. None means the harness reports no
+        usage for the window.
         """
 
     def read_session(self, stdout_lines: Sequence[str]) -> str | None:
@@ -174,15 +194,59 @@ def read_narration(agent_message_text: str) -> str | None:
     return handoff
 
 
+def render_assistant_rows(
+    stdout_lines: Sequence[str],
+    render_text: Callable[[str], list[Text]],
+    hidden_tool_names: Collection[str] = (),
+) -> list[Text]:
+    """Render the text blocks and tool calls of the assistant lines. Drop every other line.
+
+    Each row of a sub-agent starts with two spaces.
+    """
+    transcript_rows: list[Text] = []
+    for event in iter_jsonl_events(stdout_lines):
+        if event.get("type") != "assistant":
+            continue
+        message = event.get("message")
+        content = message.get("content") if isinstance(message, dict) else None
+        if not isinstance(content, list):
+            continue
+        event_rows: list[Text] = []
+        for block in content:
+            if not isinstance(block, dict):
+                continue
+            if block.get("type") == "text" and isinstance(block.get("text"), str):
+                event_rows += render_text(block["text"])
+            elif (
+                block.get("type") == "tool_use"
+                and isinstance(block.get("name"), str)
+                and block["name"] not in hidden_tool_names
+                and isinstance(block.get("input"), dict)
+            ):
+                summary = summarize_tool_input(block["input"])
+                event_rows.append(Text(f"▸ {block['name']}: {summary}", "bold"))
+        if event.get("parent_tool_use_id"):
+            for row in event_rows:
+                row.pad_left(2)
+        transcript_rows += event_rows
+    return transcript_rows
+
+
+def resolve_default_home(harness: Harness) -> str:
+    """Return the default home of the harness with ~ expanded and the path normalized."""
+    return os.path.normpath(os.path.expanduser(harness.DEFAULT_HOME))
+
+
 def find_harness(harness_name: str) -> Harness:
     """Return the harness module the name selects."""
     # The harness modules import this module, so the import waits for the call.
-    from workgraph.harness import claude, codex, copilot, pi
+    from workgraph.harness import amp, claude, codex, copilot, pi
 
     harnesses: dict[str, Harness] = {
         "claude": claude,
         "codex": codex,
         "pi": pi,
         "copilot": copilot,
+        "amp": amp,
     }
     return harnesses[harness_name]

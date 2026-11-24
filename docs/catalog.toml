@@ -1,5 +1,5 @@
-# The catalog of the workflows of this repository. The `copilot` entries serve agent nodes with
-# `harness = "copilot"`, which no workflow of this repository uses.
+# The catalog of the workflows of this repository. The `copilot` and `amp` entries serve agent nodes with
+# `harness = "copilot"` and `harness = "amp"`, which no workflow of this repository uses.
 # Copy the five tables into a configuration file, such as ~/.workgraph/config.toml,
 # then set `sandboxing` and `[podman]` there. See sandboxing.md#documented-catalog.
 
@@ -98,6 +98,18 @@ home = "copilot"
 source = "~/.local/lib/node_modules/@github"
 mode = "ro"
 
+# Create the source with `mkdir -p ~/.workgraph/amp-home/amp`.
+# Log in with `XDG_DATA_HOME=~/.workgraph/amp-home amp login`.
+[mounts.amp-home]
+source = "~/.workgraph/amp-home/amp"
+destination = "~/.local/share/amp"
+mode = "rw"
+home = "amp"
+
+[mounts.amp-install]
+source = "~/.amp/bin"
+mode = "ro"
+
 # The mounts of nested containers; see sandboxing.md#nested-containers.
 [mounts.dev-tun]
 source = "/dev/net/tun"
@@ -138,6 +150,9 @@ hosts = [
   "exp.individual.githubcopilot.com",
   "cafe.github.com",
 ]
+
+[networks.amp-hosts]
+hosts = ["ampcode.com", "authapi.ampcode.com"]
 
 [networks.github-api]
 hosts = ["api.github.com"]
@@ -185,6 +200,7 @@ claude = ["claude-home", "claude-install", "claude-hosts"]
 codex = ["codex-home", "codex-install", "codex-hosts"]
 pi = ["pi-home", "pi-bin", "pi-install", "local-bin", "pi-hosts"]
 copilot = ["copilot-home", "copilot-install", "local-bin", "copilot-hosts"]
+amp = ["amp-home", "amp-install", "amp-hosts", "local-bin"]
 github-read = ["github-read-token", "github-api"]
 github-issues = ["github-issues-token", "github-api"]
 github-pr = ["github-pr-token", "github-api", "github-web"]

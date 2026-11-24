@@ -2,29 +2,16 @@
 called without a run."""
 
 import json
+from functools import partial
 from pathlib import Path
-from typing import Any
 
 import pytest
 
+from tests.helpers import build_agent_invocation
 from workgraph.harness import copilot
 from workgraph.harness.harness import AgentInvocation, NodeFailure
 
-
-def build_invocation(**fields: Any) -> AgentInvocation:
-    """Build an agent invocation, overriding its defaults with the fields."""
-    defaults: dict[str, Any] = {
-        "agent_node_name": "plan",
-        "agent_name": "planner",
-        "agent_definition": {"description": "Plans the work.", "prompt": "You are the planner."},
-        "prompt": "issue #9",
-        "model": "mai-code-2-flash",
-        "effort": "medium",
-        "outcomes": ["done"],
-        "outcome_schema_path": Path("plan#1.schema.json"),
-        "agent_directory": Path("plan#1.agent"),
-    }
-    return AgentInvocation(**{**defaults, **fields})
+build_invocation = partial(build_agent_invocation, model="mai-code-2-flash", effort="medium")
 
 
 def build_event(event_type: str, **data: object) -> str:

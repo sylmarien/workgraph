@@ -12,7 +12,7 @@ The files hold the settings of a run. A file holds the keys `harnesses`,
 `sandboxing`, `podman`, `mounts`, `networks`, `variables`, `containers`, and
 `groups`. `harnesses`, `podman`, `mounts`, `networks`, `variables`,
 `containers`, and `groups` are tables. The keys of `harnesses` are `claude`,
-`codex`, `pi`, and `copilot`.
+`codex`, `pi`, `copilot`, and `amp`.
 
 `workgraph run` and `workgraph resume` read the files once, before they take
 the lock. No other command reads them.
@@ -69,6 +69,7 @@ claude = "special-claude.sh"
 codex = ["/opt/tools/codex", "--profile", "work"]
 pi = "~/bin/pi"
 copilot = "~/bin/copilot"
+amp = "~/bin/amp"
 ```
 
 A value is a string or a list of strings:
@@ -80,7 +81,7 @@ A value is a string or a list of strings:
   list item unchanged.
 
 A harness that no configuration file sets gives the harness name: `claude`,
-`codex`, `pi`, or `copilot`.
+`codex`, `pi`, `copilot`, or `amp`.
 
 ## Spawns
 
@@ -221,11 +222,14 @@ A mount holds these keys:
 - `optional` is optional. It is `true` or `false` and defaults to `false`. With
   sandboxing `"podman"`, a missing source of a mount with `optional = true`
   skips the mount; see [Sandboxing](sandboxing.md#access-check).
-- `home` is optional. It is `"claude"`, `"codex"`, `"pi"`, or `"copilot"`. A
-  mount with `home` is a home mount of that harness. It holds the harness home,
-  the directory that `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `PI_CODING_AGENT_DIR`,
-  or `COPILOT_HOME` names. The default harness homes are `~/.claude`,
-  `~/.codex`, `~/.pi/agent`, and `~/.copilot`. `home` is not allowed with `mode = "ro"`.
+- `home` is optional. It is `"claude"`, `"codex"`, `"pi"`, `"copilot"`, or
+  `"amp"`. A mount with `home` is a home mount of that harness. It holds the
+  harness home, the directory that `CLAUDE_CONFIG_DIR`, `CODEX_HOME`,
+  `PI_CODING_AGENT_DIR`, or `COPILOT_HOME` names. No variable names the Amp
+  home, so an Amp home mount must have the destination `~/.local/share/amp`.
+  The default harness homes are `~/.claude`, `~/.codex`, `~/.pi/agent`,
+  `~/.copilot`, and `~/.local/share/amp`. `home` is not allowed with
+  `mode = "ro"`.
 - `include` is optional. It is a non-empty list. Its items match the entries of
   a prepared mount. Each item is a pattern, or a table
   `{ pattern = "<pattern>", copy = <boolean> }` that holds exactly these two
@@ -415,7 +419,7 @@ group members. A message names the file that holds the key. The messages are:
   `sandboxing`, `podman`, `mounts`, `networks`, `variables`, `containers`, and
   `groups`.
 - `<path>: unknown key 'harnesses.<key>'` for a key of `harnesses` other than
-  `claude`, `codex`, `pi`, and `copilot`.
+  `claude`, `codex`, `pi`, `copilot`, and `amp`.
 - `<path>: 'harnesses' must be a table` for a `harnesses` value that is not a
   table.
 - `<path>: 'harnesses.<harness>' must be a non-empty string or a non-empty list of non-empty strings`
@@ -451,7 +455,7 @@ group members. A message names the file that holds the key. The messages are:
   is neither.
 - `<path>: 'mounts.<name>.optional' must be a boolean` for an `optional` value
   that is neither `true` nor `false`.
-- `<path>: 'mounts.<name>.home' must be "claude", "codex", "pi", or "copilot"` for a
+- `<path>: 'mounts.<name>.home' must be "claude", "codex", "pi", "copilot", or "amp"` for a
   `home` value of another shape.
 - `<path>: 'mounts.<name>.include' must be a non-empty list of relative globs with no empty, '.', or '..' component and of { pattern, copy } tables that hold such a glob and a boolean`
   for an `include` value of another shape.
@@ -463,6 +467,11 @@ group members. A message names the file that holds the key. The messages are:
   for a home mount with `mode = "ro"`. workgraph reports this message after the
   shape messages, the required-key messages, and the `destination` message of
   `"@tree"` and `"@git"` of the same mount.
+- `<path>: 'mounts.<name>.destination' must be "~/.local/share/amp" when 'mounts.<name>.home' is "amp"`
+  for an Amp home mount whose `destination` is another path, or whose `source`
+  is another path when the mount has no `destination`. A trailing `/` and `~`
+  expansion have no effect on the comparison. workgraph reports this message
+  after the message of `home` with `mode = "ro"` of the same mount.
 - `<path>: 'networks' must be a table` for a `networks` value that is not a
   table.
 - `<path>: catalog name '<name>' must be a non-empty string of ASCII letters, digits, '_', and '-'`

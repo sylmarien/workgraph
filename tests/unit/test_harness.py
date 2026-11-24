@@ -3,6 +3,7 @@ the Claude, Codex, and Pi transcripts, called without a run."""
 
 import json
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -13,6 +14,7 @@ from tests.helpers import (
     PLAN_STDOUT,
     PLAN_TRANSCRIPT,
     SHARED_CLAUDE_FLAGS,
+    build_agent_invocation,
     build_claude_session_event,
     build_codex_thread_event,
     build_permission_denials_event,
@@ -28,22 +30,9 @@ from tests.helpers import (
 from workgraph.harness import claude, codex, pi
 from workgraph.harness.harness import AgentInvocation, NodeFailure
 
-
-def build_invocation(**fields: Any) -> AgentInvocation:
-    """Build an agent invocation, overriding its defaults with the fields."""
-    defaults: dict[str, Any] = {
-        "agent_node_name": "plan",
-        "agent_name": "planner",
-        "agent_definition": {"description": "Plans the work.", "prompt": "You are the planner."},
-        "prompt": "issue #9",
-        "model": "opus",
-        "effort": "high",
-        "outcomes": ["done"],
-        "outcome_schema_path": Path("plan#1.schema.json"),
-        "agent_directory": Path("plan#1.agent"),
-        "allowed_tools": "Read, Grep",
-    }
-    return AgentInvocation(**{**defaults, **fields})
+build_invocation = partial(
+    build_agent_invocation, model="opus", effort="high", allowed_tools="Read, Grep"
+)
 
 
 @pytest.mark.parametrize("harness_module", [claude, codex, pi], ids=["claude", "codex", "pi"])

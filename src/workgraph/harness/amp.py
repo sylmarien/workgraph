@@ -1,0 +1,179 @@
+"""The Amp CLI harness: argv, result reading, and transcript rendering."""
+
+import json
+import os
+import re
+import subprocess
+import time
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
+from datetime import datetime
+from typing import Any
+
+from rich.text import Text
+
+from workgraph.harness.harness import (
+    OUTCOME_INSTRUCTION,
+    AgentInvocation,
+    NodeFailure,
+    iter_jsonl_events,
+    read_last_value,
+    read_narration,
+    render_assistant_rows,
+    split_lines,
+)
+
+HOME_VARIABLE = None
+DEFAULT_HOME = "~/.local/share/amp"
+USAGE_TIMEOUT_SECONDS = 60
+# Amp records a request's usage a few seconds after the request, so the usage read repeats.
+USAGE_SETTLE_SECONDS = 5
+MAX_USAGE_READS = 6
+UNAVAILABLE_USAGE_TEXT = "Usage information is currently unavailable"
+# The Amp credits the thread consumed in the window. Amp prints it as the first cost line.
+CREDIT_COST_PATTERN = re.compile(r"^Cost: \$(\d+(?:\.\d+)?)$", re.MULTILINE)
+# The list price of the inference that the personal provider keys served. Amp does not bill it.
+ESTIMATE_PATTERN = re.compile(r"estimated token list price of \$(\d+(?:\.\d+)?)")
+
+
+@contextmanager
+def build_argv(invocation: AgentInvocation) -> Iterator[list[str]]:
+    """Yield the argv that runs the agent through the Amp CLI.
+
+    Amp puts the prompt on stdin before the `--execute` message in one user message.
+    `--no-archive-after-execute` keeps the agent session resumable.
+    A resumed spawn keeps the agent prompt, the model, and the effort of its agent session.
+    """
+    outcome_instruction = f"{OUTCOME_INSTRUCTION}{json.dumps(invocation.outcome_schema)}"
+    if invocation.session is not None:
+        yield [
+            "amp",
+            "threads",
+            "continue",
+            invocation.session,
+            f"--execute={outcome_instruction}",
+            "--stream-json",
+            "--no-ide",
+        ]
+        return
+    message = f"{invocation.agent_definition['prompt']}\n\n{outcome_instruction}"
+    argv = [
+        "amp",
+        f"--execute={message}",
+        "--stream-json",
+        "--no-ide",
+        "--no-archive-after-execute",
+        "--mode",
+        invocation.model,
+    ]
+    if "/" in invocation.model:
+        argv += ["--effort", invocation.effort]
+    yield argv
+
+
+def read_result(invocation: AgentInvocation, stdout_lines: Sequence[str]) -> tuple[Any, float]:
+    """Return the JSON value of the last result line and the cost 0.0, because the stream holds no cost."""
+    events = list(iter_jsonl_events(stdout_lines))
+    result_events = [event for event in events if event.get("type") == "result"]
+    if not result_events:
+        system_events = (event for event in events if event.get("type") == "system")
+        system_error = read_last_value(system_events, "error")
+        if system_error is None:
+            raise NodeFailure(
+                f"node '{invocation.agent_node_name}': agent output holds no result event"
+            )
+        raise NodeFailure(
+            f"node '{invocation.agent_node_name}': agent reported an error: {system_error}"
+        )
+    last_result = result_events[-1]
+    if last_result.get("is_error"):
+        error = last_result.get("error")
+        if not isinstance(error, str):
+            error = last_result.get("subtype")
+        raise NodeFailure(f"node '{invocation.agent_node_name}': agent reported an error: {error}")
+    try:
+        structured_output = json.loads(last_result.get("result", ""))
+    except (json.JSONDecodeError, TypeError):
+        structured_output = None
+    return structured_output, 0.0
+
+
+def read_usage_cost(
+    invocation: AgentInvocation,
+    command: Sequence[str],
+    session: str,
+    window_start: datetime,
+    window_end: datetime,
+) -> float | None:
+    """Return the Amp credits and the list-price estimate of a thread in a window; None when Amp reports none.
+
+    The sum counts both: the credits cover the inference that Amp serves, and the estimate covers
+    the inference that personal provider keys serve. Amp reports the usage of a whole thread, so
+    the window bounds the report to one spawn. The read repeats until two reads agree, so a
+    usage that Amp has not recorded yet is not counted short. The read of the node's Amp home
+    mount is the data directory it names, because Amp reads `$XDG_DATA_HOME/amp`.
+    """
+    environment = dict(os.environ)
+    if invocation.home_mount_source is not None:
+        environment["XDG_DATA_HOME"] = str(invocation.home_mount_source.parent)
+    previous_cost: float | None = None
+    for read_index in range(MAX_USAGE_READS):
+        cost = _read_usage_cost_once(command, session, window_start, window_end, environment)
+        if cost is None or cost == previous_cost:
+            return cost
+        previous_cost = cost
+        if read_index + 1 < MAX_USAGE_READS:
+            time.sleep(USAGE_SETTLE_SECONDS)
+    return previous_cost
+
+
+def _read_usage_cost_once(
+    command: Sequence[str],
+    session: str,
+    window_start: datetime,
+    window_end: datetime,
+    environment: dict[str, str],
+) -> float | None:
+    """Return the usage cost of one read of the window; None when Amp reports none."""
+    arguments = [
+        *command,
+        "threads",
+        "usage",
+        session,
+        "--details",
+        "--start",
+        window_start.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "--end",
+        window_end.strftime("%Y-%m-%dT%H:%M:%SZ"),
+    ]
+    try:
+        completed = subprocess.run(
+            arguments,
+            capture_output=True,
+            text=True,
+            timeout=USAGE_TIMEOUT_SECONDS,
+            check=False,
+            env=environment,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    credits = CREDIT_COST_PATTERN.search(completed.stdout)
+    estimate = ESTIMATE_PATTERN.search(completed.stdout)
+    if UNAVAILABLE_USAGE_TEXT in completed.stdout or (credits is None and estimate is None):
+        return None
+    credit_cost = float(credits.group(1)) if credits is not None else 0.0
+    estimate_cost = float(estimate.group(1)) if estimate is not None else 0.0
+    return credit_cost + estimate_cost
+
+
+def read_session(stdout_lines: Sequence[str]) -> str | None:
+    """Return the agent session ID of the output, or None."""
+    return read_last_value(iter_jsonl_events(stdout_lines), "session_id")
+
+
+def render_transcript(stdout_lines: Sequence[str]) -> list[Text]:
+    """Render the text blocks and tool calls of the assistant lines. Drop every other line.
+
+    Each row of a sub-agent starts with two spaces.
+    """
+    return render_assistant_rows(stdout_lines, lambda text: split_lines(read_narration(text)))
