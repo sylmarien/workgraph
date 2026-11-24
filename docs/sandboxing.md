@@ -733,12 +733,12 @@ The nested image store lies in the home directory of the node run.
 
 ## Documented catalog
 
-[catalog.toml](catalog.toml) defines the catalog entries that the
-workflows `wg` and `wg-eco` of this repository reach, and the entries of the
-Copilot harness, which no bundled workflow reaches. The workflows list the 14
-names other than `copilot` in their `access` settings. An agent node with
-`harness = "copilot"` also needs `system`, which provides the `node` that the
-Copilot launcher runs:
+[catalog.toml](catalog.toml) defines the catalog entries of the workflows of
+this repository and the entries of the Copilot harness. The workflows of this
+repository list every name of the table except `codex` and `copilot` in their
+`access` settings. No workflow of this repository uses a Copilot node. An agent
+node with `harness = "copilot"` also needs `system`, which provides the `node`
+that the Copilot launcher runs:
 
 | Name | Entries that it reaches |
 |---|---|
@@ -765,7 +765,8 @@ To run these workflows under sandboxing `"podman"`:
 2. Set `sandboxing = "podman"` and the `[podman]` table with `image` in a
    configuration file.
 3. Create and log in to each harness home, with the commands in the comment
-   above `claude-home`, `codex-home`, `pi-home`, and `copilot-home`.
+   above `claude-home`, `codex-home`, `pi-home`, and `copilot-home`. The
+   Copilot login is described below.
 4. Set the host variables `WG_GH_READ_TOKEN`, `WG_GH_ISSUES_TOKEN`, and
    `WG_GH_PR_TOKEN` in the environment of workgraph. Each holds a fine-grained
    GitHub token with these repository permissions:
@@ -780,6 +781,21 @@ To run these workflows under sandboxing `"podman"`:
    write on `WG_GH_PR_TOKEN`.
 5. Copy the files of [nested-podman](nested-podman/) into
    `~/.workgraph/nested-podman`.
+
+### Copilot login
+
+A container cannot read a system credential store, so the Copilot token must be
+in `config.json` of the Copilot home. The login stores the token there when
+`storeTokenPlaintext` is `true` in the `settings.json` of that home:
+
+```sh
+mkdir -p ~/.workgraph/copilot-home
+echo '{"storeTokenPlaintext": true}' > ~/.workgraph/copilot-home/settings.json
+gh auth token | env -u DBUS_SESSION_BUS_ADDRESS COPILOT_HOME=~/.workgraph/copilot-home copilot login --with-token
+```
+
+This was tested on Linux with `DBUS_SESSION_BUS_ADDRESS` unset, so the login found
+no credential store. Other hosts are not tested.
 
 ## Limits
 

@@ -149,8 +149,8 @@ directory, its hooks and its `config` included.
 A node can declare only settings owned by its resolved harness. A setting
 in `[defaults]` applies only to nodes of its owning harness. A workflow can
 therefore set `allowed_tools`, `sandbox`, and `tools` together in `[defaults]`
-for Claude, Codex, Pi, and Copilot nodes. Command, map, and gate nodes cannot declare harness
-settings.
+for Claude, Codex, Pi, and Copilot nodes. Command, map, and gate nodes cannot
+declare harness settings.
 
 ```toml
 [defaults]
