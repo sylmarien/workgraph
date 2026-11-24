@@ -18,14 +18,14 @@ example for a user's own definitions. Its two workflows declare the same graph:
 - `wg-eco` runs every agent node on Claude Code. It runs `dispatch`,
   `implement`, `summary`, and `pr` on Sonnet and the other agent nodes on
   Opus.
-- `wg-pi` declares the same graph and models as `wg`, with every agent node
-  on Pi. Each Pi node names its tools in `tools`: `diagnose` and `implement`
-  get `read,bash,edit,write,grep,find,ls`, the other agent nodes get
-  `read,bash,grep,find,ls`, and `summary` gets no tools. Each Pi node declares
-  the `pi` access group instead of `claude`, and the models carry the
+- `wg-eco-pi` declares the same graph and models as `wg-eco`, with every agent
+  node on Pi. Each Pi node names its tools in `tools`: `diagnose` and
+  `implement` get `read,bash,edit,write,grep,find,ls`, the other agent nodes
+  get `read,bash,grep,find,ls`, and `summary` gets no tools. Each Pi node
+  declares the `pi` access group instead of `claude`, and the models carry the
   `anthropic/` provider prefix. The `implement` sub-agents run on the model and
-  effort of `implement` in `wg-pi`, Opus at `xhigh`, which the agent definition
-  states.
+  effort of `implement` in `wg-eco-pi`, Sonnet at `xhigh`, which the agent
+  definition states.
 
 A defect without a diagnosis passes through `diagnose` before `design`. The
 `reset-tree` node runs `git reset --hard && git clean -fd -e .workgraph/`
