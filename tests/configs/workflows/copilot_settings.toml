@@ -1,0 +1,16 @@
+start = "plan"
+
+[defaults]
+harness = "copilot"
+model = "mai-code-2-flash"
+effort = "medium"
+allowed_tools = "default"
+tools = "default"
+trust = false
+
+[nodes.plan]
+agent = "planner"
+outcomes = ["done"]
+
+[nodes.plan.transitions]
+done = "END"

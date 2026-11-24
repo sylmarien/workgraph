@@ -40,6 +40,7 @@ def build_invocation(**fields: Any) -> AgentInvocation:
         "effort": "high",
         "outcomes": ["done"],
         "outcome_schema_path": Path("plan#1.schema.json"),
+        "agent_directory": Path("plan#1.agent"),
         "allowed_tools": "Read, Grep",
     }
     return AgentInvocation(**{**defaults, **fields})

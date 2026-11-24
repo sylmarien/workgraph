@@ -12,7 +12,7 @@ The files hold the settings of a run. A file holds the keys `harnesses`,
 `sandboxing`, `podman`, `mounts`, `networks`, `variables`, `containers`, and
 `groups`. `harnesses`, `podman`, `mounts`, `networks`, `variables`,
 `containers`, and `groups` are tables. The keys of `harnesses` are `claude`,
-`codex`, and `pi`.
+`codex`, `pi`, and `copilot`.
 
 `workgraph run` and `workgraph resume` read the files once, before they take
 the lock. No other command reads them.
@@ -68,6 +68,7 @@ harness runs before the harness arguments.
 claude = "special-claude.sh"
 codex = ["/opt/tools/codex", "--profile", "work"]
 pi = "~/bin/pi"
+copilot = "~/bin/copilot"
 ```
 
 A value is a string or a list of strings:
@@ -79,7 +80,7 @@ A value is a string or a list of strings:
   list item unchanged.
 
 A harness that no configuration file sets gives the harness name: `claude`,
-`codex`, or `pi`.
+`codex`, `pi`, or `copilot`.
 
 ## Spawns
 
@@ -220,11 +221,11 @@ A mount holds these keys:
 - `optional` is optional. It is `true` or `false` and defaults to `false`. With
   sandboxing `"podman"`, a missing source of a mount with `optional = true`
   skips the mount; see [Sandboxing](sandboxing.md#access-check).
-- `home` is optional. It is `"claude"`, `"codex"`, or `"pi"`. A mount with
-  `home` is a home mount of that harness. It holds the harness home, the
-  directory that `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, or `PI_CODING_AGENT_DIR`
-  names. The default harness homes are `~/.claude`, `~/.codex`, and
-  `~/.pi/agent`. `home` is not allowed with `mode = "ro"`.
+- `home` is optional. It is `"claude"`, `"codex"`, `"pi"`, or `"copilot"`. A
+  mount with `home` is a home mount of that harness. It holds the harness home,
+  the directory that `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `PI_CODING_AGENT_DIR`,
+  or `COPILOT_HOME` names. The default harness homes are `~/.claude`,
+  `~/.codex`, `~/.pi/agent`, and `~/.copilot`. `home` is not allowed with `mode = "ro"`.
 - `include` is optional. It is a non-empty list. Its items match the entries of
   a prepared mount. Each item is a pattern, or a table
   `{ pattern = "<pattern>", copy = <boolean> }` that holds exactly these two
@@ -414,7 +415,7 @@ group members. A message names the file that holds the key. The messages are:
   `sandboxing`, `podman`, `mounts`, `networks`, `variables`, `containers`, and
   `groups`.
 - `<path>: unknown key 'harnesses.<key>'` for a key of `harnesses` other than
-  `claude`, `codex`, and `pi`.
+  `claude`, `codex`, `pi`, and `copilot`.
 - `<path>: 'harnesses' must be a table` for a `harnesses` value that is not a
   table.
 - `<path>: 'harnesses.<harness>' must be a non-empty string or a non-empty list of non-empty strings`
@@ -450,7 +451,7 @@ group members. A message names the file that holds the key. The messages are:
   is neither.
 - `<path>: 'mounts.<name>.optional' must be a boolean` for an `optional` value
   that is neither `true` nor `false`.
-- `<path>: 'mounts.<name>.home' must be "claude", "codex", or "pi"` for a
+- `<path>: 'mounts.<name>.home' must be "claude", "codex", "pi", or "copilot"` for a
   `home` value of another shape.
 - `<path>: 'mounts.<name>.include' must be a non-empty list of relative globs with no empty, '.', or '..' component and of { pattern, copy } tables that hold such a glob and a boolean`
   for an `include` value of another shape.

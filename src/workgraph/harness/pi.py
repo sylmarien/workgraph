@@ -8,6 +8,7 @@ from typing import Any
 from rich.text import Text
 
 from workgraph.harness.harness import (
+    OUTCOME_INSTRUCTION,
     AgentInvocation,
     NodeFailure,
     iter_jsonl_events,
@@ -20,13 +21,6 @@ from workgraph.harness.harness import (
 
 HOME_VARIABLE = "PI_CODING_AGENT_DIR"
 DEFAULT_HOME = "~/.pi/agent"
-
-OUTCOME_INSTRUCTION = (
-    "Your final message is a single JSON object and nothing else. "
-    "Write no sentence before or after it, and no explanation outside it. "
-    "Do not wrap it in a code fence. Put every explanation in the handoff field. "
-    "The object matches this JSON schema: "
-)
 
 
 @contextmanager

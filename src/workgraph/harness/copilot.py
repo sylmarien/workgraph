@@ -1,0 +1,178 @@
+"""The GitHub Copilot CLI harness: argv, result reading, and transcript rendering."""
+
+import json
+import textwrap
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
+from typing import Any
+
+from rich.text import Text
+
+from workgraph.harness.harness import (
+    OUTCOME_INSTRUCTION,
+    AgentInvocation,
+    NodeFailure,
+    iter_jsonl_events,
+    read_last_value,
+    read_narration,
+    split_lines,
+    summarize_tool_input,
+    zero_invalid_cost,
+)
+
+HOME_VARIABLE = "COPILOT_HOME"
+DEFAULT_HOME = "~/.copilot"
+# The usage checkpoint counts nano AI units; 1 AI credit is 10^9 of them and 1 credit is 0.01 USD.
+NANO_AIU_PER_USD = 1e11
+
+
+def _write_agent_file(invocation: AgentInvocation) -> None:
+    """Write the agent file that `--agent` loads from the agent directory.
+
+    The file holds the agent prompt and the outcome instruction. It carries no tool list, so the
+    workflow settings alone decide the tools of a Copilot node run.
+    """
+    agents_directory = invocation.agent_directory / ".github" / "agents"
+    agent_name = invocation.agent_name
+    description = invocation.agent_definition.get("description") or agent_name
+    agents_directory.mkdir(parents=True, exist_ok=True)
+    (agents_directory / f"{agent_name}.agent.md").write_text(
+        f"---\nname: {json.dumps(agent_name)}\ndescription: {json.dumps(description)}\n---\n"
+        f"{invocation.agent_definition['prompt']}\n\n"
+        f"{OUTCOME_INSTRUCTION}{json.dumps(invocation.outcome_schema)}\n"
+    )
+
+
+@contextmanager
+def build_argv(invocation: AgentInvocation) -> Iterator[list[str]]:
+    """Yield the argv that runs the agent through the Copilot CLI.
+
+    The prompt arrives on stdin without `-p`, because `-p` takes a prompt argument. A resumed
+    spawn passes every flag of a fresh one and the session it continues.
+    """
+    try:
+        _write_agent_file(invocation)
+    except OSError as error:
+        raise NodeFailure(f"node '{invocation.agent_node_name}': spawn failure: {error}") from error
+    argv = [
+        "copilot",
+        "--output-format",
+        "json",
+        "--no-ask-user",
+        "--no-auto-update",
+        "--add-dir",
+        str(invocation.agent_directory),
+        "--agent",
+        invocation.agent_name,
+        "--model",
+        invocation.model,
+        "--reasoning-effort",
+        invocation.effort,
+    ]
+    if invocation.allowed_tools is not None:
+        argv += ["--allow-tool", invocation.allowed_tools]
+    if invocation.tools is not None:
+        argv += ["--available-tools", invocation.tools]
+    if invocation.trust:
+        argv.append("--trust-folder")
+    if invocation.session is not None:
+        argv.append(f"--resume={invocation.session}")
+    yield argv
+
+
+def _read_data(event: dict[str, Any]) -> dict[str, Any]:
+    """Return the data object of an event, or an empty object when it has none."""
+    data = event.get("data")
+    return data if isinstance(data, dict) else {}
+
+
+def _read_total_cost(events: list[dict[str, Any]]) -> float:
+    """Return the USD cost of the session so far, from its last usage checkpoint.
+
+    The checkpoint counts the whole session, including the spawns that resumed it.
+    """
+    checkpoint_totals = [
+        _read_data(event).get("totalNanoAiu")
+        for event in events
+        if event.get("type") == "session.usage_checkpoint"
+    ]
+    if not checkpoint_totals:
+        return 0.0
+    total = checkpoint_totals[-1]
+    if isinstance(total, bool) or not isinstance(total, int | float):
+        return 0.0
+    try:
+        return zero_invalid_cost(float(total) / NANO_AIU_PER_USD)
+    except OverflowError:
+        return 0.0
+
+
+def _read_error_message(events: list[dict[str, Any]], exit_code: object) -> str:
+    """Return the message of the last session error, else the exit code."""
+    messages = [
+        _read_data(event).get("message") for event in events if event.get("type") == "session.error"
+    ]
+    strings = [message for message in messages if isinstance(message, str)]
+    return strings[-1] if strings else f"exit code {exit_code}"
+
+
+def read_result(invocation: AgentInvocation, stdout_lines: Sequence[str]) -> tuple[Any, float]:
+    """Return the structured output of the last agent message and the USD cost of the spawn.
+
+    The cost of a resumed spawn excludes the cost its session already holds. A nonzero exit code
+    is a failure, and every NodeFailure carries the cost.
+    """
+    agent_node_name = invocation.agent_node_name
+    events = list(iter_jsonl_events(stdout_lines))
+    cost = max(
+        0.0,
+        _read_total_cost(events) - invocation.get_previous_cost(read_session(stdout_lines)),
+    )
+    result_events = [event for event in events if event.get("type") == "result"]
+    if not result_events:
+        raise NodeFailure(f"node '{agent_node_name}': agent output holds no result event", cost)
+    exit_code = result_events[-1].get("exitCode")
+    if exit_code != 0:
+        message = _read_error_message(events, exit_code)
+        raise NodeFailure(f"node '{agent_node_name}': agent reported an error: {message}", cost)
+    agent_messages = [event for event in events if event.get("type") == "assistant.message"]
+    if not agent_messages:
+        raise NodeFailure(f"node '{agent_node_name}': agent output holds no agent message", cost)
+    try:
+        structured_output = json.loads(_read_data(agent_messages[-1]).get("content") or "")
+    except (json.JSONDecodeError, TypeError):
+        structured_output = None
+    return structured_output, cost
+
+
+def read_session(stdout_lines: Sequence[str]) -> str | None:
+    """Return the session id the last result event names."""
+    result_events = (
+        event for event in iter_jsonl_events(stdout_lines) if event.get("type") == "result"
+    )
+    return read_last_value(result_events, "sessionId")
+
+
+def _summarize_arguments(arguments: object) -> str:
+    """Return the summary of a tool call. Copilot passes some tools a string, not an object."""
+    if isinstance(arguments, dict):
+        return summarize_tool_input(arguments)
+    return textwrap.shorten(str(arguments), 100, placeholder="...")
+
+
+def render_transcript(stdout_lines: Sequence[str]) -> list[Text]:
+    """Render the narration of the agent messages and one row per tool execution.
+
+    Streamed deltas and every other event are dropped.
+    """
+    transcript_rows: list[Text] = []
+    for event in iter_jsonl_events(stdout_lines):
+        if event.get("type") == "assistant.message":
+            content = _read_data(event).get("content")
+            if content:
+                transcript_rows += split_lines(read_narration(content))
+        elif event.get("type") == "tool.execution_start":
+            data = _read_data(event)
+            summary = _summarize_arguments(data.get("arguments", {}))
+            transcript_rows.append(Text(f"▸ {data.get('toolName')}: {summary}", "bold"))
+    return transcript_rows

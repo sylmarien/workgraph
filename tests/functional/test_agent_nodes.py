@@ -11,6 +11,7 @@ from tests.helpers import (
     PLANNER_DEFINITION,
     build_codex_event,
     build_codex_response,
+    build_copilot_response,
     build_missing_agent_definition_message,
     build_outcome_response,
     build_pi_message_end,
@@ -31,12 +32,14 @@ from tests.helpers import (
     write_workflow,
 )
 from workgraph.cli import main
+from workgraph.harness.harness import OUTCOME_INSTRUCTION
 from workgraph.run import RUN_DIR, is_in_progress
 
 HARNESS_DONE_RESPONSES = [
     pytest.param("claude", build_outcome_response("done"), id="claude"),
     pytest.param("codex", build_codex_response("done"), id="codex"),
     pytest.param("pi", build_pi_response("done"), id="pi"),
+    pytest.param("copilot", build_copilot_response("done"), id="copilot"),
 ]
 
 
@@ -81,6 +84,7 @@ def test_agent_prompts_over_128_kib_reach_the_harness_on_stdin(
     fake_claude: None,
     fake_codex: None,
     fake_pi: None,
+    fake_copilot: None,
     capsys: pytest.CaptureFixture[str],
     harness: str,
     response: str,
@@ -101,6 +105,7 @@ def test_a_prompt_that_starts_with_a_hyphen_reaches_the_harness_on_stdin(
     fake_claude: None,
     fake_codex: None,
     fake_pi: None,
+    fake_copilot: None,
     capsys: pytest.CaptureFixture[str],
     harness: str,
     response: str,
@@ -401,10 +406,11 @@ def test_codex_argv_carries_the_definition_model_effort_and_schema(
     ("harness", "response"),
     [entry for entry in HARNESS_DONE_RESPONSES if entry.values[0] != "codex"],
 )
-def test_a_claude_or_pi_node_run_writes_no_schema_file(
+def test_a_claude_pi_or_copilot_node_run_writes_no_schema_file(
     project: Path,
     fake_claude: None,
     fake_pi: None,
+    fake_copilot: None,
     capsys: pytest.CaptureFixture[str],
     harness: str,
     response: str,
@@ -746,6 +752,107 @@ def test_each_pi_failure_kind_stops_the_run(
     captured = capsys.readouterr()
     assert mask_durations(captured.out) == "plan: failure\nfailure at plan · spent Ns\n"
     assert "node 'plan'" in captured.err
+    assert message in captured.err
+    assert read_project_state()["visits"] == {"plan": 1}
+    assert not is_in_progress(project)
+
+
+def test_copilot_argv_carries_the_definition_model_effort_and_outcome_instruction(
+    project: Path, fake_copilot: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(
+        project,
+        "agents",
+        {
+            "defaults.harness": "copilot",
+            "defaults.model": "mai-code-2-flash",
+            "defaults.effort": "medium",
+        },
+    )
+    write_agent(project, "planner", PLANNER_DEFINITION)
+    queue_responses(project, build_copilot_response("done", nano_aiu=100_000_000_000))
+    assert main(["run", "agents", "issue #9"]) == 0
+    assert mask_durations(capsys.readouterr().out) == "plan: done\nEND · spent Ns · $1.00\n"
+    [argv] = read_spawn_argv(project, "copilot")
+    assert read_spawn_prompts(project, "copilot") == ["issue #9"]
+    assert "-p" not in argv
+    assert find_flag_value(argv, "--model") == "mai-code-2-flash"
+    assert find_flag_value(argv, "--reasoning-effort") == "medium"
+    assert find_flag_value(argv, "--agent") == "planner"
+    assert find_flag_value(argv, "--output-format") == "json"
+    agent_directory = project / RUN_DIR / "plan#1.agent"
+    assert find_flag_value(argv, "--add-dir") == str(agent_directory.absolute())
+    agent_file = (agent_directory / ".github" / "agents" / "planner.agent.md").read_text()
+    assert "You are the planner." in agent_file
+    assert OUTCOME_INSTRUCTION in agent_file
+    assert "--allow-tool" not in argv and "--available-tools" not in argv
+
+
+@pytest.mark.parametrize(
+    ("allowed_tools", "tools", "trust"),
+    [("Bash,Read", None, False), ("bash", "bash,view", True), (None, "", False)],
+)
+def test_copilot_tool_settings_pass_through_as_they_are(
+    project: Path,
+    fake_copilot: None,
+    allowed_tools: str | None,
+    tools: str | None,
+    trust: bool,
+) -> None:
+    overrides: dict[str, object] = {
+        "defaults.allowed_tools": allowed_tools,
+        "defaults.tools": tools,
+        "defaults.trust": trust,
+    }
+    write_workflow(project, "copilot_settings", overrides)
+    write_agent(project, "planner", PLANNER_DEFINITION)
+    queue_responses(project, build_copilot_response("done"))
+    assert main(["run", "copilot_settings", "input"]) == 0
+    [argv] = read_spawn_argv(project, "copilot")
+    assert ("--allow-tool" in argv) is (allowed_tools is not None)
+    if allowed_tools is not None:
+        assert find_flag_value(argv, "--allow-tool") == allowed_tools
+    assert ("--available-tools" in argv) is (tools is not None)
+    if tools is not None:
+        assert find_flag_value(argv, "--available-tools") == tools
+    assert ("--trust-folder" in argv) is trust
+
+
+@pytest.mark.parametrize(
+    ("response", "message"),
+    [
+        ("EXIT2", "exited with code 2"),
+        (
+            "\t".join(
+                [
+                    json.dumps(
+                        {"type": "session.error", "data": {"message": "Model is not available."}}
+                    ),
+                    json.dumps({"type": "result", "sessionId": "s", "exitCode": 1}),
+                ]
+            ),
+            "reported an error: Model is not available.",
+        ),
+        (
+            json.dumps({"type": "result", "sessionId": "s", "exitCode": 0}),
+            "holds no agent message",
+        ),
+        ("not json", "holds no result event"),
+    ],
+)
+def test_each_copilot_failure_kind_stops_the_run(
+    project: Path,
+    fake_copilot: None,
+    capsys: pytest.CaptureFixture[str],
+    response: str,
+    message: str,
+) -> None:
+    write_workflow(project, "agents", {"defaults.harness": "copilot"})
+    write_agent(project, "planner", PLANNER_DEFINITION)
+    queue_responses(project, response)
+    assert main(["run", "agents", "input"]) == 2
+    captured = capsys.readouterr()
+    assert mask_durations(captured.out) == "plan: failure\nfailure at plan · spent Ns\n"
     assert message in captured.err
     assert read_project_state()["visits"] == {"plan": 1}
     assert not is_in_progress(project)

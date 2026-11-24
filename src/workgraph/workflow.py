@@ -23,11 +23,11 @@ ESCALATE = "ESCALATE"
 RESERVED_NAMES = frozenset({END, LIMIT, ESCALATE})
 AGENT_SETTINGS = ("harness", "model", "effort")
 HARNESS_SETTINGS = {
-    "allowed_tools": "claude",
-    "sandbox": "codex",
-    "web_search": "codex",
-    "trust": "codex",
-    "tools": "pi",
+    "allowed_tools": ("claude", "copilot"),
+    "sandbox": ("codex",),
+    "web_search": ("codex",),
+    "trust": ("codex", "copilot"),
+    "tools": ("pi", "copilot"),
 }
 NODE_KINDS = ("agent", "command", "script", "map", "gate")
 TIME_KEYS = ("time_soft", "time_hard")
@@ -203,8 +203,8 @@ def resolve_agent_settings(
     settings = {key: node_definition.get(key, defaults.get(key)) for key in AGENT_SETTINGS}
     settings.update(
         (key, node_definition.get(key, defaults.get(key)))
-        for key, owner in HARNESS_SETTINGS.items()
-        if owner == settings["harness"] and (key in node_definition or key in defaults)
+        for key, owners in HARNESS_SETTINGS.items()
+        if settings["harness"] in owners and (key in node_definition or key in defaults)
     )
     return settings
 
@@ -517,9 +517,10 @@ def _validate_agent_node(
     if harness not in HARNESS_NAMES:
         accepted = ", ".join(repr(name) for name in HARNESS_NAMES)
         fail(f"harness '{harness}' is not supported; accepted: {accepted}")
-    for setting, owner in HARNESS_SETTINGS.items():
-        if setting in node_definition and harness != owner:
-            fail(f"'{setting}' belongs to harness '{owner}', but the node uses '{harness}'")
+    for setting, owners in HARNESS_SETTINGS.items():
+        if setting in node_definition and harness not in owners:
+            belonging = " or ".join(f"'{owner}'" for owner in owners)
+            fail(f"'{setting}' belongs to harness {belonging}, but the node uses '{harness}'")
     return outcomes
 
 

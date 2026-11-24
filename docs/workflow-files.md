@@ -69,7 +69,7 @@ description = "Implements a change."  # optional free text for list-workflows
 start = "implement"          # entry node, required
 
 [defaults]                   # per-node settings, overridable on each agent node
-harness = "claude"           # "claude", "codex", or "pi"
+harness = "claude"           # "claude", "codex", "pi", or "copilot"
 model = "sonnet"
 effort = "medium"
 
@@ -122,13 +122,16 @@ An agent node can declare these settings or inherit them from `[defaults]`:
 | Setting | Harness | Argument | When unset |
 | --- | --- | --- | --- |
 | `allowed_tools` | Claude | `--allowedTools <string>` | No flag |
+| `allowed_tools` | Copilot | `--allow-tool <string>` | No flag |
 | `sandbox` | Codex | `--sandbox <string>`; under `workspace-write` also `-c sandbox_workspace_write.writable_roots=[<run git directory>]`; in a linked worktree the override is `[<run git directory>, <working tree git directory>]`, and the second writable root makes `git add` and `git commit` work there | `--sandbox workspace-write` and the `writable_roots` override |
 | `web_search` | Codex | `-c tools.web_search=<TOML value>` | No override |
 | `trust` | Codex | `--trust` when `true` | No flag |
+| `trust` | Copilot | `--trust-folder` when `true` | No flag |
 | `tools` | Pi | `--tools <string>` | `--no-tools` |
+| `tools` | Copilot | `--available-tools <string>` | No flag |
 
 The node's value overrides `[defaults]`. The agent definition's `tools`
-overrides `allowed_tools`; it does not apply to Pi. workgraph passes strings
+overrides `allowed_tools`; it does not apply to Pi or Copilot. workgraph passes strings
 unchanged and serializes `web_search` as TOML. The harness validates the
 values. Under `workspace-write`, when the target directory is in a git
 repository, workgraph passes
@@ -146,7 +149,7 @@ directory, its hooks and its `config` included.
 A node can declare only settings owned by its resolved harness. A setting
 in `[defaults]` applies only to nodes of its owning harness. A workflow can
 therefore set `allowed_tools`, `sandbox`, and `tools` together in `[defaults]`
-for Claude, Codex, and Pi nodes. Command, map, and gate nodes cannot declare harness
+for Claude, Codex, Pi, and Copilot nodes. Command, map, and gate nodes cannot declare harness
 settings.
 
 ```toml
@@ -255,7 +258,8 @@ node run's session is resumed too.
   directory as a second writable root, which makes `git add` and `git commit`
   work there. Pi resumes with
   `--session <session>` and passes every flag of a fresh spawn again,
-  `--system-prompt` included.
+  `--system-prompt` included. Copilot resumes with `--resume=<session>` and
+  passes every flag of a fresh spawn again, `--agent` and `--add-dir` included.
 - The first node run of a node starts fresh. A new `run` wipes the run record,
   so its first node run of each node starts fresh.
 - An interruption during an agent node run that is not fanned out stores the
@@ -520,6 +524,10 @@ cost = 5.0                   # stop before the next node once 5 USD are spent
   negative, non-finite, or too-large cost of one model call, compaction, or
   cache warm counts as 0, and the other costs still count. A failed Pi node
   run adds its summed cost.
+- A Copilot node run reports the session cost in AI credits, which workgraph
+  converts at 1 AI credit = $0.01. The cost of a spawn is the last usage
+  checkpoint of its session, minus the cost the session held before a resumed
+  spawn. A failed Copilot node run adds its cost.
 - Before entering a node, when the spent cost is at or past the limit, the
   run stops with exit 5 and `stopped = "budget"`, like a soft time limit.
   The node run in progress always finishes; there is no mid-node cost check.
@@ -574,7 +582,7 @@ Rules, all validated at load time:
   missing.
 - An agent node declares a non-empty `outcomes` list; `harness`, `model`, and
   `effort` must each resolve from the node or `[defaults]`. `harness` is
-  `claude`, `codex`, or `pi`.
+  `claude`, `codex`, `pi`, or `copilot`.
 - A command node has the fixed outcomes `pass` and `fail`. It declares no
   `outcomes`, no `store`, and no agent settings.
 - A map node also has the fixed outcomes `pass` and `fail`, resolved with

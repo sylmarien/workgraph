@@ -361,6 +361,19 @@ def build_pi_message_end(
     return json.dumps({"type": "message_end", "message": message})
 
 
+def build_copilot_response(outcome: str, handoff: str | None = None, nano_aiu: int = 0) -> str:
+    """Build a fake Copilot spawn that checkpoints the nano AI units and reports the outcome."""
+    structured_output = {"outcome": outcome}
+    if handoff is not None:
+        structured_output["handoff"] = handoff
+    events = [
+        {"type": "session.usage_checkpoint", "data": {"totalNanoAiu": nano_aiu}},
+        {"type": "assistant.message", "data": {"content": json.dumps(structured_output)}},
+        {"type": "result", "sessionId": "copilot-session-1", "exitCode": 0},
+    ]
+    return "\t".join(json.dumps(event) for event in events)
+
+
 def build_pi_response(outcome: str, handoff: str | None = None, cost: object = None) -> str:
     """Build a fake Pi assistant message reporting the outcome and an optional handoff, cost."""
     structured_output = {"outcome": outcome}
