@@ -3,12 +3,13 @@ Implements the change the run input names: design, plan, implementation, tests, 
 A gate node parks the run after the design.
 A defect without a diagnosis passes through diagnose before design.
 Every agent node runs on Pi.
+The dispatch, implement, summary, and pr nodes run on Sonnet. The other agent nodes run on Opus.
 """
 start = "dispatch"
 
 [defaults]
 harness = "pi"
-model = "anthropic/claude-fable-5-2"
+model = "anthropic/claude-opus-5-5"
 effort = "high"
 
 [nodes.dispatch]
@@ -97,7 +98,8 @@ fail = "plan"
 [nodes.implement]
 agent = "implement"
 tools = "read,bash,edit,write,grep,find,ls"
-model = "anthropic/claude-opus-5-5"
+model = "anthropic/claude-sonnet-5-5"
+effort = "xhigh"
 read = ["design", "plan"]
 outcomes = ["done", "blocked", "stale"]
 access = ["system", "pi", "tree-rw", "git-rw", "gitconfig", "github-read", "uv", "podman"]
@@ -219,8 +221,8 @@ stale = "ESCALATE"
 
 [nodes.summary]
 agent = "summarize-review"
-model = "anthropic/claude-opus-5-5"
-effort = "low"
+model = "anthropic/claude-sonnet-5-5"
+effort = "medium"
 outcomes = ["done"]
 access = ["pi"]
 
@@ -230,8 +232,8 @@ done = "pr"
 [nodes.pr]
 agent = "pr"
 tools = "read,bash,grep,find,ls"
-model = "anthropic/claude-opus-5-5"
-effort = "low"
+model = "anthropic/claude-sonnet-5-5"
+effort = "medium"
 read = ["design", "acceptance"]
 outcomes = ["done"]
 access = ["system", "pi", "tree-ro", "git-rw", "gitconfig", "github-pr"]

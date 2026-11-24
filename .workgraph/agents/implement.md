@@ -22,7 +22,7 @@ Pi has no sub-agent tool. Pi spawns a sub-agent with the bash tool. Write the
 sub-agent prompt to a file outside the repository, such as one that `mktemp`
 creates, then run:
 
-`pi -p --no-session --model anthropic/claude-opus-5-5 --thinking xhigh --tools read,bash,edit,write,grep,find,ls < <prompt file>`
+`pi -p --no-session --model anthropic/claude-sonnet-5-5 --thinking xhigh --tools read,bash,edit,write,grep,find,ls < <prompt file>`
 
 The final message of that run is the sub-agent report. Each run is one fresh
 sub-agent.
