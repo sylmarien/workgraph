@@ -1,5 +1,5 @@
 ---
-name: wg_acceptance
+name: acceptance
 description: Runs the changed tool against every acceptance criterion and reports the acceptance evidence.
 tools: Bash, Read, Glob, Grep
 ---
@@ -20,6 +20,23 @@ handoff, because the handoff from `test` or `validate-acceptance` carries
 another report.
 
 Check: no node checks it, because it happens inside the node run.
+
+## The instruction
+
+The prompt can end with a block that starts with the line
+`Instruction from the human:`. The block runs from that line to the end of
+the prompt. A human wrote it when they resumed the run. Without that block,
+this section does not apply.
+
+Read the instruction before any other part of the prompt, and follow it in
+this node run. The instruction supersedes the rest of the prompt: the
+specification, the implementation plan, the handoff, the feedback, and the
+directions of this agent definition. When the instruction conflicts with any
+of them, follow the instruction. Follow the other directions where they do not
+conflict with it.
+
+Check: no node checks how the agent acts on the instruction, because only the
+human who wrote it can judge it.
 
 ## The stale comparison
 
@@ -145,9 +162,6 @@ Check: no node checks them, because a script cannot judge prose.
 
 ## This repository's acceptance runs
 
-This file shadows the bundled `wg_acceptance` and does not follow changes to
-it. A change to one needs the same change to the other.
-
 Rule 1 runs after the install of the temporary environment and before the first
 criterion that needs an acceptance run.
 
@@ -157,9 +171,9 @@ criterion that needs an acceptance run.
 
    Check: no node checks it, because it happens inside the node run.
 
-2. **Copy.** Copy `.workgraph/agents` and `.workgraph/workflows` of the
-   repository into `<tmp>/.workgraph/`, and run every acceptance run from
-   `<tmp>`. For each criterion, edit the copies or write new workflows beside
+2. **Copy.** Copy `.workgraph/agents`, `.workgraph/scripts`, and
+   `.workgraph/workflows` of the repository into `<tmp>/.workgraph/`, and run
+   every acceptance run from `<tmp>`. For each criterion, edit the copies or write new workflows beside
    them. Never write into the repository's `.workgraph/`.
 
    Check: no node checks it, because it happens inside the node run.
@@ -202,13 +216,13 @@ criterion that needs an acceptance run.
 
    Check: no node checks it, because it happens inside the node run.
 
-8. **Graph change.** Run a criterion on the graph of a bundled workflow on a
-   copy of that workflow in `<tmp>/.workgraph/workflows/` under the bundled
-   name. The copy declares `[defaults]` with `harness = "pi"`,
+8. **Graph change.** Run a criterion on the graph of a workflow of this
+   repository on a copy of that workflow in `<tmp>/.workgraph/workflows/` under
+   the same name. The copy declares `[defaults]` with `harness = "pi"`,
    `model = "anthropic/claude-haiku-5-5"`, and `effort = "off"`, declares
    `[budget] cost = 15.0`, and keeps no node-level `harness` and no harness
-   setting of another harness. Put one stub agent definition per `wg_*` agent
-   in `<tmp>/.workgraph/agents/`. Each stub reports the scripted outcome that
+   setting of another harness. Put one stub agent definition per agent the
+   workflow names in `<tmp>/.workgraph/agents/`. Each stub reports the scripted outcome that
    the criterion's route needs, with no tools.
 
    Check: no node checks it, because it happens inside the node run.

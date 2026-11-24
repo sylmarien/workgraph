@@ -245,26 +245,21 @@ def list_levels(target_directory: Path) -> list[tuple[str, Path]]:
     return list(levels_by_real_path.values())
 
 
-def list_definition_directories(target_directory: Path) -> list[tuple[str, Path]]:
-    """Return the label and directory that definitions resolve from: the levels, then the package."""
-    return [*list_levels(target_directory), ("bundled", Path(__file__).parent / "definitions")]
-
-
 def _find_definition_file(relative_path: str, target_directory: Path) -> Path | None:
-    for _, definition_directory in list_definition_directories(target_directory):
-        path = definition_directory / relative_path
+    for _, level_directory in list_levels(target_directory):
+        path = level_directory / relative_path
         if path.is_file():
             return path
     return None
 
 
 def find_agent_definition_file(agent_name: str, target_directory: Path) -> Path | None:
-    """Return the first agents/<agent_name>.md file in the definition directories, or None."""
+    """Return the first agents/<agent_name>.md file in the levels, or None."""
     return _find_definition_file(f"agents/{agent_name}.md", target_directory)
 
 
 def find_script_file(script_name: str, target_directory: Path) -> Path | None:
-    """Return the first scripts/<script_name>.py file in the definition directories, or None."""
+    """Return the first scripts/<script_name>.py file in the levels, or None."""
     return _find_definition_file(f"scripts/{script_name}.py", target_directory)
 
 
@@ -272,8 +267,7 @@ def describe_missing_agent_definition(node_name: str, agent_name: str) -> str:
     """Return the message for an agent node whose definition no directory holds."""
     return (
         f"node '{node_name}': agent definition '{agent_name}' not found in .workgraph/agents"
-        " of the target directory, the invocation directory, or the home directory,"
-        " nor among the bundled agents"
+        " of the target directory, the invocation directory, or the home directory"
     )
 
 
@@ -291,8 +285,8 @@ class ListedWorkflow:
 def list_workflows(target_directory: Path) -> list[ListedWorkflow]:
     """Return every workflow name `run` resolves, sorted, each loaded from the file `run` uses."""
     files_by_name: dict[str, tuple[str, Path]] = {}
-    for label, definition_directory in list_definition_directories(target_directory):
-        for path in (definition_directory / "workflows").glob("*.toml"):
+    for label, level_directory in list_levels(target_directory):
+        for path in (level_directory / "workflows").glob("*.toml"):
             workflow_name = path.name.removesuffix(".toml")
             if workflow_name and path.is_file():
                 files_by_name.setdefault(workflow_name, (label, path.resolve()))
@@ -308,14 +302,13 @@ def list_workflows(target_directory: Path) -> list[ListedWorkflow]:
 
 
 def _find_workflow_file(workflow_name: str, target_directory: Path) -> Path:
-    for _, definition_directory in list_definition_directories(target_directory):
-        path = definition_directory / "workflows" / f"{workflow_name}.toml"
+    for _, level_directory in list_levels(target_directory):
+        path = level_directory / "workflows" / f"{workflow_name}.toml"
         if path.is_file():
             return path
     raise WorkflowError(
         f"workflow '{workflow_name}' not found in a .workgraph/workflows directory of the"
-        " target directory, the invocation directory, or the home directory,"
-        " nor among the bundled workflows"
+        " target directory, the invocation directory, or the home directory"
     )
 
 
@@ -381,7 +374,7 @@ def _resolve_script_paths(
             raise WorkflowError(
                 f"{workflow_name}: node '{node_name}': 'script': script '{script_name}' not found"
                 " in .workgraph/scripts of the target directory, the invocation directory,"
-                " or the home directory, nor among the bundled scripts"
+                " or the home directory"
             )
         node_definition["script_path"] = str(script_file.absolute())
 

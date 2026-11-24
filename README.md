@@ -6,9 +6,10 @@ developer writes the workflow once and starts a run from a harness session
 with `/workflow`. The run prints one progress line per node. One command
 resumes a stopped run.
 
-The CLI bundles workflow and agent definitions; [Workflow
-files](docs/workflow-files.md) lists them. This repository runs the bundled
-`wg` workflow on itself:
+The CLI holds no workflow and no agent definition. A user writes them under a
+`.workgraph/` directory; [Workflow files](docs/workflow-files.md) describes
+them. This repository runs the `wg` workflow of its own
+[`.workgraph/`](.workgraph/) on itself:
 
 ```mermaid
 flowchart TD
@@ -82,9 +83,9 @@ skill upgrades it. Both check that `uv` is on `PATH` and install nothing else.
 In a sandboxed Claude Code session, the workflow skill runs `workgraph` outside
 the sandbox.
 
-The CLI bundles workflow and agent definitions. A user's own definitions
-shadow them; see [Workflow files](docs/workflow-files.md) for the bundled
-definitions and the resolution order.
+The CLI resolves a workflow and an agent definition from the levels; see
+[Workflow files](docs/workflow-files.md) for the resolution order. The
+[`.workgraph/`](.workgraph/) directory of this repository is an example.
 
 As a Codex plugin:
 
@@ -102,7 +103,7 @@ In a sandboxed Codex session, the workflow skill requests permission to run
 command in your [Codex command rules](https://learn.chatgpt.com/docs/agent-configuration/rules)
 and restart Codex.
 The plugin shares the `install`, `update`, `workflow`, `workflow-orca`,
-`workflow-tmux`, `workflow-view`, and `workflow-wt-orca` skills with the Claude Code plugin. The bundled workflows run nodes on the Claude harness, so they
+`workflow-tmux`, `workflow-view`, and `workflow-wt-orca` skills with the Claude Code plugin. The workflows of this repository run nodes on the Claude harness, so they
 require `claude` and `uv` on `PATH` in Codex too.
 
 Codex reads the repository's existing marketplace at
@@ -132,6 +133,8 @@ later, and Pi 0.84.3 or later.
 additionally requires rootless podman on `PATH`. The tests ran on podman 5.7.0.
 
 ## Example
+
+From this repository, whose `.workgraph/` holds the `wg` workflow:
 
 ```sh
 workgraph run wg "#12"

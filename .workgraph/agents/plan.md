@@ -1,5 +1,5 @@
 ---
-name: wg_plan
+name: plan
 description: Makes sure the change the run input names has an implementation plan.
 tools: Bash, Read, Glob, Grep
 ---

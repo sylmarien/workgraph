@@ -10,8 +10,6 @@ from tests.helpers import (
     WORKFLOW_CONFIGS_DIR,
     build_missing_agent_definition_message,
     remove_agent,
-    write_bundled_script,
-    write_bundled_workflow,
     write_script,
     write_workflow,
     write_workflow_text,
@@ -293,11 +291,6 @@ def test_global_workflow_loads_without_project_one(project: Path, home: Path) ->
     assert load_workflow("minimal", Path())["start"] == "check"
 
 
-def test_global_workflow_shadows_bundled(project: Path, home: Path) -> None:
-    write_workflow(home, "minimal", workflow_name="wg")
-    assert load_workflow("wg", Path())["start"] == "check"
-
-
 def test_a_script_node_loads_with_the_path_of_its_script(project: Path) -> None:
     write_script(project, "probe", "")
     write_workflow(
@@ -327,37 +320,29 @@ def test_a_fanned_out_script_node_loads_with_the_path_of_its_script(project: Pat
     [
         (("target", "invocation"), "target"),
         (("invocation", "home"), "invocation"),
-        (("home", "bundled"), "home"),
-        (("bundled",), "bundled"),
+        (("home",), "home"),
     ],
 )
 def test_script_lookup_takes_the_strongest_level_that_holds_it(
     tmp_path: Path,
     project: Path,
     home: Path,
-    bundled_definitions: Path,
     levels_with_script: tuple[str, ...],
     level_of_found_script: str,
 ) -> None:
     target_directory = tmp_path / "target"
     base_directories = {"target": target_directory, "invocation": project, "home": home}
     for level in levels_with_script:
-        if level == "bundled":
-            write_bundled_script(bundled_definitions, "probe")
-        else:
-            write_script(base_directories[level], "probe", "")
+        write_script(base_directories[level], "probe", "")
     expected = {
         "target": target_directory / ".workgraph" / "scripts" / "probe.py",
         "invocation": project / ".workgraph" / "scripts" / "probe.py",
         "home": home / ".workgraph" / "scripts" / "probe.py",
-        "bundled": bundled_definitions / "scripts" / "probe.py",
     }[level_of_found_script]
     assert find_script_file("probe", target_directory) == expected
 
 
-def test_script_lookup_finds_nothing_when_no_directory_holds_it(
-    tmp_path: Path, project: Path, bundled_definitions: Path
-) -> None:
+def test_script_lookup_finds_nothing_when_no_level_holds_it(tmp_path: Path, project: Path) -> None:
     assert find_script_file("probe", tmp_path / "target") is None
 
 
@@ -405,19 +390,10 @@ def build_workflow_path(base_directory: Path, workflow_name: str) -> Path:
     return (base_directory / ".workgraph" / "workflows" / f"{workflow_name}.toml").resolve()
 
 
-def test_list_workflows_lists_the_bundled_workflows(
-    project: Path, home: Path, bundled_definitions: Path
+def test_list_workflows_lists_nothing_when_no_level_holds_a_workflow(
+    project: Path, home: Path
 ) -> None:
-    first_path = write_bundled_workflow(
-        bundled_definitions, "described", {"description": "First bundled."}, workflow_name="first"
-    )
-    second_path = write_bundled_workflow(
-        bundled_definitions, "described", {"description": "Second bundled."}, workflow_name="second"
-    )
-    assert list_workflows(Path()) == [
-        ListedWorkflow("first", "bundled", first_path.resolve(), "First bundled.", None),
-        ListedWorkflow("second", "bundled", second_path.resolve(), "Second bundled.", None),
-    ]
+    assert list_workflows(Path()) == []
 
 
 def list_labels_by_name() -> dict[str, str]:
@@ -427,39 +403,18 @@ def list_labels_by_name() -> dict[str, str]:
     }
 
 
-def test_list_workflows_names_the_target_and_home_labels(
-    project: Path, home: Path, bundled_definitions: Path
-) -> None:
+def test_list_workflows_names_the_target_and_home_labels(project: Path, home: Path) -> None:
     write_workflow(project, "minimal", workflow_name="zeta")
     write_workflow(home, "minimal", workflow_name="alpha")
-    write_bundled_workflow(bundled_definitions, "minimal", workflow_name="middle")
-    assert list(list_labels_by_name().items()) == [
-        ("alpha", "home"),
-        ("middle", "bundled"),
-        ("zeta", "target"),
-    ]
+    assert list(list_labels_by_name().items()) == [("alpha", "home"), ("zeta", "target")]
 
 
-def test_list_workflows_describes_the_file_run_uses(
-    project: Path, home: Path, bundled_definitions: Path
-) -> None:
+def test_list_workflows_describes_the_file_run_uses(project: Path, home: Path) -> None:
     write_workflow(project, "described", {"description": "project"}, workflow_name="wg")
     write_workflow(home, "described", {"description": "home"}, workflow_name="wg")
-    write_bundled_workflow(
-        bundled_definitions, "described", {"description": "bundled"}, workflow_name="wg"
-    )
     assert list_workflows(Path()) == [
         ListedWorkflow("wg", "target", build_workflow_path(project, "wg"), "project", None)
     ]
-
-
-def test_list_workflows_shadows_the_bundled_file_with_the_home_one(
-    project: Path, home: Path, bundled_definitions: Path
-) -> None:
-    write_workflow(home, "minimal", workflow_name="wg")
-    write_bundled_workflow(bundled_definitions, "minimal", workflow_name="wg")
-    write_bundled_workflow(bundled_definitions, "minimal", workflow_name="wg-eco")
-    assert list_labels_by_name() == {"wg": "home", "wg-eco": "bundled"}
 
 
 def test_list_workflows_without_description_has_neither_description_nor_error(
@@ -492,7 +447,7 @@ def test_list_workflows_reports_a_failed_validation_rule(project: Path, home: Pa
 
 
 def test_list_workflows_ignores_directories_other_extensions_and_a_bare_extension(
-    project: Path, home: Path, bundled_definitions: Path
+    project: Path, home: Path
 ) -> None:
     write_workflow(project, "minimal")
     minimal_toml = (WORKFLOW_CONFIGS_DIR / "minimal.toml").read_text()
@@ -598,7 +553,7 @@ EXACTLY_ONE_KIND_MESSAGE = "declare exactly one of 'agent', 'command', 'script',
 PASS_AND_FAIL_TO_END = {"pass": "END", "fail": "END"}
 MISSING_SCRIPT_MESSAGE = (
     "'script': script 'ghost' not found in .workgraph/scripts of the target directory,"
-    " the invocation directory, or the home directory, nor among the bundled scripts"
+    " the invocation directory, or the home directory"
 )
 
 INVALID_WORKFLOWS = [
@@ -1338,3 +1293,10 @@ def test_missing_agent_definition_is_a_load_error(
     assert str(excinfo.value) == (
         f"{name}: {build_missing_agent_definition_message(node_name, agent_name)}"
     )
+
+
+def test_missing_script_is_a_load_error(project: Path) -> None:
+    write_workflow(project, "fan", {"nodes.lint": {"script": "ghost"}})
+    with pytest.raises(WorkflowError) as excinfo:
+        load_workflow("fan", Path())
+    assert str(excinfo.value) == f"fan: node 'lint': {MISSING_SCRIPT_MESSAGE}"

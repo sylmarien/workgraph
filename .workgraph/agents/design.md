@@ -1,5 +1,5 @@
 ---
-name: wg_design
+name: design
 description: Makes sure the change the run input names has a specification.
 tools: Bash, Read, Glob, Grep
 ---

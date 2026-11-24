@@ -29,8 +29,7 @@ The levels, strongest first:
 
 A directory whose real path equals the real path of a stronger level's directory
 counts once, under the label of the stronger level. Without `--directory`, the
-target level and the invocation level are one level. workgraph reads no
-`config.toml` from the bundled definitions.
+target level and the invocation level are one level.
 
 A configuration file at any level may set any key. A missing file sets no key.
 The files merge as follows:

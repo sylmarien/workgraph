@@ -218,7 +218,7 @@
   fields separated by two spaces. The body lines follow, indented by four
   spaces, and hold the workflow's `description` without its surrounding
   whitespace. The label is `target`, `invocation`, or `home` for the level that
-  holds the file, and `bundled` for the package. The path is the real path of
+  holds the file. The path is the real path of
   the file that `run` uses. On a terminal, the label and the path print in
   grey. A name appears once, and its entry describes the file `run` uses. A
   file that fails to load appears with the body line `error: <message>`. The
@@ -240,8 +240,8 @@ flag names the directory that the run executes in, stores its run record in,
 and resolves files from first:
 
 - `run`, `resume`, `status`, `viz`, and `list-workflows` resolve a workflow, an
-  agent definition, and a script from the strongest level that holds the file,
-  then from the bundled definitions. The levels, strongest first:
+  agent definition, and a script from the strongest level that holds the file.
+  The levels, strongest first:
   1. `target`: `<dir>/.workgraph/`.
   2. `invocation`: `<current directory>/.workgraph/`.
   3. `home`: `~/.workgraph/`.

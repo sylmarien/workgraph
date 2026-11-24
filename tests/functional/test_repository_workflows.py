@@ -1,7 +1,8 @@
-"""Workflow sanity checks of the bundled workflows."""
+"""Workflow sanity checks of the workflows of this repository."""
 
 import hashlib
 import json
+import shutil
 from itertools import groupby
 from pathlib import Path
 from typing import Any
@@ -9,7 +10,8 @@ from typing import Any
 import pytest
 
 from tests.helpers import (
-    BUNDLED_PROJECT_GITIGNORE,
+    GIT_PROJECT_GITIGNORE,
+    REPOSITORY_DEFINITIONS_DIR,
     build_outcome_response,
     find_event,
     find_event_index,
@@ -28,8 +30,16 @@ from tests.helpers import (
 from workgraph.cli import main
 from workgraph.run import RUN_DIR
 
-BUNDLED_WORKFLOW_NAMES = ("wg", "wg-eco")
-for_each_bundled_workflow = pytest.mark.parametrize("workflow_name", BUNDLED_WORKFLOW_NAMES)
+REPOSITORY_WORKFLOW_NAMES = ("wg", "wg-eco")
+for_each_repository_workflow = pytest.mark.parametrize("workflow_name", REPOSITORY_WORKFLOW_NAMES)
+
+
+@pytest.fixture(autouse=True)
+def repository_definitions(home: Path) -> None:
+    """Copy the workflows, agent definitions, and scripts of this repository into the home level."""
+    for kind in ("workflows", "agents", "scripts"):
+        shutil.copytree(REPOSITORY_DEFINITIONS_DIR / kind, home / ".workgraph" / kind)
+
 
 RUN_INPUT = "issue #9"
 ACCEPT_ARGV = ["resume", "--decision", "accept"]
@@ -185,11 +195,11 @@ def build_change_design_and_plan_responses() -> list[str]:
 
 def queue_review_responses(project: Path, *spec_review_responses: str) -> None:
     """Queue the spec review responses and as many passing responses for each other reviewer."""
-    queue_agent_responses(project, "wg_spec-review", *spec_review_responses)
+    queue_agent_responses(project, "spec-review", *spec_review_responses)
     for reviewer_name in ("standards-review", "overengineering-review", "test-review"):
         queue_agent_responses(
             project,
-            f"wg_{reviewer_name}",
+            reviewer_name,
             *[build_outcome_response("pass")] * len(spec_review_responses),
         )
 
@@ -347,19 +357,19 @@ def run_until_a_failed_validation_reruns_acceptance(
     return validation_end
 
 
-@for_each_bundled_workflow
+@for_each_repository_workflow
 def test_the_accepted_path_reaches_end(
-    bundled_project: Path, workflow_name: str, capsys: pytest.CaptureFixture[str]
+    git_project: Path, workflow_name: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    evidence = build_acceptance_evidence(read_repository_head(bundled_project))
+    evidence = build_acceptance_evidence(read_repository_head(git_project))
     queue_responses(
-        bundled_project,
+        git_project,
         *build_change_design_and_plan_responses(),
         build_outcome_response("done"),
         build_outcome_response("pass", evidence),
         build_outcome_response("done"),
     )
-    queue_review_responses(bundled_project, build_outcome_response("pass"))
+    queue_review_responses(git_project, build_outcome_response("pass"))
     assert main(["run", workflow_name, RUN_INPUT]) == 4
     captured = capsys.readouterr()
     assert captured.err == ""
@@ -384,7 +394,7 @@ def test_the_accepted_path_reaches_end(
     ]
     assert sorted(lines[7:11]) == PASSING_REVIEWER_LINES
     assert lines[11:] == ["review: pass", "pr: done", "END · spent Ns"]
-    assert read_node_run_names(bundled_project) == [
+    assert read_node_run_names(git_project) == [
         "dispatch#1",
         "design#1",
         "plan#1",
@@ -396,11 +406,11 @@ def test_the_accepted_path_reaches_end(
         *build_review_node_run_names(1),
         "pr#1",
     ]
-    assert read_last_stop(bundled_project) == ("end", "pr")
+    assert read_last_stop(git_project) == ("end", "pr")
     implement_argv = next(
         argv
-        for argv in read_spawn_argv(bundled_project)
-        if find_flag_value(argv, "--agent") == "wg_implement"
+        for argv in read_spawn_argv(git_project)
+        if find_flag_value(argv, "--agent") == "implement"
     )
     assert find_flag_value(implement_argv, "--allowedTools") == (
         "Bash, Read, Edit, Write, Glob, Grep, Agent"
@@ -408,60 +418,60 @@ def test_the_accepted_path_reaches_end(
     claude_spawns = {
         find_flag_value(argv, "--agent"): (argv, prompt)
         for argv, prompt in zip(
-            read_spawn_argv(bundled_project), read_spawn_prompts(bundled_project), strict=True
+            read_spawn_argv(git_project), read_spawn_prompts(git_project), strict=True
         )
     }
-    acceptance_argv, acceptance_prompt = claude_spawns["wg_acceptance"]
+    acceptance_argv, acceptance_prompt = claude_spawns["acceptance"]
     assert acceptance_prompt == f"{RUN_INPUT}\n\nStore design:\n{DESIGN_HANDOFF}"
     assert find_flag_value(acceptance_argv, "--allowedTools") == "Bash, Read, Glob, Grep"
     # validate-acceptance forwards the evidence, and the review node forwards it to each reviewer.
     reviewer_prompt = build_prompt("acceptance", evidence, {"design": DESIGN_HANDOFF})
     for reviewer_name in SORTED_REVIEWER_NAMES:
-        reviewer_argv, spawned_reviewer_prompt = claude_spawns[f"wg_{reviewer_name}"]
+        reviewer_argv, spawned_reviewer_prompt = claude_spawns[reviewer_name]
         assert spawned_reviewer_prompt == reviewer_prompt
         assert find_flag_value(reviewer_argv, "--allowedTools") == "Bash, Read, Glob, Grep"
     assert build_prompt(
         "review", build_review_handoff(), {"design": DESIGN_HANDOFF, "acceptance": evidence}
-    ) in read_spawn_prompts(bundled_project)
+    ) in read_spawn_prompts(git_project)
 
 
-@for_each_bundled_workflow
+@for_each_repository_workflow
 def test_a_rejected_design_reruns_design_with_the_feedback(
-    bundled_project: Path, workflow_name: str
+    git_project: Path, workflow_name: str
 ) -> None:
     queue_responses(
-        bundled_project,
+        git_project,
         build_outcome_response("change"),
         build_outcome_response("done", "Brief."),
         build_outcome_response("done", "Brief 2."),
     )
     assert main(["run", workflow_name, RUN_INPUT]) == 4
     assert main(REJECT_ARGV) == 4
-    assert read_node_run_names(bundled_project) == ["dispatch#1", "design#1", "design#2"]
-    assert read_last_stop(bundled_project) == ("gate", "approve-design")
+    assert read_node_run_names(git_project) == ["dispatch#1", "design#1", "design#2"]
+    assert read_last_stop(git_project) == ("gate", "approve-design")
     assert build_prompt(
         "approve-design", json.dumps({"received": "Brief.", "feedback": "Rework."})
-    ) in read_spawn_prompts(bundled_project)
+    ) in read_spawn_prompts(git_project)
 
 
-@for_each_bundled_workflow
+@for_each_repository_workflow
 def test_a_failed_test_reruns_implement_with_its_handoff(
-    bundled_project: Path, workflow_name: str
+    git_project: Path, workflow_name: str
 ) -> None:
-    (bundled_project / "untracked.txt").write_text("untracked\n")
-    evidence = build_acceptance_evidence(read_repository_head(bundled_project))
+    (git_project / "untracked.txt").write_text("untracked\n")
+    evidence = build_acceptance_evidence(read_repository_head(git_project))
     queue_responses(
-        bundled_project,
+        git_project,
         *build_change_design_and_plan_responses(),
         build_outcome_response("done", "Implemented."),
         "\t".join([build_outcome_response("done"), "DELETEuntracked.txt"]),
         build_outcome_response("pass", evidence),
         build_outcome_response("done"),
     )
-    queue_review_responses(bundled_project, build_outcome_response("pass"))
+    queue_review_responses(git_project, build_outcome_response("pass"))
     assert main(["run", workflow_name, RUN_INPUT]) == 4
     assert main(ACCEPT_ARGV) == 0
-    assert read_node_run_names(bundled_project) == [
+    assert read_node_run_names(git_project) == [
         "dispatch#1",
         "design#1",
         "plan#1",
@@ -475,30 +485,30 @@ def test_a_failed_test_reruns_implement_with_its_handoff(
         *build_review_node_run_names(1),
         "pr#1",
     ]
-    assert read_last_stop(bundled_project) == ("end", "pr")
-    assert find_event(bundled_project, "test#1", "end")["outcome"] == "fail"
-    assert find_event(bundled_project, "test#2", "end")["outcome"] == "pass"
-    assert read_project_output("test#1", "stdout", bundled_project) == "?? untracked.txt\n"
+    assert read_last_stop(git_project) == ("end", "pr")
+    assert find_event(git_project, "test#1", "end")["outcome"] == "fail"
+    assert find_event(git_project, "test#2", "end")["outcome"] == "pass"
+    assert read_project_output("test#1", "stdout", git_project) == "?? untracked.txt\n"
     # The failed command node reports its exit code, output paths, and the uncommitted paths.
-    handoff = find_event(bundled_project, "test#1", "end")["handoff"]
+    handoff = find_event(git_project, "test#1", "end")["handoff"]
     assert handoff.endswith(
         "\nexit 1\n"
-        f"{bundled_project / RUN_DIR / 'test#1.stdout'}\n"
-        f"{bundled_project / RUN_DIR / 'test#1.stderr'}\n\n"
+        f"{git_project / RUN_DIR / 'test#1.stdout'}\n"
+        f"{git_project / RUN_DIR / 'test#1.stderr'}\n\n"
         "stdout:\n?? untracked.txt"
     )
-    assert build_prompt("test", handoff, ACCEPTED_PATH_STORE) in read_spawn_prompts(bundled_project)
+    assert build_prompt("test", handoff, ACCEPTED_PATH_STORE) in read_spawn_prompts(git_project)
 
 
-@for_each_bundled_workflow
+@for_each_repository_workflow
 def test_a_failed_acceptance_check_reruns_implement_with_the_evidence(
-    bundled_project: Path, workflow_name: str, capsys: pytest.CaptureFixture[str]
+    git_project: Path, workflow_name: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    head = read_repository_head(bundled_project)
+    head = read_repository_head(git_project)
     failing_evidence = build_acceptance_evidence(head, findings=NEW_FINDING_LINE)
     passing_evidence = build_acceptance_evidence(head)
     queue_responses(
-        bundled_project,
+        git_project,
         *build_change_design_and_plan_responses(),
         build_outcome_response("done"),
         build_outcome_response("fail", failing_evidence),
@@ -506,7 +516,7 @@ def test_a_failed_acceptance_check_reruns_implement_with_the_evidence(
         build_outcome_response("pass", passing_evidence),
         build_outcome_response("done"),
     )
-    queue_review_responses(bundled_project, build_outcome_response("pass"))
+    queue_review_responses(git_project, build_outcome_response("pass"))
     assert main(["run", workflow_name, RUN_INPUT]) == 4
     capsys.readouterr()
     assert main(ACCEPT_ARGV) == 0
@@ -527,7 +537,7 @@ def test_a_failed_acceptance_check_reruns_implement_with_the_evidence(
     ]
     assert sorted(lines[10:14]) == PASSING_REVIEWER_LINES
     assert lines[14:] == ["review: pass", "pr: done", "END · spent Ns"]
-    assert read_node_run_names(bundled_project) == [
+    assert read_node_run_names(git_project) == [
         "dispatch#1",
         "design#1",
         "plan#1",
@@ -542,13 +552,13 @@ def test_a_failed_acceptance_check_reruns_implement_with_the_evidence(
         *build_review_node_run_names(1),
         "pr#1",
     ]
-    assert read_last_stop(bundled_project) == ("end", "pr")
-    failed_acceptance_end = find_event(bundled_project, "acceptance#1", "end")
+    assert read_last_stop(git_project) == ("end", "pr")
+    failed_acceptance_end = find_event(git_project, "acceptance#1", "end")
     assert (failed_acceptance_end["outcome"], failed_acceptance_end["target"]) == (
         "fail",
         "implement",
     )
-    prompts = read_spawn_prompts(bundled_project)
+    prompts = read_spawn_prompts(git_project)
     assert build_prompt("acceptance", failing_evidence, ACCEPTED_PATH_STORE) in prompts
     # The slot holds the evidence of the last acceptance check, which pr posts.
     assert (
@@ -561,20 +571,20 @@ def test_a_failed_acceptance_check_reruns_implement_with_the_evidence(
     )
 
 
-@for_each_bundled_workflow
+@for_each_repository_workflow
 def test_a_blocked_implement_rejected_at_resolve_dispute_reruns_implement_with_the_feedback(
-    bundled_project: Path, workflow_name: str, capsys: pytest.CaptureFixture[str]
+    git_project: Path, workflow_name: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    evidence = build_acceptance_evidence(read_repository_head(bundled_project))
+    evidence = build_acceptance_evidence(read_repository_head(git_project))
     queue_responses(
-        bundled_project,
+        git_project,
         *build_change_design_and_plan_responses(),
         build_outcome_response("blocked", BLOCKED_HANDOFF),
         build_outcome_response("done"),
         build_outcome_response("pass", evidence),
         build_outcome_response("done"),
     )
-    queue_review_responses(bundled_project, build_outcome_response("pass"))
+    queue_review_responses(git_project, build_outcome_response("pass"))
     assert main(["run", workflow_name, RUN_INPUT]) == 4
     capsys.readouterr()
     assert main(ACCEPT_ARGV) == 4
@@ -588,9 +598,9 @@ def test_a_blocked_implement_rejected_at_resolve_dispute_reruns_implement_with_t
         "Review material from implement:",
         *BLOCKED_HANDOFF.splitlines(),
     ]
-    assert read_last_stop(bundled_project) == ("gate", "resolve-dispute")
+    assert read_last_stop(git_project) == ("gate", "resolve-dispute")
     assert main(REJECT_ARGV) == 0
-    assert read_node_run_names(bundled_project) == [
+    assert read_node_run_names(git_project) == [
         "dispatch#1",
         "design#1",
         "plan#1",
@@ -603,20 +613,20 @@ def test_a_blocked_implement_rejected_at_resolve_dispute_reruns_implement_with_t
         *build_review_node_run_names(1),
         "pr#1",
     ]
-    assert read_last_stop(bundled_project) == ("end", "pr")
+    assert read_last_stop(git_project) == ("end", "pr")
     assert build_prompt(
         "resolve-dispute",
         json.dumps({"received": BLOCKED_HANDOFF, "feedback": "Rework."}),
         ACCEPTED_PATH_STORE,
-    ) in read_spawn_prompts(bundled_project)
+    ) in read_spawn_prompts(git_project)
 
 
-@for_each_bundled_workflow
+@for_each_repository_workflow
 def test_a_stale_implement_escalates_at_implement(
-    bundled_project: Path, workflow_name: str, capsys: pytest.CaptureFixture[str]
+    git_project: Path, workflow_name: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
     queue_responses(
-        bundled_project,
+        git_project,
         *build_change_design_and_plan_responses(),
         build_outcome_response("stale", STALE_HANDOFF),
     )
@@ -632,16 +642,16 @@ def test_a_stale_implement_escalates_at_implement(
         "escalation at implement · spent Ns",
     ]
     assert captured.err == f"{STALE_HANDOFF}\n"
-    assert read_node_run_names(bundled_project)[-1] == "implement#1"
-    assert read_last_stop(bundled_project) == ("escalation", "implement")
+    assert read_node_run_names(git_project)[-1] == "implement#1"
+    assert read_last_stop(git_project) == ("escalation", "implement")
 
 
-@for_each_bundled_workflow
+@for_each_repository_workflow
 def test_a_stale_acceptance_check_escalates_at_acceptance(
-    bundled_project: Path, workflow_name: str, capsys: pytest.CaptureFixture[str]
+    git_project: Path, workflow_name: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
     queue_responses(
-        bundled_project,
+        git_project,
         *build_change_design_and_plan_responses(),
         build_outcome_response("done"),
         build_outcome_response("stale", STALE_HANDOFF),
@@ -660,24 +670,24 @@ def test_a_stale_acceptance_check_escalates_at_acceptance(
         "escalation at acceptance · spent Ns",
     ]
     assert captured.err == f"{STALE_HANDOFF}\n"
-    assert read_node_run_names(bundled_project)[-1] == "acceptance#1"
-    assert read_last_stop(bundled_project) == ("escalation", "acceptance")
+    assert read_node_run_names(git_project)[-1] == "acceptance#1"
+    assert read_last_stop(git_project) == ("escalation", "acceptance")
 
 
-@for_each_bundled_workflow
+@for_each_repository_workflow
 def test_a_stale_test_review_escalates_after_every_reviewer_ends(
-    bundled_project: Path, workflow_name: str, capsys: pytest.CaptureFixture[str]
+    git_project: Path, workflow_name: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    evidence = build_acceptance_evidence(read_repository_head(bundled_project))
+    evidence = build_acceptance_evidence(read_repository_head(git_project))
     queue_responses(
-        bundled_project,
+        git_project,
         *build_change_design_and_plan_responses(),
         build_outcome_response("done"),
         build_outcome_response("pass", evidence),
     )
-    queue_review_responses(bundled_project, build_outcome_response("pass"))
+    queue_review_responses(git_project, build_outcome_response("pass"))
     queue_agent_responses(
-        bundled_project, "wg_test-review", build_outcome_response("stale", STALE_HANDOFF)
+        git_project, "test-review", build_outcome_response("stale", STALE_HANDOFF)
     )
     assert main(["run", workflow_name, RUN_INPUT]) == 4
     capsys.readouterr()
@@ -701,25 +711,25 @@ def test_a_stale_test_review_escalates_after_every_reviewer_ends(
     ]
     assert lines[11:] == ["review: escalation", "escalation at test-review · spent Ns"]
     assert captured.err == f"{STALE_HANDOFF}\n"
-    journal = read_project_journal(bundled_project)
+    journal = read_project_journal(git_project)
     for reviewer_name in SORTED_REVIEWER_NAMES:
         assert find_event_index(journal, f"{reviewer_name}#1", "end") < len(journal) - 1
-    assert read_last_stop(bundled_project) == ("escalation", "test-review")
+    assert read_last_stop(git_project) == ("escalation", "test-review")
 
 
-@for_each_bundled_workflow
+@for_each_repository_workflow
 def test_a_test_failing_on_every_entry_escalates_on_the_sixth(
-    bundled_project: Path, workflow_name: str
+    git_project: Path, workflow_name: str
 ) -> None:
-    queue_uv_exits(bundled_project, 1, 1, 1, 1, 1)
+    queue_uv_exits(git_project, 1, 1, 1, 1, 1)
     queue_responses(
-        bundled_project,
+        git_project,
         *build_change_design_and_plan_responses(),
         *[build_outcome_response("done")] * 6,
     )
     assert main(["run", workflow_name, RUN_INPUT]) == 4
     assert main(ACCEPT_ARGV) == 3
-    assert read_node_run_names(bundled_project) == [
+    assert read_node_run_names(git_project) == [
         "dispatch#1",
         "design#1",
         "plan#1",
@@ -736,18 +746,18 @@ def test_a_test_failing_on_every_entry_escalates_on_the_sixth(
         "test#5",
         "implement#6",
     ]
-    assert read_last_stop(bundled_project) == ("escalation", "test")
+    assert read_last_stop(git_project) == ("escalation", "test")
 
 
-@for_each_bundled_workflow
+@for_each_repository_workflow
 def test_an_acceptance_check_failing_on_every_entry_escalates_on_the_sixth(
-    bundled_project: Path, workflow_name: str, capsys: pytest.CaptureFixture[str]
+    git_project: Path, workflow_name: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
     failing_evidence = build_acceptance_evidence(
-        read_repository_head(bundled_project), findings=NEW_FINDING_LINE
+        read_repository_head(git_project), findings=NEW_FINDING_LINE
     )
     queue_responses(
-        bundled_project,
+        git_project,
         *build_change_design_and_plan_responses(),
         build_outcome_response("done"),
         *[
@@ -773,7 +783,7 @@ def test_an_acceptance_check_failing_on_every_entry_escalates_on_the_sixth(
         captured.err
         == "node 'acceptance' reached its visit limit of 5 and has no LIMIT transition\n"
     )
-    assert read_node_run_names(bundled_project) == [
+    assert read_node_run_names(git_project) == [
         "dispatch#1",
         "design#1",
         "plan#1",
@@ -796,18 +806,18 @@ def test_an_acceptance_check_failing_on_every_entry_escalates_on_the_sixth(
         "implement#6",
         "test#6",
     ]
-    assert read_last_stop(bundled_project) == ("escalation", "acceptance")
+    assert read_last_stop(git_project) == ("escalation", "acceptance")
 
 
-@for_each_bundled_workflow
+@for_each_repository_workflow
 def test_a_failed_review_reruns_implement_with_the_findings(
-    bundled_project: Path, workflow_name: str
+    git_project: Path, workflow_name: str
 ) -> None:
-    head = read_repository_head(bundled_project)
+    head = read_repository_head(git_project)
     evidence = build_acceptance_evidence(head)
     spec_review_report = build_spec_review_report(head, 1)
     queue_responses(
-        bundled_project,
+        git_project,
         *build_change_design_and_plan_responses(),
         *[
             build_outcome_response("done"),
@@ -817,13 +827,13 @@ def test_a_failed_review_reruns_implement_with_the_findings(
         build_outcome_response("done"),
     )
     queue_review_responses(
-        bundled_project,
+        git_project,
         build_outcome_response("fail", handoff=spec_review_report),
         build_outcome_response("pass"),
     )
     assert main(["run", workflow_name, RUN_INPUT]) == 4
     assert main(ACCEPT_ARGV) == 0
-    assert read_node_run_names(bundled_project) == [
+    assert read_node_run_names(git_project) == [
         "dispatch#1",
         "design#1",
         "plan#1",
@@ -841,22 +851,22 @@ def test_a_failed_review_reruns_implement_with_the_findings(
         *build_review_node_run_names(2),
         "pr#1",
     ]
-    assert read_last_stop(bundled_project) == ("end", "pr")
+    assert read_last_stop(git_project) == ("end", "pr")
     # The map node joins the handoffs of its fanned-out nodes, and review-loop forwards them.
     assert build_prompt(
         "review",
         build_review_handoff(spec_review_block=f"spec-review: fail\n{spec_review_report}"),
         ACCEPTED_PATH_STORE,
-    ) in read_spawn_prompts(bundled_project)
+    ) in read_spawn_prompts(git_project)
 
 
-@for_each_bundled_workflow
+@for_each_repository_workflow
 def test_a_failed_reviewer_spawn_reruns_implement_with_its_failure_block(
-    bundled_project: Path, workflow_name: str, capsys: pytest.CaptureFixture[str]
+    git_project: Path, workflow_name: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    evidence = build_acceptance_evidence(read_repository_head(bundled_project))
+    evidence = build_acceptance_evidence(read_repository_head(git_project))
     queue_responses(
-        bundled_project,
+        git_project,
         *build_change_design_and_plan_responses(),
         *[
             build_outcome_response("done"),
@@ -866,11 +876,9 @@ def test_a_failed_reviewer_spawn_reruns_implement_with_its_failure_block(
         build_outcome_response("done"),
     )
     queue_review_responses(
-        bundled_project, build_outcome_response("pass"), build_outcome_response("pass")
+        git_project, build_outcome_response("pass"), build_outcome_response("pass")
     )
-    queue_agent_responses(
-        bundled_project, "wg_standards-review", "EXIT1", build_outcome_response("pass")
-    )
+    queue_agent_responses(git_project, "standards-review", "EXIT1", build_outcome_response("pass"))
     assert main(["run", workflow_name, RUN_INPUT]) == 4
     capsys.readouterr()
     assert main(ACCEPT_ARGV) == 0
@@ -882,7 +890,7 @@ def test_a_failed_reviewer_spawn_reruns_implement_with_its_failure_block(
         "review/test-review: pass",
     ]
     assert lines[11:13] == ["review: fail", "review-loop: pass"]
-    assert read_node_run_names(bundled_project) == [
+    assert read_node_run_names(git_project) == [
         "dispatch#1",
         "design#1",
         "plan#1",
@@ -900,26 +908,24 @@ def test_a_failed_reviewer_spawn_reruns_implement_with_its_failure_block(
         *build_review_node_run_names(2),
         "pr#1",
     ]
-    assert read_last_stop(bundled_project) == ("end", "pr")
-    failure = find_event(bundled_project, "standards-review#1", "end")["failure"]
+    assert read_last_stop(git_project) == ("end", "pr")
+    failure = find_event(git_project, "standards-review#1", "end")["failure"]
     assert build_prompt(
         "review",
         build_review_handoff(standards_review_block=f"standards-review: failure\n{failure}"),
         ACCEPTED_PATH_STORE,
-    ) in read_spawn_prompts(bundled_project)
+    ) in read_spawn_prompts(git_project)
 
 
-@for_each_bundled_workflow
-def test_exhausted_review_attempts_divert_to_summary(
-    bundled_project: Path, workflow_name: str
-) -> None:
-    head = read_repository_head(bundled_project)
+@for_each_repository_workflow
+def test_exhausted_review_attempts_divert_to_summary(git_project: Path, workflow_name: str) -> None:
+    head = read_repository_head(git_project)
     evidence = build_acceptance_evidence(head)
     spec_review_reports = [
         build_spec_review_report(head, missing_step) for missing_step in (1, 2, 3)
     ]
     queue_responses(
-        bundled_project,
+        git_project,
         *build_change_design_and_plan_responses(),
         *[
             build_outcome_response("done"),
@@ -930,12 +936,12 @@ def test_exhausted_review_attempts_divert_to_summary(
         build_outcome_response("done"),
     )
     queue_review_responses(
-        bundled_project,
+        git_project,
         *[build_outcome_response("fail", handoff=report) for report in spec_review_reports],
     )
     assert main(["run", workflow_name, RUN_INPUT]) == 4
     assert main(ACCEPT_ARGV) == 0
-    assert read_node_run_names(bundled_project) == [
+    assert read_node_run_names(git_project) == [
         "dispatch#1",
         "design#1",
         "plan#1",
@@ -961,13 +967,13 @@ def test_exhausted_review_attempts_divert_to_summary(
         "pr#1",
     ]
     limit_events = [
-        event for event in read_project_journal(bundled_project) if event["event"] == "limit"
+        event for event in read_project_journal(git_project) if event["event"] == "limit"
     ]
     assert [(event["node"], event["target"]) for event in limit_events] == [
         ("review-loop", "summary")
     ]
-    assert read_last_stop(bundled_project) == ("end", "pr")
-    prompts = read_spawn_prompts(bundled_project)
+    assert read_last_stop(git_project) == ("end", "pr")
+    prompts = read_spawn_prompts(git_project)
     assert (
         build_prompt(
             "review",
@@ -981,12 +987,12 @@ def test_exhausted_review_attempts_divert_to_summary(
     )
 
 
-@for_each_bundled_workflow
+@for_each_repository_workflow
 def test_a_stale_plan_escalates_at_plan(
-    bundled_project: Path, workflow_name: str, capsys: pytest.CaptureFixture[str]
+    git_project: Path, workflow_name: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
     queue_responses(
-        bundled_project,
+        git_project,
         build_outcome_response("change"),
         build_outcome_response("done", DESIGN_HANDOFF),
         build_outcome_response("stale", STALE_HANDOFF),
@@ -1001,11 +1007,11 @@ def test_a_stale_plan_escalates_at_plan(
         "escalation at plan · spent Ns",
     ]
     assert captured.err == f"{STALE_HANDOFF}\n"
-    assert read_node_run_names(bundled_project) == ["dispatch#1", "design#1", "plan#1"]
-    assert read_last_stop(bundled_project) == ("escalation", "plan")
+    assert read_node_run_names(git_project) == ["dispatch#1", "design#1", "plan#1"]
+    assert read_last_stop(git_project) == ("escalation", "plan")
 
 
-@for_each_bundled_workflow
+@for_each_repository_workflow
 @pytest.mark.parametrize(
     ("design_handoff", "plan_text", "missing_item_line"),
     [
@@ -1098,7 +1104,7 @@ def test_a_stale_plan_escalates_at_plan(
     ],
 )
 def test_a_plan_missing_an_item_reruns_plan_with_the_script_report(
-    bundled_project: Path,
+    git_project: Path,
     workflow_name: str,
     design_handoff: str,
     plan_text: str,
@@ -1106,19 +1112,16 @@ def test_a_plan_missing_an_item_reruns_plan_with_the_script_report(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     validation_end = run_until_a_failed_validation_reruns_plan(
-        bundled_project, workflow_name, design_handoff, plan_text, capsys
+        git_project, workflow_name, design_handoff, plan_text, capsys
     )
-    assert (
-        read_project_output("validate-plan#1", "stdout", bundled_project)
-        == f"{missing_item_line}\n"
-    )
+    assert read_project_output("validate-plan#1", "stdout", git_project) == f"{missing_item_line}\n"
     assert (
         f"{RUN_INPUT}\n\nStore design:\n{design_handoff}\n\n"
         f"Handoff from validate-plan:\n{validation_end['handoff']}"
-    ) in read_spawn_prompts(bundled_project)
+    ) in read_spawn_prompts(git_project)
 
 
-@for_each_bundled_workflow
+@for_each_repository_workflow
 @pytest.mark.parametrize(
     ("design_handoff", "plan_text", "reason"),
     [
@@ -1144,7 +1147,7 @@ def test_a_plan_missing_an_item_reruns_plan_with_the_script_report(
     ],
 )
 def test_a_plan_the_script_cannot_check_reruns_plan_with_the_reason(
-    bundled_project: Path,
+    git_project: Path,
     workflow_name: str,
     design_handoff: str | None,
     plan_text: str,
@@ -1152,13 +1155,13 @@ def test_a_plan_the_script_cannot_check_reruns_plan_with_the_reason(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     run_until_a_failed_validation_reruns_plan(
-        bundled_project, workflow_name, design_handoff, plan_text, capsys
+        git_project, workflow_name, design_handoff, plan_text, capsys
     )
-    assert read_project_output("validate-plan#1", "stdout", bundled_project) == ""
-    assert read_project_output("validate-plan#1", "stderr", bundled_project) == f"{reason}\n"
+    assert read_project_output("validate-plan#1", "stdout", git_project) == ""
+    assert read_project_output("validate-plan#1", "stderr", git_project) == f"{reason}\n"
 
 
-@for_each_bundled_workflow
+@for_each_repository_workflow
 @pytest.mark.parametrize(
     ("evidence", "reason"),
     [
@@ -1171,20 +1174,18 @@ def test_a_plan_the_script_cannot_check_reruns_plan_with_the_reason(
     ],
 )
 def test_acceptance_evidence_the_script_cannot_check_reruns_acceptance_with_the_reason(
-    bundled_project: Path,
+    git_project: Path,
     workflow_name: str,
     evidence: str | None,
     reason: str,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    run_until_a_failed_validation_reruns_acceptance(
-        bundled_project, workflow_name, evidence, capsys
-    )
-    assert read_project_output("validate-acceptance#1", "stdout", bundled_project) == ""
-    assert read_project_output("validate-acceptance#1", "stderr", bundled_project) == f"{reason}\n"
+    run_until_a_failed_validation_reruns_acceptance(git_project, workflow_name, evidence, capsys)
+    assert read_project_output("validate-acceptance#1", "stdout", git_project) == ""
+    assert read_project_output("validate-acceptance#1", "stderr", git_project) == f"{reason}\n"
 
 
-@for_each_bundled_workflow
+@for_each_repository_workflow
 @pytest.mark.parametrize(
     ("entries", "evidence_head", "specification_hash", "failed_check_line"),
     [
@@ -1220,7 +1221,7 @@ def test_acceptance_evidence_the_script_cannot_check_reruns_acceptance_with_the_
     ],
 )
 def test_acceptance_evidence_missing_an_item_reruns_acceptance_with_the_script_report(
-    bundled_project: Path,
+    git_project: Path,
     workflow_name: str,
     entries: tuple[str, ...],
     evidence_head: str | None,
@@ -1228,36 +1229,34 @@ def test_acceptance_evidence_missing_an_item_reruns_acceptance_with_the_script_r
     failed_check_line: str,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    head = read_repository_head(bundled_project)
+    head = read_repository_head(git_project)
     evidence = build_acceptance_evidence(evidence_head or head, entries, specification_hash)
-    run_until_a_failed_validation_reruns_acceptance(
-        bundled_project, workflow_name, evidence, capsys
-    )
-    assert read_project_output("validate-acceptance#1", "stdout", bundled_project) == (
+    run_until_a_failed_validation_reruns_acceptance(git_project, workflow_name, evidence, capsys)
+    assert read_project_output("validate-acceptance#1", "stdout", git_project) == (
         f"{failed_check_line.format(head=head)}\n"
     )
-    assert read_project_output("validate-acceptance#1", "stderr", bundled_project) == ""
+    assert read_project_output("validate-acceptance#1", "stderr", git_project) == ""
 
 
-@for_each_bundled_workflow
+@for_each_repository_workflow
 @pytest.mark.parametrize("line_ending", ["\n", "\r\n"])
 def test_a_linked_specification_and_plan_pass_to_implement(
-    bundled_project: Path,
+    git_project: Path,
     fake_gh: None,
     workflow_name: str,
     line_ending: str,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    write_gh_api_body(bundled_project, "repos/acme/widgets/issues/9", f"{SPECIFICATION_TEXT}\n")
+    write_gh_api_body(git_project, "repos/acme/widgets/issues/9", f"{SPECIFICATION_TEXT}\n")
     write_gh_api_body(
-        bundled_project,
+        git_project,
         "repos/acme/widgets/issues/comments/42",
         LINKED_PLAN_TEXT.replace("\n", line_ending),
     )
-    write_gh_api_comments(bundled_project, (PLAN_COMMENT_LINK, LINKED_PLAN_TEXT))
-    evidence = build_acceptance_evidence(read_repository_head(bundled_project))
+    write_gh_api_comments(git_project, (PLAN_COMMENT_LINK, LINKED_PLAN_TEXT))
+    evidence = build_acceptance_evidence(read_repository_head(git_project))
     queue_responses(
-        bundled_project,
+        git_project,
         build_outcome_response("change"),
         build_outcome_response("done", LINKED_DESIGN_HANDOFF),
         build_outcome_response("done", PLAN_COMMENT_LINK),
@@ -1265,7 +1264,7 @@ def test_a_linked_specification_and_plan_pass_to_implement(
         build_outcome_response("pass", evidence),
         build_outcome_response("done"),
     )
-    queue_review_responses(bundled_project, build_outcome_response("pass"))
+    queue_review_responses(git_project, build_outcome_response("pass"))
     assert main(["run", workflow_name, RUN_INPUT]) == 4
     capsys.readouterr()
     assert main(ACCEPT_ARGV) == 0
@@ -1275,20 +1274,20 @@ def test_a_linked_specification_and_plan_pass_to_implement(
         "validate-plan: pass",
         "implement: done",
     ]
-    node_run_names = read_node_run_names(bundled_project)
+    node_run_names = read_node_run_names(git_project)
     assert node_run_names[node_run_names.index("validate-plan#1") + 1] == "implement#1"
     review_index = node_run_names.index("review#1")
     assert node_run_names[review_index : review_index + 5] == build_review_node_run_names(1)
-    assert find_event(bundled_project, "validate-plan#1", "end")["outcome"] == "pass"
-    assert find_event(bundled_project, "validate-acceptance#1", "end")["outcome"] == "pass"
-    assert read_last_stop(bundled_project) == ("end", "pr")
-    assert read_project_output("validate-plan#1", "stdout", bundled_project) == ""
+    assert find_event(git_project, "validate-plan#1", "end")["outcome"] == "pass"
+    assert find_event(git_project, "validate-acceptance#1", "end")["outcome"] == "pass"
+    assert read_last_stop(git_project) == ("end", "pr")
+    assert read_project_output("validate-plan#1", "stdout", git_project) == ""
     assert build_prompt(
         "plan", PLAN_COMMENT_LINK, {"design": LINKED_DESIGN_HANDOFF, "plan": PLAN_COMMENT_LINK}
-    ) in read_spawn_prompts(bundled_project)
+    ) in read_spawn_prompts(git_project)
 
 
-@for_each_bundled_workflow
+@for_each_repository_workflow
 @pytest.mark.parametrize(
     ("semver_category", "line_ending"),
     [
@@ -1298,7 +1297,7 @@ def test_a_linked_specification_and_plan_pass_to_implement(
     ],
 )
 def test_a_linked_specification_with_a_semver_category_reports_no_category_item(
-    bundled_project: Path,
+    git_project: Path,
     fake_gh: None,
     workflow_name: str,
     semver_category: str,
@@ -1309,10 +1308,10 @@ def test_a_linked_specification_with_a_semver_category_reports_no_category_item(
         "Semver category: minor", f"Semver category: {semver_category}"
     ).replace("\n", line_ending)
     specification_hash = hash_specification_text(specification_text)
-    write_gh_api_body(bundled_project, "repos/acme/widgets/issues/9", specification_text)
-    write_gh_api_comments(bundled_project)
+    write_gh_api_body(git_project, "repos/acme/widgets/issues/9", specification_text)
+    write_gh_api_comments(git_project)
     run_until_a_failed_validation_reruns_plan(
-        bundled_project,
+        git_project,
         workflow_name,
         f"{SPECIFICATION_ISSUE_LINK}\nsha256 {specification_hash}",
         build_plan_text(
@@ -1321,57 +1320,57 @@ def test_a_linked_specification_with_a_semver_category_reports_no_category_item(
         ),
         capsys,
     )
-    assert read_project_output("validate-plan#1", "stdout", bundled_project) == (
+    assert read_project_output("validate-plan#1", "stdout", git_project) == (
         "AC2 is in no task's criteria: line\n"
     )
 
 
-@for_each_bundled_workflow
+@for_each_repository_workflow
 def test_a_failing_gh_call_reruns_plan_with_the_reason(
-    bundled_project: Path, fake_gh: None, workflow_name: str, capsys: pytest.CaptureFixture[str]
+    git_project: Path, fake_gh: None, workflow_name: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
     run_until_a_failed_validation_reruns_plan(
-        bundled_project, workflow_name, LINKED_DESIGN_HANDOFF, VALID_PLAN_TEXT, capsys
+        git_project, workflow_name, LINKED_DESIGN_HANDOFF, VALID_PLAN_TEXT, capsys
     )
-    assert read_project_output("validate-plan#1", "stdout", bundled_project) == ""
-    assert read_project_output("validate-plan#1", "stderr", bundled_project) == (
+    assert read_project_output("validate-plan#1", "stdout", git_project) == ""
+    assert read_project_output("validate-plan#1", "stderr", git_project) == (
         "gh api repos/acme/widgets/issues/9 exited 1: "
         "gh: no canned response for api repos/acme/widgets/issues/9\n"
     )
 
 
-@for_each_bundled_workflow
+@for_each_repository_workflow
 def test_a_later_specification_comment_reruns_plan_with_its_link(
-    bundled_project: Path, fake_gh: None, workflow_name: str, capsys: pytest.CaptureFixture[str]
+    git_project: Path, fake_gh: None, workflow_name: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
     later_specification_link = f"{SPECIFICATION_ISSUE_LINK}#issuecomment-43"
-    write_gh_api_body(bundled_project, "repos/acme/widgets/issues/9", SPECIFICATION_TEXT)
-    write_gh_api_body(bundled_project, "repos/acme/widgets/issues/comments/42", LINKED_PLAN_TEXT)
+    write_gh_api_body(git_project, "repos/acme/widgets/issues/9", SPECIFICATION_TEXT)
+    write_gh_api_body(git_project, "repos/acme/widgets/issues/comments/42", LINKED_PLAN_TEXT)
     write_gh_api_comments(
-        bundled_project,
+        git_project,
         (PLAN_COMMENT_LINK, LINKED_PLAN_TEXT),
         (later_specification_link, SPECIFICATION_TEXT),
     )
     run_until_a_failed_validation_reruns_plan(
-        bundled_project, workflow_name, LINKED_DESIGN_HANDOFF, PLAN_COMMENT_LINK, capsys
+        git_project, workflow_name, LINKED_DESIGN_HANDOFF, PLAN_COMMENT_LINK, capsys
     )
-    assert read_project_output("validate-plan#1", "stdout", bundled_project) == (
+    assert read_project_output("validate-plan#1", "stdout", git_project) == (
         f"{SPECIFICATION_ISSUE_LINK} is not the last text under ## Specification; "
         f"{later_specification_link} is\n"
     )
 
 
-@for_each_bundled_workflow
+@for_each_repository_workflow
 def test_a_defect_without_a_diagnosis_runs_diagnose_and_reset_tree_before_design(
-    bundled_project: Path, workflow_name: str, capsys: pytest.CaptureFixture[str]
+    git_project: Path, workflow_name: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    (bundled_project / "untracked.txt").write_text("untracked\n")
-    (bundled_project / "staged.txt").write_text("staged\n")
-    stage_paths(bundled_project, "staged.txt")
-    with (bundled_project / ".gitignore").open("a") as gitignore_file:
+    (git_project / "untracked.txt").write_text("untracked\n")
+    (git_project / "staged.txt").write_text("staged\n")
+    stage_paths(git_project, "staged.txt")
+    with (git_project / ".gitignore").open("a") as gitignore_file:
         gitignore_file.write("# modified before the run\n")
     queue_responses(
-        bundled_project,
+        git_project,
         build_outcome_response("defect"),
         build_outcome_response("done", DIAGNOSIS_LINK),
         build_outcome_response("done", DESIGN_HANDOFF),
@@ -1389,32 +1388,32 @@ def test_a_defect_without_a_diagnosis_runs_diagnose_and_reset_tree_before_design
         "Review material from design:",
         *DESIGN_HANDOFF.splitlines(),
     ]
-    assert read_node_run_names(bundled_project) == [
+    assert read_node_run_names(git_project) == [
         "dispatch#1",
         "diagnose#1",
         "reset-tree#1",
         "design#1",
     ]
-    assert read_last_stop(bundled_project) == ("gate", "approve-design")
-    assert not (bundled_project / "untracked.txt").exists()
-    assert not (bundled_project / "staged.txt").exists()
-    assert (bundled_project / "bin" / "claude").exists()
-    assert (bundled_project / ".gitignore").read_text() == BUNDLED_PROJECT_GITIGNORE
+    assert read_last_stop(git_project) == ("gate", "approve-design")
+    assert not (git_project / "untracked.txt").exists()
+    assert not (git_project / "staged.txt").exists()
+    assert (git_project / "bin" / "claude").exists()
+    assert (git_project / ".gitignore").read_text() == GIT_PROJECT_GITIGNORE
     # The run record survives reset-tree, because its git clean excludes .workgraph/.
-    assert read_project_journal(bundled_project)[0]["event"] == "run"
+    assert read_project_journal(git_project)[0]["event"] == "run"
     spawns = {
         find_flag_value(argv, "--agent"): (argv, prompt)
         for argv, prompt in zip(
-            read_spawn_argv(bundled_project), read_spawn_prompts(bundled_project), strict=True
+            read_spawn_argv(git_project), read_spawn_prompts(git_project), strict=True
         )
     }
-    dispatch_argv, _ = spawns["wg_dispatch"]
+    dispatch_argv, _ = spawns["dispatch"]
     assert find_flag_value(dispatch_argv, "--model") == "claude-sonnet-5-5"
     assert find_flag_value(dispatch_argv, "--effort") == "medium"
     assert find_flag_value(dispatch_argv, "--allowedTools") == "Bash, Read, Glob, Grep"
-    design_argv, design_prompt = spawns["wg_design"]
+    design_argv, design_prompt = spawns["design"]
     assert design_prompt == build_prompt("diagnose", DIAGNOSIS_LINK)
-    diagnose_argv, _ = spawns["wg_diagnose"]
+    diagnose_argv, _ = spawns["diagnose"]
     assert find_flag_value(diagnose_argv, "--model") == find_flag_value(design_argv, "--model")
     assert find_flag_value(diagnose_argv, "--effort") == find_flag_value(design_argv, "--effort")
     assert find_flag_value(diagnose_argv, "--allowedTools") == (
@@ -1422,20 +1421,20 @@ def test_a_defect_without_a_diagnosis_runs_diagnose_and_reset_tree_before_design
     )
 
 
-@for_each_bundled_workflow
+@for_each_repository_workflow
 def test_a_blocked_diagnosis_accepted_at_its_gate_reaches_design_after_a_failed_reset(
-    bundled_project: Path, workflow_name: str, capsys: pytest.CaptureFixture[str]
+    git_project: Path, workflow_name: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
     # An existing index lock makes git reset fail, so reset-tree reports fail.
-    (bundled_project / ".git" / "index.lock").touch()
+    (git_project / ".git" / "index.lock").touch()
     queue_responses(
-        bundled_project,
+        git_project,
         build_outcome_response("defect"),
         build_outcome_response("blocked", "No cause."),
         build_outcome_response("done", DESIGN_HANDOFF),
     )
     assert main(["run", workflow_name, RUN_INPUT]) == 4
-    assert read_last_stop(bundled_project) == ("gate", "resolve-diagnosis")
+    assert read_last_stop(git_project) == ("gate", "resolve-diagnosis")
     capsys.readouterr()
     assert main(ACCEPT_ARGV) == 4
     captured = capsys.readouterr()
@@ -1449,18 +1448,18 @@ def test_a_blocked_diagnosis_accepted_at_its_gate_reaches_design_after_a_failed_
         "Review material from design:",
         *DESIGN_HANDOFF.splitlines(),
     ]
-    assert read_node_run_names(bundled_project) == [
+    assert read_node_run_names(git_project) == [
         "dispatch#1",
         "diagnose#1",
         "reset-tree#1",
         "design#1",
     ]
-    assert read_last_stop(bundled_project) == ("gate", "approve-design")
-    reset_handoff = find_event(bundled_project, "reset-tree#1", "end")["handoff"]
-    assert build_prompt("reset-tree", reset_handoff) in read_spawn_prompts(bundled_project)
+    assert read_last_stop(git_project) == ("gate", "approve-design")
+    reset_handoff = find_event(git_project, "reset-tree#1", "end")["handoff"]
+    assert build_prompt("reset-tree", reset_handoff) in read_spawn_prompts(git_project)
 
 
-@for_each_bundled_workflow
+@for_each_repository_workflow
 def test_viz_draws_dispatch_as_the_start_node_and_the_defect_path(
     project: Path, workflow_name: str, capsys: pytest.CaptureFixture[str]
 ) -> None:

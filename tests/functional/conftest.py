@@ -13,8 +13,8 @@ from pathlib import Path
 import pytest
 
 from tests.helpers import (
-    BUNDLED_PROJECT_GITIGNORE,
     FIXTURES_DIR,
+    GIT_PROJECT_GITIGNORE,
     RunLockHolder,
     commit_index,
     init_repository,
@@ -129,13 +129,13 @@ def report_delivery(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
-def bundled_project(project: Path, fake_claude: None, fake_codex: None, fake_uv: None) -> Path:
+def git_project(project: Path, fake_claude: None, fake_codex: None, fake_uv: None) -> Path:
     """Make the project a git repository, run by fake claude, codex, and uv.
 
     The one commit holds the `.gitignore` that keeps the fake executables and their records.
     """
     init_repository(project)
-    (project / ".gitignore").write_text(BUNDLED_PROJECT_GITIGNORE)
+    (project / ".gitignore").write_text(GIT_PROJECT_GITIGNORE)
     stage_paths(project, ".gitignore")
     commit_index(project, "init")
     return project
