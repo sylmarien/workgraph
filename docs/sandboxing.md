@@ -283,10 +283,11 @@ receives only these variables:
   entry that sets `PATH` replaces the `PATH` of the container.
 - The home variable of each kept home mount of the expanded access, set to the
   destination of the mount. The home variable is `CLAUDE_CONFIG_DIR` for a
-  Claude home mount, `CODEX_HOME` for a Codex home mount, and
-  `PI_CODING_AGENT_DIR` for a Pi home mount. A home mount whose destination is
-  the default harness home of its harness sets no variable. The default
-  harness homes are `~/.claude`, `~/.codex`, and `~/.pi/agent`. A home mount
+  Claude home mount, `CODEX_HOME` for a Codex home mount,
+  `PI_CODING_AGENT_DIR` for a Pi home mount, and `COPILOT_HOME` for a Copilot
+  home mount. A home mount whose destination is the default harness home of its
+  harness sets no variable. The default harness homes are `~/.claude`,
+  `~/.codex`, `~/.pi/agent`, and `~/.copilot`. A home mount
   of another harness than the harness of the node sets its variable too.
 - Only a node run with hosts receives the proxy variables; see
   [Network](#network):
@@ -733,8 +734,11 @@ The nested image store lies in the home directory of the node run.
 ## Documented catalog
 
 [catalog.toml](catalog.toml) defines the catalog entries that the
-workflows `wg` and `wg-eco` of this repository reach. The workflows list these 14 names in their
-`access` settings:
+workflows `wg` and `wg-eco` of this repository reach, and the entries of the
+Copilot harness, which no bundled workflow reaches. The workflows list the 14
+names other than `copilot` in their `access` settings. An agent node with
+`harness = "copilot"` also needs `system`, which provides the `node` that the
+Copilot launcher runs:
 
 | Name | Entries that it reaches |
 |---|---|
@@ -742,6 +746,7 @@ workflows `wg` and `wg-eco` of this repository reach. The workflows list these 1
 | `claude` | group: `claude-home` (`~/.workgraph/claude-home`, `rw`, Claude home), `claude-install` (`~/.local/share/claude/versions`, `ro`), `claude-hosts` (`api.anthropic.com`, `platform.claude.com`) |
 | `codex` | group: `codex-home` (`~/.workgraph/codex-home`, `rw`, Codex home), `codex-install` (`~/.codex/packages/standalone/releases`, `ro`), `codex-hosts` (`chatgpt.com`, `auth.openai.com`) |
 | `pi` | group: `pi-home` (`~/.workgraph/pi-home`, `rw`, Pi home), `pi-bin` (`~/.pi/agent/bin`, `ro`), `pi-install` (`~/.pi/agent/install`, `ro`), `local-bin` (`~/.local/bin`, `ro`), `pi-hosts` (`api.anthropic.com`, `console.anthropic.com`) |
+| `copilot` | group: `copilot-home` (`~/.workgraph/copilot-home`, `rw`, Copilot home), `copilot-install` (`~/.local/lib/node_modules/@github`, `ro`), `local-bin` (`~/.local/bin`, `ro`), `copilot-hosts` (`api.github.com`, `api.individual.githubcopilot.com`, `telemetry.individual.githubcopilot.com`, `exp.individual.githubcopilot.com`, `cafe.github.com`) |
 | `tree-ro` | mount: `@tree`, `ro` |
 | `tree-rw` | mount: `@tree`, `rw` |
 | `git-ro` | mount: `@git`, `ro` |
@@ -760,7 +765,7 @@ To run these workflows under sandboxing `"podman"`:
 2. Set `sandboxing = "podman"` and the `[podman]` table with `image` in a
    configuration file.
 3. Create and log in to each harness home, with the commands in the comment
-   above `claude-home`, `codex-home`, and `pi-home`.
+   above `claude-home`, `codex-home`, `pi-home`, and `copilot-home`.
 4. Set the host variables `WG_GH_READ_TOKEN`, `WG_GH_ISSUES_TOKEN`, and
    `WG_GH_PR_TOKEN` in the environment of workgraph. Each holds a fine-grained
    GitHub token with these repository permissions:

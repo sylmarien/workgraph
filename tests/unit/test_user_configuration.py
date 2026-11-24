@@ -20,7 +20,12 @@ def test_load_user_configuration_without_a_file_returns_the_harness_names_and_sa
     project: Path,
 ) -> None:
     assert load_user_configuration(project) == UserConfiguration(
-        harness_commands={"claude": ["claude"], "codex": ["codex"], "pi": ["pi"]},
+        harness_commands={
+            "claude": ["claude"],
+            "codex": ["codex"],
+            "pi": ["pi"],
+            "copilot": ["copilot"],
+        },
         sandboxing="none",
         podman_image=None,
         podman_selinux="confined",
@@ -43,7 +48,12 @@ def test_load_user_configuration_expands_the_tilde_and_defaults_the_destination_
     )
 
     assert load_user_configuration(project) == UserConfiguration(
-        harness_commands={"claude": ["claude"], "codex": ["codex"], "pi": ["pi"]},
+        harness_commands={
+            "claude": ["claude"],
+            "codex": ["codex"],
+            "pi": ["pi"],
+            "copilot": ["copilot"],
+        },
         sandboxing="podman",
         podman_image="docker.io/library/debian:bookworm-slim",
         podman_selinux="confined",
@@ -299,6 +309,7 @@ def test_load_user_configuration_merges_sandboxing_podman_and_harnesses_key_by_k
         "claude": ["target-claude"],
         "codex": ["home-codex"],
         "pi": ["pi"],
+        "copilot": ["copilot"],
     }
 
 
@@ -316,6 +327,7 @@ def test_load_user_configuration_takes_sandboxing_from_the_invocation_configurat
         "claude": ["target-claude"],
         "codex": ["home-codex"],
         "pi": ["pi"],
+        "copilot": ["copilot"],
     }
 
 

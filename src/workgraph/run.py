@@ -1389,13 +1389,14 @@ def _spawn_in_container(
     env: dict[str, str],
     spent_time: float,
     prompt: str | None = None,
-    outcome_schema_path: str | None = None,
+    harness_read_only_paths: list[str] | None = None,
     harness_name: str | None = None,
 ) -> subprocess.Popen[bytes]:
     """Run the command in a podman container that holds the access of the node; see _spawn.
 
     A command text splits with shlex.split. The container reads the prompt on stdin when
-    _spawn_in_container receives one. The container mounts the outcome schema path read-only.
+    _spawn_in_container receives one. The container mounts the harness read-only paths, the files
+    the harness wrote for the spawn, read-only.
     A node run with hosts and no open rule gets a proxy, and the harness name selects its proxy
     variables.
     """
@@ -1410,7 +1411,7 @@ def _spawn_in_container(
         access,
         env,
         node_definition.get("script_path"),
-        outcome_schema_path,
+        harness_read_only_paths or [],
         target_directory,
         home_directory,
     )
@@ -1813,6 +1814,7 @@ def _build_agent_invocation(
     state: dict[str, Any],
     resumed_session: str | None,
     outcome_schema_path: Path,
+    agent_directory: Path,
     run_git_directory: Path | None,
     working_tree_git_directory: Path | None,
     home_mount_source: Path | None,
@@ -1834,6 +1836,7 @@ def _build_agent_invocation(
         effort=settings["effort"],
         outcomes=node_definition["outcomes"],
         outcome_schema_path=outcome_schema_path,
+        agent_directory=agent_directory,
         allowed_tools=settings.get("allowed_tools"),
         sandbox=settings.get("sandbox", "workspace-write"),
         web_search=settings.get("web_search"),
@@ -1883,6 +1886,15 @@ def _add_cost_and_session_to_failure(
         )
 
 
+def _read_harness_read_only_paths(invocation: AgentInvocation, harness_name: str) -> list[str]:
+    """Return the files the harness wrote for the spawn, which the container mounts read-only."""
+    written_paths = {
+        "codex": invocation.outcome_schema_path,
+        "copilot": invocation.agent_directory,
+    }
+    return [str(written_paths[harness_name])] if harness_name in written_paths else []
+
+
 def _spawn_agent(
     run_context: RunContext,
     harness_name: str,
@@ -1908,7 +1920,7 @@ def _spawn_agent(
                 _read_environment_without_node_run_file_variables(),
                 spent_time,
                 invocation.prompt,
-                str(invocation.outcome_schema_path) if harness_name == "codex" else None,
+                _read_harness_read_only_paths(invocation, harness_name),
                 harness_name=harness_name,
             )
         else:
@@ -2007,6 +2019,7 @@ def _run_agent(
         run_context.state,
         resumed_session,
         build_node_run_file_path(run_context.directory, node_run_name, "schema.json").absolute(),
+        build_node_run_file_path(run_context.directory, node_run_name, "agent").absolute(),
         read_run_git_directory(run_context.directory),
         read_working_tree_git_directory(run_context.directory),
         find_home_mount_source(

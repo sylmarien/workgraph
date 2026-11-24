@@ -29,6 +29,7 @@ from workgraph.workflow import (
     parse_duration,
     render_mermaid,
     resolve_access,
+    resolve_agent_settings,
 )
 
 VALID_MERMAID = """\
@@ -74,18 +75,20 @@ def test_a_codex_trust_setting_loads_in_defaults_and_on_a_node(
 
 
 @pytest.mark.parametrize(
-    ("name", "setting", "owner", "harness", "other_settings"),
+    ("name", "setting", "owners", "harness", "other_settings"),
     [
-        ("claude_settings", "allowed_tools", "claude", "codex", ()),
-        ("claude_settings", "allowed_tools", "claude", "pi", ()),
-        ("codex_settings", "sandbox", "codex", "claude", ("web_search", "trust")),
-        ("codex_settings", "sandbox", "codex", "pi", ("web_search", "trust")),
-        ("codex_settings", "web_search", "codex", "claude", ("sandbox", "trust")),
-        ("codex_settings", "web_search", "codex", "pi", ("sandbox", "trust")),
-        ("codex_settings", "trust", "codex", "claude", ("sandbox", "web_search")),
-        ("codex_settings", "trust", "codex", "pi", ("sandbox", "web_search")),
-        ("pi_settings", "tools", "pi", "claude", ()),
-        ("pi_settings", "tools", "pi", "codex", ()),
+        ("claude_settings", "allowed_tools", "'claude' or 'copilot'", "codex", ()),
+        ("claude_settings", "allowed_tools", "'claude' or 'copilot'", "pi", ()),
+        ("codex_settings", "sandbox", "'codex'", "claude", ("web_search", "trust")),
+        ("codex_settings", "sandbox", "'codex'", "pi", ("web_search", "trust")),
+        ("codex_settings", "sandbox", "'codex'", "copilot", ("web_search", "trust")),
+        ("codex_settings", "web_search", "'codex'", "claude", ("sandbox", "trust")),
+        ("codex_settings", "web_search", "'codex'", "pi", ("sandbox", "trust")),
+        ("codex_settings", "web_search", "'codex'", "copilot", ("sandbox", "trust")),
+        ("codex_settings", "trust", "'codex' or 'copilot'", "claude", ("sandbox", "web_search")),
+        ("codex_settings", "trust", "'codex' or 'copilot'", "pi", ("sandbox", "web_search")),
+        ("pi_settings", "tools", "'pi' or 'copilot'", "claude", ()),
+        ("pi_settings", "tools", "'pi' or 'copilot'", "codex", ()),
     ],
 )
 @pytest.mark.parametrize("harness_on_node", [False, True])
@@ -93,7 +96,7 @@ def test_agent_rejects_another_harness_setting(
     project: Path,
     name: str,
     setting: str,
-    owner: str,
+    owners: str,
     harness: str,
     other_settings: tuple[str, ...],
     harness_on_node: bool,
@@ -107,9 +110,29 @@ def test_agent_rejects_another_harness_setting(
     with pytest.raises(WorkflowError) as error:
         load_workflow(name, Path())
     assert str(error.value) == (
-        f"{name}: node 'plan': '{setting}' belongs to harness '{owner}', "
+        f"{name}: node 'plan': '{setting}' belongs to harness {owners}, "
         f"but the node uses '{harness}'"
     )
+
+
+@pytest.mark.parametrize(
+    ("name", "setting", "value", "node_settings"),
+    [
+        ("claude_settings", "allowed_tools", "Bash,Read", ("harness", "allowed_tools")),
+        ("pi_settings", "tools", "bash,view", ("harness", "tools")),
+        ("codex_settings", "trust", True, ("harness", "sandbox", "web_search", "trust")),
+    ],
+)
+def test_a_copilot_node_takes_the_settings_of_copilot_and_its_owners(
+    project: Path, name: str, setting: str, value: object, node_settings: tuple[str, ...]
+) -> None:
+    overrides: dict[str, object] = {f"nodes.plan.{key}": None for key in node_settings}
+    overrides |= {"defaults.harness": "copilot", f"defaults.{setting}": value}
+    write_workflow(project, name, overrides)
+    workflow = load_workflow(name, Path())
+    settings = resolve_agent_settings(workflow["nodes"]["plan"], workflow["defaults"])
+    assert settings["harness"] == "copilot"
+    assert settings[setting] == value
 
 
 FAN_MERMAID = """\

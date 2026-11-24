@@ -2459,7 +2459,7 @@ def test_list_container_mounts_puts_the_prepared_directory_then_its_bound_entrie
         ["data", "other"],
         {},
         None,
-        None,
+        [],
         str(target_directory),
         home_directory,
     )
@@ -2679,7 +2679,7 @@ def test_list_container_mounts_mounts_a_file_source_as_its_copy_or_as_its_source
         ["data"],
         {},
         None,
-        None,
+        [],
         str(target_directory),
         home_directory,
     )

@@ -413,7 +413,7 @@ SOURCE_SHAPE = 'an absolute path, ~, a path that starts with ~/, "@tree", or "@g
 SANDBOXING_SHAPE = '"podman" or "none"'
 SELINUX_SHAPE = '"confined" or "disabled"'
 MODE_SHAPE = '"ro" or "rw"'
-HOME_SHAPE = '"claude", "codex", or "pi"'
+HOME_SHAPE = '"claude", "codex", "pi", or "copilot"'
 EXCLUDE_SHAPE = "a non-empty list of relative globs with no empty, '.', or '..' component"
 INCLUDE_SHAPE = (
     "a non-empty list of relative globs with no empty, '.', or '..' component"

@@ -797,7 +797,7 @@ def list_container_mounts(
     access: list[str],
     env: dict[str, str],
     script_path: str | None,
-    outcome_schema_path: str | None,
+    harness_read_only_paths: list[str],
     target_directory: str,
     home_directory: Path,
 ) -> list[ContainerMount]:
@@ -808,8 +808,8 @@ def list_container_mounts(
     It leaves out an expanded name that the configuration files have no mount for, a skipped mount.
     The home directory is read-write at the host home path unless a mount of the access has that
     destination. The read-only paths are the paths that the node run file variables of env name,
-    the interpreter paths and the script path of a script node, then the outcome schema path. The
-    tmpfs is at the target directory unless a mount of the access has it or an ancestor as
+    the interpreter paths and the script path of a script node, then the harness read-only paths.
+    The tmpfs is at the target directory unless a mount of the access has it or an ancestor as
     destination, or it is the host home path.
     """
     access_mounts = _list_access_entries(user_configuration, access, user_configuration.mounts)
@@ -829,8 +829,7 @@ def list_container_mounts(
     read_only_paths = [env[name] for name in _list_node_run_file_variables(env)]
     if script_path is not None:
         read_only_paths += [*_get_interpreter_paths(), script_path]
-    if outcome_schema_path is not None:
-        read_only_paths.append(outcome_schema_path)
+    read_only_paths += harness_read_only_paths
     target_directory_is_host_home_path = target_directory == normalized_host_home_path
     target_directory_is_mounted = any(
         _is_at_or_inside(target_directory, destination) for destination in access_destinations

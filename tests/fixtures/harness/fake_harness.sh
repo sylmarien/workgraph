@@ -14,6 +14,7 @@ for arg in "$@"; do
     --session) session="$arg" ;;
   esac
   case "$arg" in
+    --resume=*) session="${arg#--resume=}" ;;
     developer_instructions=*)
       key="${arg#developer_instructions=\"}"
       key="${key%%[ \"]*}"

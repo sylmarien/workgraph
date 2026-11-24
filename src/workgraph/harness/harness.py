@@ -12,7 +12,15 @@ from typing import Any, Protocol
 from rich.text import Text
 
 # The accepted harness names; find_harness maps each to the module that implements Harness.
-HARNESS_NAMES: tuple[str, ...] = ("claude", "codex", "pi")
+HARNESS_NAMES: tuple[str, ...] = ("claude", "codex", "pi", "copilot")
+
+# The instruction that makes an agent without a structured output end with the outcome JSON.
+OUTCOME_INSTRUCTION = (
+    "Your final message is a single JSON object and nothing else. "
+    "Write no sentence before or after it, and no explanation outside it. "
+    "Do not wrap it in a code fence. Put every explanation in the handoff field. "
+    "The object matches this JSON schema: "
+)
 
 
 class NodeFailure(Exception):
@@ -39,6 +47,8 @@ class AgentInvocation:
     outcomes: list[str]
     # The absolute path of the run record file that holds the node run's outcome schema.
     outcome_schema_path: Path
+    # The absolute path of the directory where the node run writes its agent files.
+    agent_directory: Path
     allowed_tools: str | None = None
     sandbox: str = "workspace-write"
     web_search: Any = None
@@ -167,7 +177,12 @@ def read_narration(agent_message_text: str) -> str | None:
 def find_harness(harness_name: str) -> Harness:
     """Return the harness module the name selects."""
     # The harness modules import this module, so the import waits for the call.
-    from workgraph.harness import claude, codex, pi
+    from workgraph.harness import claude, codex, copilot, pi
 
-    harnesses: dict[str, Harness] = {"claude": claude, "codex": codex, "pi": pi}
+    harnesses: dict[str, Harness] = {
+        "claude": claude,
+        "codex": codex,
+        "pi": pi,
+        "copilot": copilot,
+    }
     return harnesses[harness_name]

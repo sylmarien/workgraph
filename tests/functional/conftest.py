@@ -109,6 +109,14 @@ def fake_pi(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
+def fake_copilot(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Put a fake copilot on PATH that logs its argv and its stdin and replays queued responses."""
+    install_fake_executable(
+        project, monkeypatch, FIXTURES_DIR / "harness" / "fake_harness.sh", "copilot"
+    )
+
+
+@pytest.fixture
 def fake_uv(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Put a fake uv on PATH that exits with the queued exit codes."""
     install_fake_executable(project, monkeypatch, FIXTURES_DIR / "scripts" / "fake_uv.sh", "uv")
