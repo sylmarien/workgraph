@@ -18,6 +18,15 @@ the `Agent` tool. Codex spawns one with its `multi_agent` feature. A fresh
 sub-agent starts with no context and receives only the inputs that this
 definition lists for it.
 
+Pi has no sub-agent tool. Pi spawns a sub-agent with the bash tool. Write the
+sub-agent prompt to a file outside the repository, such as one that `mktemp`
+creates, then run:
+
+`pi -p --no-session --model anthropic/claude-opus-5-5 --thinking xhigh --tools read,bash,edit,write,grep,find,ls < <prompt file>`
+
+The final message of that run is the sub-agent report. Each run is one fresh
+sub-agent.
+
 Check: no node checks how a sub-agent is spawned, because it happens inside the
 node run.
 

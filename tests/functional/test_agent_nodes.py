@@ -666,7 +666,7 @@ def test_pi_argv_carries_the_definition_body_model_effort_and_outcome_instructio
     instruction, no_tools = argv[-2:]
     assert no_tools == "--no-tools"
     assert read_spawn_prompts(project, "pi") == ["issue #9"]
-    assert instruction.startswith("When you finish, your final message is a single JSON object")
+    assert instruction.startswith("Your final message is a single JSON object")
     schema = json.loads(instruction[instruction.index("{") :])
     assert schema["properties"]["outcome"] == {"enum": ["done"]}
     assert schema["required"] == ["outcome"]
