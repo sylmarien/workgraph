@@ -2,6 +2,24 @@
 
 <!-- version list -->
 
+## v1.3.0 (2026-11-24)
+
+### Documentation
+
+- Document the Copilot home login in the catalog
+  ([`27400f7`](https://github.com/sylmarien/workgraph/commit/27400f71e0cb10400c7e65bd960e32143bd7e328))
+
+### Features
+
+- Add the GitHub Copilot CLI harness
+  ([`993ed5a`](https://github.com/sylmarien/workgraph/commit/993ed5a7b322c1ddff5f7eaef619aeef54931150))
+
+### Testing
+
+- Check the outcome schema of every harness
+  ([`f70ed04`](https://github.com/sylmarien/workgraph/commit/f70ed0489365d05b6337d307d95e29fd69c0a4d4))
+
+
 ## v1.2.0 (2026-11-24)
 
 ### Bug Fixes
