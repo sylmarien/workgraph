@@ -1,0 +1,20 @@
+# The Amp catalog of this repository. Amp runs with the account in ~/.local/share/amp.
+[mounts.amp-home]
+source = "~/.local/share/amp"
+mode = "rw"
+home = "amp"
+
+[mounts.amp-install]
+source = "~/.amp/bin"
+mode = "ro"
+
+# The symbolic link ~/.local/bin/amp points into ~/.amp/bin, so both mounts keep the same paths.
+[mounts.local-bin]
+source = "~/.local/bin"
+mode = "ro"
+
+[networks.amp-hosts]
+hosts = ["ampcode.com", "authapi.ampcode.com"]
+
+[groups]
+amp = ["amp-home", "amp-install", "amp-hosts", "local-bin"]

@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from workgraph.harness.harness import HARNESS_NAMES
+from workgraph.harness.harness import HARNESS_NAMES, find_harness, resolve_default_home
 from workgraph.validation import (
     ASCII_NAME_SHAPE,
     EXCLUDE_SHAPE,
@@ -157,6 +157,12 @@ def _check_catalog_name_shape(message_prefix: str, name: str) -> None:
         )
 
 
+def _resolve_destination(configured_mount: dict[str, Any]) -> str:
+    """Return the destination of a valid mount table with ~ expanded; the source when it has none."""
+    destination: str = configured_mount.get("destination", configured_mount["source"])
+    return os.path.normpath(os.path.expanduser(destination))
+
+
 def _validate_mount(message_prefix: str, name: str, configured_mount: dict[str, Any]) -> None:
     """Raise UserConfigurationError unless the name and the table of a mount are valid."""
     _check_catalog_name_shape(message_prefix, name)
@@ -180,22 +186,30 @@ def _validate_mount(message_prefix: str, name: str, configured_mount: dict[str, 
             f"{message_prefix}'mounts.{name}.destination' is not allowed"
             f" when 'mounts.{name}.source' is \"{source}\""
         )
-    if "home" in configured_mount and configured_mount["mode"] == "ro":
-        raise UserConfigurationError(
-            f"{message_prefix}'mounts.{name}.home' is not allowed"
-            f" when 'mounts.{name}.mode' is \"ro\""
-        )
+    if "home" in configured_mount:
+        if configured_mount["mode"] == "ro":
+            raise UserConfigurationError(
+                f"{message_prefix}'mounts.{name}.home' is not allowed"
+                f" when 'mounts.{name}.mode' is \"ro\""
+            )
+        harness = find_harness(configured_mount["home"])
+        if harness.HOME_VARIABLE is None and _resolve_destination(
+            configured_mount
+        ) != resolve_default_home(harness):
+            raise UserConfigurationError(
+                f"{message_prefix}'mounts.{name}.destination' must be \"{harness.DEFAULT_HOME}\""
+                f" when 'mounts.{name}.home' is \"{configured_mount['home']}\""
+            )
 
 
 def _convert_mount(configured_mount: dict[str, Any]) -> Mount:
     """Return the mount of a valid table, with ~ expanded in the source and the destination."""
     source = os.path.expanduser(configured_mount["source"])
-    destination = os.path.expanduser(configured_mount.get("destination", source))
     configured_include = configured_mount.get("include")
     configured_exclude = configured_mount.get("exclude")
     return Mount(
         source=source,
-        destination=os.path.normpath(destination),
+        destination=_resolve_destination(configured_mount),
         read_only=configured_mount["mode"] == "ro",
         optional=configured_mount.get("optional", False),
         home=configured_mount.get("home"),

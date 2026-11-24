@@ -287,8 +287,10 @@ receives only these variables:
   `PI_CODING_AGENT_DIR` for a Pi home mount, and `COPILOT_HOME` for a Copilot
   home mount. A home mount whose destination is the default harness home of its
   harness sets no variable. The default harness homes are `~/.claude`,
-  `~/.codex`, `~/.pi/agent`, and `~/.copilot`. A home mount
-  of another harness than the harness of the node sets its variable too.
+  `~/.codex`, `~/.pi/agent`, `~/.copilot`, and `~/.local/share/amp`. An Amp
+  home mount sets no variable and has the destination `~/.local/share/amp`. A
+  home mount of another harness than the harness of the node sets its variable
+  too.
 - Only a node run with hosts receives the proxy variables; see
   [Network](#network):
   - `HTTPS_PROXY` and `https_proxy`, set to `http://127.0.0.1:<port>`.
@@ -734,11 +736,11 @@ The nested image store lies in the home directory of the node run.
 ## Documented catalog
 
 [catalog.toml](catalog.toml) defines the catalog entries of the workflows of
-this repository and the entries of the Copilot harness. The workflows of this
-repository list every name of the table except `codex` and `copilot` in their
-`access` settings. No workflow of this repository uses a Copilot node. An agent
-node with `harness = "copilot"` also needs `system`, which provides the `node`
-that the Copilot launcher runs:
+this repository and the entries of the Copilot and Amp harnesses. The workflows
+of this repository list every name of the table except `codex`, `copilot`, and
+`amp` in their `access` settings. No workflow of this repository uses a Copilot
+node or an Amp node. An agent node with `harness = "copilot"` also needs
+`system`, which provides the `node` that the Copilot launcher runs:
 
 | Name | Entries that it reaches |
 |---|---|
@@ -747,6 +749,7 @@ that the Copilot launcher runs:
 | `codex` | group: `codex-home` (`~/.workgraph/codex-home`, `rw`, Codex home), `codex-install` (`~/.codex/packages/standalone/releases`, `ro`), `codex-hosts` (`chatgpt.com`, `auth.openai.com`) |
 | `pi` | group: `pi-home` (`~/.workgraph/pi-home`, `rw`, Pi home), `pi-bin` (`~/.pi/agent/bin`, `ro`), `pi-install` (`~/.pi/agent/install`, `ro`), `local-bin` (`~/.local/bin`, `ro`), `pi-hosts` (`api.anthropic.com`, `console.anthropic.com`) |
 | `copilot` | group: `copilot-home` (`~/.workgraph/copilot-home`, `rw`, Copilot home), `copilot-install` (`~/.local/lib/node_modules/@github`, `ro`), `local-bin` (`~/.local/bin`, `ro`), `copilot-hosts` (`api.github.com`, `api.individual.githubcopilot.com`, `telemetry.individual.githubcopilot.com`, `exp.individual.githubcopilot.com`, `cafe.github.com`) |
+| `amp` | group: `amp-home` (`~/.workgraph/amp-home/amp` at `~/.local/share/amp`, `rw`, Amp home), `amp-install` (`~/.amp/bin`, `ro`), `amp-hosts` (`ampcode.com`, `authapi.ampcode.com`), `local-bin` (`~/.local/bin`, `ro`) |
 | `tree-ro` | mount: `@tree`, `ro` |
 | `tree-rw` | mount: `@tree`, `rw` |
 | `git-ro` | mount: `@git`, `ro` |
@@ -765,8 +768,8 @@ To run these workflows under sandboxing `"podman"`:
 2. Set `sandboxing = "podman"` and the `[podman]` table with `image` in a
    configuration file.
 3. Create and log in to each harness home, with the commands in the comment
-   above `claude-home`, `codex-home`, `pi-home`, and `copilot-home`. The
-   Copilot login is described below.
+   above `claude-home`, `codex-home`, `pi-home`, `copilot-home`, and
+   `amp-home`. The Copilot login and the Amp login are described below.
 4. Set the host variables `WG_GH_READ_TOKEN`, `WG_GH_ISSUES_TOKEN`, and
    `WG_GH_PR_TOKEN` in the environment of workgraph. Each holds a fine-grained
    GitHub token with these repository permissions:
@@ -796,6 +799,26 @@ gh auth token | env -u DBUS_SESSION_BUS_ADDRESS COPILOT_HOME=~/.workgraph/copilo
 
 This was tested on Linux with `DBUS_SESSION_BUS_ADDRESS` unset, so the login found
 no credential store. Other hosts are not tested.
+
+### Amp login
+
+The login saves the credentials in `secrets.json` in the source of `amp-home`.
+Amp reads its data directory from `$XDG_DATA_HOME/amp`, so the login sets
+`XDG_DATA_HOME` to the parent of the source:
+
+```sh
+mkdir -p ~/.workgraph/amp-home/amp
+XDG_DATA_HOME=~/.workgraph/amp-home amp login
+```
+
+An Amp node can authenticate with an access token instead. A variable entry
+sets `AMP_API_KEY` from a host variable, and the `access` of the Amp node lists
+the entry:
+
+```toml
+[variables.amp-api-key.set]
+AMP_API_KEY = { source = "WG_AMP_API_KEY" }
+```
 
 ## Limits
 
@@ -828,6 +851,8 @@ no credential store. Other hosts are not tested.
   the spawns that share that directory.
 - A home mount at `~/.claude` leaves `~/.claude.json` in the home directory of
   the node run. workgraph deletes the home directory after the node run.
+- workgraph sets no constraint on the tools of an Amp node run, so sandboxing
+  `"podman"` is the only containment of an Amp node run.
 - workgraph records no sandboxing mode in the run record. A `resume` under
   another sandboxing mode than the `run` resumes an agent session in another
   harness home when the home mount source differs from the harness home of the

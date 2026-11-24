@@ -4,6 +4,7 @@ import json
 import textwrap
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
+from datetime import datetime
 from typing import Any
 
 from rich.text import Text
@@ -143,6 +144,17 @@ def read_result(invocation: AgentInvocation, stdout_lines: Sequence[str]) -> tup
     except (json.JSONDecodeError, TypeError):
         structured_output = None
     return structured_output, cost
+
+
+def read_usage_cost(
+    invocation: AgentInvocation,
+    command: Sequence[str],
+    session: str,
+    window_start: datetime,
+    window_end: datetime,
+) -> float | None:
+    """Return 0: this harness reports its cost in its output."""
+    return 0.0
 
 
 def read_session(stdout_lines: Sequence[str]) -> str | None:

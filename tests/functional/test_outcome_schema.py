@@ -10,6 +10,7 @@ import pytest
 
 from tests.helpers import (
     PLANNER_DEFINITION,
+    build_amp_response,
     build_codex_response,
     build_copilot_response,
     build_outcome_response,
@@ -33,13 +34,14 @@ HARNESS_RESPONSES: list[tuple[str, Callable[[str], str]]] = [
     ("codex", build_codex_response),
     ("pi", build_pi_response),
     ("copilot", build_copilot_response),
+    ("amp", build_amp_response),
 ]
 HARNESS_IDS = [harness for harness, _response in HARNESS_RESPONSES]
 
 
 @pytest.fixture
 def all_fake_harnesses(
-    fake_claude: None, fake_codex: None, fake_pi: None, fake_copilot: None
+    fake_claude: None, fake_codex: None, fake_pi: None, fake_copilot: None, fake_amp: None
 ) -> None:
     """Put a fake of every harness on PATH; each test runs the one it names."""
 
@@ -56,6 +58,8 @@ def read_spawn_schema(project: Path, harness: str) -> dict[str, Any]:
         schema_text = find_flag_value(argv, "--append-system-prompt").partition(
             OUTCOME_INSTRUCTION
         )[2]
+    elif harness == "amp":
+        schema_text = argv[0].partition(OUTCOME_INSTRUCTION)[2]
     else:
         agent_file = project / RUN_DIR / "plan#1.agent" / ".github" / "agents" / "planner.agent.md"
         schema_text = agent_file.read_text().partition(OUTCOME_INSTRUCTION)[2]

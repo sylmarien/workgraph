@@ -9,6 +9,8 @@ import pytest
 
 from tests.helpers import (
     PLANNER_DEFINITION,
+    build_amp_line,
+    build_amp_response,
     build_codex_event,
     build_codex_response,
     build_copilot_response,
@@ -40,6 +42,7 @@ HARNESS_DONE_RESPONSES = [
     pytest.param("codex", build_codex_response("done"), id="codex"),
     pytest.param("pi", build_pi_response("done"), id="pi"),
     pytest.param("copilot", build_copilot_response("done"), id="copilot"),
+    pytest.param("amp", build_amp_response("done"), id="amp"),
 ]
 
 
@@ -78,6 +81,63 @@ def test_spawn_flags_follow_the_decisions(
     assert "sonnet" not in " ".join(argv)
 
 
+def test_an_amp_node_passes_the_agent_prompt_and_the_outcome_instruction_in_execute(
+    project: Path, fake_amp: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(
+        project,
+        "agents",
+        {"defaults.harness": "amp", "defaults.model": "medium", "defaults.effort": "high"},
+    )
+    write_agent(project, "planner", PLANNER_DEFINITION)
+    queue_responses(project, build_amp_response("done"))
+    assert main(["run", "agents", "issue #9"]) == 0
+    assert mask_durations(capsys.readouterr().out) == "plan: done\nEND · spent Ns\n"
+    assert read_spawn_prompts(project, "amp") == ["issue #9"]
+    [argv] = read_spawn_argv(project, "amp")
+    execute_item, *other_items = argv
+    assert other_items == [
+        "--stream-json",
+        "--no-ide",
+        "--no-archive-after-execute",
+        "--mode",
+        "medium",
+    ]
+    execute_start = "--execute=You are the planner.\n\n" + OUTCOME_INSTRUCTION
+    assert execute_item.startswith(execute_start)
+    assert json.loads(execute_item.removeprefix(execute_start)) == {
+        "type": "object",
+        "properties": {
+            "outcome": {"enum": ["done"]},
+            "handoff": {
+                "type": "string",
+                "description": "Optional free text delivered to the next node of the workflow.",
+            },
+        },
+        "required": ["outcome"],
+    }
+
+
+def test_an_amp_provider_model_passes_the_effort_on_a_fresh_spawn(
+    project: Path, fake_amp: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(
+        project,
+        "agents",
+        {
+            "defaults.harness": "amp",
+            "defaults.model": "openai/gpt-6-astra",
+            "defaults.effort": "xhigh",
+        },
+    )
+    write_agent(project, "planner", PLANNER_DEFINITION)
+    queue_responses(project, build_amp_response("done"))
+    assert main(["run", "agents", "issue #9"]) == 0
+    assert mask_durations(capsys.readouterr().out) == "plan: done\nEND · spent Ns\n"
+    [argv] = read_spawn_argv(project, "amp")
+    assert argv[-4:] == ["--mode", "openai/gpt-6-astra", "--effort", "xhigh"]
+
+
 @pytest.mark.parametrize(("harness", "response"), HARNESS_DONE_RESPONSES)
 def test_agent_prompts_over_128_kib_reach_the_harness_on_stdin(
     project: Path,
@@ -85,6 +145,7 @@ def test_agent_prompts_over_128_kib_reach_the_harness_on_stdin(
     fake_codex: None,
     fake_pi: None,
     fake_copilot: None,
+    fake_amp: None,
     capsys: pytest.CaptureFixture[str],
     harness: str,
     response: str,
@@ -106,6 +167,7 @@ def test_a_prompt_that_starts_with_a_hyphen_reaches_the_harness_on_stdin(
     fake_codex: None,
     fake_pi: None,
     fake_copilot: None,
+    fake_amp: None,
     capsys: pytest.CaptureFixture[str],
     harness: str,
     response: str,
@@ -183,6 +245,53 @@ def test_each_agent_failure_kind_stops_the_run(
     # A first entry has no session to resume, so a non-zero exit has no fallback.
     assert len(read_spawn_argv(project)) == 1
     assert "fallback" not in [event["event"] for event in read_project_journal()]
+
+
+@pytest.mark.parametrize(
+    ("response", "message"),
+    [
+        pytest.param(
+            build_amp_line(
+                "result", subtype="error_during_execution", is_error=True, error="fixture error"
+            ),
+            "node 'plan': agent reported an error: fixture error",
+            id="error-result",
+        ),
+        pytest.param(
+            build_amp_line(
+                "system", subtype="error_during_execution", error="fixture system error"
+            ),
+            "node 'plan': agent reported an error: fixture system error",
+            id="system-error",
+        ),
+        pytest.param(
+            build_amp_line("system", subtype="init", session_id="T-1"),
+            "node 'plan': agent output holds no result event",
+            id="no-result",
+        ),
+        pytest.param(
+            build_amp_line("result", subtype="success", is_error=False, result="I am done."),
+            "node 'plan': agent reported no outcome from ['done']",
+            id="no-outcome",
+        ),
+    ],
+)
+def test_each_amp_failure_kind_stops_the_run(
+    project: Path,
+    fake_amp: None,
+    capsys: pytest.CaptureFixture[str],
+    response: str,
+    message: str,
+) -> None:
+    write_workflow(project, "agents", {"defaults.harness": "amp"})
+    write_agent(project, "planner", PLANNER_DEFINITION)
+    queue_responses(project, response)
+    assert main(["run", "agents", "input"]) == 2
+    captured = capsys.readouterr()
+    assert mask_durations(captured.out) == "plan: failure\nfailure at plan · spent Ns\n"
+    assert captured.err == f"{message}\n"
+    assert read_project_state()["visits"] == {"plan": 1}
+    assert not is_in_progress(project)
 
 
 def test_project_agent_definition_shadows_user_scope(
@@ -406,11 +515,12 @@ def test_codex_argv_carries_the_definition_model_effort_and_schema(
     ("harness", "response"),
     [entry for entry in HARNESS_DONE_RESPONSES if entry.values[0] != "codex"],
 )
-def test_a_claude_pi_or_copilot_node_run_writes_no_schema_file(
+def test_a_node_run_of_a_harness_other_than_codex_writes_no_schema_file(
     project: Path,
     fake_claude: None,
     fake_pi: None,
     fake_copilot: None,
+    fake_amp: None,
     capsys: pytest.CaptureFixture[str],
     harness: str,
     response: str,

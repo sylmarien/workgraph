@@ -11,6 +11,7 @@ from typing import Any
 
 import tomlkit
 
+from workgraph.harness.harness import AgentInvocation
 from workgraph.run import JOURNAL_FILE, RUN_DIR, STATE_FILE
 
 RunLockHolder = Callable[[Path], Callable[[], None]]
@@ -268,6 +269,21 @@ def queue_responses(project: Path, *responses: str) -> None:
     (project / "responses").write_text("\n".join(responses) + "\n")
 
 
+def queue_usage_responses(project: Path, *answers: str) -> None:
+    """Queue the answers of the Amp usage reads, each answer read twice, with \\n for a newline.
+
+    A settled report needs two equal reads, so one spawn consumes two answers of the same text.
+    """
+    (project / "usage-responses").write_text(
+        "\n".join(answer for answer in answers for _ in (0, 1)) + "\n"
+    )
+
+
+def read_usage_queries(project: Path) -> list[str]:
+    """Return the arguments after the harness name of every Amp usage query."""
+    return (project / "usage-calls.txt").read_text().splitlines()
+
+
 def queue_agent_responses(project: Path, response_key: str, *responses: str) -> None:
     """Queue fake-harness responses under one response file key; parallel spawns need their own.
 
@@ -359,6 +375,48 @@ def build_pi_message_end(
     if error_message is not None:
         message["errorMessage"] = error_message
     return json.dumps({"type": "message_end", "message": message})
+
+
+def build_agent_invocation(**fields: Any) -> AgentInvocation:
+    """Build an agent invocation with the shared test defaults, overriding them with the fields.
+
+    The caller passes the model and the effort, which have no shared default.
+    """
+    defaults: dict[str, Any] = {
+        "agent_node_name": "plan",
+        "agent_name": "planner",
+        "agent_definition": {"description": "Plans the work.", "prompt": "You are the planner."},
+        "prompt": "issue #9",
+        "outcomes": ["done"],
+        "outcome_schema_path": Path("plan#1.schema.json"),
+        "agent_directory": Path("plan#1.agent"),
+    }
+    return AgentInvocation(**{**defaults, **fields})
+
+
+def build_amp_line(line_type: str, **fields: object) -> str:
+    """Build one fake Amp stream line of the type, carrying the fields."""
+    return json.dumps({"type": line_type, **fields})
+
+
+def build_amp_response(outcome: str, handoff: str | None = None, session: str = "T-1") -> str:
+    """Build a fake Amp spawn that reports the outcome and an optional handoff in the session."""
+    structured_output = {"outcome": outcome}
+    if handoff is not None:
+        structured_output["handoff"] = handoff
+    output_text = json.dumps(structured_output)
+    lines = [
+        build_amp_line("system", subtype="init", session_id=session),
+        build_amp_line(
+            "assistant",
+            message={"role": "assistant", "content": [{"type": "text", "text": output_text}]},
+            session_id=session,
+        ),
+        build_amp_line(
+            "result", subtype="success", is_error=False, result=output_text, session_id=session
+        ),
+    ]
+    return "\t".join(lines)
 
 
 def build_copilot_response(outcome: str, handoff: str | None = None, nano_aiu: int = 0) -> str:

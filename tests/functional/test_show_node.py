@@ -558,6 +558,67 @@ def test_pi_raw_prints_the_file_unchanged(
     assert read_stdout_section(capsys.readouterr().out) == PI_STDOUT
 
 
+AMP_STDOUT = read_transcript("plan_amp")
+AMP_TRANSCRIPT = """Reading run.py.
+Done.
+▸ Bash: ls
+▸ Task: {"description": "Read run.py", "prompt": "Summarize run.py."}
+  ▸ Read: src/workgraph/run.py
+  run.py runs the nodes.
+{"note": "prose that is a JSON object"}
+Plan.
+Two steps.
+"""
+
+
+# Under FORCE_COLOR=1, a tool row is bold, including the two spaces of a sub-agent row.
+AMP_TRANSCRIPT_ON_A_TERMINAL = """Reading run.py.
+Done.
+\x1b[1m▸ Bash: ls\x1b[0m
+\x1b[1m▸ Task: {"description": "Read run.py", "prompt": "Summarize run.py."}\x1b[0m
+\x1b[1m  ▸ Read: src/workgraph/run.py\x1b[0m
+  run.py runs the nodes.
+{"note": "prose that is a JSON object"}
+Plan.
+Two steps.
+"""
+AMP_COLORED_STDOUT_HEADING = "\x1b[38;5;248m── stdout ──\x1b[0m\n"
+AMP_COLORED_STDERR_HEADING = "\n\x1b[38;5;248m── stderr ──\x1b[0m"
+
+
+@pytest.fixture
+def amp_project(project: Path) -> Path:
+    """Write a run record whose plan#1 start event names Amp, with Amp stdout."""
+    write_record_with_plan_harness(project, "amp", AMP_STDOUT)
+    return project
+
+
+def test_amp_node_run_renders_its_text_blocks_tool_calls_and_handoff(
+    amp_project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["show-node", "plan#1"]) == 0
+    assert read_stdout_section(capsys.readouterr().out) == AMP_TRANSCRIPT
+
+
+def test_amp_tool_call_rows_are_bold_on_a_terminal(
+    amp_project: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FORCE_COLOR", "1")
+    assert main(["show-node", "plan#1"]) == 0
+    output = capsys.readouterr().out
+    stdout_section = output.partition(AMP_COLORED_STDOUT_HEADING)[2].partition(
+        AMP_COLORED_STDERR_HEADING
+    )[0]
+    assert stdout_section == AMP_TRANSCRIPT_ON_A_TERMINAL
+
+
+def test_amp_raw_prints_the_file_unchanged(
+    amp_project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["show-node", "--raw", "plan#1"]) == 0
+    assert read_stdout_section(capsys.readouterr().out) == AMP_STDOUT
+
+
 def test_the_recorded_harness_renders_the_transcript_whatever_the_workflow_file_sets(
     project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
