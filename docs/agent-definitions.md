@@ -17,13 +17,16 @@ The run input names a GitHub issue. Read it, implement it, write tests.
 - The body is the agent's prompt. Claude receives it as the subagent prompt
   through `--agents`; Codex receives it as `developer_instructions`; Pi
   receives it as `--system-prompt`; Copilot receives it as the body of an
-  agent file that `--agent` loads from the run directory. The run input, plus
+  agent file that `--agent` loads from the run directory; Amp receives it in
+  the argument `--execute=<message>` of a fresh spawn, where `<message>` is
+  the body, a blank line, then the outcome instruction. The run input, plus
   any handoff,
   arrives on stdin as the user message of a fresh session; a resumed session
   receives the handoff alone on stdin. The instruction block, when the run
   holds an instruction, arrives on stdin as the last part of the user message
   of a fresh and a resumed session (see
-  [Agent sessions](workflow-files.md#agent-sessions)).
+  [Agent sessions](workflow-files.md#agent-sessions)). Amp builds one user
+  message from the prompt on stdin, then `<message>`.
 - A Claude agent receives the agent name as its description when the agent
   definition has no `description` or an empty one.
 - Every agent definition of this repository carries the section
@@ -76,10 +79,20 @@ The run input names a GitHub issue. Read it, implement it, write tests.
   `tools` harness setting becomes `--tools`. Without it, workgraph passes
   `--no-tools`. Pi tools run with the caller's permissions. Isolation is a
   container or a Pi extension that the user installs.
+- Amp ignores the frontmatter `tools` and `description`.
+- workgraph sets no constraint on the tools of an Amp node run, and Amp runs
+  tools without asking. Amp's permission rules are deprecated and Amp removes
+  them on November 29, 2026, so workgraph does not depend on them.
+  Sandboxing `"podman"` is the only containment of an Amp node run.
 - The workflow's `model` and `effort` always apply; frontmatter never
   overrides them. They map to Claude's `--model` and `--effort`, to
   Codex's `--model` and `model_reasoning_effort`, to Pi's `--model` and
-  `--thinking`, and to Copilot's `--model` and `--reasoning-effort`. workgraph
+  `--thinking`, to Copilot's `--model` and `--reasoning-effort`, and to Amp's
+  `--mode` and `--effort`. A fresh Amp spawn passes `--effort` only when
+  `model` is a `provider/name` model; under any other mode, the mode decides
+  the effort. A resumed Amp spawn passes neither flag, because the agent
+  session keeps its model and effort. Amp accepts a model only when the active
+  model provider connection maps it. workgraph
   checks neither `model`, `effort`, nor `tools` at load. Pi warns on stderr and continues on an invalid thinking level or an
   unknown model id under a known provider. Pi runs with no tools on an
   unknown tool name. Pi exits 1 on an unknown provider.
@@ -87,9 +100,10 @@ The run input names a GitHub issue. Read it, implement it, write tests.
   `outcomes` via an injected JSON schema. The schema goes to Claude as
   `--json-schema`, to Codex as `--output-schema` with the run record file
   `.workgraph/run/<node run>.schema.json`, to Pi in the instruction of
-  `--append-system-prompt`, and to Copilot in the agent file body; the final
-  Codex agent message, the final Pi assistant message, and the final Copilot
-  assistant message carry the JSON. A malformed outcome report
+  `--append-system-prompt`, to Copilot in the agent file body, and to Amp in
+  the `--execute` message; the final Codex agent message, the final Pi
+  assistant message, the final Copilot assistant message, and the `result`
+  line of Amp carry the JSON. A malformed outcome report
   is a failure, not a misroute.
 
 ## The /workflow skill

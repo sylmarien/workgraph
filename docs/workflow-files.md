@@ -69,7 +69,7 @@ description = "Implements a change."  # optional free text for list-workflows
 start = "implement"          # entry node, required
 
 [defaults]                   # per-node settings, overridable on each agent node
-harness = "claude"           # "claude", "codex", "pi", or "copilot"
+harness = "claude"           # "claude", "codex", "pi", "copilot", or "amp"
 model = "sonnet"
 effort = "medium"
 
@@ -131,7 +131,7 @@ An agent node can declare these settings or inherit them from `[defaults]`:
 | `tools` | Copilot | `--available-tools <string>` | No flag |
 
 The node's value overrides `[defaults]`. The agent definition's `tools`
-overrides `allowed_tools`; it does not apply to Pi or Copilot. workgraph passes strings
+overrides `allowed_tools`; it does not apply to Pi, Copilot, or Amp. workgraph passes strings
 unchanged and serializes `web_search` as TOML. The harness validates the
 values. Under `workspace-write`, when the target directory is in a git
 repository, workgraph passes
@@ -149,8 +149,9 @@ directory, its hooks and its `config` included.
 A node can declare only settings owned by its resolved harness. A setting
 in `[defaults]` applies only to nodes of its owning harness. A workflow can
 therefore set `allowed_tools`, `sandbox`, and `tools` together in `[defaults]`
-for Claude, Codex, Pi, and Copilot nodes. Command, map, and gate nodes cannot
-declare harness settings.
+for Claude, Codex, Pi, and Copilot nodes. Amp owns no harness setting: an Amp
+node declares none, and no `[defaults]` harness setting applies to it.
+Command, map, and gate nodes cannot declare harness settings.
 
 ```toml
 [defaults]
@@ -260,6 +261,13 @@ node run's session is resumed too.
   `--session <session>` and passes every flag of a fresh spawn again,
   `--system-prompt` included. Copilot resumes with `--resume=<session>` and
   passes every flag of a fresh spawn again, `--agent` and `--add-dir` included.
+  Amp resumes with `amp threads continue <session>` and passes the outcome
+  instruction alone in `--execute=<message>`, with `--stream-json` and
+  `--no-ide`. It passes no `--mode`, no `--effort`, and no
+  `--no-archive-after-execute`, because the agent session keeps the agent
+  prompt, the model, and the effort of its fresh spawn. A fresh Amp spawn
+  passes `--no-archive-after-execute`, which keeps the agent session
+  resumable.
 - The first node run of a node starts fresh. A new `run` wipes the run record,
   so its first node run of each node starts fresh.
 - An interruption during an agent node run that is not fanned out stores the
@@ -304,6 +312,11 @@ blocks, the handoff, then the instruction block.
   to `<node run>.resume.stdout` and `.resume.stderr`. The fresh spawn writes
   its prompt to `<node run>.prompt` again. The plain files `.prompt`,
   `.stdout`, and `.stderr` always hold the spawn that ended the node run.
+- Amp refuses to continue an archived agent session. Amp writes the refusal to
+  stderr, writes no stream output, and exits 1, so the node run falls back to a
+  fresh spawn that passes the agent prompt and starts a new agent session.
+- Amp exits 0 after an error `result` line, so that line is a node failure and
+  causes no fallback.
 - Only a non-zero exit of a resumed spawn causes a fallback. A first entry
   that exits non-zero, a spawn failure, a hard time limit, and a fresh spawn
   that fails after a fallback are node failures.
@@ -528,6 +541,13 @@ cost = 5.0                   # stop before the next node once 5 USD are spent
   converts at 1 AI credit = $0.01. The cost of a spawn is the last usage
   checkpoint of its session, minus the cost the session held before a resumed
   spawn. A failed Copilot node run adds its cost.
+- An Amp node run adds the cost of each spawn, which is the Amp credits plus
+  the list-price estimate of the inference that personal provider keys served.
+  workgraph reads both from `amp threads usage` for the time window of the
+  spawn, after the spawn exits. Amp records usage a few seconds late, so the
+  read repeats until two reads five seconds apart agree, at most six reads. Amp does not bill the estimate. A spawn whose
+  usage Amp reports as unavailable counts 0 and prints a warning. A `[budget]
+  cost` limit counts these costs with the costs of the other harnesses.
 - Before entering a node, when the spent cost is at or past the limit, the
   run stops with exit 5 and `stopped = "budget"`, like a soft time limit.
   The node run in progress always finishes; there is no mid-node cost check.
@@ -582,7 +602,7 @@ Rules, all validated at load time:
   missing.
 - An agent node declares a non-empty `outcomes` list; `harness`, `model`, and
   `effort` must each resolve from the node or `[defaults]`. `harness` is
-  `claude`, `codex`, `pi`, or `copilot`.
+  `claude`, `codex`, `pi`, `copilot`, or `amp`.
 - A command node has the fixed outcomes `pass` and `fail`. It declares no
   `outcomes`, no `store`, and no agent settings.
 - A map node also has the fixed outcomes `pass` and `fail`, resolved with

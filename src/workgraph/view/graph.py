@@ -79,7 +79,7 @@ class _Row:
 
 
 def show_graph(directory: Path) -> list[Text]:
-    """Render the run's path once: the header line, then the chain."""
+    """Render the run's path once: the chain, then the header line."""
     return _render_graph(_wait_for_run_record(directory), pulse=None)
 
 
@@ -108,7 +108,7 @@ def follow_graph(directory: Path, until_end: bool) -> Iterator[list[Text]]:
 def _render_graph(record: _RunRecord, pulse: float | None) -> list[Text]:
     chain = _build_chain(record)
     now = record.now
-    return [_render_header(record, chain, now), Text(), *_render_chain(record, chain, now, pulse)]
+    return [*_render_chain(record, chain, now, pulse), Text(), _render_header(record, chain, now)]
 
 
 def _build_chain(record: _RunRecord) -> list[ChainEntry]:

@@ -1,6 +1,7 @@
 """Tests for agent sessions, fallbacks, and cut node runs."""
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -11,6 +12,7 @@ from tests.helpers import (
     PLANNER_DEFINITION,
     SHARED_CLAUDE_FLAGS,
     add_linked_worktree,
+    build_amp_response,
     build_claude_session_event,
     build_codex_response,
     build_codex_thread_event,
@@ -35,6 +37,7 @@ from tests.helpers import (
     write_workflow,
 )
 from workgraph.cli import main
+from workgraph.harness.harness import OUTCOME_INSTRUCTION
 from workgraph.run import (
     JOURNAL_FILE,
     STATE_FILE,
@@ -1274,3 +1277,78 @@ def test_fanned_out_pi_nodes_replay_their_own_streams_and_resume_their_own_sessi
     assert end_events["review#2"]["handoff"] == "review again"
     assert read_project_state()["sessions"] == {"lint": "lint-1", "review": "review-1"}
     assert read_project_state()["session_costs"] == {"lint": 0.0, "review": 0.0}
+
+
+def test_a_re_entered_amp_node_resumes_its_agent_session_with_the_outcome_instruction_alone(
+    project: Path, fake_amp: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "rework", {"defaults.harness": "amp", "defaults.model": "medium"})
+    write_agent(project, "planner", PLANNER_DEFINITION)
+    queue_responses(
+        project,
+        build_amp_response("rework", handoff="Again.", session="T-1"),
+        build_amp_response("done", session="T-1"),
+    )
+    assert main(["run", "rework", "issue #9"]) == 0
+    assert mask_durations(capsys.readouterr().out) == "plan: rework\nplan: done\nEND · spent Ns\n"
+    assert read_project_state()["sessions"] == {"plan": "T-1"}
+    _, resumed_argv = read_spawn_argv(project, "amp")
+    execute_item = resumed_argv[3]
+    assert resumed_argv == [
+        "threads",
+        "continue",
+        "T-1",
+        execute_item,
+        "--stream-json",
+        "--no-ide",
+    ]
+    assert execute_item.startswith("--execute=" + OUTCOME_INSTRUCTION)
+    execute_rest = execute_item.removeprefix("--execute=" + OUTCOME_INSTRUCTION)
+    assert json.loads(execute_rest) == {
+        "type": "object",
+        "properties": {
+            "outcome": {"enum": ["done", "rework"]},
+            "handoff": {
+                "type": "string",
+                "description": "Optional free text delivered to the next node of the workflow.",
+            },
+        },
+        "required": ["outcome"],
+    }
+    assert read_spawn_prompts(project, "amp")[1] == "Handoff from plan:\nAgain."
+    assert main(["show-node", "plan#2"]) == 0
+    shown_lines = capsys.readouterr().out.splitlines()
+    time_pattern = r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d"
+    assert any(
+        re.fullmatch(f"started  {time_pattern}  resumed plan#1", line) for line in shown_lines
+    )
+    assert "session  T-1" in shown_lines
+
+
+def test_a_refused_amp_resume_falls_back_to_a_fresh_spawn(
+    project: Path, fake_amp: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "rework", {"defaults.harness": "amp", "defaults.model": "medium"})
+    write_agent(project, "planner", PLANNER_DEFINITION)
+    queue_responses(
+        project,
+        build_amp_response("rework", handoff="Again.", session="T-1"),
+        "\t".join(["STDERRfixture refusal", "EXIT1"]),
+        build_amp_response("done", session="T-2"),
+    )
+    assert main(["run", "rework", "issue #9"]) == 0
+    assert mask_durations(capsys.readouterr().out) == "plan: rework\nplan: done\nEND · spent Ns\n"
+    fresh_argv, resumed_argv, fallback_argv = read_spawn_argv(project, "amp")
+    assert resumed_argv[:3] == ["threads", "continue", "T-1"]
+    assert fallback_argv == fresh_argv
+    assert read_spawn_prompts(project, "amp")[2] == "issue #9\n\nHandoff from plan:\nAgain."
+    assert read_project_output("plan#2", "resume.stderr") == "fixture refusal\n"
+    assert read_project_output("plan#2", "resume.stdout") == ""
+    assert main(["show-node", "plan#2"]) == 0
+    shown_lines = capsys.readouterr().out.splitlines()
+    time_pattern = r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d"
+    assert any(
+        re.fullmatch(f"fallback {time_pattern}  node 'plan': agent exited with code 1", line)
+        for line in shown_lines
+    )
+    assert read_project_state()["sessions"] == {"plan": "T-2"}

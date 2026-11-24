@@ -117,6 +117,18 @@ def fake_copilot(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
+def fake_amp(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Put a fake amp on PATH that logs its argv and its stdin and replays queued responses.
+
+    The usage reads settle without waiting, so a test does not sleep.
+    """
+    monkeypatch.setattr("workgraph.harness.amp.USAGE_SETTLE_SECONDS", 0)
+    install_fake_executable(
+        project, monkeypatch, FIXTURES_DIR / "harness" / "fake_harness.sh", "amp"
+    )
+
+
+@pytest.fixture
 def fake_uv(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Put a fake uv on PATH that exits with the queued exit codes."""
     install_fake_executable(project, monkeypatch, FIXTURES_DIR / "scripts" / "fake_uv.sh", "uv")

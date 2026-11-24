@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import NamedTuple, cast
 
 from workgraph.git import read_git_output, read_run_git_directory
-from workgraph.harness.harness import find_harness
+from workgraph.harness.harness import find_harness, resolve_default_home
 from workgraph.user_configuration import (
     Mount,
     NetworkRule,
@@ -736,12 +736,15 @@ def list_home_variables(user_configuration: UserConfiguration, access: list[str]
     """Map the home variable of each home mount of the access to its destination.
 
     It leaves out a home mount at the default harness home of its harness.
+    It leaves out a home mount of a harness that no variable names the home of.
     """
     home_variables: dict[str, str] = {}
     for mount in _list_access_entries(user_configuration, access, user_configuration.mounts):
         if mount.home is not None:
             harness = find_harness(mount.home)
-            if mount.destination != os.path.normpath(os.path.expanduser(harness.DEFAULT_HOME)):
+            if harness.HOME_VARIABLE is not None and mount.destination != resolve_default_home(
+                harness
+            ):
                 home_variables[harness.HOME_VARIABLE] = mount.destination
     return home_variables
 

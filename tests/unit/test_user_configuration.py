@@ -25,6 +25,7 @@ def test_load_user_configuration_without_a_file_returns_the_harness_names_and_sa
             "codex": ["codex"],
             "pi": ["pi"],
             "copilot": ["copilot"],
+            "amp": ["amp"],
         },
         sandboxing="none",
         podman_image=None,
@@ -53,6 +54,7 @@ def test_load_user_configuration_expands_the_tilde_and_defaults_the_destination_
             "codex": ["codex"],
             "pi": ["pi"],
             "copilot": ["copilot"],
+            "amp": ["amp"],
         },
         sandboxing="podman",
         podman_image="docker.io/library/debian:bookworm-slim",
@@ -109,6 +111,78 @@ def test_load_user_configuration_reads_the_home_of_a_mount(home: Path, project: 
     assert load_user_configuration(project).mounts == {
         "codex-home": Mount("/srv/codex-home", "/srv/codex-home", read_only=False, home="codex")
     }
+
+
+@pytest.mark.parametrize(
+    ("amp_home_mount", "expected_source"),
+    [
+        (
+            {
+                "source": "~/.workgraph/amp-home/amp",
+                "destination": "~/.local/share/amp",
+                "mode": "rw",
+                "home": "amp",
+            },
+            ".workgraph/amp-home/amp",
+        ),
+        (
+            {
+                "source": "~/.workgraph/amp-home/amp",
+                "destination": "~/.local/share/amp/",
+                "mode": "rw",
+                "home": "amp",
+            },
+            ".workgraph/amp-home/amp",
+        ),
+        (
+            {"source": "~/.local/share/amp", "mode": "rw", "home": "amp"},
+            ".local/share/amp",
+        ),
+    ],
+    ids=["destination", "destination-with-a-trailing-slash", "source-without-destination"],
+)
+def test_load_user_configuration_reads_an_amp_harness_command_and_an_amp_home_mount_at_the_default_amp_home(
+    home: Path, project: Path, amp_home_mount: dict[str, str], expected_source: str
+) -> None:
+    write_user_configuration(
+        home,
+        "podman_harnesses",
+        {"harnesses": {"amp": "~/bin/amp"}, "mounts": {"amp-home": amp_home_mount}},
+    )
+
+    user_configuration = load_user_configuration(project)
+
+    assert user_configuration.harness_commands["amp"] == [f"{home}/bin/amp"]
+    assert user_configuration.mounts == {
+        "amp-home": Mount(
+            f"{home}/{expected_source}",
+            f"{home}/.local/share/amp",
+            read_only=False,
+            home="amp",
+        )
+    }
+
+
+def test_load_user_configuration_reads_the_amp_entries_of_the_documented_catalog(
+    home: Path, project: Path
+) -> None:
+    write_user_configuration(project, "amp_catalog")
+
+    user_configuration = load_user_configuration(project)
+
+    assert user_configuration.mounts == {
+        "amp-home": Mount(
+            f"{home}/.workgraph/amp-home/amp",
+            f"{home}/.local/share/amp",
+            read_only=False,
+            home="amp",
+        ),
+        "amp-install": Mount(f"{home}/.amp/bin", f"{home}/.amp/bin", read_only=True),
+    }
+    assert user_configuration.networks == {
+        "amp-hosts": NetworkRule(frozenset({("ampcode.com", 443), ("authapi.ampcode.com", 443)}))
+    }
+    assert user_configuration.groups == {"amp": ["amp-home", "amp-install", "amp-hosts"]}
 
 
 def test_load_user_configuration_reads_include_exclude_and_copy_of_a_prepared_mount(
@@ -310,6 +384,7 @@ def test_load_user_configuration_merges_sandboxing_podman_and_harnesses_key_by_k
         "codex": ["home-codex"],
         "pi": ["pi"],
         "copilot": ["copilot"],
+        "amp": ["amp"],
     }
 
 
@@ -328,6 +403,7 @@ def test_load_user_configuration_takes_sandboxing_from_the_invocation_configurat
         "codex": ["home-codex"],
         "pi": ["pi"],
         "copilot": ["copilot"],
+        "amp": ["amp"],
     }
 
 

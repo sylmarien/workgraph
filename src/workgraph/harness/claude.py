@@ -3,6 +3,7 @@
 import json
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
+from datetime import datetime
 from typing import Any
 
 from rich.text import Text
@@ -12,6 +13,7 @@ from workgraph.harness.harness import (
     NodeFailure,
     iter_jsonl_events,
     read_last_value,
+    render_assistant_rows,
     split_lines,
     summarize_tool_input,
     zero_invalid_cost,
@@ -89,6 +91,17 @@ def read_result(invocation: AgentInvocation, stdout_lines: Sequence[str]) -> tup
     return result_event.get("structured_output"), cost
 
 
+def read_usage_cost(
+    invocation: AgentInvocation,
+    command: Sequence[str],
+    session: str,
+    window_start: datetime,
+    window_end: datetime,
+) -> float | None:
+    """Return 0: this harness reports its cost in its output."""
+    return 0.0
+
+
 def read_session(stdout_lines: Sequence[str]) -> str | None:
     """Return the session id of the last stream event that carries one."""
     return read_last_value(iter_jsonl_events(stdout_lines), "session_id")
@@ -109,20 +122,4 @@ def render_transcript(stdout_lines: Sequence[str]) -> list[Text]:
 
     Each row of a sub-agent starts with two spaces.
     """
-    transcript_rows: list[Text] = []
-    for stream_event in iter_jsonl_events(stdout_lines):
-        if stream_event.get("type") != "assistant":
-            continue
-        event_rows: list[Text] = []
-        for block in stream_event["message"]["content"]:
-            if block["type"] == "text":
-                event_rows += split_lines(block["text"])
-            elif block["type"] == "tool_use" and block["name"] != "StructuredOutput":
-                event_rows.append(
-                    Text(f"▸ {block['name']}: {summarize_tool_input(block['input'])}", "bold")
-                )
-        if stream_event.get("parent_tool_use_id"):
-            for row in event_rows:
-                row.pad_left(2)
-        transcript_rows += event_rows
-    return transcript_rows
+    return render_assistant_rows(stdout_lines, split_lines, hidden_tool_names=("StructuredOutput",))

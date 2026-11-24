@@ -3,6 +3,7 @@
 import json
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -240,6 +241,17 @@ def read_result(invocation: AgentInvocation, stdout_lines: Sequence[str]) -> tup
     except json.JSONDecodeError:
         structured_output = None
     return structured_output, cost
+
+
+def read_usage_cost(
+    invocation: AgentInvocation,
+    command: Sequence[str],
+    session: str,
+    window_start: datetime,
+    window_end: datetime,
+) -> float | None:
+    """Return 0: this harness reports its cost in its output."""
+    return 0.0
 
 
 def read_session(stdout_lines: Sequence[str]) -> str | None:

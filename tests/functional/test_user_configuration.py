@@ -413,7 +413,7 @@ SOURCE_SHAPE = 'an absolute path, ~, a path that starts with ~/, "@tree", or "@g
 SANDBOXING_SHAPE = '"podman" or "none"'
 SELINUX_SHAPE = '"confined" or "disabled"'
 MODE_SHAPE = '"ro" or "rw"'
-HOME_SHAPE = '"claude", "codex", "pi", or "copilot"'
+HOME_SHAPE = '"claude", "codex", "pi", "copilot", or "amp"'
 EXCLUDE_SHAPE = "a non-empty list of relative globs with no empty, '.', or '..' component"
 INCLUDE_SHAPE = (
     "a non-empty list of relative globs with no empty, '.', or '..' component"
@@ -428,6 +428,9 @@ VARIABLE_ENTRY_UNKNOWN_KEY_MESSAGE = "unknown key 'variables.token.owner'"
 VARIABLE_VALUE_MESSAGE = f"'variables.token.set.WG_MODE' must be {VARIABLE_VALUE_SHAPE}"
 VARIABLE_NAME_1A_MESSAGE = (
     f"variable name '1A' in 'variables.token.set' must be {VARIABLE_NAME_SHAPE}"
+)
+AMP_HOME_DESTINATION_MESSAGE = (
+    "'mounts.cache.destination' must be \"~/.local/share/amp\" when 'mounts.cache.home' is \"amp\""
 )
 # The pytest id of each case maps to the overrides of every_key and the message after `<path>: `.
 INVALID_SANDBOXING_KEY_CASES: dict[str, tuple[dict[str, object], str]] = {
@@ -596,7 +599,7 @@ INVALID_SANDBOXING_KEY_CASES: dict[str, tuple[dict[str, object], str]] = {
         f"'mounts.cache.mode' must be {MODE_SHAPE}",
     ),
     "mount-home-unknown-harness": (
-        {"mounts.cache": {"source": "/srv/x", "mode": "rw", "home": "gemini"}},
+        {"mounts.cache": {"source": "/srv/x", "mode": "rw", "home": "bogus"}},
         f"'mounts.cache.home' must be {HOME_SHAPE}",
     ),
     "mount-home-integer": (
@@ -605,6 +608,32 @@ INVALID_SANDBOXING_KEY_CASES: dict[str, tuple[dict[str, object], str]] = {
     ),
     "mount-home-on-read-only": (
         {"mounts.cache": {**VALID_MOUNT, "home": "claude"}},
+        "'mounts.cache.home' is not allowed when 'mounts.cache.mode' is \"ro\"",
+    ),
+    "amp-home-mount-outside-the-default-amp-home": (
+        {
+            "mounts.cache": {
+                "source": "/srv/x",
+                "destination": "~/.workgraph/amp-home",
+                "mode": "rw",
+                "home": "amp",
+            }
+        },
+        AMP_HOME_DESTINATION_MESSAGE,
+    ),
+    "amp-home-mount-without-destination-outside-the-default-amp-home": (
+        {"mounts.cache": {"source": "/srv/x", "mode": "rw", "home": "amp"}},
+        AMP_HOME_DESTINATION_MESSAGE,
+    ),
+    "amp-home-on-read-only-before-the-destination-message": (
+        {
+            "mounts.cache": {
+                "source": "/srv/x",
+                "destination": "/srv/y",
+                "mode": "ro",
+                "home": "amp",
+            }
+        },
         "'mounts.cache.home' is not allowed when 'mounts.cache.mode' is \"ro\"",
     ),
     "mount-run-source-refusal-before-home-refusal": (

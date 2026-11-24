@@ -73,8 +73,8 @@
     delivered slots, and the delivered handoff.
   - `stdout` and `stderr`: the node run output. Agent stdout renders as a
     transcript; `--raw` prints the harness's JSONL lines instead. Each row of
-    a sub-agent of a Claude node run starts with two spaces, at any depth.
-    This holds for a sub-agent of Claude Code 2.1.211, a nested sub-agent of
+    a sub-agent of a Claude or Amp node run starts with two spaces, at any
+    depth. This holds for a sub-agent of Claude Code 2.1.211, a nested sub-agent of
     2.1.219, and a forked skill and its sub-agents of 2.1.275. A Codex node
     run renders each web search of Codex CLI 0.156.0 as
     `▸ web_search: <query>`. After a fallback each section holds the resumed
@@ -186,8 +186,7 @@
   as it arrives.
 
   `--graph` draws the run's path as a vertical chain instead of the event
-  lines: a header `run: <workflow> "<input>" · spent <t> · $<c> · <state>`
-  (`$<c>` only when non-zero), then one row per node run in journal order
+  lines: one row per node run in journal order
   with its glyph, name, duration, and `$<cost>` for an agent node run, the
   outcome on an edge row `│ <outcome>`, and fan-outs to the right, one child
   per row. Glyphs: `◇` ended agent node run, `✓` coded pass, `✗` coded fail
@@ -198,7 +197,10 @@
   The row of a resumed node run carries `resumed <predecessor>`, and a row
   that fell back carries `fallback` after it. Both follow the duration and
   the cost, and precede the outcome of a fanned-out row. The chain ends on
-  `END`, `✗ failure: <message>`, or `⚠ <reason> at <node>`. A cut node run
+  `END`, `✗ failure: <message>`, or `⚠ <reason> at <node>`. After the chain
+  come an empty line and the header line, the last line of the output:
+  `run: <workflow> "<input>" · spent <t> · $<c> · <state>` (`$<c>` only when
+  non-zero). A cut node run
   draws `◇`, or `↻` when it resumed a session and did not fall back, with its
   duration up to the stop that cut it, no cost, and no edge row; a resume that
   cut it leaves no duration. The header lists under `running` only node runs
@@ -207,8 +209,10 @@
   process holds the lock, the spent time adds the elapsed time of the node
   run in progress. A record with no such event shows `spent 0s`.
   `--graph --follow` needs a terminal and redraws the chain in place every
-  0.1 s, the current glyph fading on a 2 s sine period, until the run stops;
-  the last frame shows the final state.
+  0.1 s, the current glyph fading on a 2 s sine period, until the run stops.
+  A frame taller than the terminal is drawn as its last lines, ending on the
+  header line. The command draws the last frame in full when the follow ends
+  or a signal ends the command, so the last frame shows the final state.
 - `workgraph viz <workflow>` — print the workflow graph. `--unicode`
   (default), `--ascii`, or `--mermaid` for the mermaid source. The unicode and
   ascii styles widen the diagram to the terminal width. `--theme <name>` picks

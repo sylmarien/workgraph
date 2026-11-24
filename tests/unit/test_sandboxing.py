@@ -2304,6 +2304,20 @@ def test_a_second_agent_node_of_one_harness_is_checked_against_its_own_mounts(
         ),
         ({"pi-home": ("<home>/.pi/agent", "pi")}, {}, ["pi-home"], {}),
         (
+            {"pi-home": ("/srv/pi-home", "pi")},
+            {},
+            ["pi-home"],
+            {"PI_CODING_AGENT_DIR": "/srv/pi-home"},
+        ),
+        (
+            {"copilot-home": ("/srv/copilot-home", "copilot")},
+            {},
+            ["copilot-home"],
+            {"COPILOT_HOME": "/srv/copilot-home"},
+        ),
+        ({"amp-home": ("<home>/.local/share/amp", "amp")}, {}, ["amp-home"], {}),
+        ({"amp-home": ("/srv/amp-home", "amp")}, {}, ["amp-home"], {}),
+        (
             {"claude-home": ("<home>/.codex", "claude")},
             {},
             ["claude-home"],
@@ -2327,6 +2341,10 @@ def test_a_second_agent_node_of_one_harness_is_checked_against_its_own_mounts(
         "claude-home-at-the-default-home",
         "codex-home-below-the-home-directory",
         "pi-home-at-the-default-home",
+        "pi-home-outside-the-default-home",
+        "copilot-home-outside-the-default-home",
+        "amp-home-at-the-default-home",
+        "amp-home-outside-the-default-home",
         "claude-home-at-the-default-home-of-codex",
         "home-mounts-of-two-harnesses-through-a-group",
         "mount-without-home",
@@ -2334,7 +2352,7 @@ def test_a_second_agent_node_of_one_harness_is_checked_against_its_own_mounts(
         "home-mount-outside-the-access",
     ],
 )
-def test_list_home_variables_sets_the_home_variable_of_each_home_mount_unless_it_is_at_the_default_home(
+def test_list_home_variables_sets_the_home_variable_of_each_home_mount_unless_it_is_at_the_default_home_or_has_no_variable(  # noqa: E501
     tmp_path: Path,
     home: Path,
     destinations_and_homes: dict[str, tuple[str, str | None]],

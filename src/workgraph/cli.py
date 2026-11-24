@@ -335,16 +335,47 @@ def _show_journal_command(args: argparse.Namespace) -> int:
 
 
 def _print_frames(frames: Iterable[list[Text]]) -> None:
-    """Redraw each frame in place: cursor home, the lines each cleared to its end, clear below."""
+    """Redraw each frame in place, then draw the last frame in full if a drawing left lines out."""
     console = Console()
     sys.stdout.write("\x1b[2J")
-    for frame in frames:
-        sys.stdout.write("\x1b[H")
-        for line in frame:
-            console.print(line, soft_wrap=True, end="")
-            sys.stdout.write("\x1b[K\n")
-        sys.stdout.write("\x1b[J")
-        sys.stdout.flush()
+    last_frame: list[Text] = []
+    lines_left_out = False
+    try:
+        for frame in frames:
+            last_frame = frame
+            drawn_lines = _select_drawn_lines(frame, console.size.height - 1, console.size.width)
+            lines_left_out = len(drawn_lines) < len(frame)
+            _draw_lines(console, drawn_lines)
+    finally:
+        if lines_left_out:
+            _draw_lines(console, last_frame)
+
+
+def _draw_lines(console: Console, lines: list[Text]) -> None:
+    """Draw the lines in place: cursor home, each line cleared to its end, clear below."""
+    sys.stdout.write("\x1b[H")
+    for line in lines:
+        console.print(line, soft_wrap=True, end="")
+        sys.stdout.write("\x1b[K\n")
+    sys.stdout.write("\x1b[J")
+    sys.stdout.flush()
+
+
+def _count_rows(line: Text, width: int) -> int:
+    """Return the rows a line takes in a terminal of the given width."""
+    return max(1, len(line.wrap(Console(width=width), width)))
+
+
+def _select_drawn_lines(frame: list[Text], rows: int, width: int) -> list[Text]:
+    """Return the longest run of lines at the end of the frame that fits in the rows."""
+    drawn_lines: list[Text] = []
+    rows_left = rows
+    for line in reversed(frame):
+        rows_left -= _count_rows(line, width)
+        if rows_left < 0:
+            break
+        drawn_lines.insert(0, line)
+    return drawn_lines
 
 
 def _print_lines(lines: Iterable[Line]) -> None:
