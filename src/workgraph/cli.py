@@ -61,7 +61,9 @@ from workgraph.workflow import (
 def main(argv: list[str] | None = None) -> int:
     """Run the workgraph command line."""
     # A harness that stops a background command sends SIGTERM and a closed terminal sends SIGHUP;
-    # both end the run as Ctrl+C does. A SIGHUP that nohup ignores stays ignored.
+    # both end the run as Ctrl+C does. A background shell ignores SIGINT, so main sets it too.
+    # A SIGHUP that nohup ignores stays ignored.
+    signal.signal(signal.SIGINT, signal.default_int_handler)
     signal.signal(signal.SIGTERM, signal.default_int_handler)
     if signal.getsignal(signal.SIGHUP) is not signal.SIG_IGN:
         signal.signal(signal.SIGHUP, signal.default_int_handler)

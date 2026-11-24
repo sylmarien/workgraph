@@ -332,6 +332,15 @@ def test_list_workflows_styles_the_label_and_the_path_on_a_terminal(
     ]
 
 
+def test_an_ignored_sigint_still_interrupts(project: Path) -> None:
+    previous_handler = signal.signal(signal.SIGINT, signal.SIG_IGN)
+    try:
+        main(["status"])
+        assert signal.getsignal(signal.SIGINT) is signal.default_int_handler
+    finally:
+        signal.signal(signal.SIGINT, previous_handler)
+
+
 def test_an_ignored_sighup_stays_ignored(project: Path) -> None:
     previous_handler = signal.signal(signal.SIGHUP, signal.SIG_IGN)
     try:
