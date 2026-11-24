@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v1.1.0 (2026-11-24)
+
+### Features
+
+- Resolve definitions from the levels only
+  ([`e831729`](https://github.com/sylmarien/workgraph/commit/e8317296cf65dd48ad3872a77243d48ec5486779))
+
+
 ## v1.0.0 (2026-11-23)
 
 ### Features
