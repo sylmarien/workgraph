@@ -1,4 +1,5 @@
-# The catalog of the workflows `wg` and `wg-eco` of this repository.
+# The catalog of the workflows of this repository. The `copilot` entries serve agent nodes with
+# `harness = "copilot"`, which no workflow of this repository uses.
 # Copy the five tables into a configuration file, such as ~/.workgraph/config.toml,
 # then set `sandboxing` and `[podman]` there. See sandboxing.md#documented-catalog.
 
@@ -85,8 +86,8 @@ mode = "ro"
 source = "~/.cache/uv"
 mode = "rw"
 
-# Create the source with `mkdir -p ~/.workgraph/copilot-home`.
-# Log in with `COPILOT_HOME=~/.workgraph/copilot-home copilot login`.
+# Create the source and its settings file, then log in so that the token is stored in config.json.
+# The container cannot read a system credential store; see sandboxing.md#copilot-login.
 [mounts.copilot-home]
 source = "~/.workgraph/copilot-home"
 mode = "rw"
