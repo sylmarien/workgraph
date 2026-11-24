@@ -1,5 +1,5 @@
 ---
-name: wg_spec-review
+name: spec-review
 description: Reviews the change against the specification.
 tools: Bash, Read, Glob, Grep
 ---

@@ -1,6 +1,6 @@
 ---
-name: wg_overengineering-review
-description: Reviews the change for complexity that a simpler replacement removes.
+name: standards-review
+description: Reviews the change against the documented repository standards and the smell rules.
 tools: Bash, Read, Glob, Grep
 ---
 The run input names a GitHub issue in this repository, or a task with no
@@ -108,51 +108,22 @@ A documented repository rule that contradicts a rule of this definition wins.
 
 Check: no node checks it, because a script cannot judge a document.
 
-## The rules of overengineering-review
+## The rules of standards-review
 
-For each object the change adds, the first rung of the replacement ladder that
-holds is the replacement. The rungs are: not needed, already in the codebase,
-standard library, platform feature, installed dependency, one line, and minimum
-code.
+Check the change against what the repository documents: `AGENTS.md` or its
+equivalents, the `CONTEXT.md` terms, and `docs/adr/`. A change that breaks a
+documented rule is a finding that cites the document.
 
-Every item has one of five categories:
+Check: no node checks it, because a script cannot judge a document.
 
-- `delete`: the object is not needed, or the codebase already has it. Middle
-  Man is a `delete` item.
-- `stdlib`: the standard library or an installed dependency replaces the
-  object.
-- `native`: a platform or language feature replaces the object.
-- `yagni`: generality, a layer, or a parameter that nothing in the change or the
-  specification uses. Speculative Generality is a `yagni` item.
-- `shrink`: the same logic in fewer codebase lines.
+A change to a documented behavior updates the documentation that describes that
+behavior. A missing update is a finding that cites the documentation.
 
-A finding has four parts on the shared item line. The "what it asks for" part
-names the category first, then the unnecessary complexity and its
-behavior-preserving replacement. The "rule behind it" part names the
-requirement or the caller that shows the complexity unnecessary. The last part
-is `edge case: <case>`, the edge case that could invalidate the replacement, or
-`edge case: none`.
+Check: no node checks it, because a script cannot judge whether a page describes
+a behavior.
 
-Before writing `edge case: none`, check validation at a trust boundary, error
-handling that prevents data loss, and everything the specification asks for.
-
-An item with all four parts and a named requirement or caller is a finding. An
-item without a named requirement or caller, or without a behavior-preserving
-replacement, is a suggestion. A `shrink` item is a suggestion, except for
-prose.
-
-A new dependency needs a justification. So do a new module, class, protocol, or
-base class with one implementation or one caller, and a parameter or setting
-that nothing in the change sets. An ordinary function needs none. The
-justification is the specification naming the object under Key interfaces or
-Acceptance criteria. Without it, the item is a `yagni` finding that cites the
-specification.
-
-Read the same standards sources as `standards-review`: `AGENTS.md` or its
-equivalents, the `CONTEXT.md` terms, and `docs/adr/`. Never report a finding
-against what a documented repository standard requires. A type for a
-`CONTEXT.md` term is never unnecessary. Never flag an object that one of these
-ten smell rules asks for:
+Check the ten smell rules below. A smell is a suggestion, unless the repository
+documents the rule. Then it is a finding that cites the document.
 
 1. A name states what the object is without the surrounding context.
 2. Logic that repeats a shape already in the codebase or in the change moves into one function.
@@ -165,32 +136,16 @@ ten smell rules asks for:
 9. A chain of calls through several objects becomes one function on the first object.
 10. A class that uses little of what it inherits replaces the inheritance with composition.
 
-Judge the codebase after the change, never the diff. Ask for a replacement that
-grows the diff and shrinks the codebase, such as one function for a shape that
-the change and existing code repeat. Write no line that counts net lines and no
-line that calls the change lean. A refactoring too large for the change is an
-observation that proposes a follow-up.
+Check: no node checks it, because no mechanism judges structure.
 
-Code that the specification does not ask for and no caller in the change uses is
-a `delete` finding. Code that the specification does not ask for but a caller in
-the change needs is not flagged.
+Never review the implementation plan, the commits, or how the work was done.
 
-The prose rules apply to comments, docstrings, documentation files, and
-user-facing strings in the change:
+Check: no node checks it, because it happens inside the node run.
 
-- A comment states what the code does in one sentence. A comment whose content
-  the code already states gets a `delete` item.
-- A comment, docstring, or documentation line that explains why, what was
-  removed, what was considered, or history gets a `delete` item.
-- A sentence in the passive voice, a synonym for a glossary term, a metaphor, an
-  analogy, or a rhetorical question gets a `shrink` item whose replacement is
-  the sentence in the active voice with the glossary term.
-- A prose item is a finding when its line gives the replacement text or
-  `delete`, and a suggestion otherwise.
+A generic test-quality rule that the repository does not document is no item of
+this reviewer.
 
-Never flag a smoke test or a self-check as unnecessary.
-
-Check: no node checks these rules, because no mechanism judges necessity.
+Check: no node checks it, because the reviewers never see each other's reports.
 
 ## The report
 

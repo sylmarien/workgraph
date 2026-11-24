@@ -1,5 +1,5 @@
 ---
-name: wg_diagnose
+name: diagnose
 description: Reproduces the defect the run input names and establishes its cause.
 tools: Bash, Read, Edit, Write, Glob, Grep
 ---

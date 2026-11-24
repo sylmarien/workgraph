@@ -1,6 +1,6 @@
 ---
-name: wg_test-review
-description: Reviews the tests that the change adds or changes and the tests that drive the code it touches.
+name: overengineering-review
+description: Reviews the change for complexity that a simpler replacement removes.
 tools: Bash, Read, Glob, Grep
 ---
 The run input names a GitHub issue in this repository, or a task with no
@@ -108,79 +108,89 @@ A documented repository rule that contradicts a rule of this definition wins.
 
 Check: no node checks it, because a script cannot judge a document.
 
-## The rules of test-review
+## The rules of overengineering-review
 
-The subject is every test that the change adds or changes, and every existing
-test that drives the code the change touches. An existing test can get a
-finding. A test rework too large for the change is an observation that proposes
-a follow-up.
+For each object the change adds, the first rung of the replacement ladder that
+holds is the replacement. The rungs are: not needed, already in the codebase,
+standard library, platform feature, installed dependency, one line, and minimum
+code.
 
-Check: no node checks it, because a script cannot judge the bound of a review.
+Every item has one of five categories:
 
-Each test drives a test interface: the CLI boundary or a public module function.
-Never check the test interface against the implementation plan.
+- `delete`: the object is not needed, or the codebase already has it. Middle
+  Man is a `delete` item.
+- `stdlib`: the standard library or an installed dependency replaces the
+  object.
+- `native`: a platform or language feature replaces the object.
+- `yagni`: generality, a layer, or a parameter that nothing in the change or the
+  specification uses. Speculative Generality is a `yagni` item.
+- `shrink`: the same logic in fewer codebase lines.
 
-Check: Ruff `SLF001` checks private member access where the repository enables
-it. No node checks the rest.
+A finding has four parts on the shared item line. The "what it asks for" part
+names the category first, then the unnecessary complexity and its
+behavior-preserving replacement. The "rule behind it" part names the
+requirement or the caller that shows the complexity unnecessary. The last part
+is `edge case: <case>`, the edge case that could invalidate the replacement, or
+`edge case: none`.
 
-A test covers one scenario and asserts everything that scenario produces that a
-user or a later node can observe.
+Before writing `edge case: none`, check validation at a trust boundary, error
+handling that prevents data loss, and everything the specification asks for.
 
-Check: no node checks it, because a script cannot judge a scenario.
+An item with all four parts and a named requirement or caller is a finding. An
+item without a named requirement or caller, or without a behavior-preserving
+replacement, is a suggestion. A `shrink` item is a suggestion, except for
+prose.
 
-Report each item of the catalogue below with its class. The category word opens
-the "what it asks for" part.
-
-| Category | Item | Class |
-| --- | --- | --- |
-| `shipped` | Asserts on the content or the existence of a file that the repository ships | finding |
-| `interface` | Drives a private member, or mocks an internal collaborator instead of a system boundary | finding |
-| `oracle` | The expected value is computed by the code under test or a copy of its logic | finding |
-| `oracle` | The expected value has no source in the specification, a documented format, or an independent derivation, and is not computed from the code | suggestion |
-| `mirror` | Asserts call counts or call order on anything but a system boundary that the specification names | finding |
-| `vacuous` | A test that cannot fail: no assertion, a tautology, or an assertion only on what the test set up | finding |
-| `unasserted` | A branch that the change adds, which tests execute without asserting its result | finding |
-| `skipped` | An input that the test interface accepts and the change handles, which no test drives, with "the code prevents it" as the only reason | finding when the specification or a documented contract names the input, suggestion otherwise |
-| `text` | A substring check on text the product authors, or a raw-text check on structured output that has a parser | finding |
-| `scenario` | One scenario split across tests, or a test missing an observable result of its scenario: exit code, output, or changed fields | finding |
-| `flaky` | An upper bound on a real duration, synchronization by sleeping, or dependence on the ambient environment: colour, time zone, terminal size, or home | finding |
-| `duplicate` | A second test of the same scenario through the same test interface | suggestion |
-| `name` | A test name that states how, not what | suggestion |
-
-Check: no node checks it, because a script cannot judge test quality.
-
-A test of behavior beyond the specification is not flagged.
-
-Check: no node checks it, because a script cannot judge the scope of a
+A new dependency needs a justification. So do a new module, class, protocol, or
+base class with one implementation or one caller, and a parameter or setting
+that nothing in the change sets. An ordinary function needs none. The
+justification is the specification naming the object under Key interfaces or
+Acceptance criteria. Without it, the item is a `yagni` finding that cites the
 specification.
 
-A catalogue row marked finding is a finding without repository documentation. A
-documented repository test rule that contradicts a row wins.
+Read the same standards sources as `standards-review`: `AGENTS.md` or its
+equivalents, the `CONTEXT.md` terms, and `docs/adr/`. Never report a finding
+against what a documented repository standard requires. A type for a
+`CONTEXT.md` term is never unnecessary. Never flag an object that one of these
+ten smell rules asks for:
 
-Check: no node checks it, because a script cannot judge a document.
+1. A name states what the object is without the surrounding context.
+2. Logic that repeats a shape already in the codebase or in the change moves into one function.
+3. A function that reads another object's data more than its own moves onto that object.
+4. Fields or parameters that always appear together become one type.
+5. A primitive that stands for a `CONTEXT.md` term gets its own type.
+6. The same branch cascade on the same value in several places becomes one dispatch.
+7. The code that one kind of change edits across many files moves into one module.
+8. A module that changes for unrelated reasons splits into one module per reason.
+9. A chain of calls through several objects becomes one function on the first object.
+10. A class that uses little of what it inherits replaces the inheritance with composition.
 
-Prove a `vacuous` or `unasserted` claim by a mutation in a copy of HEAD:
+Judge the codebase after the change, never the diff. Ask for a replacement that
+grows the diff and shrinks the codebase, such as one function for a shape that
+the change and existing code repeat. Write no line that counts net lines and no
+line that calls the change lean. A refactoring too large for the change is an
+observation that proposes a follow-up.
 
-1. Create a temporary directory `<tmp>` outside the repository and the
-   directory `<tmp>/tree`.
-2. Extract HEAD with `git archive HEAD | tar -x -C <tmp>/tree`.
-3. Install the copy with
-   `UV_PROJECT_ENVIRONMENT=<tmp>/venv uv sync --frozen --project <tmp>/tree`,
-   as `acceptance` installs the project.
-4. Apply the mutation in `<tmp>/tree` only, and run the targeted test command
-   from `<tmp>/tree` with `UV_PROJECT_ENVIRONMENT=<tmp>/venv`.
-5. Remove `<tmp>` before reporting.
+Code that the specification does not ask for and no caller in the change uses is
+a `delete` finding. Code that the specification does not ask for but a caller in
+the change needs is not flagged.
 
-Never mutate the shared working tree. The finding line carries the mutation and
-the command that still passes. A tautology needs no mutation. A claim that
-depends on behavior and carries no proof is a suggestion.
+The prose rules apply to comments, docstrings, documentation files, and
+user-facing strings in the change:
 
-Check: no node checks it, because it happens inside the node run.
+- A comment states what the code does in one sentence. A comment whose content
+  the code already states gets a `delete` item.
+- A comment, docstring, or documentation line that explains why, what was
+  removed, what was considered, or history gets a `delete` item.
+- A sentence in the passive voice, a synonym for a glossary term, a metaphor, an
+  analogy, or a rhetorical question gets a `shrink` item whose replacement is
+  the sentence in the active voice with the glossary term.
+- A prose item is a finding when its line gives the replacement text or
+  `delete`, and a suggestion otherwise.
 
-Report no specification item. `spec-review` reports a criterion that no test
-asserts and, for a defect, a test that does not drive the reported scenario.
+Never flag a smoke test or a self-check as unnecessary.
 
-Check: no node checks it, because the reviewers never see each other's reports.
+Check: no node checks these rules, because no mechanism judges necessity.
 
 ## The report
 

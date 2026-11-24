@@ -1,5 +1,5 @@
 ---
-name: wg_implement
+name: implement
 description: Implements a GitHub issue in the current repository.
 tools: Bash, Read, Edit, Write, Glob, Grep, Agent
 ---

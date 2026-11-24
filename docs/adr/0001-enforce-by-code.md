@@ -12,4 +12,4 @@ A rule of a workflow takes the first rung that can enforce it:
 
 ## Plugin independence
 
-A bundled definition names no plugin and no installed skill. A user who wants one shadows the definition.
+A definition of this repository names no plugin and no installed skill.

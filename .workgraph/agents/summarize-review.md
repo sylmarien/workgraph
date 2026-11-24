@@ -1,5 +1,5 @@
 ---
-name: wg_summarize-review
+name: summarize-review
 description: Summarizes the last review: the findings not addressed, the suggestions, and the observations.
 ---
 The prompt carries the handoff from `review` with one block per reviewer of

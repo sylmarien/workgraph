@@ -16,10 +16,11 @@ from workgraph.run import JOURNAL_FILE, RUN_DIR, STATE_FILE
 RunLockHolder = Callable[[Path], Callable[[], None]]
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
+REPOSITORY_DEFINITIONS_DIR = Path(__file__).parent.parent / ".workgraph"
 WORKFLOW_CONFIGS_DIR = Path(__file__).parent / "configs" / "workflows"
 USER_CONFIGURATION_CONFIGS_DIR = Path(__file__).parent / "configs" / "user_configurations"
 # The paths of the fake executables and their records, which `reset-tree` must keep.
-BUNDLED_PROJECT_GITIGNORE = "/bin/\n/responses*\n/uv-exits\n/*-calls.txt\n/gh-api/\n"
+GIT_PROJECT_GITIGNORE = "/bin/\n/responses*\n/uv-exits\n/*-calls.txt\n/gh-api/\n"
 # What a command prints on stderr for an empty state file in the working directory.
 EMPTY_STATE_ERROR = (
     "malformed run state at .workgraph/run/state.json: Expecting value: line 1 column 1 (char 0)\n"
@@ -211,8 +212,7 @@ def build_missing_agent_definition_message(node_name: str, agent_name: str) -> s
     """Build the message for an agent node whose definition no directory holds."""
     return (
         f"node '{node_name}': agent definition '{agent_name}' not found in .workgraph/agents "
-        "of the target directory, the invocation directory, or the home directory, "
-        "nor among the bundled agents"
+        "of the target directory, the invocation directory, or the home directory"
     )
 
 
@@ -240,30 +240,6 @@ def _build_workflow_document(
     workflow_document = tomlkit.parse((WORKFLOW_CONFIGS_DIR / f"{name}.toml").read_text())
     _apply_overrides(workflow_document, overrides or {})
     return workflow_document
-
-
-def write_bundled_workflow(
-    bundled_definitions: Path,
-    name: str,
-    overrides: dict[str, object] | None = None,
-    workflow_name: str | None = None,
-) -> Path:
-    """Write the scenario file with the overrides into the bundled definitions and return its path.
-
-    The overrides follow the rules of write_workflow. The workflow must not name an agent.
-    """
-    path = bundled_definitions / "workflows" / f"{workflow_name or name}.toml"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(_build_workflow_document(name, overrides).as_string())
-    return path
-
-
-def write_bundled_script(bundled_definitions: Path, script_name: str) -> Path:
-    """Write an empty script into the bundled definitions and return its path."""
-    path = bundled_definitions / "scripts" / f"{script_name}.py"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("")
-    return path
 
 
 def write_workflow(

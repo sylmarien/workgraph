@@ -108,7 +108,7 @@ The specification of the agent an agent node runs, written in the harness's nati
 _Avoid_: Agent spec, agent config
 
 **Definition**:
-A workflow file or an agent definition: one file under `workflows/` or `agents/`. It resolves from the target level, the invocation level, and the home level, then from the bundled definitions.
+A workflow file or an agent definition: one file under `workflows/` or `agents/`. It resolves from the target level, the invocation level, and the home level.
 _Avoid_: Asset, resource, artifact
 
 **Level**:
@@ -116,16 +116,12 @@ One of the three `.workgraph` directories that workgraph resolves files from, in
 _Avoid_: Scope, layer, tier
 
 **Plugin bundle**:
-One version of the workgraph plugin, as the harness's plugin manager cached it. It supplies the skills; the CLI supplies the definitions.
+One version of the workgraph plugin, as the harness's plugin manager cached it. It supplies the skills and no definition.
 _Avoid_: Package, distribution, plugin copy
 
 **Home definitions**:
-The home level, `~/.workgraph`, holding a user's own definitions. A definition there shadows a bundled one of the same name and yields to one of the target level or the invocation level.
+The home level, `~/.workgraph`, holding a user's own definitions. A definition there yields to one of the same name at the target level or the invocation level.
 _Avoid_: Global config, user install, home installation
-
-**Bundled definitions**:
-The workflow and agent definitions the package ships. The CLI reads them from its own package directory. `uv` replaces them on upgrade.
-_Avoid_: Default definitions
 
 **Configuration file**:
 The `config.toml` of a level. The target configuration file, the invocation configuration file, and the home configuration file hold the settings of a run. `run` and `resume` read, merge, and validate the configuration files before the first node run.
@@ -374,5 +370,5 @@ A test that drives a public module function with controlled inputs.
 A test that drives the CLI boundary with real files, processes, and deterministic fake agents.
 
 **Workflow sanity check**:
-A functional test that runs a bundled workflow with fake harnesses and asserts its routing and its limits at their shipped values. It does not evaluate the agent definitions.
-_Avoid_: Smoke test, bundled scenario, workflow test
+A functional test that runs a workflow of this repository with fake harnesses and asserts its routing and its limits at their committed values. It does not evaluate the agent definitions.
+_Avoid_: Smoke test, workflow scenario, workflow test

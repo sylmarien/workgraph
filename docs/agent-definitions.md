@@ -2,8 +2,7 @@
 
 An agent node references an agent definition by name: a file in the Claude
 Code subagent format at `.workgraph/agents/<name>.md` in the target level, the
-invocation level, or the home level, or a `<name>.md` bundled in the package,
-in that order. The bundled agents carry the `wg_` prefix. Every harness reads
+invocation level, or the home level, in that order. Every harness reads
 the same format. The file carries no workflow contract.
 
 ```markdown
@@ -25,10 +24,9 @@ The run input names a GitHub issue. Read it, implement it, write tests.
   [Agent sessions](workflow-files.md#agent-sessions)).
 - A Claude agent receives the agent name as its description when the agent
   definition has no `description` or an empty one.
-- Every bundled agent definition carries the section `## The instruction`.
-  It tells the agent to follow the instruction over the rest of its prompt,
-  including the directions of the agent definition. An agent definition of a
-  level that shadows a bundled one carries no such section.
+- Every agent definition of this repository carries the section
+  `## The instruction`. It tells the agent to follow the instruction over the
+  rest of its prompt, including the directions of the agent definition.
 - `tools` becomes Claude's `--allowedTools` and overrides the workflow's
   `allowed_tools`. Without either setting, workgraph passes no
   `--allowedTools`. Claude agents run with `--permission-mode dontAsk`;

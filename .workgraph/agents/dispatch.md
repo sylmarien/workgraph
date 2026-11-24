@@ -1,5 +1,5 @@
 ---
-name: wg_dispatch
+name: dispatch
 description: Reports whether the run input names a defect without a diagnosis.
 tools: Bash, Read, Glob, Grep
 ---

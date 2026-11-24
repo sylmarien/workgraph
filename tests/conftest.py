@@ -45,13 +45,6 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return project
 
 
-@pytest.fixture
-def bundled_definitions(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """Point the bundled definitions at a directory of the test."""
-    monkeypatch.setattr("workgraph.workflow.__file__", str(tmp_path / "package" / "workflow.py"))
-    return tmp_path / "package" / "definitions"
-
-
 class FrozenDatetime(datetime):
     """A datetime whose now() is FROZEN_NOW, so running durations do not drift with the clock."""
 

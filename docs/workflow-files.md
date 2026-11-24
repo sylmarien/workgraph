@@ -2,11 +2,15 @@
 
 A workflow lives in `.workgraph/workflows/<name>.toml`; the filename is the
 workflow name. `workgraph` searches the target level, the invocation level, and
-the home level, then the workflows bundled in the package, and takes the first
-match; [`--directory`](commands.md) names the target directory. A workflow of a
-stronger level therefore shadows a workflow of the same name at a weaker level,
-and every level shadows a bundled one. The package bundles two workflows that
-declare the same graph:
+the home level, and takes the first match; [`--directory`](commands.md) names
+the target directory. A workflow of a stronger level therefore shadows a
+workflow of the same name at a weaker level.
+
+## The workflows of this repository
+
+The `.workgraph/` directory of the workgraph repository holds the workflows,
+agent definitions, and scripts that the repository runs on itself. They are an
+example for a user's own definitions. Its two workflows declare the same graph:
 
 - `wg` runs every agent node on Claude Code. It requires `claude` on `PATH`,
   or the harness command that a
@@ -43,12 +47,14 @@ equals the tree that `test`, `acceptance`, and the reviewers checked. No node
 watches CI. The human updates the branch when GitHub reports a conflict with
 `main`.
 
-The bundled `implement` node discards every uncommitted change and untracked
+The `implement` node discards every uncommitted change and untracked
 file outside `.workgraph/` on every entry, with the command of `reset-tree`. It
 discards those present before the run started too.
 
-The bundled `wg` workflow is a full example with the four node kinds; the
-reference below uses two nodes.
+## Reference
+
+The `wg` workflow is a full example with the four node kinds; the reference
+below uses two nodes.
 
 ```toml
 description = "Implements a change."  # optional free text for list-workflows
@@ -190,7 +196,7 @@ The loader refuses the workflow with one of these messages:
 - `<workflow>: node '<node>': a map node cannot declare 'access'`, and the
   same message for a gate node.
 
-The bundled workflow `wg` declares the access below on its agent nodes, command
+The workflow `wg` of this repository declares the access below on its agent nodes, command
 nodes, and script nodes. `wg-eco` declares the same access as `wg`, and the
 [Documented catalog](sandboxing.md#documented-catalog) defines its names.
 
@@ -294,12 +300,11 @@ blocks, the handoff, then the instruction block.
 
 A command node declares `script = "<name>"` in place of `command`. The key
 names a Python file. workgraph looks for `scripts/<name>.py` in the target
-level, the invocation level, and the home level, then among the bundled
-scripts, and takes the first match. The package bundles the scripts
-`wg_validate-plan` and `wg_validate-acceptance`. The bundled workflows run
-`wg_validate-plan` at their `validate-plan` node to check the plan against the
-specification. They run `wg_validate-acceptance` at their `validate-acceptance`
-node to check the entries, the head, and the specification hash of the
+level, the invocation level, and the home level, and takes the first match.
+This repository holds the scripts `validate-plan` and `validate-acceptance`.
+Its workflows run `validate-plan` at their `validate-plan` node to check the
+plan against the specification. They run `validate-acceptance` at their
+`validate-acceptance` node to check the entries, the head, and the specification hash of the
 acceptance evidence.
 
 The loader resolves the script of every script node, fanned-out nodes

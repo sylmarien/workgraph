@@ -1,5 +1,5 @@
 ---
-name: wg_pr
+name: pr
 description: Squashes the branch to one commit and creates or updates the pull request.
 tools: Bash, Read, Glob, Grep
 ---

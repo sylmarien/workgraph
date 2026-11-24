@@ -2377,10 +2377,10 @@ def test_list_entry_variables_maps_the_variables_of_the_expanded_access_in_acces
             "unlisted": ResolvedVariableEntry({"WG_UNLISTED": "never"}),
         },
         networks={"web": NetworkRule(frozenset({("example.com", 443)}))},
-        groups={"bundle": ["cache", "alpha", "zulu"]},
+        groups={"grouped": ["cache", "alpha", "zulu"]},
     )
 
-    entry_variables = list_entry_variables(user_configuration, ["zulu", "web", "bundle"])
+    entry_variables = list_entry_variables(user_configuration, ["zulu", "web", "grouped"])
 
     assert entry_variables == {
         "WG_TOKEN": "secret",

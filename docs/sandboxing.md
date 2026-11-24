@@ -732,8 +732,8 @@ The nested image store lies in the home directory of the node run.
 
 ## Documented catalog
 
-[catalog.toml](catalog.toml) defines the catalog entries that the bundled
-workflows `wg` and `wg-eco` reach. The workflows list these 14 names in their
+[catalog.toml](catalog.toml) defines the catalog entries that the
+workflows `wg` and `wg-eco` of this repository reach. The workflows list these 14 names in their
 `access` settings:
 
 | Name | Entries that it reaches |
@@ -753,7 +753,7 @@ workflows `wg` and `wg-eco` reach. The workflows list these 14 names in their
 | `uv` | group: `local-bin` (`~/.local/bin`, `ro`), `uv-python` (`~/.local/share/uv/python`, `ro`), `uv-cache` (`~/.cache/uv`, `rw`), `pypi` (`pypi.org`, `files.pythonhosted.org`) |
 | `podman` | group: `nested` (`unmask_proc = true`), `dev-tun` (`/dev/net/tun`, `rw`), `etc-containers` (`/etc/containers`, `ro`), `host-image-store` (`~/.local/share/containers/storage` at `/var/lib/host-containers-storage`, `ro`), `nested-podman-config` (`~/.workgraph/nested-podman` at `~/.config/containers`, `ro`) |
 
-To run the bundled workflows under sandboxing `"podman"`:
+To run these workflows under sandboxing `"podman"`:
 
 1. Copy the five tables of `catalog.toml` into a configuration file, such as the
    home configuration file `~/.workgraph/config.toml`.
