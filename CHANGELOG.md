@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v1.4.0 (2026-11-24)
+
+### Features
+
+- Support the Amp CLI as a harness
+  ([`adbb04b`](https://github.com/sylmarien/workgraph/commit/adbb04bd2a30cc8f40a3c8cd1aa585e2e56cdc2f))
+
+
 ## v1.3.0 (2026-11-24)
 
 ### Documentation
