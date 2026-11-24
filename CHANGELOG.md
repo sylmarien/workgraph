@@ -2,6 +2,22 @@
 
 <!-- version list -->
 
+## v1.2.0 (2026-11-24)
+
+### Bug Fixes
+
+- Stop a run on SIGINT when the process starts with SIGINT ignored
+  ([`97bec44`](https://github.com/sylmarien/workgraph/commit/97bec440b43da4289b455ab81a6356f284fa5249))
+
+### Features
+
+- Add the wg-eco-pi workflow that runs every agent node on Pi
+  ([`fc47f3f`](https://github.com/sylmarien/workgraph/commit/fc47f3f7f2f23b023acc57919d468b5268270143))
+
+- Add the wg-pi workflow that runs every agent node on Pi
+  ([`d3695fe`](https://github.com/sylmarien/workgraph/commit/d3695fe2603105ed6f96d061179fbad33df5feb1))
+
+
 ## v1.1.0 (2026-11-24)
 
 ### Features
