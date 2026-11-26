@@ -47,6 +47,13 @@ def test_no_harness_argv_holds_the_prompt_or_a_separator(
     assert "--" not in argv
 
 
+def test_a_fresh_codex_argv_names_no_session_and_no_working_directory(project: Path) -> None:
+    with codex.build_argv(build_invocation()) as fresh_argv:
+        pass
+    assert fresh_argv[:3] == ["codex", "exec", "--json"]
+    assert "-C" not in fresh_argv
+
+
 def test_a_codex_argv_ends_with_the_stdin_prompt_argument(project: Path) -> None:
     with codex.build_argv(build_invocation()) as argv:
         pass
@@ -158,19 +165,19 @@ def test_a_claude_argv_sends_the_description_or_the_agent_name(
 
 def test_a_resumed_codex_argv_names_the_session_and_overrides_the_sandbox(project: Path) -> None:
     invocation = build_invocation(session="session-1", sandbox="read-only", web_search=True)
-    with codex.build_argv(invocation) as argv:
+    with codex.build_argv(invocation) as resumed_argv:
         pass
     schema = json.loads((project / "plan#1.schema.json").read_text())
-    assert argv[:5] == ["codex", "exec", "resume", "session-1", "--json"]
-    assert "--skip-git-repo-check" in argv
-    assert "--sandbox" not in argv
-    assert find_flag_value(argv, "--model") == "opus"
-    assert [argv[index + 1] for index, arg in enumerate(argv) if arg == "-c"] == [
+    assert resumed_argv[:7] == ["codex", "exec", "-C", ".", "resume", "session-1", "--json"]
+    assert "--skip-git-repo-check" in resumed_argv
+    assert "--sandbox" not in resumed_argv
+    assert find_flag_value(resumed_argv, "--model") == "opus"
+    assert [resumed_argv[index + 1] for index, arg in enumerate(resumed_argv) if arg == "-c"] == [
         'model_reasoning_effort="high"',
         'sandbox_mode="read-only"',
         "tools.web_search=true",
     ]
-    assert argv[-1] == "-"
+    assert resumed_argv[-1] == "-"
     assert schema["required"] == ["outcome", "handoff"]
     assert schema["additionalProperties"] is False
 
@@ -235,22 +242,47 @@ def test_a_codex_argv_under_workspace_write_makes_the_run_git_directory_writable
     ]
 
 
-@pytest.mark.parametrize("session", [None, "sess-1"], ids=["fresh", "resumed"])
 @pytest.mark.parametrize(
-    ("sandbox", "run_git_directory"),
-    [
-        ("read-only", Path("/repo/.git")),
-        ("danger-full-access", Path("/repo/.git")),
-        ("workspace-write", None),
-    ],
-    ids=["read-only", "danger-full-access", "outside-a-repository"],
+    "working_tree_git_directory",
+    [None, Path("/repo/.git/worktrees/linked")],
+    ids=["no-working-tree-git-directory", "working-tree-git-directory"],
+)
+def test_only_a_resumed_codex_argv_outside_a_repository_holds_the_empty_writable_roots_override(
+    project: Path, working_tree_git_directory: Path | None
+) -> None:
+    invocation = build_invocation(
+        sandbox="workspace-write",
+        run_git_directory=None,
+        working_tree_git_directory=working_tree_git_directory,
+    )
+    with codex.build_argv(invocation) as fresh_argv:
+        pass
+    with codex.build_argv(replace(invocation, session="sess-1")) as resumed_argv:
+        pass
+    assert [arg for arg in fresh_argv if "sandbox_workspace_write" in arg] == []
+    schema_index = resumed_argv.index("--output-schema")
+    assert resumed_argv[schema_index - 2 : schema_index] == [
+        "-c",
+        "sandbox_workspace_write.writable_roots=[]",
+    ]
+    assert [arg for arg in resumed_argv if arg.startswith("sandbox_workspace_write.")] == [
+        "sandbox_workspace_write.writable_roots=[]"
+    ]
+
+
+@pytest.mark.parametrize("session", [None, "sess-1"], ids=["fresh", "resumed"])
+@pytest.mark.parametrize("sandbox", ["read-only", "danger-full-access"])
+@pytest.mark.parametrize(
+    "run_git_directory",
+    [Path("/repo/.git"), None],
+    ids=["in-a-repository", "outside-a-repository"],
 )
 @pytest.mark.parametrize(
     "working_tree_git_directory",
     [None, Path("/repo/.git/worktrees/linked")],
     ids=["no-working-tree-git-directory", "working-tree-git-directory"],
 )
-def test_a_codex_argv_holds_no_writable_root_under_another_sandbox_or_outside_a_repository(
+def test_a_codex_argv_holds_no_writable_root_under_another_sandbox(
     project: Path,
     sandbox: str,
     run_git_directory: Path | None,

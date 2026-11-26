@@ -480,6 +480,13 @@ def read_spawn_prompts(project: Path, harness_name: str = "claude") -> list[str]
     return [stdin for _, stdin in _read_spawn_records(project, harness_name)]
 
 
+def read_codex_resumed_session(spawn_argv: list[str]) -> str | None:
+    """Return the session that a fake-Codex spawn argv resumes, or None for another argv."""
+    if spawn_argv[:4] != ["exec", "-C", ".", "resume"]:
+        return None
+    return spawn_argv[4]
+
+
 def find_flag_value(argv: list[str], flag: str) -> str:
     """Return the value following the flag in the argv."""
     return argv[argv.index(flag) + 1]

@@ -251,13 +251,20 @@ node run's session is resumed too.
   and passes the agent definition again. The session keeps the definition of
   its first spawn, so an edited definition takes effect in a fresh session
   only. Codex runs
-  `codex exec resume <session>`, passes the sandbox as
-  `-c sandbox_mode=<value>` because that form has no `--sandbox` flag, passes
+  `codex exec -C . resume <session>`. `-C .` makes the directory where the
+  spawn starts, the target directory, the working directory of the resumed
+  agent session. Codex passes the sandbox as
+  `-c sandbox_mode=<value>` because `codex exec resume` has no `--sandbox`
+  flag, passes
   `-c sandbox_workspace_write.writable_roots=[<run git directory>]` after it
   under `workspace-write`, and passes no `developer_instructions`; the session
   holds them. In a linked worktree, the override names the working tree git
   directory as a second writable root, which makes `git add` and `git commit`
-  work there. Pi resumes with
+  work there. Outside a git repository, a resumed spawn under `workspace-write`
+  passes `-c sandbox_workspace_write.writable_roots=[]`. A fresh spawn outside
+  a git repository passes no override. The writable roots of the user's Codex
+  configuration therefore apply to the fresh spawn and not to the resumed
+  spawn. Pi resumes with
   `--session <session>` and passes every flag of a fresh spawn again,
   `--system-prompt` included. Copilot resumes with `--resume=<session>` and
   passes every flag of a fresh spawn again, `--agent` and `--add-dir` included.
