@@ -116,15 +116,17 @@ same version. See the
 Without the plugin:
 
 ```sh
-uv tool install workgraph
+git ls-remote --refs --tags --sort=-v:refname ssh://git@github.com/sylmarien/workgraph.git 'v*'
+uv tool install git+ssh://git@github.com/sylmarien/workgraph.git@<tag>
 ```
 
-`pip install workgraph` installs the same package from PyPI.
-`uv tool upgrade workgraph` upgrades it. Requires Python 3.12+. An agent
-node additionally requires the CLI of its harness on `PATH`: `claude` for
-`harness = "claude"`, `codex` for `harness = "codex"`, `pi` for
-`harness = "pi"`, `copilot` for `harness = "copilot"`, `amp` for
-`harness = "amp"`. Alternatively, it requires the harness command that a
+`<tag>` is the tag on the first line of the output of the first command,
+after `refs/tags/`. The same two commands upgrade the CLI.
+Requires Python 3.12+. An agent node additionally requires the CLI of its
+harness on `PATH`: `claude` for `harness = "claude"`, `codex` for
+`harness = "codex"`, `pi` for `harness = "pi"`, `copilot` for
+`harness = "copilot"`, `amp` for `harness = "amp"`. Alternatively, it
+requires the harness command that a
 [configuration file](docs/configuration.md) sets.
 
 workgraph requires Claude Code 2.1.280 or later, Codex CLI 0.156.1 or
@@ -193,7 +195,9 @@ uv run ruff check && uv run ruff format --check && uv run mypy && uv run pytest 
 
 The dogfood workflow runs the same gate: `workgraph run wg "#<issue>"`.
 
-Every push to `main` runs `release.yml`. A `fix:` commit bumps the patch
-version, a `feat:` commit bumps the minor version, and a `feat!:` commit
-bumps the major version. The highest bump among the commits since the last
-release wins. A commit with no recognized prefix makes no release.
+`release.yml` runs every Monday at 06:17 UTC and on a manual trigger.
+`gh workflow run release.yml` or the Actions page starts a manual run. A
+`fix:` commit bumps the patch version, a `feat:` commit bumps the minor
+version, and a `feat!:` commit bumps the major version. The highest bump
+among the commits since the last release wins. A commit with no recognized
+prefix makes no release.
