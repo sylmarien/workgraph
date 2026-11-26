@@ -27,6 +27,7 @@ from tests.helpers import (
     mask_durations,
     queue_agent_responses,
     queue_responses,
+    read_codex_resumed_session,
     read_project_journal,
     read_project_output,
     read_project_state,
@@ -253,7 +254,10 @@ def test_a_re_entered_codex_node_resumes_its_session(project: Path, fake_codex: 
     )
     assert main(["run", "pair", "issue #9"]) == 0
     first_plan_argv, _, second_plan_argv, _ = read_spawn_argv(project, "codex")
-    assert second_plan_argv[:3] == ["exec", "resume", "plan-1"]
+    assert read_codex_resumed_session(second_plan_argv) == "plan-1"
+    assert "-C" not in first_plan_argv
+    assert "sandbox_workspace_write.writable_roots=[]" in second_plan_argv
+    assert not any("sandbox_workspace_write" in arg for arg in first_plan_argv)
     assert not any(arg.startswith("developer_instructions=") for arg in second_plan_argv)
     for flag in ("--model", "-c"):
         assert find_flag_value(second_plan_argv, flag) == find_flag_value(first_plan_argv, flag)
@@ -296,8 +300,8 @@ def test_fanned_out_codex_nodes_replay_their_own_streams_and_resume_their_own_th
         "review findings",
     )
     assert main(["resume", "--decision", "reject", "--feedback", "Again."]) == 4
-    resumed_threads = [argv[2] for argv in read_spawn_argv(project, "codex") if argv[1] == "resume"]
-    assert sorted(resumed_threads) == ["lint-1", "review-1"]
+    resumed_threads = map(read_codex_resumed_session, read_spawn_argv(project, "codex"))
+    assert sorted(filter(None, resumed_threads)) == ["lint-1", "review-1"]
     end_events = {
         event["node"]: event for event in read_project_journal() if event["event"] == "end"
     }
@@ -396,7 +400,7 @@ def test_an_interrupted_codex_node_run_stores_its_session_for_the_resume(
     )
     assert main(["resume"]) == 0
     resumed_argv = read_spawn_argv(project, "codex")[1]
-    assert resumed_argv[:3] == ["exec", "resume", "plan-1"]
+    assert read_codex_resumed_session(resumed_argv) == "plan-1"
     assert read_spawn_prompts(project, "codex")[1] == "The run re-entered plan with no handoff."
     journal = read_project_journal()
     start_events = [event for event in journal if event["event"] == "start"]
@@ -637,8 +641,9 @@ def test_a_failed_codex_resume_falls_back_to_a_fresh_session(
     )
     assert main(["run", "rework", "issue #9"]) == 0
     argvs = read_spawn_argv(project, "codex")
-    assert argvs[1][:3] == ["exec", "resume", "plan-1"]
+    assert read_codex_resumed_session(argvs[1]) == "plan-1"
     assert argvs[2][:2] == ["exec", "--json"]
+    assert "-C" not in argvs[2]
     schema_file = project / ".workgraph" / "run" / "plan#2.schema.json"
     assert find_flag_value(argvs[1], "--output-schema") == str(schema_file)
     assert find_flag_value(argvs[2], "--output-schema") == str(schema_file)
@@ -665,7 +670,7 @@ def test_every_codex_spawn_of_a_resume_and_its_fallback_follows_the_trust_settin
     assert mask_durations(capsys.readouterr().out) == "plan: rework\nplan: done\nEND · spent Ns\n"
     argvs = read_spawn_argv(project, "codex")
     assert len(argvs) == 3
-    assert argvs[1][:3] == ["exec", "resume", "plan-1"]
+    assert read_codex_resumed_session(argvs[1]) == "plan-1"
     for argv in argvs:
         if trust:
             assert argv.count("--trust") == 1
@@ -690,11 +695,7 @@ def test_every_codex_spawn_in_a_git_repository_makes_the_run_git_directory_writa
     )
     assert main(["run", "rework", "issue #9"]) == 0
     argvs = read_spawn_argv(project, "codex")
-    assert [argv[:2] for argv in argvs] == [
-        ["exec", "--json"],
-        ["exec", "resume"],
-        ["exec", "--json"],
-    ]
+    assert [read_codex_resumed_session(argv) for argv in argvs] == [None, "plan-1", None]
     for argv in argvs:
         assert argv[argv.index("--output-schema") - 2 : argv.index("--output-schema")] == [
             "-c",
@@ -723,11 +724,7 @@ def test_every_codex_spawn_in_a_linked_worktree_makes_both_git_directories_writa
     assert main(["--directory", str(linked), "run", "rework", "issue #9"]) == 0
     assert mask_durations(capsys.readouterr().out) == "plan: rework\nplan: done\nEND · spent Ns\n"
     argvs = read_spawn_argv(linked, "codex")
-    assert [argv[:2] for argv in argvs] == [
-        ["exec", "--json"],
-        ["exec", "resume"],
-        ["exec", "--json"],
-    ]
+    assert [read_codex_resumed_session(argv) for argv in argvs] == [None, "plan-1", None]
     for argv in argvs:
         assert argv[argv.index("--output-schema") - 2 : argv.index("--output-schema")] == [
             "-c",
@@ -855,7 +852,7 @@ def test_a_cut_codex_node_run_is_resumed_from_the_session_its_stdout_names(
     )
     assert main(["resume"]) == 0
     resumed_argv = read_spawn_argv(project, "codex")[1]
-    assert resumed_argv[:3] == ["exec", "resume", "plan-1"]
+    assert read_codex_resumed_session(resumed_argv) == "plan-1"
     assert read_spawn_prompts(project, "codex")[1] == "The run re-entered plan with no handoff."
     assert read_project_state()["session_costs"] == {"plan": 0.0}
 

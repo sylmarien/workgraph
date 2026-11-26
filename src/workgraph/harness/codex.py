@@ -98,9 +98,14 @@ def _build_session_dependent_argv(invocation: AgentInvocation) -> list[str]:
 
 def _build_writable_roots_argv(invocation: AgentInvocation) -> list[str]:
     """Return the `-c` override that makes the run git directory and the working tree git
-    directory writable, or nothing."""
-    if invocation.sandbox != "workspace-write" or invocation.run_git_directory is None:
+    directory writable, the empty override for a resumed spawn without a run git
+    directory, or nothing."""
+    if invocation.sandbox != "workspace-write":
         return []
+    if invocation.run_git_directory is None:
+        if invocation.session is None:
+            return []
+        return ["-c", "sandbox_workspace_write.writable_roots=[]"]
     git_directories = [invocation.run_git_directory]
     if invocation.working_tree_git_directory not in (None, invocation.run_git_directory):
         git_directories.append(invocation.working_tree_git_directory)
@@ -136,7 +141,9 @@ def build_argv(invocation: AgentInvocation) -> Iterator[list[str]]:
     argv = [
         "codex",
         "exec",
-        *([] if session is None else ["resume", session]),
+        # `-C .` makes the directory where the spawn starts the working directory of the
+        # resumed agent session.
+        *([] if session is None else ["-C", ".", "resume", session]),
         "--json",
         # The target directory of a run is any directory; codex exec refuses a non-git one.
         "--skip-git-repo-check",
