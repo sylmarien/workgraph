@@ -498,6 +498,11 @@ def find_flag_value(argv: list[str], flag: str) -> str:
     return argv[argv.index(flag) + 1]
 
 
+def find_config_overrides(argv: list[str]) -> list[str]:
+    """Return the value following every -c flag in the argv."""
+    return [argv[index + 1] for index, argument in enumerate(argv) if argument == "-c"]
+
+
 # Every Claude flag a fresh and a resumed spawn of the same agent node carry with the same value.
 SHARED_CLAUDE_FLAGS = (
     "--output-format",

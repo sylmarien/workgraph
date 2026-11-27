@@ -20,6 +20,7 @@ from tests.helpers import (
     build_pi_response,
     build_pi_session_event,
     build_pi_tool_event,
+    find_config_overrides,
     find_flag_value,
     find_run_record,
     init_repository,
@@ -500,7 +501,7 @@ def test_codex_argv_carries_the_definition_model_effort_and_schema(
     assert "--skip-git-repo-check" in argv
     assert find_flag_value(argv, "--sandbox") == "workspace-write"
     assert find_flag_value(argv, "--model") == "gpt-5"
-    assert [argv[index + 1] for index, arg in enumerate(argv) if arg == "-c"] == [
+    assert find_config_overrides(argv) == [
         'model_reasoning_effort="high"',
         'developer_instructions="You are the planner."',
     ]
@@ -585,12 +586,37 @@ def test_a_codex_spawn_holds_no_writable_root_under_read_only_or_outside_a_repos
     assert [argument for argument in argv if "sandbox_workspace_write" in argument] == []
 
 
+def run_codex_settings_with_web_search(
+    project: Path,
+    capsys: pytest.CaptureFixture[str],
+    web_search: object,
+    arguments: list[str],
+    *,
+    on_node: bool = False,
+) -> list[str]:
+    """Run codex_settings with web_search on the node or in [defaults], and return the Codex argv.
+
+    A web_search of None leaves the setting unset, and on_node has no effect.
+    """
+    if web_search is None:
+        overrides: dict[str, object] = {"defaults.web_search": None, "nodes.plan.web_search": None}
+    elif on_node:
+        overrides = {"nodes.plan.web_search": web_search}
+    else:
+        overrides = {"defaults.web_search": web_search, "nodes.plan.web_search": None}
+    write_workflow(project, "codex_settings", overrides)
+    write_agent(project, "planner", PLANNER_DEFINITION)
+    queue_responses(project, build_codex_response("done"))
+    assert main(["run", "codex_settings", *arguments]) == 0
+    assert mask_durations(capsys.readouterr().out) == "plan: done\nEND · spent Ns\n"
+    [argv] = read_spawn_argv(project, "codex")
+    return argv
+
+
 @pytest.mark.parametrize("on_node", [False, True])
 @pytest.mark.parametrize(
     "web_search_toml",
     [
-        "false",
-        "true",
         '"future mode 😀"',
         '""',
         '"false"',
@@ -601,31 +627,82 @@ def test_a_codex_spawn_holds_no_writable_root_under_read_only_or_outside_a_repos
         "12:34:56",
         "2026-09-05T12:34:56Z",
         '[false, "cached"]',
-        '{mode = "future", options = {enabled = false}}',
         '[{mode = "future"}]',
     ],
 )
-def test_codex_web_search_preserves_toml_values(
-    project: Path, fake_codex: None, on_node: bool, web_search_toml: str
+def test_codex_web_search_passes_another_value_as_toml_on_the_web_search_key(
+    project: Path,
+    fake_codex: None,
+    capsys: pytest.CaptureFixture[str],
+    on_node: bool,
+    web_search_toml: str,
 ) -> None:
     web_search = tomllib.loads(f"value = {web_search_toml}")["value"]
-    if on_node:
-        overrides: dict[str, object] = {"nodes.plan.web_search": web_search}
-    else:
-        overrides = {"defaults.web_search": web_search, "nodes.plan.web_search": None}
-    write_workflow(project, "codex_settings", overrides)
-    write_agent(project, "planner", PLANNER_DEFINITION)
-    queue_responses(project, build_codex_response("done"))
-    assert main(["run", "codex_settings", "--", "-input"]) == 0
-    [argv] = read_spawn_argv(project, "codex")
-    [override] = [
-        argv[index + 1]
-        for index, argument in enumerate(argv)
-        if argument == "-c" and argv[index + 1].startswith("tools.web_search=")
-    ]
-    assert tomllib.loads(override)["tools"]["web_search"] == web_search
+    argv = run_codex_settings_with_web_search(
+        project, capsys, web_search, ["--", "-input"], on_node=on_node
+    )
+    config_overrides = find_config_overrides(argv)
+    [override] = [value for value in config_overrides if value.startswith("web_search=")]
+    assert tomllib.loads(override)["web_search"] == web_search
+    assert [
+        value for value in config_overrides if value.startswith(("tools.web_search=", "apps."))
+    ] == []
     assert argv[-1] == "-"
     assert read_spawn_prompts(project, "codex") == ["-input"]
+
+
+@pytest.mark.parametrize("on_node", [False, True])
+@pytest.mark.parametrize(
+    ("web_search_toml", "expected_overrides"),
+    [
+        pytest.param(
+            "false",
+            ['web_search="disabled"', "apps.connector_openai_search_service.enabled=false"],
+            id="false",
+        ),
+        pytest.param(
+            '"disabled"',
+            ['web_search="disabled"', "apps.connector_openai_search_service.enabled=false"],
+            id="disabled",
+        ),
+        pytest.param("true", ['web_search="live"'], id="true"),
+        pytest.param('"cached"', ['web_search="cached"'], id="cached"),
+        pytest.param(
+            '{mode = "future", options = {enabled = false}}',
+            ['tools.web_search={mode = "future", options = {enabled = false}}'],
+            id="table",
+        ),
+    ],
+)
+def test_codex_web_search_maps_a_value_to_its_overrides(
+    project: Path,
+    fake_codex: None,
+    capsys: pytest.CaptureFixture[str],
+    on_node: bool,
+    web_search_toml: str,
+    expected_overrides: list[str],
+) -> None:
+    web_search = tomllib.loads(f"value = {web_search_toml}")["value"]
+    argv = run_codex_settings_with_web_search(
+        project, capsys, web_search, ["input"], on_node=on_node
+    )
+    # The parsed overrides are compared, because the spacing of an inline table is tomlkit's.
+    assert [
+        tomllib.loads(value)
+        for value in find_config_overrides(argv)
+        if value.startswith(("web_search=", "tools.web_search=", "apps."))
+    ] == [tomllib.loads(override) for override in expected_overrides]
+
+
+def test_codex_without_web_search_passes_no_web_search_override(
+    project: Path, fake_codex: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    argv = run_codex_settings_with_web_search(project, capsys, None, ["input"])
+    assert [
+        argument
+        for argument in argv
+        if argument.startswith(("web_search=", "tools.web_search=", "apps."))
+    ] == []
 
 
 @pytest.mark.parametrize("on_node", [False, True])
@@ -643,7 +720,7 @@ def test_codex_trust_adds_the_trust_flag_before_the_stdin_prompt_argument(
     assert mask_durations(capsys.readouterr().out) == "plan: done\nEND · spent Ns\n"
     [argv] = read_spawn_argv(project, "codex")
     assert argv.count("--trust") == 1
-    assert argv[-4:] == ["-c", 'tools.web_search="default"', "--trust", "-"]
+    assert argv[-4:] == ["-c", 'web_search="cached"', "--trust", "-"]
 
 
 @pytest.mark.parametrize(
@@ -667,7 +744,7 @@ def test_codex_without_trust_or_with_trust_false_passes_no_trust_flag(
     assert mask_durations(capsys.readouterr().out) == "plan: done\nEND · spent Ns\n"
     [argv] = read_spawn_argv(project, "codex")
     assert "--trust" not in argv
-    assert argv[-3:] == ["-c", 'tools.web_search="default"', "-"]
+    assert argv[-3:] == ["-c", 'web_search="cached"', "-"]
 
 
 def test_mixed_harness_defaults_apply_only_to_the_owning_harness(
@@ -683,7 +760,11 @@ def test_mixed_harness_defaults_apply_only_to_the_owning_harness(
     assert "-c" not in claude_argv
     assert "--trust" not in claude_argv
     assert find_flag_value(codex_argv, "--sandbox") == "read-only"
-    assert "tools.web_search=false" in codex_argv
+    assert [
+        value
+        for value in find_config_overrides(codex_argv)
+        if value.startswith(("web_search=", "tools.web_search=", "apps."))
+    ] == ['web_search="disabled"', "apps.connector_openai_search_service.enabled=false"]
     assert codex_argv.count("--trust") == 1
     assert "--allowedTools" not in codex_argv
 
@@ -740,9 +821,9 @@ def test_codex_developer_instructions_survive_toml_parsing(project: Path, fake_c
     assert main(["run", "agents", "issue #9"]) == 0
     [argv] = read_spawn_argv(project, "codex")
     setting = next(
-        argv[index + 1]
-        for index, arg in enumerate(argv)
-        if arg == "-c" and argv[index + 1].startswith("developer_instructions=")
+        value
+        for value in find_config_overrides(argv)
+        if value.startswith("developer_instructions=")
     )
     assert tomllib.loads(setting)["developer_instructions"] == agent_body
 

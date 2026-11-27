@@ -131,14 +131,19 @@ An agent node can declare these settings or inherit them from `[defaults]`:
 | `allowed_tools` | Claude | `--allowedTools <string>` | No flag |
 | `allowed_tools` | Copilot | `--allow-tool <string>` | No flag |
 | `sandbox` | Codex | `--sandbox <string>`; under `workspace-write` also `-c sandbox_workspace_write.writable_roots=[<run git directory>]`; in a linked worktree the override is `[<run git directory>, <working tree git directory>]`, and the second writable root makes `git add` and `git commit` work there | `--sandbox workspace-write` and the `writable_roots` override |
-| `web_search` | Codex | `-c tools.web_search=<TOML value>` | No override |
+| `web_search` | Codex | `false` or `"disabled"`: `-c web_search="disabled"`, then `-c apps.connector_openai_search_service.enabled=false`; `true`: `-c web_search="live"`; a table: `-c tools.web_search=<TOML inline table>`; any other value: `-c web_search=<TOML value>` | No override |
 | `trust` | Codex | `--trust` when `true` | No flag |
 | `tools` | Pi | `--tools <string>` | `--no-tools` |
 | `tools` | Copilot | `--available-tools <string>` | No flag |
 
 The node's value overrides `[defaults]`. The agent definition's `tools`
 overrides `allowed_tools`; it does not apply to Pi, Copilot, or Amp. workgraph passes strings
-unchanged and serializes `web_search` as TOML. The harness validates the
+unchanged. For `web_search`, workgraph passes `false` as the mode `"disabled"`,
+`true` as the mode `"live"`, a table on `tools.web_search`, and any other value
+on `web_search`, serialized as TOML. `web_search = false` and
+`web_search = "disabled"` also disable the search app of the ChatGPT account.
+Another mode keeps the search app. Codex validates the `web_search` value, and
+a value that Codex rejects fails the node run. The harness validates the other
 values. Under `workspace-write`, when the target directory is in a git
 repository, workgraph passes
 `-c sandbox_workspace_write.writable_roots=[<run git directory>]` on a fresh
@@ -612,7 +617,7 @@ Rules, all validated at load time:
   | `access` | list of non-empty strings of ASCII letters, digits, `_`, and `-` |
   | `transitions.<key>` | string |
   | `limits.visits` | integer of at least 1, not a boolean |
-  | `web_search` | any TOML value, forwarded unchanged |
+  | `web_search` | any TOML value |
   | `trust` | boolean |
 
 - A node declares exactly one of `agent`, `command`, `script`, `map`, or
