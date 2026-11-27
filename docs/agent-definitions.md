@@ -52,8 +52,10 @@ The run input names a GitHub issue. Read it, implement it, write tests.
   also a call that passes `run_in_background: true`.
 - Codex takes its restrictions from the workflow's `sandbox` and
   `web_search` harness settings. Without `sandbox`, workgraph passes
-  `--sandbox workspace-write`. Without `web_search`, Codex applies its
-  own web search configuration.
+  `--sandbox workspace-write`. `web_search = false` disables the web
+  search tool of Codex and the search app of the ChatGPT account. Another
+  mode keeps the search app. Without `web_search`, Codex applies its own
+  web search configuration.
 - A Codex agent node loads the project `.codex/config.toml` and its MCP
   servers only in a trusted target directory. With `trust = true`, workgraph
   passes `--trust` on a fresh and on a resumed spawn. `--trust` saves trust

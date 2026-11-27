@@ -24,6 +24,7 @@ from tests.helpers import (
     build_pi_response,
     build_pi_session_event,
     build_pi_tool_event,
+    find_config_overrides,
     find_flag_value,
     read_transcript,
 )
@@ -172,14 +173,50 @@ def test_a_resumed_codex_argv_names_the_session_and_overrides_the_sandbox(projec
     assert "--skip-git-repo-check" in resumed_argv
     assert "--sandbox" not in resumed_argv
     assert find_flag_value(resumed_argv, "--model") == "opus"
-    assert [resumed_argv[index + 1] for index, arg in enumerate(resumed_argv) if arg == "-c"] == [
+    assert find_config_overrides(resumed_argv) == [
         'model_reasoning_effort="high"',
         'sandbox_mode="read-only"',
-        "tools.web_search=true",
+        'web_search="live"',
     ]
     assert resumed_argv[-1] == "-"
     assert schema["required"] == ["outcome", "handoff"]
     assert schema["additionalProperties"] is False
+
+
+@pytest.mark.parametrize("session", [None, "sess-1"], ids=["fresh", "resumed"])
+@pytest.mark.parametrize(
+    ("web_search", "expected_overrides"),
+    [
+        (None, []),
+        (
+            False,
+            [
+                "-c",
+                'web_search="disabled"',
+                "-c",
+                "apps.connector_openai_search_service.enabled=false",
+            ],
+        ),
+        (
+            "disabled",
+            [
+                "-c",
+                'web_search="disabled"',
+                "-c",
+                "apps.connector_openai_search_service.enabled=false",
+            ],
+        ),
+        (True, ["-c", 'web_search="live"']),
+        ("cached", ["-c", 'web_search="cached"']),
+    ],
+    ids=["unset", "false", "disabled-string", "true", "cached-string"],
+)
+def test_a_codex_argv_places_the_web_search_overrides_after_the_output_schema(
+    project: Path, session: str | None, web_search: Any, expected_overrides: list[str]
+) -> None:
+    with codex.build_argv(build_invocation(session=session, web_search=web_search)) as argv:
+        pass
+    assert argv[argv.index("--output-schema") + 2 : -1] == expected_overrides
 
 
 @pytest.mark.parametrize("session", [None, "sess-1"], ids=["fresh", "resumed"])

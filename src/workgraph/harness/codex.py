@@ -22,6 +22,8 @@ from workgraph.harness.harness import (
 
 HOME_VARIABLE = "CODEX_HOME"
 DEFAULT_HOME = "~/.codex"
+# The search app of the ChatGPT account: `SEARCH_CONNECTOR` in codex-rs/codex-mcp/src/model_search.rs of Codex.
+SEARCH_CONNECTOR_ID = "connector_openai_search_service"
 
 # USD per million tokens: uncached input, cached input, cache write, output.
 # A Pro model offers no cached input discount, so its cached rate is its input rate.
@@ -73,13 +75,11 @@ def _build_strict_schema(outcome_schema: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _format_toml_string(value: str) -> str:
-    """Format a string as the TOML basic string a `-c` override takes.
-
-    A JSON string with raw non-ASCII characters is a TOML basic string, and ensure_ascii=False
-    avoids the surrogate-pair escapes TOML rejects.
-    """
-    return json.dumps(value, ensure_ascii=False)
+def _format_toml_value(value: Any) -> str:
+    """Format a value as the inline TOML value a `-c` override takes."""
+    wrapper = tomlkit.inline_table()
+    wrapper["value"] = value
+    return str(tomlkit.item(wrapper["value"]).as_string())
 
 
 def _build_session_dependent_argv(invocation: AgentInvocation) -> list[str]:
@@ -91,9 +91,9 @@ def _build_session_dependent_argv(invocation: AgentInvocation) -> list[str]:
             "--sandbox",
             invocation.sandbox,
             "-c",
-            f"developer_instructions={_format_toml_string(invocation.agent_definition['prompt'])}",
+            f"developer_instructions={_format_toml_value(invocation.agent_definition['prompt'])}",
         ]
-    return ["-c", f"sandbox_mode={_format_toml_string(invocation.sandbox)}"]
+    return ["-c", f"sandbox_mode={_format_toml_value(invocation.sandbox)}"]
 
 
 def _build_writable_roots_argv(invocation: AgentInvocation) -> list[str]:
@@ -110,18 +110,24 @@ def _build_writable_roots_argv(invocation: AgentInvocation) -> list[str]:
     if invocation.working_tree_git_directory not in (None, invocation.run_git_directory):
         git_directories.append(invocation.working_tree_git_directory)
     writable_roots = ", ".join(
-        _format_toml_string(str(git_directory)) for git_directory in git_directories
+        _format_toml_value(str(git_directory)) for git_directory in git_directories
     )
     return ["-c", f"sandbox_workspace_write.writable_roots=[{writable_roots}]"]
 
 
 def _build_web_search_argv(invocation: AgentInvocation) -> list[str]:
-    """Return the `-c` override of `tools.web_search`, or nothing without a web search setting."""
-    if invocation.web_search is None:
+    """Return the `-c` overrides of the web search setting, or nothing without the setting."""
+    web_search = invocation.web_search
+    if web_search is None:
         return []
-    web_search = tomlkit.inline_table()
-    web_search["value"] = invocation.web_search
-    return ["-c", f"tools.web_search={tomlkit.item(web_search['value']).as_string()}"]
+    if isinstance(web_search, dict):
+        return ["-c", f"tools.web_search={_format_toml_value(web_search)}"]
+    if isinstance(web_search, bool):
+        web_search = "live" if web_search else "disabled"
+    mode_argv = ["-c", f"web_search={_format_toml_value(web_search)}"]
+    if web_search == "disabled":
+        return [*mode_argv, "-c", f"apps.{SEARCH_CONNECTOR_ID}.enabled=false"]
+    return mode_argv
 
 
 @contextmanager
@@ -150,7 +156,7 @@ def build_argv(invocation: AgentInvocation) -> Iterator[list[str]]:
         "--model",
         invocation.model,
         "-c",
-        f"model_reasoning_effort={_format_toml_string(invocation.effort)}",
+        f"model_reasoning_effort={_format_toml_value(invocation.effort)}",
         *_build_session_dependent_argv(invocation),
         *_build_writable_roots_argv(invocation),
         "--output-schema",
