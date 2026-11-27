@@ -16,6 +16,7 @@ from tests.helpers import (
     SHARED_CLAUDE_FLAGS,
     build_agent_invocation,
     build_claude_session_event,
+    build_codex_event,
     build_codex_thread_event,
     build_permission_denials_event,
     build_pi_cache_warm_event,
@@ -837,6 +838,57 @@ def test_codex_renders_each_web_search_as_one_bold_row() -> None:
         ),
     ]
     assert render_transcript_rows(codex, web_search_stdout.splitlines()) == expected_rows
+
+
+@pytest.mark.parametrize(
+    ("status", "result", "error"),
+    [
+        ("completed", {"content": [{"type": "text", "text": "What's New In Python 3.13"}]}, None),
+        ("failed", None, {"message": "search_service is unavailable"}),
+    ],
+    ids=["completed", "failed"],
+)
+def test_codex_renders_the_completed_event_of_an_mcp_tool_call_as_one_bold_row(
+    status: str, result: dict[str, Any] | None, error: dict[str, str] | None
+) -> None:
+    line = build_codex_event(
+        "mcp_tool_call",
+        id="item_1",
+        server="codex_apps",
+        tool="search_service.web_run",
+        arguments={"query": "Python 3.13 release notes"},
+        result=result,
+        error=error,
+        status=status,
+    )
+    assert render_transcript_rows(codex, [line]) == [
+        ("▸ mcp_tool_call: codex_apps.search_service.web_run", "bold")
+    ]
+
+
+def test_codex_renders_no_row_for_the_started_event_of_an_mcp_tool_call() -> None:
+    line = build_codex_event(
+        "mcp_tool_call",
+        event_type="item.started",
+        id="item_1",
+        server="codex_apps",
+        tool="search_service.web_run",
+        arguments={"query": "Python 3.13 release notes"},
+        result=None,
+        error=None,
+        status="in_progress",
+    )
+    assert render_transcript_rows(codex, [line]) == []
+
+
+def test_codex_renders_the_mcp_tool_call_stream_in_event_order() -> None:
+    mcp_tool_call_stdout = read_transcript("mcp_tool_call_codex")
+    expected_rows = [
+        ("Searching the Python 3.13 release notes.", ""),
+        ("▸ mcp_tool_call: codex_apps.search_service.web_run", "bold"),
+        ("Python 3.13 adds a new interactive interpreter.", ""),
+    ]
+    assert render_transcript_rows(codex, mcp_tool_call_stdout.splitlines()) == expected_rows
 
 
 def test_pi_renders_the_text_blocks_and_tool_executions_of_a_stream() -> None:

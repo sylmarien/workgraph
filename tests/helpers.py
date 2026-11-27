@@ -361,9 +361,11 @@ def build_outcome_response(
     return json.dumps(result_event)
 
 
-def build_codex_event(item_type: str, **item_fields: object) -> str:
-    """Build a fake codex completed item event of the type, carrying the fields."""
-    return json.dumps({"type": "item.completed", "item": {"type": item_type, **item_fields}})
+def build_codex_event(
+    item_type: str, *, event_type: str = "item.completed", **item_fields: object
+) -> str:
+    """Build a fake codex item event of the item type, carrying the fields."""
+    return json.dumps({"type": event_type, "item": {"type": item_type, **item_fields}})
 
 
 def build_claude_session_event(session_id: object) -> str:

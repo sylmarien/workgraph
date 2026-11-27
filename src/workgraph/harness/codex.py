@@ -276,7 +276,8 @@ def read_session(stdout_lines: Sequence[str]) -> str | None:
 
 
 def render_transcript(stdout_lines: Sequence[str]) -> list[Text]:
-    """Render the narration of the agent messages, command executions, file changes, and web searches.
+    """Render the narration of the agent messages, command executions, file changes, web searches,
+    and MCP tool calls.
 
     Reasoning and every other item are dropped.
     """
@@ -297,4 +298,8 @@ def render_transcript(stdout_lines: Sequence[str]) -> list[Text]:
                 transcript_rows.append(Text(f"▸ file_change: {paths}", "bold"))
             case "web_search":
                 transcript_rows.append(Text(f"▸ web_search: {item['query']}", "bold"))
+            case "mcp_tool_call":
+                transcript_rows.append(
+                    Text(f"▸ mcp_tool_call: {item['server']}.{item['tool']}", "bold")
+                )
     return transcript_rows
