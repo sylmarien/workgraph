@@ -5,14 +5,14 @@ harness = "codex"
 model = "opus"
 effort = "high"
 sandbox = "default"
-web_search = "default"
+web_search = "cached"
 trust = false
 
 [nodes.plan]
 agent = "planner"
 harness = "codex"
 sandbox = "default"
-web_search = "default"
+web_search = "cached"
 trust = false
 outcomes = ["done"]
 
