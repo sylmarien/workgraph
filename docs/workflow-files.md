@@ -542,9 +542,13 @@ time_hard = 2700             # hard limit: kill the node run in progress
   limit, the run stops with exit 5 and `stopped = "budget"`. The pending
   handoff stays in the state; `workgraph resume --add-time <duration>`
   enters that node as a grace entry.
-- Hard limit: workgraph kills the process group and every descendant of the
-  node run's spawn when the spent time reaches the hard limit; each
-  fanned-out node gets the time left at the start of the fan-out. A killed
+- Hard limit: when the spent time reaches the hard limit, workgraph sends
+  SIGINT to the process group of the node run's spawn and waits up to 5 s for
+  the spawn to exit. workgraph then kills the process group and every
+  descendant of the spawn. It also kills a descendant that the spawn started
+  outside its process group before the SIGINT, even when the spawn exits on
+  the SIGINT. The spent time includes the wait. Each fanned-out node gets the
+  time left at the start of the fan-out. A killed
   node run is a failure (exit 2, `stopped = "failure"`) whose message names
   the hard limit.
   `resume --add-time <duration>` re-enters it as a grace entry. A
@@ -604,6 +608,12 @@ cost = 5.0                   # stop before the next node once 5 USD are spent
   read repeats until two reads five seconds apart agree, at most six reads. Amp does not bill the estimate. A spawn whose
   usage Amp reports as unavailable counts 0 and prints a warning. A `[budget]
   cost` limit counts these costs with the costs of the other harnesses.
+- A node run that the hard limit kills adds the cost its harness reported
+  before the kill. Pi reports it per model call. Claude Code and Copilot
+  report it on the SIGINT. For Amp, workgraph reads `amp threads usage` for
+  the window from the start of the spawn to the read after the kill. Codex
+  reports none, and the next spawn that resumes the Codex agent session
+  counts it.
 - Before entering a node, when the spent cost is at or past the limit, the
   run stops with exit 5 and `stopped = "budget"`, like a soft time limit.
   The node run in progress always finishes; there is no mid-node cost check.

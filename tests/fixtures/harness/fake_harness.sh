@@ -39,8 +39,13 @@ file="responses-$key"
 IFS= read -r response < "$file"
 sed -i 1d "$file"
 IFS=$(printf '\t')
+# TRAPINT<line> sets a SIGINT trap that prints the line on stdout and exits 0.
 for field in $response; do
   case "$field" in
+    TRAPINT*)
+      sigint_line="${field#TRAPINT}"
+      trap 'printf "%s\n" "$sigint_line"; exit 0' INT
+      ;;
     EXIT*) exit "${field#EXIT}" ;;
     STDERR*) printf '%s\n' "${field#STDERR}" >&2 ;;
     SLEEP*) sleep "${field#SLEEP}" ;;

@@ -431,6 +431,10 @@ as on the host. Then it runs `podman rm -f -t0 <name>`, with `<name>` the name o
 the container, which removes the container. `podman rm` runs in the environment
 of the `podman run` process.
 
+At the hard time limit, workgraph first sends SIGINT to the process group of the
+`podman run` process and waits up to 5 s for it to exit. `podman run` passes the
+SIGINT to the process in the container before the cancellation.
+
 A failed `podman rm` raises no error.
 
 ## Leftover containers

@@ -280,7 +280,7 @@ A node run that has no `end` event in the journal once the run's process has exi
 _Avoid_: Aborted node run, unfinished node run
 
 **Cancellation**:
-workgraph killing the process group and every descendant of every spawn in progress and reaping the spawn, on a hard limit or an interrupt, before it writes the stop and releases the lock. With sandboxing `"podman"`, it then removes the container of each spawn.
+workgraph killing the process group and every descendant of every spawn in progress and reaping the spawn, on a hard limit or an interrupt, before it writes the stop and releases the lock. With sandboxing `"podman"`, it then removes the container of each spawn. On a hard limit, workgraph first sends SIGINT to the process group and waits up to 5 s for the spawn to exit.
 _Avoid_: Teardown, shutdown, cleanup
 
 **Stop line**:

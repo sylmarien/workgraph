@@ -4,6 +4,8 @@ import json
 import os
 import re
 import subprocess
+import threading
+import time
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -220,6 +222,27 @@ def list_env_file_memfd_descriptors() -> set[str]:
         if link.startswith("/memfd:workgraph-env-file"):
             descriptors.add(descriptor)
     return descriptors
+
+
+def wait_until_process_group_ends(group_id: int) -> None:
+    """Poll until no process is left in the group."""
+    while True:
+        try:
+            os.killpg(group_id, 0)
+        except ProcessLookupError:
+            return
+        time.sleep(0.01)
+
+
+def send_signal_when_every_file_exists(ready_files: list[Path], signal_number: int) -> None:
+    """Start a thread that sends the signal to this process once every file exists."""
+
+    def send_signal() -> None:
+        while not all(ready_file.exists() for ready_file in ready_files):
+            time.sleep(0.01)
+        os.kill(os.getpid(), signal_number)
+
+    threading.Thread(target=send_signal, daemon=True).start()
 
 
 def remove_agent(base_directory: Path, agent_name: str) -> None:
