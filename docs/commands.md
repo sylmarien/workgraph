@@ -79,9 +79,11 @@
     depth. This holds for a sub-agent of Claude Code 2.1.211, a nested sub-agent of
     2.1.219, and a forked skill and its sub-agents of 2.1.275. A Codex node
     run renders each web search of Codex CLI 0.156.0 as
-    `▸ web_search: <query>`. After a fallback each section holds the resumed
-    spawn's output, the marker `FALLBACK → fresh spawn` (with the error on
-    `stdout`), then the fresh spawn's output; `--raw` applies to both spawns.
+    `▸ web_search: <query>`. A Codex node run renders each MCP tool call of
+    Codex CLI 0.172.0 as `▸ mcp_tool_call: <server>.<tool>`. After a fallback
+    each section holds the resumed spawn's output, the marker
+    `FALLBACK → fresh spawn` (with the error on `stdout`), then the fresh
+    spawn's output; `--raw` applies to both spawns.
   - `permission denials`: for a Claude node run, one row
     `<tool_name>: <summary>` per permission denial of each `result` event, in
     stdout order. After a fallback, the denials of the resumed spawn come

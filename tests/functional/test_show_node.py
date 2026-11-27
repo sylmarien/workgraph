@@ -507,25 +507,43 @@ def write_record_with_plan_harness(project: Path, harness: str, plan_stdout: str
     write_record(project, events, {"checks"}, {"plan#1.stdout": plan_stdout})
 
 
+CODEX_MCP_TOOL_CALL_STDOUT = read_transcript("mcp_tool_call_codex")
+CODEX_MCP_TOOL_CALL_TRANSCRIPT = """Searching the Python 3.13 release notes.
+▸ mcp_tool_call: codex_apps.search_service.web_run
+Python 3.13 adds a new interactive interpreter.
+"""
+
+
 @pytest.fixture
-def codex_project(project: Path) -> Path:
-    """Write a run record whose plan#1 start event names Codex, with Codex stdout."""
-    write_record_with_plan_harness(project, "codex", CODEX_STDOUT)
+def codex_project(project: Path, codex_stdout: str) -> Path:
+    """Write a run record whose plan#1 start event names Codex, with the Codex stdout."""
+    write_record_with_plan_harness(project, "codex", codex_stdout)
     return project
 
 
+@pytest.mark.parametrize(
+    ("codex_stdout", "codex_transcript"),
+    [
+        (CODEX_STDOUT, CODEX_TRANSCRIPT),
+        (CODEX_MCP_TOOL_CALL_STDOUT, CODEX_MCP_TOOL_CALL_TRANSCRIPT),
+    ],
+    ids=["plan", "mcp_tool_call"],
+)
 def test_codex_node_run_renders_its_agent_messages(
-    codex_project: Path, capsys: pytest.CaptureFixture[str]
+    codex_project: Path, codex_transcript: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
     assert main(["show-node", "plan#1"]) == 0
-    assert read_stdout_section(capsys.readouterr().out) == CODEX_TRANSCRIPT
+    assert read_stdout_section(capsys.readouterr().out) == codex_transcript
 
 
+@pytest.mark.parametrize(
+    "codex_stdout", [CODEX_STDOUT, CODEX_MCP_TOOL_CALL_STDOUT], ids=["plan", "mcp_tool_call"]
+)
 def test_codex_raw_prints_the_file_unchanged(
-    codex_project: Path, capsys: pytest.CaptureFixture[str]
+    codex_project: Path, codex_stdout: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
     assert main(["show-node", "--raw", "plan#1"]) == 0
-    assert read_stdout_section(capsys.readouterr().out) == CODEX_STDOUT
+    assert read_stdout_section(capsys.readouterr().out) == codex_stdout
 
 
 PI_STDOUT = read_transcript("plan_pi")
