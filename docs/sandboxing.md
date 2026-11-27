@@ -814,6 +814,15 @@ gh auth token | env -u DBUS_SESSION_BUS_ADDRESS COPILOT_HOME=~/.workgraph/copilo
 This was tested on Linux with `DBUS_SESSION_BUS_ADDRESS` unset, so the login found
 no credential store. Other hosts are not tested.
 
+Under sandboxing `"podman"`, the Copilot home of the runs is the source of the
+`copilot-home` mount. The command of the step that saves the folder trust is
+therefore `COPILOT_HOME=~/.workgraph/copilot-home copilot`.
+[Agent definitions](agent-definitions.md) states the step.
+
+A node run in a linked worktree needs `git-ro` or `git-rw` in its access.
+Without the mount of the run git directory, Copilot does not treat the linked
+worktree as a part of the trusted repository.
+
 ### Amp login
 
 The login saves the credentials in `secrets.json` in the source of `amp-home`.

@@ -82,9 +82,16 @@ def test_no_tool_setting_adds_no_tool_flag(tmp_path: Path) -> None:
     assert "--available-tools" not in argv
 
 
-def test_trust_adds_the_trust_folder_flag(tmp_path: Path) -> None:
-    argv = read_argv(build_invocation(trust=True, agent_directory=tmp_path / "x.agent"))
-    assert "--trust-folder" in argv
+@pytest.mark.parametrize("session", [None, "sess-1"], ids=["fresh", "resumed"])
+def test_trust_changes_no_copilot_argv(tmp_path: Path, session: str | None) -> None:
+    trusted_argv = read_argv(
+        build_invocation(trust=True, session=session, agent_directory=tmp_path / "x.agent")
+    )
+    untrusted_argv = read_argv(
+        build_invocation(trust=False, session=session, agent_directory=tmp_path / "x.agent")
+    )
+    assert trusted_argv == untrusted_argv
+    assert "--trust-folder" not in trusted_argv
 
 
 def test_a_resumed_spawn_repeats_the_flags_and_names_the_session(tmp_path: Path) -> None:

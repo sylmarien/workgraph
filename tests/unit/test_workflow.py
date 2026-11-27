@@ -88,9 +88,10 @@ def test_a_codex_trust_setting_loads_in_defaults_and_on_a_node(
         ("codex_settings", "web_search", "'codex'", "pi", ("sandbox", "trust")),
         ("codex_settings", "web_search", "'codex'", "copilot", ("sandbox", "trust")),
         ("codex_settings", "web_search", "'codex'", "amp", ("sandbox", "trust")),
-        ("codex_settings", "trust", "'codex' or 'copilot'", "claude", ("sandbox", "web_search")),
-        ("codex_settings", "trust", "'codex' or 'copilot'", "pi", ("sandbox", "web_search")),
-        ("codex_settings", "trust", "'codex' or 'copilot'", "amp", ("sandbox", "web_search")),
+        ("codex_settings", "trust", "'codex'", "claude", ("sandbox", "web_search")),
+        ("codex_settings", "trust", "'codex'", "pi", ("sandbox", "web_search")),
+        ("codex_settings", "trust", "'codex'", "copilot", ("sandbox", "web_search")),
+        ("codex_settings", "trust", "'codex'", "amp", ("sandbox", "web_search")),
         ("pi_settings", "tools", "'pi' or 'copilot'", "claude", ()),
         ("pi_settings", "tools", "'pi' or 'copilot'", "codex", ()),
         ("pi_settings", "tools", "'pi' or 'copilot'", "amp", ()),
@@ -125,7 +126,6 @@ def test_agent_rejects_another_harness_setting(
     [
         ("claude_settings", "allowed_tools", "Bash,Read", ("harness", "allowed_tools")),
         ("pi_settings", "tools", "bash,view", ("harness", "tools")),
-        ("codex_settings", "trust", True, ("harness", "sandbox", "web_search", "trust")),
     ],
 )
 def test_a_copilot_node_takes_the_settings_of_copilot_and_its_owners(
@@ -138,6 +138,37 @@ def test_a_copilot_node_takes_the_settings_of_copilot_and_its_owners(
     settings = resolve_agent_settings(workflow["nodes"]["plan"], workflow["defaults"])
     assert settings["harness"] == "copilot"
     assert settings[setting] == value
+
+
+@pytest.mark.parametrize("harness_on_node", [False, True])
+def test_a_copilot_node_that_declares_trust_true_fails_to_load(
+    project: Path, harness_on_node: bool
+) -> None:
+    overrides: dict[str, object] = {
+        "nodes.plan.sandbox": None,
+        "nodes.plan.web_search": None,
+        "nodes.plan.trust": True,
+    }
+    if harness_on_node:
+        overrides["nodes.plan.harness"] = "copilot"
+    else:
+        overrides |= {"defaults.harness": "copilot", "nodes.plan.harness": None}
+    write_workflow(project, "codex_settings", overrides)
+    with pytest.raises(WorkflowError) as error:
+        load_workflow("codex_settings", Path())
+    assert str(error.value) == (
+        "codex_settings: node 'plan': 'trust' belongs to harness 'codex', "
+        "but the node uses 'copilot'"
+    )
+
+
+def test_a_trust_default_reaches_no_copilot_node(project: Path) -> None:
+    write_workflow(project, "rework", {"defaults.harness": "copilot", "defaults.trust": True})
+    workflow = load_workflow("rework", Path())
+    assert workflow["defaults"]["trust"] is True
+    settings = resolve_agent_settings(workflow["nodes"]["plan"], workflow["defaults"])
+    assert settings["harness"] == "copilot"
+    assert "trust" not in settings
 
 
 FAN_MERMAID = """\

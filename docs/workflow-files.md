@@ -133,7 +133,6 @@ An agent node can declare these settings or inherit them from `[defaults]`:
 | `sandbox` | Codex | `--sandbox <string>`; under `workspace-write` also `-c sandbox_workspace_write.writable_roots=[<run git directory>]`; in a linked worktree the override is `[<run git directory>, <working tree git directory>]`, and the second writable root makes `git add` and `git commit` work there | `--sandbox workspace-write` and the `writable_roots` override |
 | `web_search` | Codex | `-c tools.web_search=<TOML value>` | No override |
 | `trust` | Codex | `--trust` when `true` | No flag |
-| `trust` | Copilot | `--trust-folder` when `true` | No flag |
 | `tools` | Pi | `--tools <string>` | `--no-tools` |
 | `tools` | Copilot | `--available-tools <string>` | No flag |
 

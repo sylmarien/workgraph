@@ -26,7 +26,7 @@ HARNESS_SETTINGS = {
     "allowed_tools": ("claude", "copilot"),
     "sandbox": ("codex",),
     "web_search": ("codex",),
-    "trust": ("codex", "copilot"),
+    "trust": ("codex",),
     "tools": ("pi", "copilot"),
 }
 NODE_KINDS = ("agent", "command", "script", "map", "gate")
