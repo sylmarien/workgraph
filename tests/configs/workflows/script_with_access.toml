@@ -1,7 +1,7 @@
 start = "check"
 
 [nodes.check]
-script = "probe"
+script = "probe.py"
 access = ["cache"]
 
 [nodes.check.transitions]

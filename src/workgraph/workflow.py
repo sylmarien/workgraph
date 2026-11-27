@@ -1,6 +1,7 @@
 """Workflow discovery, loading, validation, and mermaid rendering."""
 
 import math
+import os
 import re
 import tomllib
 from collections.abc import Callable
@@ -261,8 +262,8 @@ def find_agent_definition_file(agent_name: str, target_directory: Path) -> Path 
 
 
 def find_script_file(script_name: str, target_directory: Path) -> Path | None:
-    """Return the first scripts/<script_name>.py file in the levels, or None."""
-    return _find_definition_file(f"scripts/{script_name}.py", target_directory)
+    """Return the first scripts/<script_name> file in the levels, or None."""
+    return _find_definition_file(f"scripts/{script_name}", target_directory)
 
 
 def describe_missing_agent_definition(node_name: str, agent_name: str) -> str:
@@ -366,7 +367,10 @@ def _validate_agent_definitions(
 def _resolve_script_paths(
     workflow_name: str, nodes: dict[str, Any], target_directory: Path
 ) -> None:
-    """Set script_path, the absolute path of the script, on every node with a script."""
+    """Set script_path, the absolute path of the resolved script, on every node with a script.
+
+    Raise WorkflowError when no level holds the script or the user cannot execute the resolved file.
+    """
     for node_name, node_definition in nodes.items():
         script_name = node_definition.get("script")
         if script_name is None:
@@ -378,7 +382,13 @@ def _resolve_script_paths(
                 " in .workgraph/scripts of the target directory, the invocation directory,"
                 " or the home directory"
             )
-        node_definition["script_path"] = str(script_file.absolute())
+        script_path = str(script_file.absolute())
+        if not os.access(script_path, os.X_OK):
+            raise WorkflowError(
+                f"{workflow_name}: node '{node_name}': 'script': script file {script_path}"
+                " is not executable"
+            )
+        node_definition["script_path"] = script_path
 
 
 def _validate_workflow(workflow_name: str, workflow: dict[str, Any]) -> None:

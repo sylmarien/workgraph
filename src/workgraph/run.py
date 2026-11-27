@@ -1594,8 +1594,8 @@ def _run_command(
 ) -> NodeRunResult:
     """Run the command. A node run that ends with `fail` reports a handoff. A command node reports no cost.
 
-    A script node runs its script with the interpreter that runs workgraph. With sandboxing
-    "podman", the command runs in a container.
+    A script node spawns its resolved script file, and the shebang of the file selects the
+    interpreter. With sandboxing "podman", the command runs in a container.
 
     A node that reads slots finds them in the files of WORKGRAPH_STORE, and a node with an incoming
     handoff finds it in the file WORKGRAPH_HANDOFF names. A node run that starts while the run state
@@ -1622,7 +1622,7 @@ def _run_command(
         )
     # _spawn and _spawn_in_container split the text with shlex.split, which inverts shlex.join.
     command = (
-        shlex.join([sys.executable, node_definition["script_path"]])
+        shlex.join([node_definition["script_path"]])
         if "script_path" in node_definition
         else node_definition["command"]
     )

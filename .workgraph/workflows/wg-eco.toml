@@ -90,7 +90,7 @@ done = "validate-plan"
 stale = "ESCALATE"
 
 [nodes.validate-plan]
-script = "validate-plan"
+script = "validate-plan.py"
 read = ["design", "plan"]
 access = ["system", "github-read"]
 
@@ -151,7 +151,7 @@ fail = "implement"
 stale = "ESCALATE"
 
 [nodes.validate-acceptance]
-script = "validate-acceptance"
+script = "validate-acceptance.py"
 read = ["design"]
 access = ["system", "tree-ro", "git-ro", "github-read"]
 

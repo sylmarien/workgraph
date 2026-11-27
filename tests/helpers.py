@@ -126,10 +126,12 @@ def write_agent(base_directory: Path, agent_name: str, definition_text: str) -> 
 
 
 def write_script(base_directory: Path, script_name: str, script_text: str) -> None:
-    """Write a script into .workgraph/scripts under the base directory."""
+    """Write an executable script file into .workgraph/scripts under the base directory."""
     directory = base_directory / ".workgraph" / "scripts"
     directory.mkdir(parents=True, exist_ok=True)
-    (directory / f"{script_name}.py").write_text(script_text)
+    script_file = directory / script_name
+    script_file.write_text(script_text)
+    script_file.chmod(0o755)
 
 
 def write_user_configuration_text(base_directory: Path, configuration: str | bytes) -> Path:
@@ -176,6 +178,16 @@ def set_up_agent_container_mounts(
         "tree": {"source": "@tree", "mode": "rw"},
         "harness-home": {"source": str(harness_home), "mode": "rw", "home": harness_name},
     }
+
+
+def write_logging_podman_wrapper(directory: Path, podman_path: str, log_file: Path) -> None:
+    """Write a `podman` wrapper in the directory that logs its arguments to the file, then runs podman."""
+    directory.mkdir()
+    podman_wrapper = directory / "podman"
+    podman_wrapper.write_text(
+        f'#!/bin/sh\nprintf \'%s\\n\' "$*" >> {log_file}\nexec {podman_path} "$@"\n'
+    )
+    podman_wrapper.chmod(0o755)
 
 
 def list_run_containers(directory: Path) -> list[str]:

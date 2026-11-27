@@ -173,23 +173,13 @@ def test_a_destination_at_or_inside_the_run_state_directory_is_provided_by_workg
     )
 
 
-@pytest.mark.parametrize(
-    "build_destination",
-    [
-        lambda project: sys.prefix,
-        lambda project: sys.base_prefix,
-        lambda project: sys.base_exec_prefix,
-        lambda project: str(project / ".workgraph" / "scripts" / "probe.py"),
-    ],
-    ids=["sys-prefix", "sys-base-prefix", "sys-base-exec-prefix", "the-script-path"],
-)
-def test_the_interpreter_and_script_paths_are_provided_by_workgraph_for_a_script_node(
-    project: Path, tmp_path: Path, build_destination: Callable[[Path], str]
+def test_the_script_path_is_provided_by_workgraph_for_a_script_node(
+    project: Path, tmp_path: Path
 ) -> None:
     cache_source = tmp_path / "cache-source"
     cache_source.mkdir()
-    write_script(project, "probe", "print('probe')\n")
-    destination = build_destination(project)
+    write_script(project, "probe.py", "#!/usr/bin/env python3\nprint('probe')\n")
+    destination = str(project / ".workgraph" / "scripts" / "probe.py")
     user_configuration = build_user_configuration(
         {"cache": build_mount(cache_source, destination=destination)}
     )
@@ -208,18 +198,22 @@ def test_the_interpreter_and_script_paths_are_provided_by_workgraph_for_a_script
     )
 
 
+@pytest.mark.parametrize("workflow_file", ["command_with_access", "script_with_access"])
 @pytest.mark.parametrize(
-    "interpreter_path", [sys.prefix, sys.base_prefix], ids=["sys-prefix", "sys-base-prefix"]
+    "interpreter_path",
+    [sys.prefix, sys.base_prefix, sys.base_exec_prefix],
+    ids=["sys-prefix", "sys-base-prefix", "sys-base-exec-prefix"],
 )
-def test_the_interpreter_paths_pass_for_a_command_node(
-    project: Path, tmp_path: Path, interpreter_path: str
+def test_the_interpreter_paths_pass_for_a_command_node_and_a_script_node(
+    project: Path, tmp_path: Path, workflow_file: str, interpreter_path: str
 ) -> None:
     cache_source = tmp_path / "cache-source"
     cache_source.mkdir()
+    write_script(project, "probe.py", "#!/usr/bin/env python3\nprint('probe')\n")
     user_configuration = build_user_configuration(
         {"cache": build_mount(cache_source, destination=interpreter_path)}
     )
-    workflow = write_then_load_workflow(project, "command_with_access", CACHE_ACCESS)
+    workflow = write_then_load_workflow(project, workflow_file, CACHE_ACCESS)
     start_check_mounts = check_node_access(
         WORKFLOW_NAME,
         workflow,
@@ -2705,6 +2699,34 @@ def test_list_container_mounts_mounts_a_file_source_as_its_copy_or_as_its_source
     assert container_mounts == [
         ContainerMount(str(prepared_directory if copy else source), str(destination), True),
         ContainerMount(str(home_directory), str(home), False),
+        ContainerMount(None, str(target_directory), False),
+    ]
+
+
+def test_list_container_mounts_mounts_the_script_file_read_only_and_no_interpreter_path(
+    tmp_path: Path, home: Path
+) -> None:
+    handoff_path = tmp_path / "run" / "handoff.md"
+    script_path = tmp_path / "scripts" / "probe.sh"
+    harness_path = tmp_path / "harness" / "config"
+    target_directory = tmp_path / "target"
+    home_directory = tmp_path / "container-home"
+
+    container_mounts = list_container_mounts(
+        build_user_configuration({}),
+        [],
+        {"WORKGRAPH_HANDOFF": str(handoff_path)},
+        str(script_path),
+        [str(harness_path)],
+        str(target_directory),
+        home_directory,
+    )
+
+    assert container_mounts == [
+        ContainerMount(str(home_directory), str(home), False),
+        ContainerMount(str(handoff_path), str(handoff_path), True),
+        ContainerMount(str(script_path), str(script_path), True),
+        ContainerMount(str(harness_path), str(harness_path), True),
         ContainerMount(None, str(target_directory), False),
     ]
 

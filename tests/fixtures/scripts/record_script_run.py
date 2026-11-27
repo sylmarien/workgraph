@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Record what a script node run received in script-run.json, then fail on the first run."""
 
 import json
@@ -11,7 +12,6 @@ Path("script-run.json").write_text(
     json.dumps(
         {
             "argv": sys.argv,
-            "executable": sys.executable,
             "store": None
             if store_directory is None
             else {path.name: path.read_text() for path in Path(store_directory).iterdir()},

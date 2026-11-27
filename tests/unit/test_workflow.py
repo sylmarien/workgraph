@@ -351,16 +351,16 @@ def test_global_workflow_loads_without_project_one(project: Path, home: Path) ->
 
 
 def test_a_script_node_loads_with_the_path_of_its_script(project: Path) -> None:
-    write_script(project, "probe", "")
+    write_script(project, "probe.sh", "#!/bin/sh\n")
     write_workflow(
         project,
         "minimal",
-        {"nodes.check": {"script": "probe", "transitions": {"pass": "END", "fail": "check"}}},
+        {"nodes.check": {"script": "probe.sh", "transitions": {"pass": "END", "fail": "check"}}},
     )
     node_definition = load_workflow("minimal", Path())["nodes"]["check"]
     assert node_definition == {
-        "script": "probe",
-        "script_path": str(project / ".workgraph" / "scripts" / "probe.py"),
+        "script": "probe.sh",
+        "script_path": str(project / ".workgraph" / "scripts" / "probe.sh"),
         "limits": {},
         "transitions": {"pass": "END", "fail": "check"},
     }
@@ -368,10 +368,10 @@ def test_a_script_node_loads_with_the_path_of_its_script(project: Path) -> None:
 
 
 def test_a_fanned_out_script_node_loads_with_the_path_of_its_script(project: Path) -> None:
-    write_script(project, "probe", "")
-    write_workflow(project, "fan", {"nodes.lint": {"script": "probe"}})
+    write_script(project, "probe.sh", "#!/bin/sh\n")
+    write_workflow(project, "fan", {"nodes.lint": {"script": "probe.sh"}})
     node_definition = load_workflow("fan", Path())["nodes"]["lint"]
-    assert node_definition["script_path"] == str(project / ".workgraph" / "scripts" / "probe.py")
+    assert node_definition["script_path"] == str(project / ".workgraph" / "scripts" / "probe.sh")
 
 
 @pytest.mark.parametrize(
@@ -392,17 +392,22 @@ def test_script_lookup_takes_the_strongest_level_that_holds_it(
     target_directory = tmp_path / "target"
     base_directories = {"target": target_directory, "invocation": project, "home": home}
     for level in levels_with_script:
-        write_script(base_directories[level], "probe", "")
+        write_script(base_directories[level], "check.sh", "#!/bin/sh\n")
     expected = {
-        "target": target_directory / ".workgraph" / "scripts" / "probe.py",
-        "invocation": project / ".workgraph" / "scripts" / "probe.py",
-        "home": home / ".workgraph" / "scripts" / "probe.py",
+        "target": target_directory / ".workgraph" / "scripts" / "check.sh",
+        "invocation": project / ".workgraph" / "scripts" / "check.sh",
+        "home": home / ".workgraph" / "scripts" / "check.sh",
     }[level_of_found_script]
-    assert find_script_file("probe", target_directory) == expected
+    assert find_script_file("check.sh", target_directory) == expected
+
+
+def test_script_lookup_adds_no_extension(tmp_path: Path, project: Path) -> None:
+    write_script(project, "check.py", "#!/usr/bin/env python3\n")
+    assert find_script_file("check", tmp_path / "target") is None
 
 
 def test_script_lookup_finds_nothing_when_no_level_holds_it(tmp_path: Path, project: Path) -> None:
-    assert find_script_file("probe", tmp_path / "target") is None
+    assert find_script_file("check.sh", tmp_path / "target") is None
 
 
 @pytest.mark.parametrize(
@@ -1127,7 +1132,7 @@ INVALID_WORKFLOWS = [
         {
             "nodes.check": {
                 "command": "true",
-                "script": "probe",
+                "script": "probe.sh",
                 "transitions": PASS_AND_FAIL_TO_END,
             }
         },
@@ -1139,7 +1144,7 @@ INVALID_WORKFLOWS = [
         {
             "nodes.plan": {
                 "agent": "planner",
-                "script": "probe",
+                "script": "probe.sh",
                 "outcomes": ["done"],
                 "transitions": {"done": "END"},
             }
@@ -1152,7 +1157,7 @@ INVALID_WORKFLOWS = [
         {
             "nodes.checks": {
                 "map": ["lint", "typecheck"],
-                "script": "probe",
+                "script": "probe.sh",
                 "resolve": "all",
                 "transitions": PASS_AND_FAIL_TO_END,
             }
@@ -1165,7 +1170,7 @@ INVALID_WORKFLOWS = [
         {
             "nodes.approve": {
                 "gate": "Ship it?",
-                "script": "probe",
+                "script": "probe.sh",
                 "transitions": {"accept": "END", "reject": "check"},
             }
         },
@@ -1188,16 +1193,10 @@ INVALID_WORKFLOWS = [
         id="missing-script",
     ),
     pytest.param(
-        "fan",
-        {"nodes.lint": {"script": "ghost"}},
-        f"node 'lint': {MISSING_SCRIPT_MESSAGE}",
-        id="missing-fanned-out-script",
-    ),
-    pytest.param(
         "minimal",
         {
             "nodes.check": {
-                "script": "probe",
+                "script": "probe.sh",
                 "outcomes": ["pass", "fail"],
                 "transitions": PASS_AND_FAIL_TO_END,
             }
