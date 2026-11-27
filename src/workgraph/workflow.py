@@ -32,8 +32,8 @@ HARNESS_SETTINGS = {
 NODE_KINDS = ("agent", "command", "script", "map", "gate")
 TIME_KEYS = ("time_soft", "time_hard")
 BUDGET_KEYS = (*TIME_KEYS, "cost")
-DURATION_PATTERN = re.compile(r"(\d+(?:\.\d+)?)([smh]?)")
-DURATION_UNITS = {"": 1, "s": 1, "m": 60, "h": 3600}
+DURATION_PATTERN = re.compile(r"(\d+(?:\.\d+)?)([smhd]?)")
+DURATION_UNITS = {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}
 SETTING_SHAPES = {
     "harness": "a string",
     "model": "a string",
@@ -152,7 +152,7 @@ def load_workflow(workflow_name: str, target_directory: Path) -> WorkflowDefinit
 
 
 def parse_duration(duration: object) -> float:
-    """Return the seconds a duration denotes: a positive number, or a string with unit s, m, or h.
+    """Return the seconds a duration denotes: a positive number, or a string with unit s, m, h, or d.
 
     parse_duration raises ValueError for any other input.
     """
@@ -162,7 +162,7 @@ def parse_duration(duration: object) -> float:
         seconds = float(match[1]) * DURATION_UNITS[match[2]]
     else:
         raise ValueError(
-            f"invalid duration {duration!r}: expected seconds or a number with unit s, m, or h"
+            f"invalid duration {duration!r}: expected seconds or a number with unit s, m, h, or d"
         )
     if seconds <= 0:
         raise ValueError(f"invalid duration {duration!r}: must be positive")

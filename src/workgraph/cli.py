@@ -37,8 +37,9 @@ from workgraph.run import (
     resume_run,
     run_workflow,
 )
+from workgraph.run_records import remove_run_records
 from workgraph.sandboxing.sandboxing import SandboxingError
-from workgraph.user_configuration import UserConfigurationError
+from workgraph.user_configuration import UserConfigurationError, load_user_configuration
 from workgraph.view.graph import follow_graph, show_graph
 from workgraph.view.show import (
     Line,
@@ -85,6 +86,8 @@ def main(argv: list[str] | None = None) -> int:
             return _print_viz(args)
         case "list-workflows":
             return _print_workflows(args)
+        case "remove-run-records":
+            return _remove_run_records_command(args)
         case _:
             parser.print_help()
             return 0
@@ -110,6 +113,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "list-workflows",
         help="List the workflows run resolves, with their labels, paths, and descriptions.",
     )
+    _add_remove_run_records_parser(subparsers)
     return parser
 
 
@@ -126,13 +130,37 @@ def _add_resume_parser(subparsers: "argparse._SubParsersAction[argparse.Argument
     resume_parser.add_argument(
         "--add-time",
         type=_parse_duration_argument,
-        help="Grant the run more time: seconds, or a number with unit s, m, or h.",
+        help="Grant the run more time: seconds, or a number with unit s, m, h, or d.",
     )
     resume_parser.add_argument(
         "--add-cost", type=_parse_cost_argument, help="Grant the run more cost, in USD."
     )
     resume_parser.add_argument(
         "--instruction", help="Instruction delivered to the node run the resume starts."
+    )
+
+
+def _add_remove_run_records_parser(
+    subparsers: "argparse._SubParsersAction[argparse.ArgumentParser]",
+) -> None:
+    remove_run_records_parser = subparsers.add_parser(
+        "remove-run-records", help="Remove the run records whose run started before an age."
+    )
+    remove_run_records_parser.add_argument(
+        "--older-than",
+        type=_parse_duration_argument,
+        required=True,
+        help="Age of the run records to remove: seconds, or a number with unit s, m, h, or d.",
+    )
+    remove_run_records_parser.add_argument(
+        "--include-stopped",
+        action="store_true",
+        help="Also remove the run record of a stopped run.",
+    )
+    remove_run_records_parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Print the run records that the command would remove, and remove none.",
     )
 
 
@@ -275,6 +303,21 @@ def _resume(args: argparse.Namespace) -> int:
         )
 
     return _report_exit_code(command_action)
+
+
+def _remove_run_records_command(args: argparse.Namespace) -> int:
+    try:
+        user_configuration = load_user_configuration(args.directory)
+    except UserConfigurationError as error:
+        print(error, file=sys.stderr)
+        return 1
+    removed_without_error = remove_run_records(
+        Path(user_configuration.run_records_directory),
+        args.older_than,
+        args.include_stopped,
+        args.dry_run,
+    )
+    return 0 if removed_without_error else 1
 
 
 def _print_status(args: argparse.Namespace) -> int:

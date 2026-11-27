@@ -15,7 +15,8 @@ The files hold the settings of a run. A file holds the keys `harnesses`,
 `codex`, `pi`, `copilot`, and `amp`.
 
 `workgraph run` and `workgraph resume` read the files once, before they take
-the lock. No other command reads them.
+the lock. `workgraph remove-run-records` reads them to find the run records
+directory. No other command reads them.
 
 ## Levels and merge
 
@@ -410,8 +411,10 @@ agent node of that harness or not. They validate `sandboxing`, `[podman]`,
 sandboxing modes. They validate
 every group, whether a node lists it or not.
 
-An invalid configuration file or an invalid merged result makes `run` or
-`resume` print one message on stderr and exit with code 1. No node runs. `run` creates no run record. The run state directory and the lock file stay unchanged.
+An invalid configuration file or an invalid merged result makes `run`,
+`resume`, or `remove-run-records` print one message on stderr and exit with
+code 1. No node runs. `run` creates no run record. `remove-run-records` removes
+no run record. The run state directory and the lock file stay unchanged.
 
 workgraph validates in two phases and reports the first error:
 

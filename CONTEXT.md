@@ -234,7 +234,7 @@ The `FALLBACK → fresh spawn` text a view draws where a node run fell back. It 
 _Avoid_: Fallback line, fallback row
 
 **Run record**:
-The folder of a run in the run records directory. It holds the journal, every node run output, the prompt file of every agent node run, and the copy of the workflow file. `run` creates it, `resume` appends to it, and workgraph never removes it.
+The folder of a run in the run records directory. It holds the journal, every node run output, the prompt file of every agent node run, and the copy of the workflow file. `run` creates it, `resume` appends to it, and only `remove-run-records` removes it.
 _Avoid_: Logs, artifacts, history
 
 **Run state directory**:

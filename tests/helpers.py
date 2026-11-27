@@ -533,9 +533,14 @@ def build_default_run_records_directory() -> Path:
     return Path.home() / ".workgraph" / "run-records"
 
 
-def create_run_record(run_id: str = RECORDED_RUN_ID) -> Path:
-    """Create the run record of the run id in the repository folder `default` and return it."""
-    run_record = build_default_run_records_directory() / "default" / run_id
+def create_run_record(
+    run_id: str = RECORDED_RUN_ID,
+    repository_folder: str = "default",
+    run_records_directory: Path | None = None,
+) -> Path:
+    """Create the run record of the run id in the repository folder and return it."""
+    records_directory = run_records_directory or build_default_run_records_directory()
+    run_record = records_directory / repository_folder / run_id
     run_record.mkdir(parents=True, exist_ok=True)
     return run_record
 

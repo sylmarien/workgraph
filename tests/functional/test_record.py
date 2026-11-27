@@ -605,14 +605,17 @@ def test_decisions_and_grants_are_fields_of_the_resume_event(
     assert read_journal_events()[-4] == {"event": "resume", "add_cost": 1.0}
 
 
-def test_time_grants_are_fields_of_the_resume_event(project: Path) -> None:
+@pytest.mark.parametrize(("time_grant", "add_time"), [("1s", 1.0), ("1d", 86400.0)])
+def test_time_grants_are_fields_of_the_resume_event(
+    project: Path, time_grant: str, add_time: float
+) -> None:
     write_workflow(project, "soft")
     assert main(["run", "soft", "input"]) == 5
     assert read_journal_events()[-1] == build_stop_event(
         "budget", "wait", message="node 'wait': soft time limit of 0.1 s reached"
     )
-    assert main(["resume", "--add-time", "1s"]) == 0
-    assert read_journal_events()[4] == {"event": "resume", "add_time": 1.0}
+    assert main(["resume", "--add-time", time_grant]) == 0
+    assert read_journal_events()[4] == {"event": "resume", "add_time": add_time}
 
 
 def test_limit_diversion_journals_a_limit_event(project: Path) -> None:

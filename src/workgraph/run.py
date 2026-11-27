@@ -3,6 +3,7 @@
 import fcntl
 import json
 import os
+import re
 import secrets
 import shlex
 import shutil
@@ -79,6 +80,8 @@ STATE_FILE = RUN_STATE_DIR / "state.json"
 JOURNAL_FILE_NAME = "journal.jsonl"
 WORKFLOW_FILE_NAME = "workflow.toml"
 DEFAULT_REPOSITORY_FOLDER = "default"
+RUN_ID_TIME_FORMAT = "%Y%m%dT%H%M%SZ"
+RUN_ID_PATTERN = re.compile(r"(\d{8}T\d{6}Z)-.+-[0-9a-f]{4}")
 LOCK_FILE = Path(".workgraph") / "run.lock"
 LOCK_RETRY_TIMEOUT_SECONDS = 1.0
 LOCK_RETRY_INTERVAL_SECONDS = 0.05
@@ -261,7 +264,7 @@ def _create_run_record(
     """
     run_id = "-".join(
         [
-            datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ"),
+            datetime.now(UTC).strftime(RUN_ID_TIME_FORMAT),
             workflow_name.replace("/", "_"),
             secrets.token_hex(2),
         ]
