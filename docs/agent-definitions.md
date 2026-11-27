@@ -77,6 +77,24 @@ The run input names a GitHub issue. Read it, implement it, write tests.
   `--allow-tool` flag and its `tools` becomes `--available-tools`, both with
   the value as written. The values use Copilot's tool names and rule syntax,
   such as `bash`, `view`, or `shell(git:*)`.
+- Copilot loads the repository hooks (`.github/hooks`) and the workspace MCP
+  servers (`.mcp.json`, `.github/mcp.json`) only in a trusted folder.
+  workgraph passes no trust flag to Copilot. In a folder without the trust,
+  the node run works and skips the hooks and the servers. Copilot writes a
+  warning to stderr, and workgraph keeps it in the file
+  `<node run>.stderr` of the run record. The user saves the trust once:
+  1. The user starts `copilot` in a terminal in the main working tree of the
+     repository, with the Copilot home that the runs use.
+     [Copilot login](sandboxing.md#copilot-login) states the command under
+     sandboxing `"podman"`.
+  2. At the prompt `Confirm folder trust`, the user chooses
+     `Yes, and remember this folder for future sessions`.
+  3. Copilot adds the folder to `trustedFolders` in `config.json` of that
+     home.
+  4. The entry of `trustedFolders` covers the subfolders and the linked
+     worktrees of the repository.
+  5. The same choice in a linked worktree saves the folder of the main
+     working tree.
 - Pi ignores the frontmatter `tools` and `description`. The workflow's
   `tools` harness setting becomes `--tools`. Without it, workgraph passes
   `--no-tools`. Pi tools run with the caller's permissions. Isolation is a

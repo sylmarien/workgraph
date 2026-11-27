@@ -6,7 +6,6 @@ model = "mai-code-2-flash"
 effort = "medium"
 allowed_tools = "default"
 tools = "default"
-trust = false
 
 [nodes.plan]
 agent = "planner"

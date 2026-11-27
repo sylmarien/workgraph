@@ -20,6 +20,7 @@ from tests.helpers import (
     build_codex_response,
     build_codex_thread_event,
     build_codex_usage,
+    build_copilot_response,
     build_outcome_response,
     build_pi_message_end,
     build_pi_response,
@@ -1575,3 +1576,29 @@ def test_a_refused_resume_keeps_the_copy_of_the_workflow_file(
     assert read_directory_bytes(run_record) == parked_record_bytes
     assert (run_record / WORKFLOW_FILE_NAME).read_bytes() == parked_workflow_bytes
     assert STATE_FILE.read_bytes() == parked_state_bytes
+
+
+def test_a_re_entered_copilot_node_with_a_trust_default_resumes_its_session(
+    project: Path, fake_copilot: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "rework", {"defaults.harness": "copilot", "defaults.trust": True})
+    write_agent(project, "planner", PLANNER_DEFINITION)
+    queue_responses(
+        project, build_copilot_response("rework", handoff="Again."), build_copilot_response("done")
+    )
+    assert main(["run", "rework", "issue #9"]) == 0
+    assert mask_durations(capsys.readouterr().out) == "plan: rework\nplan: done\nEND · spent Ns\n"
+    fresh_argv, resumed_argv = read_spawn_argv(project, "copilot")
+    assert "--trust-folder" not in fresh_argv
+    assert "--trust-folder" not in resumed_argv
+    assert not any(argument.startswith("--resume") for argument in fresh_argv)
+    assert resumed_argv[-1] == "--resume=copilot-session-1"
+    assert read_spawn_prompts(project, "copilot") == ["issue #9", "Handoff from plan:\nAgain."]
+    assert read_project_state()["sessions"] == {"plan": "copilot-session-1"}
+    journal = read_project_journal()
+    assert not [event for event in journal if event["event"] == "fallback"]
+    start_events = [event for event in journal if event["event"] == "start"]
+    assert start_events[1]["node"] == "plan#2"
+    assert start_events[1]["session"] == "copilot-session-1"
+    end_events = [event for event in journal if event["event"] == "end"]
+    assert [event["session"] for event in end_events] == ["copilot-session-1", "copilot-session-1"]

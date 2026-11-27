@@ -131,7 +131,7 @@ _Avoid_: Global config, settings file
 The runtime that executes an agent: `claude` (Claude Code), `codex` (the Codex CLI), `pi` (Pi), `copilot` (the GitHub Copilot CLI), or `amp` (the Amp CLI), selected by the `harness` setting. Claude reports the cost of a node run; Codex reports token usage, from which workgraph estimates the cost. Pi reports the cost of each model call, and workgraph sums them. Copilot reports the session cost in AI credits, and workgraph converts it to USD. Amp reports no cost in its output, so workgraph adds the Amp credits and the list-price estimate that `amp threads usage` reports for each spawn's time window.
 
 **Harness setting**:
-An agent setting that one harness owns: `allowed_tools` (Claude and Copilot), `sandbox`, `web_search`, and `trust` (Codex; `trust` also Copilot), `tools` (Pi and Copilot). A node declares it directly or inherits it from `[defaults]`. A node cannot declare a harness setting of another harness; a `[defaults]` harness setting applies only to nodes of its harness. The agent definition's `tools` overrides `allowed_tools`.
+An agent setting that one harness owns: `allowed_tools` (Claude and Copilot), `sandbox`, `web_search`, and `trust` (Codex), `tools` (Pi and Copilot). A node declares it directly or inherits it from `[defaults]`. A node cannot declare a harness setting of another harness; a `[defaults]` harness setting applies only to nodes of its harness. The agent definition's `tools` overrides `allowed_tools`.
 _Avoid_: Tool setting, permission, capability
 
 **Harness command**:

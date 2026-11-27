@@ -74,8 +74,6 @@ def build_argv(invocation: AgentInvocation) -> Iterator[list[str]]:
         argv += ["--allow-tool", invocation.allowed_tools]
     if invocation.tools is not None:
         argv += ["--available-tools", invocation.tools]
-    if invocation.trust:
-        argv.append("--trust-folder")
     if invocation.session is not None:
         argv.append(f"--resume={invocation.session}")
     yield argv

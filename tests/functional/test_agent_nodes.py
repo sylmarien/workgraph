@@ -703,6 +703,35 @@ def test_a_trust_default_reaches_no_claude_or_pi_node(
     assert "--trust" not in pi_argv
 
 
+def test_trust_on_a_copilot_node_refuses_viz_and_run(
+    project: Path, fake_copilot: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(
+        project,
+        "codex_settings",
+        {
+            "nodes.plan.harness": "copilot",
+            "nodes.plan.sandbox": None,
+            "nodes.plan.web_search": None,
+            "nodes.plan.trust": True,
+        },
+    )
+    message = (
+        "codex_settings: node 'plan': 'trust' belongs to harness 'codex', "
+        "but the node uses 'copilot'\n"
+    )
+    assert main(["viz", "codex_settings"]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == message
+    assert main(["run", "codex_settings", "input"]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == message
+    assert not (project / "copilot-calls.txt").exists()
+    assert not RUN_STATE_DIR.exists()
+
+
 def test_codex_developer_instructions_survive_toml_parsing(project: Path, fake_codex: None) -> None:
     agent_body = 'You are the planner.\nUse "quotes" and é.'
     write_workflow(project, "agents", {"defaults.harness": "codex"})
@@ -918,25 +947,25 @@ def test_copilot_argv_carries_the_definition_model_effort_and_outcome_instructio
 
 
 @pytest.mark.parametrize(
-    ("allowed_tools", "tools", "trust"),
-    [("Bash,Read", None, False), ("bash", "bash,view", True), (None, "", False)],
+    ("allowed_tools", "tools"),
+    [("Bash,Read", None), ("bash", "bash,view"), (None, "")],
 )
 def test_copilot_tool_settings_pass_through_as_they_are(
     project: Path,
     fake_copilot: None,
+    capsys: pytest.CaptureFixture[str],
     allowed_tools: str | None,
     tools: str | None,
-    trust: bool,
 ) -> None:
     overrides: dict[str, object] = {
         "defaults.allowed_tools": allowed_tools,
         "defaults.tools": tools,
-        "defaults.trust": trust,
     }
     write_workflow(project, "copilot_settings", overrides)
     write_agent(project, "planner", PLANNER_DEFINITION)
     queue_responses(project, build_copilot_response("done"))
     assert main(["run", "copilot_settings", "input"]) == 0
+    assert mask_durations(capsys.readouterr().out) == "plan: done\nEND · spent Ns\n"
     [argv] = read_spawn_argv(project, "copilot")
     assert ("--allow-tool" in argv) is (allowed_tools is not None)
     if allowed_tools is not None:
@@ -944,7 +973,7 @@ def test_copilot_tool_settings_pass_through_as_they_are(
     assert ("--available-tools" in argv) is (tools is not None)
     if tools is not None:
         assert find_flag_value(argv, "--available-tools") == tools
-    assert ("--trust-folder" in argv) is trust
+    assert "--trust-folder" not in argv
 
 
 @pytest.mark.parametrize(
