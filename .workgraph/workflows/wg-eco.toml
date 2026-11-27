@@ -3,14 +3,25 @@ Implements the change the run input names: design, plan, implementation, tests, 
 A gate node parks the run after the design.
 A defect without a diagnosis passes through diagnose before design.
 Every agent node runs on Claude Code.
-The dispatch, implement, summary, and pr nodes run on Sonnet. The other agent nodes run on Opus.
+The claim, dispatch, implement, summary, and pr nodes run on Sonnet. The other agent nodes run on Opus.
 """
-start = "dispatch"
+start = "claim"
 
 [defaults]
 harness = "claude"
 model = "claude-opus-5-5"
 effort = "high"
+
+[nodes.claim]
+agent = "claim"
+model = "claude-sonnet-5-5"
+effort = "low"
+outcomes = ["done", "blocked"]
+access = ["system", "claude", "tree-ro", "git-ro", "github-claim"]
+
+[nodes.claim.transitions]
+done = "dispatch"
+blocked = "ESCALATE"
 
 [nodes.dispatch]
 agent = "dispatch"

@@ -4,12 +4,23 @@ A gate node parks the run after the design.
 A defect without a diagnosis passes through diagnose before design.
 Every agent node runs on Claude Code.
 """
-start = "dispatch"
+start = "claim"
 
 [defaults]
 harness = "claude"
 model = "claude-fable-5-2"
 effort = "high"
+
+[nodes.claim]
+agent = "claim"
+model = "claude-sonnet-5-5"
+effort = "low"
+outcomes = ["done", "blocked"]
+access = ["system", "claude", "tree-ro", "git-ro", "github-claim"]
+
+[nodes.claim.transitions]
+done = "dispatch"
+blocked = "ESCALATE"
 
 [nodes.dispatch]
 agent = "dispatch"

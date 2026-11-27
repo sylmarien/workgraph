@@ -4,12 +4,21 @@ A gate node parks the run after the design.
 A defect without a diagnosis passes through diagnose before design.
 Every agent node runs on Amp with Sonnet 5.5 at medium effort through the Anthropic API key.
 """
-start = "dispatch"
+start = "claim"
 
 [defaults]
 harness = "amp"
 model = "anthropic/claude-sonnet-5-5"
 effort = "medium"
+
+[nodes.claim]
+agent = "claim"
+outcomes = ["done", "blocked"]
+access = ["system", "amp", "tree-ro", "git-ro", "github-claim"]
+
+[nodes.claim.transitions]
+done = "dispatch"
+blocked = "ESCALATE"
 
 [nodes.dispatch]
 agent = "dispatch"

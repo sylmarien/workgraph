@@ -15,7 +15,7 @@ example for a user's own definitions. Its two workflows declare the same graph:
 - `wg` runs every agent node on Claude Code. It requires `claude` on `PATH`,
   or the harness command that a
   [configuration file](configuration.md) sets for `claude`.
-- `wg-eco` runs every agent node on Claude Code. It runs `dispatch`,
+- `wg-eco` runs every agent node on Claude Code. It runs `claim`, `dispatch`,
   `implement`, `summary`, and `pr` on Sonnet and the other agent nodes on
   Opus.
 - `wg-eco-pi` declares the same graph and models as `wg-eco`, with every agent
@@ -26,6 +26,13 @@ example for a user's own definitions. Its two workflows declare the same graph:
   `anthropic/` provider prefix. The `implement` sub-agents run on the model and
   effort of `implement` in `wg-eco-pi`, Sonnet at `xhigh`, which the agent
   definition states.
+
+The `claim` node runs first in `wg`, `wg-eco`, `wg-eco-pi`, and `wg-amp`. When the run input names an
+issue without an assignee, it assigns the issue to the user of the `gh` token
+and sets the Status of the issue in the Project "Workgraph Kanban" to
+`In progress`. It leaves the Agent field empty. It changes nothing on an issue
+that has an assignee, and it skips a run input that names no issue. A failed
+`gh` command routes `blocked` to `ESCALATE`.
 
 A defect without a diagnosis passes through `diagnose` before `design`. The
 `reset-tree` node runs `git reset --hard && git clean -fd -e .workgraph/`
@@ -214,6 +221,7 @@ nodes, and script nodes. `wg-eco` declares the same access as `wg`, and the
 
 | Node | Access |
 | --- | --- |
+| `claim` | `system`, `claude`, `tree-ro`, `git-ro`, `github-claim` |
 | `dispatch` | `system`, `claude`, `tree-ro`, `git-ro`, `github-read` |
 | `diagnose` | `system`, `claude`, `tree-rw`, `git-ro`, `github-issues`, `uv`, `podman` |
 | `reset-tree` | `system`, `tree-rw`, `git-rw` |
