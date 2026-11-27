@@ -17,11 +17,13 @@ import pytest
 
 from tests.helpers import (
     AGENT_CONTAINER_ACCESS,
+    AtLeastSeconds,
     find_flag_value,
     init_repository,
     list_run_containers,
     mask_durations,
     queue_responses,
+    read_node_run_file,
     read_project_journal,
     read_project_state,
     set_up_agent_container_mounts,
@@ -321,3 +323,31 @@ def test_the_hard_limit_removes_the_container(
         "failure",
         "node 'wait': hard time limit of 3 s reached",
     )
+
+
+def test_podman_run_passes_the_sigint_at_the_hard_limit_to_the_container(
+    project: Path, home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_user_configuration(home, "podman")
+    write_workflow(
+        project,
+        "hard",
+        {
+            "budget.time_hard": 3,
+            "nodes.wait.command": "sh -c 'trap \"echo interrupted; exit 0\" INT; sleep 30 & wait'",
+        },
+    )
+    assert main(["run", "hard", "input"]) == 2
+    captured = capsys.readouterr()
+    assert mask_durations(captured.out) == "wait: failure\nfailure at wait · spent Ns\n"
+    assert captured.err == "node 'wait': hard time limit of 3 s reached\n"
+    assert read_node_run_file("wait#1", "stdout") == "interrupted\n"
+    assert list_run_containers(project) == []
+    assert list_home_directories(project) == []
+    stop_event = read_project_journal()[-1]
+    assert (stop_event["event"], stop_event["reason"], stop_event["node"]) == (
+        "stop",
+        "failure",
+        "wait",
+    )
+    assert stop_event["spent_time"] == AtLeastSeconds(3)

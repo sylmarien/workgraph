@@ -85,6 +85,7 @@ RUN_ID_PATTERN = re.compile(r"(\d{8}T\d{6}Z)-.+-[0-9a-f]{4}")
 LOCK_FILE = Path(".workgraph") / "run.lock"
 LOCK_RETRY_TIMEOUT_SECONDS = 1.0
 LOCK_RETRY_INTERVAL_SECONDS = 0.05
+HARD_LIMIT_SIGINT_WAIT_SECONDS = 5.0
 COMMAND_HANDOFF_OUTPUT_LINE_LIMIT = 100
 SPENT_AMOUNT_KEYS = ("spent_time", "spent_cost")
 
@@ -1318,6 +1319,14 @@ def _collect_descendant_pidfds(spawn_pid: int, descendant_pidfds: list[int]) -> 
             parent_pids_to_follow.append(child_pid)
 
 
+def _kill_descendant_pidfds(descendant_pidfds: list[int]) -> None:
+    """Send SIGKILL through each pidfd, then close it."""
+    for descendant_pidfd in descendant_pidfds:
+        with suppress(ProcessLookupError):
+            signal.pidfd_send_signal(descendant_pidfd, signal.SIGKILL)
+        os.close(descendant_pidfd)
+
+
 def cancel_spawn(process: subprocess.Popen[bytes]) -> None:
     """Kill the process group and every descendant of the spawn, reap it, then remove its container.
 
@@ -1333,13 +1342,27 @@ def cancel_spawn(process: subprocess.Popen[bytes]) -> None:
     finally:
         with suppress(ProcessLookupError):
             os.killpg(process.pid, signal.SIGKILL)
-        for descendant_pidfd in descendant_pidfds:
-            with suppress(ProcessLookupError):
-                signal.pidfd_send_signal(descendant_pidfd, signal.SIGKILL)
-            os.close(descendant_pidfd)
+        _kill_descendant_pidfds(descendant_pidfds)
         process.wait()
         if spawn_container is not None:
             remove_container(spawn_container.name, spawn_container.env)
+
+
+def _cancel_spawn_at_hard_limit(process: subprocess.Popen[bytes]) -> None:
+    """Send SIGINT to the process group of the spawn, wait for the spawn to exit, then cancel it.
+
+    It also kills each descendant that the spawn has before the SIGINT.
+    """
+    descendant_pidfds: list[int] = []
+    try:
+        _collect_descendant_pidfds(process.pid, descendant_pidfds)
+        with suppress(ProcessLookupError):
+            os.killpg(process.pid, signal.SIGINT)
+        with suppress(subprocess.TimeoutExpired):
+            process.wait(timeout=HARD_LIMIT_SIGINT_WAIT_SECONDS)
+    finally:
+        cancel_spawn(process)
+        _kill_descendant_pidfds(descendant_pidfds)
 
 
 def cancel_spawns_in_progress() -> None:
@@ -1434,9 +1457,11 @@ def _spawn(
     The command receives the descriptors of pass_fds, and workgraph closes them.
     A spawn of podman run receives the name of its container, which a cancellation removes with
     podman in env.
-    _spawn cancels the spawn when the spent time reaches the hard limit, and when an interrupt
-    reaches it. _spawn raises KeyboardInterrupt for a spawn that cancel_spawns_in_progress
-    cancelled or refused.
+    When the spent time reaches the hard limit, _spawn sends SIGINT to the process group of the
+    spawn, waits up to HARD_LIMIT_SIGINT_WAIT_SECONDS for the spawn to exit, and cancels it.
+    An interrupt during the spawn or during this wait cancels the spawn at once, and _spawn raises
+    KeyboardInterrupt. _spawn also raises KeyboardInterrupt for a spawn that
+    cancel_spawns_in_progress cancelled or refused.
     """
     hard_time_limit = run_context.hard_time_limit
     timeout = None if hard_time_limit is None else hard_time_limit - spent_time
@@ -1446,7 +1471,9 @@ def _spawn(
     try:
         process.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
-        cancel_spawn(process)
+        _cancel_spawn_at_hard_limit(process)
+        if _SPAWNS_REFUSED.is_set():
+            raise KeyboardInterrupt from None
         raise NodeFailure(
             f"node '{parse_node_name(node_run_name)}': hard time limit of {hard_time_limit:g} s reached"
         ) from None
@@ -1913,6 +1940,29 @@ def _read_usage_cost(
     return cost
 
 
+def _read_spawn_cost(
+    run_context: RunContext,
+    harness: Harness,
+    invocation: AgentInvocation,
+    harness_command: list[str],
+    node_run_name: str,
+    spawn_started: datetime,
+    spawn_ended: datetime,
+) -> float:
+    """Return the cost the spawn's output reports plus the usage cost of its session."""
+    return _read_output_cost(
+        harness, invocation, run_context.run_record, node_run_name
+    ) + _read_usage_cost(
+        run_context,
+        harness,
+        invocation,
+        harness_command,
+        node_run_name,
+        spawn_started,
+        spawn_ended,
+    )
+
+
 def _build_agent_invocation(
     agent_node_name: str,
     agent_definition: dict[str, str],
@@ -2039,6 +2089,34 @@ def _spawn_agent(
     return process.returncode
 
 
+def _spawn_agent_and_add_cost_to_failure(
+    run_context: RunContext,
+    harness_name: str,
+    harness: Harness,
+    invocation: AgentInvocation,
+    node_run_name: str,
+    node_definition: NodeDefinition,
+    spent_time: float,
+    spawn_started: datetime,
+) -> int:
+    """Call _spawn_agent and add the spawn's cost to a NodeFailure it raises."""
+    try:
+        return _spawn_agent(
+            run_context, harness_name, invocation, node_run_name, node_definition, spent_time
+        )
+    except NodeFailure as spawn_failure:
+        spawn_failure.cost += _read_spawn_cost(
+            run_context,
+            harness,
+            invocation,
+            run_context.user_configuration.harness_commands[harness_name],
+            node_run_name,
+            spawn_started,
+            datetime.now(UTC),
+        )
+        raise
+
+
 def _build_fallback_invocation(
     invocation: AgentInvocation,
     delivered_slots: dict[str, str],
@@ -2111,7 +2189,8 @@ def _run_agent(
 
     The harness reads the result from the JSONL events the agent writes to stdout. A resumed
     spawn that exits non-zero falls back to one fresh spawn under the same node run name; the
-    resumed spawn's cost and time count toward the run.
+    resumed spawn's cost and time count toward the run. A spawn that fails with NodeFailure
+    adds its cost to the failure.
     """
     agent_node_name = parse_node_name(node_run_name)
     agent_definition = _load_agent_definition(
@@ -2145,14 +2224,19 @@ def _run_agent(
     started_monotonic = time.monotonic()
     spawn_started = datetime.now(UTC)
     try:
-        exit_code = _spawn_agent(
-            run_context, settings["harness"], invocation, node_run_name, node_definition, spent_time
+        exit_code = _spawn_agent_and_add_cost_to_failure(
+            run_context,
+            settings["harness"],
+            harness,
+            invocation,
+            node_run_name,
+            node_definition,
+            spent_time,
+            spawn_started,
         )
         spawn_ended = datetime.now(UTC)
         if invocation.session is not None and exit_code != 0:
-            resumed_cost = _read_output_cost(
-                harness, invocation, run_context.run_record, node_run_name
-            ) + _read_usage_cost(
+            resumed_cost = _read_spawn_cost(
                 run_context,
                 harness,
                 invocation,
@@ -2170,13 +2254,15 @@ def _run_agent(
                 invocation, delivered_slots, handoff, run_context.state
             )
             spawn_started = datetime.now(UTC)
-            exit_code = _spawn_agent(
+            exit_code = _spawn_agent_and_add_cost_to_failure(
                 run_context,
                 settings["harness"],
+                harness,
                 invocation,
                 node_run_name,
                 node_definition,
                 spent_time + time.monotonic() - started_monotonic,
+                spawn_started,
             )
             spawn_ended = datetime.now(UTC)
         spawn_usage_cost = _read_usage_cost(

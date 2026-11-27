@@ -1,7 +1,10 @@
 """Tests for visit limits, time budgets, and time grants."""
 
 import json
+import os
+import signal
 import time
+from contextlib import suppress
 from pathlib import Path
 
 import pytest
@@ -13,8 +16,12 @@ from tests.helpers import (
     list_run_records,
     mask_durations,
     queue_responses,
+    read_node_run_file,
+    read_project_journal,
     read_project_state,
     read_spawn_prompts,
+    send_signal_when_every_file_exists,
+    wait_until_process_group_ends,
     write_agent,
     write_workflow,
 )
@@ -280,6 +287,131 @@ def test_the_hard_limit_kills_the_descendants_of_the_node_run(
     assert capsys.readouterr().err == "node 'wait': hard time limit of 0.3 s reached\n"
     time.sleep(1.5)
     assert not (project / "marker").exists()
+
+
+def test_the_hard_limit_kills_a_spawn_that_ignores_sigint_after_the_wait(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "hard", {"nodes.wait.command": "sh -c 'trap \"\" INT; sleep 30'"})
+    assert main(["run", "hard", "input"]) == 2
+    captured = capsys.readouterr()
+    assert mask_durations(captured.out) == "wait: failure\nfailure at wait · spent Ns\n"
+    assert captured.err == "node 'wait': hard time limit of 0.3 s reached\n"
+    stop_event = read_project_journal()[-1]
+    assert (stop_event["event"], stop_event["reason"], stop_event["node"]) == (
+        "stop",
+        "failure",
+        "wait",
+    )
+    # The hard limit of 0.3 s plus the wait of 5 s after the SIGINT.
+    assert stop_event["spent_time"] == AtLeastSeconds(5.3)
+
+
+def test_a_spawn_that_exits_on_sigint_at_the_hard_limit_writes_its_output(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(
+        project,
+        "hard",
+        {"nodes.wait.command": "sh -c 'trap \"echo interrupted; exit 0\" INT; sleep 30 & wait'"},
+    )
+    assert main(["run", "hard", "input"]) == 2
+    captured = capsys.readouterr()
+    assert mask_durations(captured.out) == "wait: failure\nfailure at wait · spent Ns\n"
+    assert captured.err == "node 'wait': hard time limit of 0.3 s reached\n"
+    assert read_node_run_file("wait#1", "stdout") == "interrupted\n"
+    stop_event = read_project_journal()[-1]
+    assert (stop_event["event"], stop_event["reason"], stop_event["node"]) == (
+        "stop",
+        "failure",
+        "wait",
+    )
+    assert stop_event["spent_time"] == AtLeastSeconds(0.3)
+
+
+def test_the_hard_limit_kills_a_descendant_outside_the_process_group_of_a_spawn_that_exits_on_sigint(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(
+        project,
+        "hard",
+        {
+            "nodes.wait.command": "sh -c 'setsid sleep 30 & echo $! > child.pid;"
+            ' trap "exit 0" INT; wait\''
+        },
+    )
+    # setsid makes the sleep the leader of its own process group.
+    child_pid_file = project / "child.pid"
+    try:
+        assert main(["run", "hard", "input"]) == 2
+        captured = capsys.readouterr()
+        assert mask_durations(captured.out) == "wait: failure\nfailure at wait · spent Ns\n"
+        assert captured.err == "node 'wait': hard time limit of 0.3 s reached\n"
+        stop_event = read_project_journal()[-1]
+        assert (stop_event["event"], stop_event["reason"], stop_event["node"]) == (
+            "stop",
+            "failure",
+            "wait",
+        )
+        assert stop_event["spent_time"] == AtLeastSeconds(0.3)
+        wait_until_process_group_ends(int(child_pid_file.read_text()))
+    finally:
+        # Kill the sleep, which is outside the spawn's process group.
+        if child_pid_file.exists():
+            with suppress(ProcessLookupError):
+                os.killpg(int(child_pid_file.read_text()), signal.SIGKILL)
+
+
+def test_an_interrupt_during_the_sigint_wait_at_the_hard_limit_cuts_the_node_run(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(
+        project,
+        "hard",
+        {
+            "nodes.wait.command": 'sh -c \'echo $$ > spawn.pid; trap "touch got-int" INT;'
+            " while :; do sleep 0.1; done'"
+        },
+    )
+    spawn_pid_file = project / "spawn.pid"
+    # The spawn creates got-int on the SIGINT of the hard limit.
+    send_signal_when_every_file_exists([project / "got-int"], signal.SIGINT)
+    try:
+        assert main(["run", "hard", "input"]) == 130
+        captured = capsys.readouterr()
+        assert mask_durations(captured.out) == "interrupted at wait · spent Ns\n"
+        assert captured.err == ""
+        journal = read_project_journal()
+        stop_event = journal[-1]
+        del stop_event["time"]
+        assert stop_event == {
+            "event": "stop",
+            "reason": "interrupted",
+            "node": "wait",
+            "spent_time": AtLeastSeconds(0.3),
+            "spent_cost": 0,
+            "message": "node 'wait': interrupted",
+        }
+        assert [event for event in journal if event["event"] == "end"] == []
+        [run_record] = list_run_records()
+        assert read_project_state() == {
+            "workflow": "hard",
+            "run_record": str(run_record),
+            "input": "input",
+            "node": "wait",
+            "visits": {"wait": 1},
+            "node_runs": {"wait": 1},
+            "spent_time": AtLeastSeconds(0.3),
+            "spent_cost": 0,
+            "stopped": "interrupted",
+        }
+        assert not is_in_progress(project)
+        wait_until_process_group_ends(int(spawn_pid_file.read_text()))
+    finally:
+        # Kill the spawn, which loops forever.
+        if spawn_pid_file.exists():
+            with suppress(ProcessLookupError):
+                os.killpg(int(spawn_pid_file.read_text()), signal.SIGKILL)
 
 
 def test_hard_cut_resume_without_a_grant_is_refused(

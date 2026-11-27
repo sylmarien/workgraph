@@ -2,6 +2,7 @@
 
 import json
 import re
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -9,6 +10,7 @@ import pytest
 from tests.helpers import (
     ANY_SPENT_SECONDS,
     PLANNER_DEFINITION,
+    build_amp_line,
     build_amp_response,
     build_claude_session_event,
     build_codex_event,
@@ -22,17 +24,20 @@ from tests.helpers import (
     build_pi_response,
     build_pi_session_event,
     create_run_record,
+    find_event,
     list_run_records,
     mask_durations,
     queue_agent_responses,
     queue_responses,
     queue_usage_responses,
+    read_node_run_file,
     read_project_journal,
     read_project_state,
     read_spawn_prompts,
     read_usage_queries,
     set_up_cost_run,
     write_agent,
+    write_user_configuration,
     write_workflow,
 )
 from workgraph.cli import main
@@ -482,3 +487,286 @@ def test_a_failed_pi_node_run_counts_its_summed_cost(
     assert read_project_state()["spent_cost"] == pytest.approx(0.3)
     [end_event] = [event for event in read_project_journal() if event["event"] == "end"]
     assert end_event["cost"] == pytest.approx(0.3)
+
+
+def test_a_pi_node_run_killed_at_the_hard_limit_counts_its_cost(
+    project: Path, fake_pi: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "rework_hard_limit", {"defaults.harness": "pi"})
+    write_agent(project, "planner", PLANNER_DEFINITION)
+    queue_responses(project, build_pi_message_end("Working.", cost=0.3) + "\tSLEEP10")
+    assert main(["run", "rework_hard_limit", "input"]) == 2
+    captured = capsys.readouterr()
+    assert mask_durations(captured.out) == "plan: failure\nfailure at plan · spent Ns · $0.30\n"
+    assert captured.err == "node 'plan': hard time limit of 0.3 s reached\n"
+    journal = read_project_journal()
+    [end_event] = [event for event in journal if event["event"] == "end"]
+    assert end_event["cost"] == pytest.approx(0.3)
+    [stop_event] = [event for event in journal if event["event"] == "stop"]
+    assert stop_event["spent_cost"] == pytest.approx(0.3)
+    assert read_project_state()["spent_cost"] == pytest.approx(0.3)
+
+
+def set_up_killed_claude_run(project: Path, *later_responses: str) -> None:
+    """Queue a Claude spawn that reports 0.4 USD on the hard limit's SIGINT, then the responses."""
+    write_workflow(project, "rework_hard_limit")
+    write_agent(project, "planner", PLANNER_DEFINITION)
+    result_event_on_sigint = json.dumps(
+        {
+            "type": "result",
+            "is_error": True,
+            "total_cost_usd": 0.4,
+            "session_id": "claude-session-1",
+        }
+    )
+    stream = [
+        build_claude_session_event("claude-session-1"),
+        f"TRAPINT{result_event_on_sigint}",
+        "SLEEP10",
+    ]
+    queue_responses(project, "\t".join(stream), *later_responses)
+
+
+def test_a_claude_node_run_killed_at_the_hard_limit_counts_the_cost_it_reports_on_sigint(
+    project: Path, fake_claude: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    set_up_killed_claude_run(project)
+    assert main(["run", "rework_hard_limit", "input"]) == 2
+    captured = capsys.readouterr()
+    assert mask_durations(captured.out) == "plan: failure\nfailure at plan · spent Ns · $0.40\n"
+    assert captured.err == "node 'plan': hard time limit of 0.3 s reached\n"
+    journal = read_project_journal()
+    [end_event] = [event for event in journal if event["event"] == "end"]
+    assert end_event["cost"] == pytest.approx(0.4)
+    assert end_event["session"] == "claude-session-1"
+    [stop_event] = [event for event in journal if event["event"] == "stop"]
+    assert stop_event["spent_cost"] == pytest.approx(0.4)
+    state = read_project_state()
+    assert state["spent_cost"] == pytest.approx(0.4)
+    assert state["sessions"] == {"plan": "claude-session-1"}
+    assert state["session_costs"] == {"plan": pytest.approx(0.4)}
+
+
+def test_the_resume_of_a_killed_claude_agent_session_adds_the_difference_of_its_total(
+    project: Path, fake_claude: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    set_up_killed_claude_run(
+        project, build_outcome_response("done", cost=1.0, session="claude-session-1")
+    )
+    assert main(["run", "rework_hard_limit", "input"]) == 2
+    capsys.readouterr()
+    assert main(["resume", "--add-time", "10"]) == 0
+    captured = capsys.readouterr()
+    assert mask_durations(captured.out) == "plan: done\nEND · spent Ns · $1.00\n"
+    assert captured.err == ""
+    assert find_event(project, "plan#2", "start")["session"] == "claude-session-1"
+    assert find_event(project, "plan#2", "end")["cost"] == pytest.approx(0.6)
+    state = read_project_state()
+    assert state["spent_cost"] == pytest.approx(1.0)
+    assert state["session_costs"] == {"plan": pytest.approx(1.0)}
+
+
+def test_a_codex_node_run_killed_at_the_hard_limit_counts_nothing_and_keeps_its_thread(
+    project: Path, fake_codex: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "rework_hard_limit", {"defaults.harness": "codex"})
+    write_agent(project, "planner", PLANNER_DEFINITION)
+    queue_responses(project, build_codex_thread_event("thread-1") + "\tSLEEP10")
+    assert main(["run", "rework_hard_limit", "input"]) == 2
+    captured = capsys.readouterr()
+    assert mask_durations(captured.out) == "plan: failure\nfailure at plan · spent Ns\n"
+    assert captured.err == "node 'plan': hard time limit of 0.3 s reached\n"
+    journal = read_project_journal()
+    [end_event] = [event for event in journal if event["event"] == "end"]
+    assert end_event["cost"] == 0.0
+    assert end_event["session"] == "thread-1"
+    [stop_event] = [event for event in journal if event["event"] == "stop"]
+    assert stop_event["spent_cost"] == 0.0
+    state = read_project_state()
+    assert state["spent_cost"] == 0.0
+    assert state["sessions"] == {"plan": "thread-1"}
+    assert state["session_costs"] == {"plan": 0.0}
+
+
+@pytest.mark.parametrize(
+    ("usage_answer", "expected_warning", "expected_cost", "expected_stop_line_cost"),
+    [
+        ("Cost: $0.10", "", 0.1, " · $0.10"),
+        (
+            "Usage information is currently unavailable for this thread.",
+            "warning: node run 'plan#1': the harness reports no usage for session T-7;"
+            " the spawn counts $0\n",
+            0.0,
+            "",
+        ),
+    ],
+    ids=["reported", "unavailable"],
+)
+def test_an_amp_node_run_killed_at_the_hard_limit_counts_the_usage_of_its_window(
+    project: Path,
+    fake_amp: None,
+    capsys: pytest.CaptureFixture[str],
+    usage_answer: str,
+    expected_warning: str,
+    expected_cost: float,
+    expected_stop_line_cost: str,
+) -> None:
+    write_workflow(
+        project, "rework_hard_limit", {"defaults.harness": "amp", "budget.time_hard": 1.5}
+    )
+    write_agent(project, "planner", PLANNER_DEFINITION)
+    queue_responses(
+        project, build_amp_line("system", subtype="init", session_id="T-7") + "\tSLEEP10"
+    )
+    queue_usage_responses(project, usage_answer)
+    # The usage window starts at a whole second.
+    run_called_second = datetime.now(UTC).replace(microsecond=0)
+    assert main(["run", "rework_hard_limit", "input"]) == 2
+    captured = capsys.readouterr()
+    assert mask_durations(captured.out) == (
+        f"plan: failure\nfailure at plan · spent Ns{expected_stop_line_cost}\n"
+    )
+    assert captured.err == f"{expected_warning}node 'plan': hard time limit of 1.5 s reached\n"
+    query_match = re.fullmatch(
+        r"threads usage T-7 --details --start (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)"
+        r" --end (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)",
+        read_usage_queries(project)[0],
+    )
+    assert query_match is not None
+    window_start, window_end = map(datetime.fromisoformat, query_match.groups())
+    assert window_start >= run_called_second
+    # The window spans at least two whole seconds when it ends after the kill.
+    assert window_end >= window_start + timedelta(seconds=2)
+    journal = read_project_journal()
+    [end_event] = [event for event in journal if event["event"] == "end"]
+    assert end_event["cost"] == pytest.approx(expected_cost)
+    assert end_event["session"] == "T-7"
+    [stop_event] = [event for event in journal if event["event"] == "stop"]
+    assert stop_event["spent_cost"] == pytest.approx(expected_cost)
+    state = read_project_state()
+    assert state["spent_cost"] == pytest.approx(expected_cost)
+    assert state["sessions"] == {"plan": "T-7"}
+    assert state["session_costs"] == {"plan": pytest.approx(expected_cost)}
+
+
+def test_a_fresh_spawn_killed_at_the_hard_limit_after_a_fallback_counts_both_spawns(
+    project: Path, fake_pi: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "rework_hard_limit", {"defaults.harness": "pi", "budget.time_hard": 1})
+    write_agent(project, "planner", PLANNER_DEFINITION)
+    first_stream = [
+        build_pi_session_event("pi-session-1"),
+        build_pi_response("rework", handoff="Again."),
+    ]
+    fallback_stream = [
+        build_pi_session_event("pi-session-2"),
+        build_pi_message_end("Working.", cost=0.3),
+        "SLEEP10",
+    ]
+    queue_responses(project, "\t".join(first_stream), "\t".join(fallback_stream))
+    # The resumed spawn reads the responses of the session it resumes.
+    queue_agent_responses(
+        project, "pi-session-1", build_pi_message_end("Working.", cost=0.2) + "\tEXIT1"
+    )
+    assert main(["run", "rework_hard_limit", "input"]) == 2
+    captured = capsys.readouterr()
+    assert mask_durations(captured.out) == (
+        "plan: rework\nplan: failure\nfailure at plan · spent Ns · $0.50\n"
+    )
+    assert captured.err == "node 'plan': hard time limit of 1 s reached\n"
+    assert find_event(project, "plan#2", "fallback")["error"] == (
+        "node 'plan': agent exited with code 1"
+    )
+    end_event = find_event(project, "plan#2", "end")
+    assert end_event["cost"] == pytest.approx(0.5)
+    assert end_event["session"] == "pi-session-2"
+    [stop_event] = [event for event in read_project_journal() if event["event"] == "stop"]
+    assert stop_event["spent_cost"] == pytest.approx(0.5)
+    state = read_project_state()
+    assert state["spent_cost"] == pytest.approx(0.5)
+    assert state["sessions"] == {"plan": "pi-session-2"}
+    assert state["session_costs"] == {"plan": pytest.approx(0.3)}
+
+
+def test_a_fanned_out_pi_node_run_killed_at_the_hard_limit_counts_its_cost_in_the_map_node_run(
+    project: Path, fake_pi: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "cost_map", {"budget": {"time_hard": 0.5}, "defaults.harness": "pi"})
+    # The fake pi keys a fresh spawn on the first word of its system prompt.
+    write_agent(project, "tester", "tester runs the tests.")
+    write_agent(project, "reviewer", "reviewer reads the diff.")
+    queue_agent_responses(
+        project, "tester", build_pi_message_end("Working.", cost=0.3) + "\tSLEEP10"
+    )
+    queue_agent_responses(project, "reviewer", build_pi_response("pass", cost=0.1))
+    assert main(["run", "cost_map", "input"]) == 0
+    captured = capsys.readouterr()
+    lines = mask_durations(captured.out).splitlines()
+    # The fanned-out nodes print in completion order.
+    assert sorted(lines[:3]) == ["checks/lint: pass", "checks/review: pass", "checks/test: fail"]
+    assert lines[3:] == ["checks: fail", "END · spent Ns · $0.40"]
+    assert captured.err == ""
+    killed_end_event = find_event(project, "test#1", "end")
+    assert killed_end_event["failure"] == "node 'test': hard time limit of 0.5 s reached"
+    assert killed_end_event["cost"] == pytest.approx(0.3)
+    assert find_event(project, "review#1", "end")["cost"] == pytest.approx(0.1)
+    map_end_event = find_event(project, "checks#1", "end")
+    assert map_end_event["outcome"] == "fail"
+    assert map_end_event["cost"] == pytest.approx(0.4)
+    assert map_end_event["spent_cost"] == pytest.approx(0.4)
+    [stop_event] = [event for event in read_project_journal() if event["event"] == "stop"]
+    assert stop_event["spent_cost"] == pytest.approx(0.4)
+    assert read_project_state()["spent_cost"] == pytest.approx(0.4)
+
+
+def test_a_spawn_failure_of_an_agent_node_run_counts_no_cost(
+    project: Path, home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "agents", {"defaults.harness": "pi"})
+    write_agent(project, "planner", PLANNER_DEFINITION)
+    write_user_configuration(home, "every_key", {"harnesses.pi": "workgraph-no-such-cmd"})
+    assert main(["run", "agents", "input"]) == 2
+    captured = capsys.readouterr()
+    assert mask_durations(captured.out) == "plan: failure\nfailure at plan · spent Ns\n"
+    assert captured.err == (
+        "node 'plan': spawn failure: [Errno 2] No such file or directory: 'workgraph-no-such-cmd'\n"
+    )
+    journal = read_project_journal()
+    [end_event] = [event for event in journal if event["event"] == "end"]
+    assert end_event["cost"] == 0.0
+    assert "session" not in end_event
+    [stop_event] = [event for event in journal if event["event"] == "stop"]
+    assert stop_event["spent_cost"] == 0.0
+    state = read_project_state()
+    assert state["spent_cost"] == 0.0
+    assert "sessions" not in state
+    assert "session_costs" not in state
+
+
+def test_an_interrupted_pi_node_run_counts_no_cost(
+    project: Path, fake_pi: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "agents", {"defaults.harness": "pi"})
+    write_agent(project, "planner", PLANNER_DEFINITION)
+    priced_message = build_pi_message_end("Working.", cost=0.3)
+    queue_responses(project, f"{priced_message}\tINTERRUPT")
+    assert main(["run", "agents", "input"]) == 130
+    captured = capsys.readouterr()
+    assert mask_durations(captured.out) == "interrupted at plan · spent Ns\n"
+    assert captured.err == ""
+    # The cut spawn reported its cost before the interrupt.
+    assert read_node_run_file("plan#1", "stdout") == f"{priced_message}\n"
+    journal = read_project_journal()
+    assert [event for event in journal if event["event"] == "end"] == []
+    stop_event = journal[-1]
+    assert (stop_event["event"], stop_event["reason"], stop_event["node"]) == (
+        "stop",
+        "interrupted",
+        "plan",
+    )
+    assert stop_event["spent_cost"] == 0.0
+    state = read_project_state()
+    assert state["stopped"] == "interrupted"
+    assert state["spent_cost"] == 0.0
+    assert "sessions" not in state
+    assert "session_costs" not in state
