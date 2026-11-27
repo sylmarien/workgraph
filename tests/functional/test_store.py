@@ -8,14 +8,16 @@ from tests.helpers import (
     build_outcome_response,
     find_event,
     find_flag_value,
+    mask_durations,
     queue_agent_responses,
+    read_node_run_file,
     read_project_state,
     read_spawn_argv,
     read_spawn_prompts,
     write_workflow,
 )
 from workgraph.cli import main
-from workgraph.run import RUN_DIR
+from workgraph.run import RUN_STATE_DIR
 
 BRIEF_BLOCK = "Store brief:\nBrief."
 PLAN_BLOCK = "Store plan:\nPlan."
@@ -206,7 +208,7 @@ def test_a_command_node_finds_the_slots_and_the_handoff_in_files(
     queue_agent_responses(target, "builder", build_outcome_response("done", "Built."))
     assert main(["--directory", "target", "run", "store", "issue #9"]) == 0
     delivered = build_delivery_path(target, "check")
-    run_directory = target / RUN_DIR
+    run_directory = target / RUN_STATE_DIR
     store_variable = Path((delivered / "store-variable").read_text())
     handoff_variable = Path((delivered / "handoff-variable").read_text())
     assert store_variable.is_absolute()
@@ -219,6 +221,50 @@ def test_a_command_node_finds_the_slots_and_the_handoff_in_files(
     assert (delivered / "handoff").read_text() == "Built."
 
 
+INTERRUPT_UNTIL_INSTRUCTED_THEN_PRINT_FILE_VARIABLES = (
+    "sh -c '"
+    'if test -z "${WORKGRAPH_INSTRUCTION+set}"; then kill -INT $PPID; sleep 10; fi; '
+    'printf "WORKGRAPH_STORE=%s\\nWORKGRAPH_HANDOFF=%s\\nWORKGRAPH_INSTRUCTION=%s\\n" '
+    '"$WORKGRAPH_STORE" "$WORKGRAPH_HANDOFF" "$WORKGRAPH_INSTRUCTION"'
+    "'"
+)
+
+
+def test_a_command_node_run_finds_its_store_handoff_and_instruction_files_in_the_run_state_directory(
+    project: Path, fake_claude: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    target = project / "target"
+    target.mkdir()
+    write_workflow(
+        project,
+        "store",
+        {"nodes.check.command": INTERRUPT_UNTIL_INSTRUCTED_THEN_PRINT_FILE_VARIABLES},
+    )
+    queue_agent_responses(target, "designer", build_outcome_response("done", "Brief."))
+    queue_agent_responses(target, "planner", build_outcome_response("done"))
+    queue_agent_responses(target, "builder", build_outcome_response("done", "Built."))
+    assert main(["--directory", "target", "run", "store", "issue #9"]) == 130
+    assert mask_durations(capsys.readouterr().out) == (
+        "design: done\nplan: done\nbuild: done\ninterrupted at check · spent Ns\n"
+    )
+    assert main(["--directory", "target", "resume", "--instruction", "I"]) == 0
+    captured = capsys.readouterr()
+    assert (mask_durations(captured.out), captured.err) == ("check: pass\nEND · spent Ns\n", "")
+    printed_lines = read_node_run_file("check#2", "stdout", target).splitlines()
+    printed_variables = dict(line.split("=", 1) for line in printed_lines)
+    assert printed_variables == {
+        "WORKGRAPH_STORE": f"{target}/.workgraph/run-state/check#2.store",
+        "WORKGRAPH_HANDOFF": f"{target}/.workgraph/run-state/check#2.handoff",
+        "WORKGRAPH_INSTRUCTION": f"{target}/.workgraph/run-state/check#2.instruction",
+    }
+    store_directory = Path(printed_variables["WORKGRAPH_STORE"])
+    assert {path.name: path.read_text() for path in store_directory.iterdir()} == {
+        "brief": "Brief."
+    }
+    assert Path(printed_variables["WORKGRAPH_HANDOFF"]).read_text() == "Built."
+    assert Path(printed_variables["WORKGRAPH_INSTRUCTION"]).read_text() == "I"
+
+
 def test_a_command_node_without_an_incoming_handoff_runs_with_the_variable_unset(
     project: Path, fake_claude: None, report_delivery: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -228,7 +274,7 @@ def test_a_command_node_without_an_incoming_handoff_runs_with_the_variable_unset
     queue_agent_responses(project, "builder", build_outcome_response("done"))
     assert main(["run", "store", "issue #9"]) == 0
     assert not (build_delivery_path(project, "check") / "handoff-variable").exists()
-    assert not (project / RUN_DIR / "check#1.handoff").exists()
+    assert not (project / RUN_STATE_DIR / "check#1.handoff").exists()
 
 
 def test_a_command_node_without_read_runs_with_the_store_variable_unset(
@@ -242,7 +288,7 @@ def test_a_command_node_without_read_runs_with_the_store_variable_unset(
     queue_agent_responses(project, "builder", build_outcome_response("done"))
     assert main(["run", "store", "issue #9"]) == 0
     assert not (build_delivery_path(project, "check") / "store-variable").exists()
-    assert not (project / RUN_DIR / "check#1.store").exists()
+    assert not (project / RUN_STATE_DIR / "check#1.store").exists()
 
 
 def test_an_unwritten_slot_leaves_the_store_directory_empty(

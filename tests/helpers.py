@@ -12,7 +12,7 @@ from typing import Any
 import tomlkit
 
 from workgraph.harness.harness import AgentInvocation
-from workgraph.run import JOURNAL_FILE, RUN_DIR, STATE_FILE
+from workgraph.run import JOURNAL_FILE_NAME, RUN_STATE_DIR, STATE_FILE, get_run_record
 
 RunLockHolder = Callable[[Path], Callable[[], None]]
 
@@ -24,7 +24,8 @@ USER_CONFIGURATION_CONFIGS_DIR = Path(__file__).parent / "configs" / "user_confi
 GIT_PROJECT_GITIGNORE = "/bin/\n/responses*\n/uv-exits\n/*-calls.txt\n/gh-api/\n"
 # What a command prints on stderr for an empty state file in the working directory.
 EMPTY_STATE_ERROR = (
-    "malformed run state at .workgraph/run/state.json: Expecting value: line 1 column 1 (char 0)\n"
+    "malformed run state at .workgraph/run-state/state.json:"
+    " Expecting value: line 1 column 1 (char 0)\n"
 )
 
 DURATION_PATTERN = re.compile(r"\b\d+( ?s)\b")
@@ -53,6 +54,11 @@ def install_script(script_path: Path, target_path: Path) -> None:
 def init_repository(directory: Path) -> None:
     """Make the directory a git repository with no commit."""
     subprocess.run(["git", "init", "-q", "-b", "main"], check=True, cwd=directory)
+
+
+def add_origin(directory: Path, url: str) -> None:
+    """Add the remote origin with the URL to the directory's repository."""
+    subprocess.run(["git", "remote", "add", "origin", url], check=True, cwd=directory)
 
 
 def add_linked_worktree(repository: Path, linked_worktree: Path) -> None:
@@ -512,23 +518,72 @@ def read_project_state(directory: Path = Path()) -> dict[str, object]:
     return dict(json.loads((directory / STATE_FILE).read_text()))
 
 
-def read_project_journal(directory: Path = Path()) -> list[dict[str, Any]]:
-    """Read the journal events of the directory."""
-    return [json.loads(line) for line in (directory / JOURNAL_FILE).read_text().splitlines()]
+RECORDED_RUN_ID = "20260831T100000Z-observed-0000"
+# The suffixes of the node run files that stay in the run state directory.
+RUN_STATE_FILE_SUFFIXES = ("schema.json", "agent", "home", "store", "handoff", "instruction")
 
 
-def read_record_bytes(directory: Path = Path()) -> dict[str, bytes | None]:
-    """Read the bytes of every file of the directory's run record by relative path, with None for a directory."""
-    run_record = directory / RUN_DIR
+def build_default_run_records_directory() -> Path:
+    """Return the run records directory that a run uses without `run_records_directory`."""
+    return Path.home() / ".workgraph" / "run-records"
+
+
+def create_run_record(run_id: str = RECORDED_RUN_ID) -> Path:
+    """Create the run record of the run id in the repository folder `default` and return it."""
+    run_record = build_default_run_records_directory() / "default" / run_id
+    run_record.mkdir(parents=True, exist_ok=True)
+    return run_record
+
+
+def find_run_record(directory: Path = Path()) -> Path:
+    """Return the run record that the state of the directory names."""
+    return get_run_record(read_project_state(directory))
+
+
+def list_run_records(run_records_directory: Path | None = None) -> list[Path]:
+    """List the run records of every repository folder of the run records directory, sorted."""
+    records_directory = run_records_directory or build_default_run_records_directory()
+    return sorted(path for path in records_directory.glob("*/*") if path.is_dir())
+
+
+def read_directory_bytes(directory: Path) -> dict[str, bytes | None]:
+    """Read the bytes of every file under the directory by relative path, with None for a directory."""
     return {
-        str(path.relative_to(run_record)): None if path.is_dir() else path.read_bytes()
-        for path in run_record.rglob("*")
+        str(path.relative_to(directory)): None if path.is_dir() else path.read_bytes()
+        for path in directory.rglob("*")
     }
 
 
-def read_project_output(node_run_name: str, stream: str, directory: Path = Path()) -> str:
-    """Read the output file of the node run's stream in the directory."""
-    return (directory / RUN_DIR / f"{node_run_name}.{stream}").read_text()
+def read_run_state_and_run_records_bytes(directory: Path = Path()) -> dict[str, bytes | None]:
+    """Read the entries of the run state directory and of the run records directory.
+
+    Each key starts with the root of its entry.
+    """
+    roots = {
+        "run-state": directory / RUN_STATE_DIR,
+        "run-records": build_default_run_records_directory(),
+    }
+    return {
+        f"{root_name}/{relative_path}": entry_bytes
+        for root_name, root in roots.items()
+        for relative_path, entry_bytes in read_directory_bytes(root).items()
+    }
+
+
+def read_project_journal(directory: Path = Path()) -> list[dict[str, Any]]:
+    """Read the journal events of the run record that the state of the directory names."""
+    journal_path = find_run_record(directory) / JOURNAL_FILE_NAME
+    return [json.loads(line) for line in journal_path.read_text().splitlines()]
+
+
+def read_node_run_file(node_run_name: str, suffix: str, directory: Path = Path()) -> str:
+    """Read a node run file: a run state file from the run state directory, else from the run record."""
+    file_directory = (
+        directory / RUN_STATE_DIR
+        if suffix in RUN_STATE_FILE_SUFFIXES
+        else find_run_record(directory)
+    )
+    return (file_directory / f"{node_run_name}.{suffix}").read_text()
 
 
 class AtLeastSeconds:
@@ -652,23 +707,36 @@ def write_record(
     events: list[dict[str, Any]],
     map_node_names: set[str],
     output_files: dict[str, str] | None = None,
-) -> None:
+    run_id: str = RECORDED_RUN_ID,
+) -> Path:
     """Write the journal, the given output files, and an empty file per other stream.
 
-    A map node run has no output files.
+    The files go to the run record of the run id, and the state of the base directory names it.
+    A map node run has no output files. The state is at the start node of the run event.
     """
-    run_dir = base_directory / RUN_DIR
-    run_dir.mkdir(parents=True, exist_ok=True)
-    (run_dir / "journal.jsonl").write_text(
+    run_record = create_run_record(run_id)
+    (run_record / JOURNAL_FILE_NAME).write_text(
         "".join(json.dumps(journal_event) + "\n" for journal_event in events)
     )
     for journal_event in events:
         node_name = str(journal_event.get("node", "")).partition("#")[0]
         if journal_event["event"] == "start" and node_name not in map_node_names:
             for stream in ("stdout", "stderr"):
-                (run_dir / f"{journal_event['node']}.{stream}").touch()
+                (run_record / f"{journal_event['node']}.{stream}").touch()
     for file_name, content in {"plan#1.stdout": PLAN_STDOUT, **(output_files or {})}.items():
-        (run_dir / file_name).write_bytes(content.encode())
+        (run_record / file_name).write_bytes(content.encode())
+    run_event = events[0]
+    (base_directory / RUN_STATE_DIR).mkdir(parents=True, exist_ok=True)
+    (base_directory / STATE_FILE).write_text(
+        json.dumps(
+            {
+                "workflow": run_event["workflow"],
+                "node": run_event["start"],
+                "run_record": str(run_record),
+            }
+        )
+    )
+    return run_record
 
 
 # A loop through plan and checks, a LIMIT diversion into the ship gate, which parks, a reject
@@ -712,7 +780,14 @@ JOURNAL_ENDED_OUTPUT = """2026-08-31T12:00:00+02:00  run: observed "issue #5"
 
 
 def write_state(project: Path, **state: Any) -> None:
-    (project / STATE_FILE).write_text(json.dumps({"workflow": "observed", **state}))
+    """Replace the state of the project; the new state keeps the run record of the old one."""
+    state_path = project / STATE_FILE
+    previous_state = json.loads(state_path.read_text()) if state_path.exists() else {}
+    kept_state = (
+        {"run_record": previous_state["run_record"]} if "run_record" in previous_state else {}
+    )
+    state_path.parent.mkdir(parents=True, exist_ok=True)
+    state_path.write_text(json.dumps({"workflow": "observed", **kept_state, **state}))
 
 
 FAILED_EVENTS = read_journal_fixture("observed_failed")
@@ -746,8 +821,8 @@ FALLBACK_WITH_NODES_LINES = """[plan#2] Resuming.
 
 
 def append_events(project: Path, *events: dict[str, Any]) -> None:
-    """Append events to the journal, one write per line as the run does."""
-    with (project / JOURNAL_FILE).open("a") as journal_file:
+    """Append events to the journal of the project's run record, one write per line as the run does."""
+    with (find_run_record(project) / JOURNAL_FILE_NAME).open("a") as journal_file:
         for journal_event in events:
             journal_file.write(json.dumps(journal_event) + "\n")
 

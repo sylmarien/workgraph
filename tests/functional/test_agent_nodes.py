@@ -21,11 +21,12 @@ from tests.helpers import (
     build_pi_session_event,
     build_pi_tool_event,
     find_flag_value,
+    find_run_record,
     init_repository,
     mask_durations,
     queue_responses,
+    read_node_run_file,
     read_project_journal,
-    read_project_output,
     read_project_state,
     read_spawn_argv,
     read_spawn_prompts,
@@ -35,7 +36,7 @@ from tests.helpers import (
 )
 from workgraph.cli import main
 from workgraph.harness.harness import OUTCOME_INSTRUCTION
-from workgraph.run import RUN_DIR, is_in_progress
+from workgraph.run import RUN_STATE_DIR, is_in_progress
 
 HARNESS_DONE_RESPONSES = [
     pytest.param("claude", build_outcome_response("done"), id="claude"),
@@ -157,7 +158,7 @@ def test_agent_prompts_over_128_kib_reach_the_harness_on_stdin(
     assert main(["run", "agents", prompt]) == 0
     assert mask_durations(capsys.readouterr().out) == "plan: done\nEND · spent Ns\n"
     assert read_spawn_prompts(project, harness) == [prompt]
-    assert read_project_output("plan#1", "prompt") == prompt
+    assert read_node_run_file("plan#1", "prompt") == prompt
 
 
 @pytest.mark.parametrize(("harness", "response"), HARNESS_DONE_RESPONSES)
@@ -328,7 +329,7 @@ def test_missing_agent_definition_refuses_the_run(
     captured = capsys.readouterr()
     assert captured.out == ""
     assert captured.err == f"{MISSING_PLANNER_MESSAGE}\n"
-    assert not RUN_DIR.exists()
+    assert not RUN_STATE_DIR.exists()
 
 
 def test_an_agent_definition_removed_after_the_load_fails_the_agent_node(
@@ -411,8 +412,15 @@ def test_unspawnable_harness_stops_the_run(
 def test_a_prompt_file_that_cannot_be_written_is_a_spawn_failure(
     project: Path, fake_claude: None, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    # The run record is the one folder under the repository folder `default` of the home.
     write_workflow(
-        project, "sandwich", {"nodes.test.command": "mkdir .workgraph/run/build#1.prompt"}
+        project,
+        "sandwich",
+        {
+            "nodes.test.command": (
+                'sh -c \'mkdir "$(echo "$HOME"/.workgraph/run-records/default/*)"/build#1.prompt\''
+            )
+        },
     )
     queue_responses(project, build_outcome_response("done"))
     assert main(["run", "sandwich", "input"]) == 2
@@ -421,8 +429,9 @@ def test_a_prompt_file_that_cannot_be_written_is_a_spawn_failure(
         mask_durations(captured.out)
         == "plan: done\ntest: pass\nbuild: failure\nfailure at build · spent Ns\n"
     )
+    prompt_path = find_run_record() / "build#1.prompt"
     assert captured.err == (
-        "node 'build': spawn failure: [Errno 21] Is a directory: '.workgraph/run/build#1.prompt'\n"
+        f"node 'build': spawn failure: [Errno 21] Is a directory: '{prompt_path}'\n"
     )
     state = read_project_state()
     assert state["stopped"] == "failure"
@@ -437,7 +446,7 @@ def test_a_codex_schema_file_that_cannot_be_written_is_a_spawn_failure(
         "sandwich",
         {
             "defaults.harness": "codex",
-            "nodes.test.command": "mkdir .workgraph/run/build#1.schema.json",
+            "nodes.test.command": f"mkdir {RUN_STATE_DIR}/build#1.schema.json",
         },
     )
     queue_responses(project, build_codex_response("done"))
@@ -447,7 +456,7 @@ def test_a_codex_schema_file_that_cannot_be_written_is_a_spawn_failure(
         mask_durations(captured.out)
         == "plan: done\ntest: pass\nbuild: failure\nfailure at build · spent Ns\n"
     )
-    schema_path = project / ".workgraph" / "run" / "build#1.schema.json"
+    schema_path = project / RUN_STATE_DIR / "build#1.schema.json"
     assert (
         captured.err == f"node 'build': spawn failure: [Errno 21] Is a directory: '{schema_path}'\n"
     )
@@ -501,7 +510,7 @@ def test_codex_argv_carries_the_definition_model_effort_and_schema(
     assert "Read, Grep" not in argv
     # The response holds no usage event, so the node run adds nothing to the spent cost.
     assert read_project_state()["spent_cost"] == 0
-    schema_path = project / ".workgraph" / "run" / "plan#1.schema.json"
+    schema_path = Path(f"{project}/.workgraph/run-state/plan#1.schema.json")
     assert find_flag_value(argv, "--output-schema") == str(schema_path)
     # Codex structured output is OpenAI strict mode.
     schema = json.loads(schema_path.read_text())
@@ -530,8 +539,8 @@ def test_a_node_run_of_a_harness_other_than_codex_writes_no_schema_file(
     queue_responses(project, response)
     assert main(["run", "agents", "issue #9"]) == 0
     assert mask_durations(capsys.readouterr().out) == "plan: done\nEND · spent Ns\n"
-    assert read_project_output("plan#1", "prompt") == "issue #9"
-    assert list((project / ".workgraph" / "run").glob("*.schema.json")) == []
+    assert read_node_run_file("plan#1", "prompt") == "issue #9"
+    assert list((project / RUN_STATE_DIR).glob("*.schema.json")) == []
 
 
 @pytest.mark.parametrize("sandbox", ["read-only", "", "future-sandbox"])
@@ -756,7 +765,7 @@ def test_a_codex_node_run_keeps_the_jsonl_in_its_stdout_file(
     response = build_codex_response("done")
     queue_responses(project, response)
     assert main(["run", "agents", "input"]) == 0
-    assert read_project_output("plan#1", "stdout") == f"{response}\n"
+    assert read_node_run_file("plan#1", "stdout") == f"{response}\n"
 
 
 def test_pi_argv_carries_the_definition_body_model_effort_and_outcome_instruction(
@@ -890,11 +899,21 @@ def test_copilot_argv_carries_the_definition_model_effort_and_outcome_instructio
     assert find_flag_value(argv, "--reasoning-effort") == "medium"
     assert find_flag_value(argv, "--agent") == "planner"
     assert find_flag_value(argv, "--output-format") == "json"
-    agent_directory = project / RUN_DIR / "plan#1.agent"
-    assert find_flag_value(argv, "--add-dir") == str(agent_directory.absolute())
-    agent_file = (agent_directory / ".github" / "agents" / "planner.agent.md").read_text()
-    assert "You are the planner." in agent_file
-    assert OUTCOME_INSTRUCTION in agent_file
+    agent_directory = f"{project}/.workgraph/run-state/plan#1.agent"
+    assert find_flag_value(argv, "--add-dir") == agent_directory
+    agent_file = Path(agent_directory) / ".github" / "agents" / "planner.agent.md"
+    assert agent_file.read_text() == (
+        '---\nname: "planner"\ndescription: "Plans the work."\n---\n'
+        "You are the planner.\n\n"
+        "Your final message is a single JSON object and nothing else. "
+        "Write no sentence before or after it, and no explanation outside it. "
+        "Do not wrap it in a code fence. Put every explanation in the handoff field. "
+        "The object matches this JSON schema: "
+        '{"type": "object", "properties": {"outcome": {"enum": ["done"]}, "handoff": '
+        '{"type": "string", "description": '
+        '"Optional free text delivered to the next node of the workflow."}}, '
+        '"required": ["outcome"]}\n'
+    )
     assert "--allow-tool" not in argv and "--available-tools" not in argv
 
 

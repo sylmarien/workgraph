@@ -39,7 +39,7 @@ A defect without a diagnosis passes through `diagnose` before `design`. The
 after `diagnose`. It discards every uncommitted change and untracked file,
 including those present before the run started. It keeps ignored files,
 untracked nested repositories, every commit, and every untracked file under
-`.workgraph/`, the run record included. It restores a tracked file under
+`.workgraph/`, the run state directory included. It restores a tracked file under
 `.workgraph/` to its committed content.
 
 The `test` node fails on an uncommitted change or an untracked file outside
@@ -283,8 +283,9 @@ node run's session is resumed too.
   prompt, the model, and the effort of its fresh spawn. A fresh Amp spawn
   passes `--no-archive-after-execute`, which keeps the agent session
   resumable.
-- The first node run of a node starts fresh. A new `run` wipes the run record,
-  so its first node run of each node starts fresh.
+- The first node run of a node starts fresh. A new `run` wipes the run state
+  directory and creates a new run record, so its first node run of each node
+  starts fresh.
 - An interruption during an agent node run that is not fanned out stores the
   session the node run's stdout names. When the stdout names none, it stores
   the session the node run resumed. The grace entry of the following
@@ -385,17 +386,19 @@ A command node receives no run input. It receives the store, its incoming
 handoff, and the instruction in files, fanned-out command nodes included:
 
 - A command node with `read` finds one file per delivered slot, named after
-  the slot, in the directory `<run dir>/<node run>.store/`. The environment
-  variable `WORKGRAPH_STORE` holds the directory path. The directory exists
-  even when it holds no file.
+  the slot, in the directory `<run state directory>/<node run>.store/`. The
+  environment variable `WORKGRAPH_STORE` holds the directory path. The
+  directory exists even when it holds no file.
 - A command node with an incoming handoff finds the handoff text in the file
-  `<run dir>/<node run>.handoff`. The environment variable `WORKGRAPH_HANDOFF`
-  holds the file path. This applies with or without `read`.
+  `<run state directory>/<node run>.handoff`. The environment variable
+  `WORKGRAPH_HANDOFF` holds the file path. This applies with or without
+  `read`.
 - A command node run that starts while the run state holds an instruction finds
-  the text in the file `<run dir>/<node run>.instruction`. The environment
-  variable `WORKGRAPH_INSTRUCTION` holds the file path. This applies with or
-  without `read` and with or without an incoming handoff.
-- All paths are absolute. The files hold UTF-8 text.
+  the text in the file `<run state directory>/<node run>.instruction`. The
+  environment variable `WORKGRAPH_INSTRUCTION` holds the file path. This
+  applies with or without `read` and with or without an incoming handoff.
+- All paths are absolute. The run state directory is `.workgraph/run-state/`
+  of the target directory. The files hold UTF-8 text.
 - `WORKGRAPH_STORE` is unset for a node without `read`, `WORKGRAPH_HANDOFF` is
   unset when the node has no incoming handoff, and `WORKGRAPH_INSTRUCTION` is
   unset when the run state holds no instruction. In each case workgraph removes
@@ -435,10 +438,14 @@ of that node:
 
 ## Journal events
 
-The journal at `.workgraph/run/journal.jsonl` holds the facts that `show-node`,
-`show-journal`, and `show-journal --graph` render. These events carry them:
+The journal `journal.jsonl` of the run record holds the facts that
+`show-node`, `show-journal`, and `show-journal --graph` render. These events carry them:
 
-- `run` carries `start`, the start node of the workflow.
+- `run` carries `start`, the start node of the workflow, and `directory`, the
+  absolute path of the target directory. workgraph normalizes the path and
+  resolves no symbolic link. `run` also carries `repository`, the repository name (see
+  [Commands](commands.md)). The event has no `repository` when the
+  repository folder is `default`.
 - `mount_skipped` carries `mount`, the catalog name of a skipped optional
   mount, and `source`, its source after `~` expansion, or `@tree` or `@git`.
   `run` writes one event per skipped mount after the `run` event, and `resume`
@@ -675,8 +682,8 @@ Rules, all validated at load time:
   ```
   <command>
   exit <code>
-  <run dir>/<node run>.stdout
-  <run dir>/<node run>.stderr
+  <run record>/<node run>.stdout
+  <run record>/<node run>.stderr
 
   stdout:
   <last 100 lines of stdout>
@@ -688,8 +695,10 @@ Rules, all validated at load time:
   `<command>` is the node's `command` string as the workflow file declares it.
   For a script node, it is the interpreter path and the script path joined
   into one shell-quoted line.
-  `<code>` is the exit code of the process. Both paths are absolute. The text
-  has no trailing newline.
+  `<code>` is the exit code of the process. Both paths are absolute and name
+  the output files in the run record. A node run in a container reads these
+  paths only through a mount that holds them. The text has no trailing
+  newline.
 - A section decodes the output file as UTF-8. An invalid byte reads as `�`.
 - A section splits the output on `\n` only, drops the empty piece after a final
   newline, and keeps the last 100 lines. An output of 100 lines or fewer

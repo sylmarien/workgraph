@@ -388,6 +388,53 @@ def test_load_user_configuration_merges_sandboxing_podman_and_harnesses_key_by_k
     }
 
 
+def test_load_user_configuration_without_the_key_returns_the_default_run_records_directory(
+    target_with_home_and_target_configuration_files: Path, home: Path
+) -> None:
+    user_configuration = load_user_configuration(target_with_home_and_target_configuration_files)
+
+    assert user_configuration.run_records_directory == f"{home}/.workgraph/run-records"
+
+
+@pytest.mark.parametrize(
+    ("configured_directory", "expected_directory_template"),
+    [("/srv/records", "/srv/records"), ("~", "{home}"), ("~/records", "{home}/records")],
+    ids=["absolute", "tilde", "tilde-slash"],
+)
+def test_load_user_configuration_expands_the_tilde_of_the_run_records_directory(
+    home: Path, project: Path, configured_directory: str, expected_directory_template: str
+) -> None:
+    write_user_configuration(home, "every_key", {"run_records_directory": configured_directory})
+
+    user_configuration = load_user_configuration(project)
+
+    assert user_configuration.run_records_directory == expected_directory_template.format(home=home)
+
+
+@pytest.mark.parametrize(
+    ("target_run_records_directory", "expected_directory"),
+    [("/srv/target-records", "/srv/target-records"), (None, "/srv/home-records")],
+    ids=["target-and-home", "home-only"],
+)
+def test_load_user_configuration_takes_the_run_records_directory_of_the_strongest_file_that_sets_it(
+    home: Path,
+    project: Path,
+    tmp_path: Path,
+    target_run_records_directory: str | None,
+    expected_directory: str,
+) -> None:
+    target = tmp_path / "target"
+    target.mkdir()
+    write_user_configuration(home, "every_key", {"run_records_directory": "/srv/home-records"})
+    write_user_configuration(
+        target, "every_key", {"run_records_directory": target_run_records_directory}
+    )
+
+    user_configuration = load_user_configuration(target)
+
+    assert user_configuration.run_records_directory == expected_directory
+
+
 def test_load_user_configuration_takes_sandboxing_from_the_invocation_configuration_file_over_the_home_one(
     target_with_home_and_target_configuration_files: Path, project: Path
 ) -> None:

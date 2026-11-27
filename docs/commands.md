@@ -5,9 +5,11 @@
   directory. The input is free text, typically an issue ref like `#12`.
   `run` refuses a directory that holds a stopped run: it prints
   `a run is stopped at <node>; resume it, or pass --discard to start a new run`
-  on stderr, exits 1, and keeps the record. A malformed state file makes `run`
-  refuse the same way, with the `malformed run state at <path>: <reason>` line.
-  `--discard` wipes that record and starts a new run. `run` reads the
+  on stderr, exits 1, and keeps the run state directory. A malformed state file
+  makes `run` refuse the same way, with the
+  `malformed run state at <path>: <reason>` line. A refused `run` creates no
+  run record. `--discard` wipes the run state directory and starts a new run.
+  `run` reads the
   [configuration files](configuration.md) of the target level, the invocation
   level, and the home level before it takes the lock.
   With sandboxing `"podman"`, `run` applies the podman check before the lock
@@ -54,8 +56,8 @@
     one.
 - `workgraph show-node <node>#<n>` — review one node run of the run in the
   current directory; `<node>` alone names the node's last node run. The
-  command reads only the run record and needs no workflow file, with and
-  without `--follow`. Times are local ISO 8601. Every header label pads to
+  command reads only the state and the run record and needs no workflow file,
+  with and without `--follow`. Times are local ISO 8601. Every header label pads to
   the width of `started  `, so `fallback` is followed by one space and
   `session` by two. The header lists, in order:
   - the start time, then `resumed <predecessor>` when the node run resumed an
@@ -102,6 +104,8 @@
   - `no output file <path>`
   - `the run record in <dir> predates the current format`, when the `run`
     event has no `start`
+  - `malformed run state at <path>: <reason>`, when the state is not a JSON
+    object with string `workflow`, `node`, and `run_record`
 
   `--follow` keeps the view current while the run writes. `show-node
   --follow` prints, in order:
@@ -121,8 +125,8 @@
   output and the markers first.
 - `workgraph show-journal` — list the events of the run in the current
   directory, one line per event, each starting with the local ISO 8601 time.
-  The command reads only the run record and needs no workflow file, with
-  `--graph` and with `--follow`. The lines are:
+  The command reads only the state and the run record and needs no workflow
+  file, with `--graph` and with `--follow`. The lines are:
   - `run: <workflow> "<input>"`
   - `mount '<name>' skipped: <source> is missing`
   - `variable <variable> of '<entry>' skipped: host variable <source> is not set`
@@ -168,8 +172,8 @@
     is gone
   - `the run record in <dir> predates the current format`, when the `run`
     event has no `start`
-  - `malformed run state at <path>: <reason>`, when the run has no stop event
-    and its run state is not a JSON object with string `workflow` and `node`
+  - `malformed run state at <path>: <reason>`, when the state is not a JSON
+    object with string `workflow`, `node`, and `run_record`
 
   `--follow` keeps the view current while the run writes. `show-journal
   --follow` prints, in order:
@@ -230,14 +234,14 @@ same output as the command without `--follow`. It exits 0 at its end, and
 130 on Ctrl-C. Two conditions end it with a message on stderr and exit 1:
 - `the run stopped without a stop event`: the run's process exited between
   events.
-- `the run was replaced`: the journal shrank or is gone; a new `run` wiped
-  the record.
+- `the run was replaced`: the state is missing, or the state names another
+  run record.
 
 Every subcommand takes `--directory <dir>` ahead of it:
 `workgraph --directory <dir> run <workflow> "<input>"`. The directory `<dir>`
 is the target directory; without the flag, it is the current directory. The
-flag names the directory that the run executes in, stores its run record in,
-and resolves files from first:
+flag names the directory that the run executes in, that holds its run state
+directory, and that the commands resolve files from first:
 
 - `run`, `resume`, `status`, `viz`, and `list-workflows` resolve a workflow, an
   agent definition, and a script from the strongest level that holds the file.
@@ -250,22 +254,54 @@ and resolves files from first:
   directory counts once, under the label of the stronger level. Without the
   flag, the target level and the invocation level are one level with the label
   `target`.
-- Nodes execute in `<dir>`, and the run record is stored there:
-  - `.workgraph/run/state.json`: the run state.
-  - `.workgraph/run/journal.jsonl`: the journal, one JSON event per line.
-  - `.workgraph/run/<node>#<n>.stdout` and `.stderr`: the output of every
-    command and agent node run, `n` counting the node's node runs from 1.
-  - `.workgraph/run/<node>#<n>.prompt`: the prompt that the last spawn of an
-    agent node run reads on stdin.
-  - `.workgraph/run/<node>#<n>.schema.json`: the outcome schema that every
-    spawn of a Codex agent node run reads through `--output-schema`.
-  - `.workgraph/run/<node>#<n>.resume.stdout` and `.resume.stderr`: the output
-    of a resumed spawn, present only after a fallback (see
+- Nodes execute in `<dir>`. The run keeps its state in the run state
+  directory `<dir>/.workgraph/run-state/`, and it writes its run record to
+  `<run records directory>/<repository>/<run id>/`. The
+  [configuration](configuration.md#run-records-directory) sets the run records
+  directory.
+- The run record holds the files whose path only the workgraph process uses:
+  - `journal.jsonl`: the journal, one JSON event per line.
+  - `workflow.toml`: a copy of the workflow file that the last `run` or
+    `resume` loaded. `resume` replaces it right before the `resume` event. A
+    refused `resume` leaves it unchanged.
+  - `<node>#<n>.stdout` and `.stderr`: the output of every command and agent
+    node run, `n` counting the node's node runs from 1.
+  - `<node>#<n>.prompt`: the prompt that the last spawn of an agent node run
+    reads on stdin.
+  - `<node>#<n>.resume.stdout` and `.resume.stderr`: the output of a resumed
+    spawn, present only after a fallback (see
     [Agent sessions](workflow-files.md#agent-sessions)).
-
-  `run` wipes `.workgraph/run/` when its previous run reached `END`, and the
-  record of a stopped run only with `--discard`; `resume` appends to it.
-  The run holds a lock on `.workgraph/run.lock` while it is in progress. The
+- `<repository>` is the repository name: the last component of the URL of the
+  remote `origin` of `<dir>`, without a trailing `.git`. The folder is
+  `default` without the remote `origin`, outside git, and for an empty name,
+  `.`, or `..`. `<run id>` is
+  `<UTC start time>-<workflow>-<4 random hex characters>`, for example
+  `20261126T164512Z-implement-3f9a`. Each `/` of the workflow name reads `_`.
+  `run` never writes into an existing folder. When `run` cannot create the
+  run record, an existing folder included, it prints
+  `cannot create the run record <path>: <reason>` on stderr and exits 1.
+  `<reason>` is the `strerror` of the operating system error. The run state
+  directory stays unchanged.
+- The run state directory holds the state and the files that the process of a
+  node run reads by path:
+  - `state.json`: the run state. Its key `run_record` holds the absolute path
+    of the run record.
+  - `<node>#<n>.schema.json`: the outcome schema that every spawn of a Codex
+    agent node run reads through `--output-schema`.
+  - `<node>#<n>.agent`, `.home`, `.store`, `.handoff`, and `.instruction`: the
+    agent file of a Copilot node run, the home directory of a node run in a
+    container, and the files that `WORKGRAPH_STORE`, `WORKGRAPH_HANDOFF`, and
+    `WORKGRAPH_INSTRUCTION` name.
+  - `mounts/<name>`: the prepared directory of a prepared mount.
+- `run` wipes the run state directory when its previous run reached `END`,
+  when the directory holds no state, and with `--discard`. Each `run` creates
+  a new run record. `resume` appends to the run record that the state names.
+  When that run record is not a directory, `resume` prints
+  `no run record at <path>; nothing to resume` on stderr, exits 1, and changes
+  nothing. `<path>` is the `run_record` value of the state. workgraph never
+  removes a run record. The user removes a run record by hand.
+- The `.gitignore` of a project lists `.workgraph/run-state/`.
+- The run holds a lock on `.workgraph/run.lock` while it is in progress. The
   file stays on disk after the run.
 - `resume` reads the state from `<dir>` and re-resolves the workflow from the
   levels of `<dir>`.

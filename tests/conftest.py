@@ -1,5 +1,6 @@
 """Shared fixtures of the test suites."""
 
+import os
 import time
 from collections.abc import Iterator
 from datetime import UTC, datetime, tzinfo
@@ -21,8 +22,10 @@ def home(tmp_path: Path) -> Path:
 
 
 @pytest.fixture(autouse=True)
-def fixed_environment(home: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """Fix the color, terminal size, time zone, and home of every test."""
+def fixed_environment(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[None]:
+    """Fix the color, terminal size, time zone, home, and git ceiling directory of every test."""
     for name in ("NO_COLOR", "FORCE_COLOR", "COLORTERM"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("TERM", "xterm-256color")
@@ -30,6 +33,7 @@ def fixed_environment(home: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[N
     monkeypatch.setenv("LINES", "24")
     monkeypatch.setenv("TZ", "TEST-2")
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", os.path.realpath(tmp_path.parent))
     time.tzset()
     yield
     monkeypatch.undo()

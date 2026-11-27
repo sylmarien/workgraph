@@ -20,13 +20,14 @@ from tests.helpers import (
     build_start_event,
     build_text_block,
     find_event_index,
+    find_run_record,
     read_journal_fixture,
     read_transcript,
     write_record,
     write_workflow,
 )
 from workgraph.cli import main
-from workgraph.run import JOURNAL_FILE, LOCK_FILE, RUN_DIR
+from workgraph.run import LOCK_FILE
 from workgraph.view import show
 
 CHECKS_HANDOFF = "test:\nGreen."
@@ -173,7 +174,7 @@ def test_raw_prints_the_stream_json_file_unchanged(
 def test_bytes_that_are_not_utf8_print_as_the_replacement_character(
     recorded_project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    (recorded_project / RUN_DIR / "lint#1.stdout").write_bytes(b"caf\xe9\n")
+    (find_run_record(recorded_project) / "lint#1.stdout").write_bytes(b"caf\xe9\n")
     assert main(["show-node", "lint#1"]) == 0
     assert "\n── stdout ──\ncaf�\n\n── stderr ──\n" in capsys.readouterr().out
 
@@ -296,7 +297,7 @@ def test_node_run_in_progress_shows_running_and_exits_zero(
 ) -> None:
     write_record(recorded_project, TEST_2_RUNNING_EVENTS, {"checks"})
     hold_run_lock(recorded_project)
-    (recorded_project / RUN_DIR / "test#2.stdout").write_text(
+    (find_run_record(recorded_project) / "test#2.stdout").write_text(
         build_assistant_event(build_text_block("Working.")) + '\n{"type": "assis'
     )
     assert main(["show-node", "test"]) == 0
@@ -383,7 +384,7 @@ def test_a_node_run_cut_by_a_resume_shows_interrupted_without_a_duration(
 def test_a_trailing_partial_journal_line_is_dropped(
     recorded_project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    with (recorded_project / JOURNAL_FILE).open("a") as journal_file:
+    with (find_run_record(recorded_project) / "journal.jsonl").open("a") as journal_file:
         journal_file.write('{"event": "sto')
     assert main(["show-node", "checks#2"]) == 0
     assert capsys.readouterr().out.startswith("checks#2\n")
@@ -413,10 +414,11 @@ def test_missing_node_run_is_an_error(
 def test_a_missing_output_file_is_an_error(
     recorded_project: Path, capsys: pytest.CaptureFixture[str], stream: str
 ) -> None:
-    (recorded_project / RUN_DIR / f"test#2.{stream}").unlink()
+    output_path = find_run_record(recorded_project) / f"test#2.{stream}"
+    output_path.unlink()
     assert main(["show-node", "test#2"]) == 1
     output, error_output = capsys.readouterr()
-    assert error_output == f"no output file .workgraph/run/test#2.{stream}\n"
+    assert error_output == f"no output file {output_path}\n"
     assert output == ""
 
 
@@ -856,9 +858,10 @@ def test_a_missing_resumed_output_file_is_an_error(
     recorded_project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     write_record(recorded_project, PLAN_2_FELL_BACK_EVENTS, {"checks"}, RESUMED_SPAWN_OUTPUT)
-    (recorded_project / RUN_DIR / "plan#2.resume.stdout").unlink()
+    output_path = find_run_record(recorded_project) / "plan#2.resume.stdout"
+    output_path.unlink()
     assert main(["show-node", "plan#2"]) == 1
-    assert capsys.readouterr().err == "no output file .workgraph/run/plan#2.resume.stdout\n"
+    assert capsys.readouterr().err == f"no output file {output_path}\n"
 
 
 def test_an_escalated_map_node_run_shows_the_escalation_under_outcome(
@@ -905,11 +908,12 @@ def test_a_failed_command_node_run_prints_its_handoff(
     write_workflow(project, "loop")
     assert main(["run", "loop", "input"]) == 0
     capsys.readouterr()
+    run_record = find_run_record(project)
     assert main(["show-node", "check#1"]) == 0
     assert capsys.readouterr().out.endswith(
         "\n── handoff ──\n"
         "sh -c 'test -f flag || { touch flag; exit 1; }'\n"
         "exit 1\n"
-        f"{project / RUN_DIR / 'check#1.stdout'}\n"
-        f"{project / RUN_DIR / 'check#1.stderr'}\n\n"
+        f"{run_record / 'check#1.stdout'}\n"
+        f"{run_record / 'check#1.stderr'}\n\n"
     )

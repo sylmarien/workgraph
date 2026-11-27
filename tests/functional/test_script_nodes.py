@@ -12,13 +12,14 @@ from tests.helpers import (
     FIXTURES_DIR,
     build_outcome_response,
     find_event,
+    find_run_record,
     mask_durations,
     queue_agent_responses,
     write_script,
     write_workflow,
 )
 from workgraph.cli import main
-from workgraph.run import RUN_DIR
+from workgraph.run import RUN_STATE_DIR
 
 RECORD_SCRIPT_TEXT = (FIXTURES_DIR / "scripts" / "record_script_run.py").read_text()
 
@@ -62,7 +63,7 @@ def test_a_node_with_a_command_and_a_script_refuses_the_run(
     assert captured.err == (
         "minimal: node 'check': 'script': a node cannot declare both 'command' and 'script'\n"
     )
-    assert not RUN_DIR.exists()
+    assert not RUN_STATE_DIR.exists()
 
 
 def test_a_script_node_runs_the_resolved_file_with_the_interpreter_of_workgraph(
@@ -129,8 +130,8 @@ def test_a_failed_script_delivers_the_command_handoff_to_its_fail_target(
         "text": (
             f"{shlex.join([sys.executable, str(script_path)])}\n"
             "exit 1\n"
-            f"{project / RUN_DIR / 'check#1.stdout'}\n"
-            f"{project / RUN_DIR / 'check#1.stderr'}"
+            f"{find_run_record(project) / 'check#1.stdout'}\n"
+            f"{find_run_record(project) / 'check#1.stderr'}"
         ),
     }
 

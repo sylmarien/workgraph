@@ -47,9 +47,9 @@ class AgentInvocation:
     model: str
     effort: str
     outcomes: list[str]
-    # The absolute path of the run record file that holds the node run's outcome schema.
+    # The absolute path of the run state directory file that holds the node run's outcome schema.
     outcome_schema_path: Path
-    # The absolute path of the directory where the node run writes its agent files.
+    # The absolute path of the run state directory folder where the node run writes its agent files.
     agent_directory: Path
     allowed_tools: str | None = None
     sandbox: str = "workspace-write"

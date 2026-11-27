@@ -1,5 +1,6 @@
 """Reading of the git state of a directory."""
 
+import re
 import subprocess
 from pathlib import Path
 
@@ -38,6 +39,19 @@ def read_working_tree_git_directory(directory: Path) -> Path | None:
     """Return the working tree git directory of the directory, or None on failure."""
     git_directory_output = read_git_output(directory, "rev-parse", "--absolute-git-dir")
     return None if git_directory_output is None else Path(git_directory_output)
+
+
+def read_repository_name(directory: Path) -> str | None:
+    """Return the last component of the directory's origin URL without its .git suffix.
+
+    It returns None on failure, and when the name is empty, `.`, or `..`.
+    """
+    origin_url = read_git_output(directory, "remote", "get-url", "origin")
+    if origin_url is None:
+        return None
+    last_component = re.split("[/:]", origin_url.rstrip("/"))[-1]
+    repository_name = last_component.removesuffix(".git")
+    return None if repository_name in ("", ".", "..") else repository_name
 
 
 def read_head(directory: Path) -> str | None:

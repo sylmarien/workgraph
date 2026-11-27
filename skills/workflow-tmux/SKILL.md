@@ -17,11 +17,10 @@ directory without one. Use its absolute path when checking run files.
    immediately before launching the background command. Launch the run and
    print the follow line as the `workflow` skill states.
 3. Wait until one of two conditions holds:
-   - The first line of `<run directory>/.workgraph/run/journal.jsonl`, read
-     with `head -n 1`, is a `run` event whose `time` is not earlier than the
-     launch time. Compare the times as strings in the format above. The
-     journal check prevents attaching to the previous run before its record
-     is replaced.
+   - `<run directory>/.workgraph/run-state/state.json` holds `run_record`,
+     and the first line of `<run_record>/journal.jsonl`, read with
+     `head -n 1`, is a `run` event whose `time` is not earlier than the launch
+     time. Compare the times as strings in the format above.
    - The background command has stopped.
 4. If the background command stopped with exit code 1, open no pane.
    Otherwise, open the viewer once:

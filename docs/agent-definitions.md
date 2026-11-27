@@ -17,8 +17,10 @@ The run input names a GitHub issue. Read it, implement it, write tests.
 - The body is the agent's prompt. Claude receives it as the subagent prompt
   through `--agents`; Codex receives it as `developer_instructions`; Pi
   receives it as `--system-prompt`; Copilot receives it as the body of an
-  agent file that `--agent` loads from the run directory; Amp receives it in
-  the argument `--execute=<message>` of a fresh spawn, where `<message>` is
+  agent file that `--agent` loads from the directory
+  `.workgraph/run-state/<node run>.agent/` of the run state directory; Amp
+  receives it in the argument `--execute=<message>` of a fresh spawn, where
+  `<message>` is
   the body, a blank line, then the outcome instruction. The run input, plus
   any handoff,
   arrives on stdin as the user message of a fresh session; a resumed session
@@ -98,9 +100,9 @@ The run input names a GitHub issue. Read it, implement it, write tests.
   unknown tool name. Pi exits 1 on an unknown provider.
 - workgraph requires the agent to report an outcome from the node's
   `outcomes` via an injected JSON schema. The schema goes to Claude as
-  `--json-schema`, to Codex as `--output-schema` with the run record file
-  `.workgraph/run/<node run>.schema.json`, to Pi in the instruction of
-  `--append-system-prompt`, to Copilot in the agent file body, and to Amp in
+  `--json-schema`, to Codex as `--output-schema` with the run state directory
+  file `.workgraph/run-state/<node run>.schema.json`, to Pi in the instruction
+  of `--append-system-prompt`, to Copilot in the agent file body, and to Amp in
   the `--execute` message; the final Codex agent message, the final Pi
   assistant message, the final Copilot assistant message, and the `result`
   line of Amp carry the JSON. A malformed outcome report

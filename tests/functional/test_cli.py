@@ -183,8 +183,8 @@ def test_help_lists_the_commands_and_describes_the_directory_flag(
         "  -h, --help            show this help message and exit\n"
         "  --version             show program's version number and exit\n"
         "  --directory DIRECTORY\n"
-        "                        Directory that the run executes in, stores its run\n"
-        "                        record in, and resolves files from first.\n"
+        "                        Directory that the run executes in, keeps its run\n"
+        "                        state directory in, and resolves files from first.\n"
     )
     assert captured.err == ""
 

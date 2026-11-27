@@ -1,8 +1,8 @@
 """Tests for --follow, driven by a thread appending to a hand-written run record."""
 
 import contextlib
+import fcntl
 import os
-import shutil
 import signal
 from collections.abc import Callable
 from pathlib import Path
@@ -23,6 +23,7 @@ from tests.helpers import (
     JOURNAL_ENDED_OUTPUT,
     PARKED_EVENTS,
     PLAN_2_ENDED_EVENTS,
+    PLAN_TRANSCRIPT,
     RunLockHolder,
     append_events,
     build_assistant_event,
@@ -33,18 +34,24 @@ from tests.helpers import (
     build_text_block,
     build_tool_use_block,
     find_event_index,
+    find_run_record,
+    read_directory_bytes,
     write_record,
 )
 from workgraph.cli import main
-from workgraph.run import JOURNAL_FILE, RUN_DIR, build_node_run_file_path, is_in_progress
+from workgraph.run import (
+    LOCK_FILE,
+    STATE_FILE,
+    is_in_progress,
+)
 from workgraph.view import show
 
 
 def append_output(
     project: Path, output_name: str, output_text: str, *events: dict[str, Any]
 ) -> None:
-    """Append text to a node run output file, then the events to the journal."""
-    with (project / RUN_DIR / output_name).open("a") as output_file:
+    """Append text to a node run output file of the run record, then the events to the journal."""
+    with (find_run_record(project) / output_name).open("a") as output_file:
         output_file.write(output_text)
     append_events(project, *events)
 
@@ -160,82 +167,162 @@ def test_a_run_that_exits_without_a_stop_is_an_error(
     assert error_output == "the run stopped without a stop event\n"
 
 
-def truncate_journal(project: Path) -> None:
-    (project / JOURNAL_FILE).write_text("")
+ANOTHER_RUN_ID = "20260831T110000Z-observed-0001"
 
 
-def unlink_journal(project: Path) -> None:
-    (project / JOURNAL_FILE).unlink()
+def write_another_run_record(project: Path) -> None:
+    """Write the run record of an ended run with another run id and the state that names it."""
+    write_record(project, ENDED_EVENTS, {"checks"}, run_id=ANOTHER_RUN_ID)
 
 
-def start_new_run(project: Path) -> None:
-    """Replace the run record with a longer one, as a new run does."""
-    shutil.rmtree(project / RUN_DIR)
-    write_record(project, ENDED_EVENTS, {"checks"})
+def remove_state(project: Path) -> None:
+    (project / STATE_FILE).unlink()
 
 
-@pytest.mark.parametrize("replace_record", [truncate_journal, unlink_journal, start_new_run])
-@pytest.mark.parametrize("argv", [["show-journal", "--follow"], ["show-node", "test", "--follow"]])
-def test_a_replaced_run_is_an_error(
-    dev_project: Path,
-    capsys: pytest.CaptureFixture[str],
-    queue_actions: Callable[..., None],
-    replace_record: Callable[[Path], None],
-    argv: list[str],
-    hold_run_lock: RunLockHolder,
+# The journal lines of AT_CHECKS_2_EVENTS: the lines up to plan#2's end, then the starts of checks#2.
+AT_CHECKS_2_JOURNAL_LINES = [
+    *JOURNAL_ENDED_OUTPUT.splitlines(keepends=True)[:11],
+    "2026-08-31T12:01:40+02:00  checks#2: started\n",
+    "2026-08-31T12:01:40+02:00  checks/lint#2: started\n",
+    "2026-08-31T12:01:40+02:00  checks/test#2: started\n",
+]
+AT_CHECKS_2_JOURNAL_OUTPUT = "".join(AT_CHECKS_2_JOURNAL_LINES)
+AT_CHECKS_2_WITH_NODES_OUTPUT = "".join(
+    [
+        *(f"[workgraph#] {line}" for line in AT_CHECKS_2_JOURNAL_LINES[:2]),
+        *(f"[plan#1] {line}\n" for line in PLAN_TRANSCRIPT.splitlines()),
+        *(f"[workgraph#] {line}" for line in AT_CHECKS_2_JOURNAL_LINES[2:]),
+    ]
+)
+# The lines that show-node --follow prints for test#2 before its output.
+TEST_2_FOLLOW_HEAD_OUTPUT = """checks/test#2
+started  2026-08-31T12:01:40+02:00
+
+── input ──
+issue #5
+
+── stdout ──
+"""
+
+
+def run_before_the_first_matching_call(
+    monkeypatch: pytest.MonkeyPatch,
+    owner: Any,
+    function_name: str,
+    action: Callable[[], None],
+    is_matching_call: Callable[..., bool] = lambda *_arguments: True,
 ) -> None:
-    write_record(dev_project, AT_CHECKS_2_EVENTS, {"checks"})
-    hold_run_lock(dev_project)
-    queue_actions(lambda: replace_record(dev_project))
-    assert main(argv) == 1
-    assert capsys.readouterr().err == "the run was replaced\n"
+    """Patch the function of the owner to run the action before its first matching call."""
+    real_function = getattr(owner, function_name)
+    action_run = False
+
+    def run_action_then_call(*arguments: Any, **keyword_arguments: Any) -> Any:
+        nonlocal action_run
+        if not action_run and is_matching_call(*arguments):
+            action_run = True
+            action()
+        return real_function(*arguments, **keyword_arguments)
+
+    monkeypatch.setattr(owner, function_name, run_action_then_call)
+
+
+def write_another_run_record_at_the_first_lock_sample(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Model a new run that names its run record in the state after the open of the journal."""
+    # The lock file of an ended run: the lock sample of each read of the journal locks it.
+    (project / LOCK_FILE).touch()
+    run_before_the_first_matching_call(
+        monkeypatch, fcntl, "flock", lambda: write_another_run_record(project)
+    )
 
 
 @pytest.mark.parametrize(
-    "argv", [["show-journal", "--with-nodes", "--follow"], ["show-node", "test", "--follow"]]
+    "change_state",
+    [
+        pytest.param(write_another_run_record, id="state-names-another-run-record"),
+        pytest.param(remove_state, id="state-missing"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("argv", "expected_output"),
+    [
+        pytest.param(["show-journal", "--follow"], AT_CHECKS_2_JOURNAL_OUTPUT, id="show-journal"),
+        pytest.param(["show-node", "test", "--follow"], TEST_2_FOLLOW_HEAD_OUTPUT, id="show-node"),
+    ],
+)
+def test_a_follow_of_a_replaced_run_is_an_error(
+    dev_project: Path,
+    capsys: pytest.CaptureFixture[str],
+    queue_actions: Callable[..., None],
+    change_state: Callable[[Path], None],
+    argv: list[str],
+    expected_output: str,
+    hold_run_lock: RunLockHolder,
+) -> None:
+    first_run_record = write_record(dev_project, AT_CHECKS_2_EVENTS, {"checks"})
+    first_run_record_entries = read_directory_bytes(first_run_record)
+    hold_run_lock(dev_project)
+    queue_actions(lambda: change_state(dev_project))
+    assert main(argv) == 1
+    assert capsys.readouterr() == (expected_output, "the run was replaced\n")
+    assert read_directory_bytes(first_run_record) == first_run_record_entries
+
+
+@pytest.mark.parametrize(
+    ("argv", "expected_output"),
+    [
+        pytest.param(
+            ["show-journal", "--with-nodes", "--follow"],
+            AT_CHECKS_2_WITH_NODES_OUTPUT,
+            id="show-journal",
+        ),
+        pytest.param(["show-node", "test", "--follow"], TEST_2_FOLLOW_HEAD_OUTPUT, id="show-node"),
+    ],
 )
 def test_a_run_replaced_before_the_open_of_its_output_files_is_an_error(
     dev_project: Path,
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
     argv: list[str],
+    expected_output: str,
     hold_run_lock: RunLockHolder,
 ) -> None:
-    write_record(dev_project, AT_CHECKS_2_EVENTS, {"checks"})
+    first_run_record = write_record(dev_project, AT_CHECKS_2_EVENTS, {"checks"})
+    test_2_output_names = {"test#2.stdout", "test#2.stderr"}
+    kept_entries = {
+        entry_name: entry_bytes
+        for entry_name, entry_bytes in read_directory_bytes(first_run_record).items()
+        if entry_name not in test_2_output_names
+    }
     hold_run_lock(dev_project)
 
-    def wipe_then_build_node_run_file_path(
-        directory: Path, node_run_name: str, suffix: str
-    ) -> Path:
-        """Model a new run wiping the record between the read of test#2's start and the open."""
-        if node_run_name == "test#2":
-            shutil.rmtree(dev_project / RUN_DIR, ignore_errors=True)
-        return build_node_run_file_path(directory, node_run_name, suffix)
+    def replace_run() -> None:
+        """Model a new run between the read of test#2's start and the open of its output files."""
+        for output_name in test_2_output_names:
+            (first_run_record / output_name).unlink()
+        write_another_run_record(dev_project)
 
-    monkeypatch.setattr(show, "build_node_run_file_path", wipe_then_build_node_run_file_path)
+    run_before_the_first_matching_call(
+        monkeypatch,
+        Path,
+        "open",
+        replace_run,
+        lambda path, *_arguments: path == first_run_record / "test#2.stdout",
+    )
     assert main(argv) == 1
-    assert capsys.readouterr().err == "the run was replaced\n"
+    assert capsys.readouterr() == (expected_output, "the run was replaced\n")
+    assert read_directory_bytes(first_run_record) == kept_entries
 
 
-def test_a_journal_replaced_before_its_first_read_is_read_anew(
+def test_a_state_that_changes_before_the_first_read_is_read_anew(
     dev_project: Path,
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
     queue_actions: Callable[..., None],
 ) -> None:
     write_record(dev_project, PARKED_EVENTS, {"checks"})
-    run_started = False
-    real_fstat = os.fstat
-
-    def start_new_run_then_fstat(file_descriptor: int) -> os.stat_result:
-        """Model a new run wiping the record before the first freshness check of the journal."""
-        nonlocal run_started
-        if not run_started:
-            run_started = True
-            start_new_run(dev_project)
-        return real_fstat(file_descriptor)
-
-    monkeypatch.setattr(os, "fstat", start_new_run_then_fstat)
+    write_another_run_record_at_the_first_lock_sample(dev_project, monkeypatch)
     queue_actions(lambda: None)
     assert main(["show-journal", "--follow"]) == 0
     assert capsys.readouterr() == (JOURNAL_ENDED_OUTPUT, "")
@@ -544,15 +631,21 @@ def test_show_node_follow_waits_for_the_start_of_the_node_run(
     assert capsys.readouterr() == (PR_1_ENDED_OUTPUT, "")
 
 
-def test_show_node_follow_waits_through_a_new_run_that_wipes_the_record(
+def test_show_node_follow_waits_through_a_new_run_that_replaces_the_state(
     dev_project: Path,
     capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
     queue_actions: Callable[..., None],
 ) -> None:
-    write_record(dev_project, PARKED_EVENTS, {"checks"})
-    queue_actions(lambda: start_new_run(dev_project))
+    first_run_record = write_record(
+        dev_project, ENDED_EVENTS, {"checks"}, {"pr#1.stderr": "pr#1 of the first run\n"}
+    )
+    first_run_record_entries = read_directory_bytes(first_run_record)
+    write_another_run_record_at_the_first_lock_sample(dev_project, monkeypatch)
+    queue_actions(lambda: None)
     assert main(["show-node", "pr", "--follow"]) == 0
     assert capsys.readouterr() == (PR_1_ENDED_OUTPUT, "")
+    assert read_directory_bytes(first_run_record) == first_run_record_entries
 
 
 def test_show_node_follow_on_a_run_that_exits_without_a_stop_is_an_error(
@@ -600,9 +693,10 @@ PLAN_2_ENDED_AFTER_FALLBACK_EVENTS = [
 
 def fall_back(project: Path) -> None:
     """Move plan#2's output aside, open fresh files, then journal the fallback, as a run does."""
+    run_record = find_run_record(project)
     for stream in ("stdout", "stderr"):
-        output_path = project / RUN_DIR / f"plan#2.{stream}"
-        output_path.rename(project / RUN_DIR / f"plan#2.resume.{stream}")
+        output_path = run_record / f"plan#2.{stream}"
+        output_path.rename(run_record / f"plan#2.resume.{stream}")
         output_path.touch()
     append_events(project, build_event("fallback", 95, node="plan#2", error="boom"))
 

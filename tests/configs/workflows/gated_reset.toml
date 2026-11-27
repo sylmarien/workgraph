@@ -35,7 +35,7 @@ outcomes = ["done"]
 done = "snapshot"
 
 [nodes.snapshot]
-command = "cp .workgraph/run/state.json snapshot.json"
+command = "cp .workgraph/run-state/state.json snapshot.json"
 
 [nodes.snapshot.transitions]
 pass = "END"

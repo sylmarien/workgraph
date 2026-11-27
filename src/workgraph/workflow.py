@@ -127,6 +127,7 @@ class WorkflowDefinition(TypedDict):
     defaults: AgentSettings
     nodes: dict[str, NodeDefinition]
     budget: Budget
+    path: str
 
 
 def load_workflow(workflow_name: str, target_directory: Path) -> WorkflowDefinition:
@@ -143,6 +144,7 @@ def load_workflow(workflow_name: str, target_directory: Path) -> WorkflowDefinit
     _resolve_script_paths(workflow_name, workflow["nodes"], target_directory)
     workflow.setdefault("defaults", {})
     workflow.setdefault("budget", {})
+    workflow["path"] = str(path.absolute())
     for node_definition in workflow["nodes"].values():
         node_definition.setdefault("limits", {})
         node_definition.setdefault("transitions", {})

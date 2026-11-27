@@ -1,7 +1,6 @@
 """Read the run record: show-node and show-journal, with or without --follow."""
 
 import json
-import os
 import time
 from collections.abc import Callable, Iterator, Sequence
 from datetime import UTC, datetime
@@ -14,12 +13,13 @@ from workgraph.harness import claude
 from workgraph.harness.harness import Harness, find_harness, split_lines
 from workgraph.run import (
     GREY,
-    JOURNAL_FILE,
+    JOURNAL_FILE_NAME,
     RecordError,
-    build_node_run_file_path,
+    build_run_record_file_path,
     format_duration,
     format_running_line,
     format_stop_line,
+    get_run_record,
     is_in_progress,
     parse_node_name,
     read_state,
@@ -47,28 +47,17 @@ class NotYetRecorded(RecordError):
 
 
 class _LineReader:
-    """Read the complete lines a file gains between calls; hold a trailing partial line.
-
-    The file stays open: a new `run` unlinks it, and os.fstat reports that.
-    """
+    """Read the complete lines a file gains between calls; hold a trailing partial line."""
 
     def __init__(self, path: Path) -> None:
-        self.path = path
         self.file = path.open("rb")
         self.partial_line = b""
-
-    def check_replaced(self) -> None:
-        """Raise when the file was unlinked or shrank: it belongs to a replaced run."""
-        file_stat = os.fstat(self.file.fileno())
-        if file_stat.st_nlink == 0 or file_stat.st_size < self.file.tell():
-            raise RecordError("the run was replaced")
 
     def read_lines(self, include_partial: bool = False) -> list[str]:
         """Return the lines completed since the last call. Bytes that are not UTF-8 read as `�`.
 
         With include_partial, a trailing partial line returns as a line: the writer has exited.
         """
-        self.check_replaced()
         *lines, self.partial_line = (self.partial_line + self.file.read()).split(b"\n")
         if include_partial and self.partial_line:
             lines.append(self.partial_line)
@@ -77,7 +66,7 @@ class _LineReader:
 
 
 class _RunRecord:
-    """The journal events read so far, indexed by node run.
+    """The journal events of the run record that the state names, read so far, indexed by node run.
 
     The record refuses a journal whose run event has no start: a record of an older format.
     read_events() appends the events the run wrote since; a follow calls it on every poll.
@@ -86,8 +75,12 @@ class _RunRecord:
     def __init__(self, directory: Path) -> None:
         self.directory = directory
         no_run_error = NotYetRecorded(f"no run in {directory}")
+        state = read_state(directory)
+        if state is None:
+            raise no_run_error
+        self.run_record = get_run_record(state)
         try:
-            self.journal_reader = _LineReader(directory / JOURNAL_FILE)
+            self.journal_reader = _LineReader(self.run_record / JOURNAL_FILE_NAME)
         except FileNotFoundError:
             raise no_run_error from None
         self.events: list[Event] = []
@@ -96,12 +89,8 @@ class _RunRecord:
         # The stop or resume event that cut each node run: it follows the start without an end.
         self.cutting_events: dict[str, Event] = {}
         self.fallback_events: dict[str, Event] = {}
-        try:
-            self.read_events()
-        except RecordError:
-            # A new `run` wiped the journal between its open and its first read.
-            raise no_run_error from None
-        if not self.events:
+        self.read_events()
+        if self._read_state_of_run_record() is None or not self.events:
             raise no_run_error
         if "start" not in self.events[0]:
             raise RecordError(f"the run record in {directory} predates the current format")
@@ -111,7 +100,10 @@ class _RunRecord:
 
         The run writes its stop before it releases the lock, and a resume takes the lock
         before it writes its event. A read that brings events after a free lock samples again.
+        Every read after the first reads the state first.
         """
+        if self.events:
+            self.read_run_state()
         while True:
             self.in_progress = is_in_progress(self.directory)
             new_events = [json.loads(line) for line in self.journal_reader.read_lines()]
@@ -168,8 +160,18 @@ class _RunRecord:
         return find_harness(start_event["harness"])
 
     def read_run_state(self) -> dict[str, Any]:
-        """Read the run state; a run interrupted before it wrote its state is at the start node."""
-        return read_state(self.directory) or {"node": self.events[0]["start"]}
+        """Return the state; raise `the run was replaced` when it does not name the run record."""
+        state = self._read_state_of_run_record()
+        if state is None:
+            raise RecordError("the run was replaced")
+        return state
+
+    def _read_state_of_run_record(self) -> dict[str, Any] | None:
+        """Return the state; None when the state is missing or names another run record."""
+        state = read_state(self.directory)
+        if state is None or get_run_record(state) != self.run_record:
+            return None
+        return state
 
     @property
     def stop_event(self) -> Event | None:
@@ -615,13 +617,13 @@ def _open_output(
     record: _RunRecord, node_run_name: str, stream: str, resumed_spawn: bool = False
 ) -> _LineReader:
     """Return the reader of one node run output file; a missing file is an error."""
-    output_path = build_node_run_file_path(
-        record.directory, node_run_name, f"resume.{stream}" if resumed_spawn else stream
+    output_path = build_run_record_file_path(
+        record.run_record, node_run_name, f"resume.{stream}" if resumed_spawn else stream
     )
     try:
         return _LineReader(output_path)
     except FileNotFoundError:
-        record.journal_reader.check_replaced()
+        record.read_run_state()
         raise RecordError(f"no output file {output_path}") from None
 
 

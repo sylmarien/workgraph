@@ -25,27 +25,29 @@ from tests.helpers import (
     RunLockHolder,
     build_codex_response,
     build_outcome_response,
+    create_run_record,
     find_event,
     find_flag_value,
+    find_run_record,
+    list_run_records,
     mask_durations,
     queue_responses,
+    read_node_run_file,
     read_project_journal,
-    read_project_output,
     read_project_state,
-    read_record_bytes,
+    read_run_state_and_run_records_bytes,
     read_spawn_argv,
     read_spawn_prompts,
     write_agent,
     write_record,
     write_script,
+    write_state,
     write_workflow,
 )
 from workgraph import run
 from workgraph.cli import main
 from workgraph.run import (
-    JOURNAL_FILE,
     LOCK_FILE,
-    RUN_DIR,
     STATE_FILE,
     is_in_progress,
 )
@@ -57,8 +59,10 @@ def test_loop_of_shell_commands_runs_to_end(
     write_workflow(project, "loop")
     assert main(["run", "loop", "issue #5"]) == 0
     assert mask_durations(capsys.readouterr().out) == "check: fail\ncheck: pass\nEND · spent Ns\n"
+    [run_record] = list_run_records()
     assert read_project_state() == {
         "workflow": "loop",
+        "run_record": str(run_record),
         "input": "issue #5",
         "node": "END",
         "visits": {"check": 2},
@@ -102,13 +106,13 @@ def test_a_second_run_in_the_same_directory_is_rejected(
         write_workflow(project, workflow_name)
     assert main(["run", record_workflow, "input"]) == record_exit_code
     capsys.readouterr()
-    record_bytes = read_record_bytes()
+    record_bytes = read_run_state_and_run_records_bytes()
     hold_run_lock(project)
     monkeypatch.setattr(run, "LOCK_RETRY_TIMEOUT_SECONDS", 0)
     assert main(argv) == 1
     assert capsys.readouterr() == ("", "a run is already in progress in .\n")
     assert is_in_progress(project)
-    assert read_record_bytes() == record_bytes
+    assert read_run_state_and_run_records_bytes() == record_bytes
 
 
 @pytest.fixture
@@ -212,8 +216,10 @@ def test_state_is_written_before_each_node_run(project: Path) -> None:
     write_workflow(project, "chain")
     assert main(["run", "chain", "input"]) == 0
     snapshot = json.loads((project / "snapshot.json").read_text())
+    [run_record] = list_run_records()
     assert snapshot == {
         "workflow": "chain",
+        "run_record": str(run_record),
         "input": "input",
         "node": "second",
         "visits": {"first": 1, "second": 1},
@@ -241,8 +247,10 @@ def test_two_agent_loop_runs_to_end(
         mask_durations(capsys.readouterr().out)
         == "plan: done\nbuild: rework\nplan: done\nbuild: done\nEND · spent Ns\n"
     )
+    [run_record] = list_run_records()
     assert read_project_state() == {
         "workflow": "pair",
+        "run_record": str(run_record),
         "input": "issue #9",
         "node": "END",
         "visits": {"plan": 2, "build": 2},
@@ -347,8 +355,8 @@ def test_a_failed_command_delivers_its_handoff_to_the_agent_it_routes_to(
         "issue #9\n\nHandoff from test:\n"
         "sh -c 'exit 3'\n"
         "exit 3\n"
-        f"{project / RUN_DIR / 'test#1.stdout'}\n"
-        f"{project / RUN_DIR / 'test#1.stderr'}",
+        f"{find_run_record(project) / 'test#1.stdout'}\n"
+        f"{find_run_record(project) / 'test#1.stderr'}",
     ]
     assert "handoff" not in read_project_state()
 
@@ -367,8 +375,8 @@ def test_a_failed_command_delivers_the_last_lines_of_each_node_run_output(
         "issue #9\n\nHandoff from test:\n"
         "sh -c 'echo out; echo err >&2; exit 3'\n"
         "exit 3\n"
-        f"{project / RUN_DIR / 'test#1.stdout'}\n"
-        f"{project / RUN_DIR / 'test#1.stderr'}\n"
+        f"{find_run_record(project) / 'test#1.stdout'}\n"
+        f"{find_run_record(project) / 'test#1.stderr'}\n"
         "\n"
         "stdout:\n"
         "out\n"
@@ -387,8 +395,8 @@ def test_a_failed_command_reports_the_last_100_lines_and_no_section_for_an_empty
     assert find_event(project, "check#1", "end")["handoff"] == (
         "sh -c 'seq 1 150; exit 1'\n"
         "exit 1\n"
-        f"{project / RUN_DIR / 'check#1.stdout'}\n"
-        f"{project / RUN_DIR / 'check#1.stderr'}\n"
+        f"{find_run_record(project) / 'check#1.stdout'}\n"
+        f"{find_run_record(project) / 'check#1.stderr'}\n"
         "\n"
         "stdout:\n"
         f"{last_100_lines}"
@@ -405,31 +413,12 @@ def test_a_failed_command_reads_bytes_that_are_not_utf8_as_the_replacement_chara
     assert find_event(project, "check#1", "end")["handoff"] == (
         "sh -c 'printf \"a\\377b\"; exit 1'\n"
         "exit 1\n"
-        f"{project / RUN_DIR / 'check#1.stdout'}\n"
-        f"{project / RUN_DIR / 'check#1.stderr'}\n"
+        f"{find_run_record(project) / 'check#1.stdout'}\n"
+        f"{find_run_record(project) / 'check#1.stderr'}\n"
         "\n"
         "stdout:\n"
         "a\ufffdb"
     )
-
-
-def test_a_failed_command_reports_absolute_output_paths_under_a_relative_directory(
-    project: Path,
-) -> None:
-    (project / "target").mkdir()
-    write_workflow(project, "loop")
-    assert main(["--directory", "target", "run", "loop", "input"]) == 0
-    handoff_text = (
-        "sh -c 'test -f flag || { touch flag; exit 1; }'\n"
-        "exit 1\n"
-        f"{project / 'target' / RUN_DIR / 'check#1.stdout'}\n"
-        f"{project / 'target' / RUN_DIR / 'check#1.stderr'}"
-    )
-    assert find_event(project / "target", "check#1", "end")["handoff"] == handoff_text
-    assert find_event(project / "target", "check#2", "start")["handoff"] == {
-        "source": "check",
-        "text": handoff_text,
-    }
 
 
 def test_the_handoff_of_a_failed_command_is_delivered_on_resume(
@@ -442,8 +431,8 @@ def test_the_handoff_of_a_failed_command_is_delivered_on_resume(
     handoff_text = (
         "sh -c 'exit 3'\n"
         "exit 3\n"
-        f"{project / RUN_DIR / 'test#1.stdout'}\n"
-        f"{project / RUN_DIR / 'test#1.stderr'}"
+        f"{find_run_record(project) / 'test#1.stdout'}\n"
+        f"{find_run_record(project) / 'test#1.stderr'}"
     )
     assert read_project_state()["handoff"] == ["test", handoff_text]
     queue_responses(project, build_outcome_response("done"))
@@ -464,8 +453,10 @@ def test_resume_after_a_failure_completes_the_run(
     assert mask_durations(capsys.readouterr().out) == (
         "check: failure\nfailure at check · spent Ns\ncheck: pass\nEND · spent Ns\n"
     )
+    [run_record] = list_run_records()
     assert read_project_state() == {
         "workflow": "broken",
+        "run_record": str(run_record),
         "input": "issue #5",
         "node": "END",
         "visits": {"check": 1},
@@ -575,11 +566,12 @@ def test_directory_takes_the_workflow_the_agent_definition_and_the_script_from_t
         "planner": {"description": "planner", "prompt": "You are the planner of the target level."}
     }
     assert (
-        read_project_output("report#1", "stdout", target_directory)
-        == "report of the target level\n"
+        read_node_run_file("report#1", "stdout", target_directory) == "report of the target level\n"
     )
+    [run_record] = list_run_records()
     assert read_project_state(target_directory) == {
         "workflow": "demo",
+        "run_record": str(run_record),
         "input": "input",
         "node": "END",
         "visits": {"plan": 1, "report": 1},
@@ -634,8 +626,10 @@ def test_status_viz_and_resume_resolve_from_the_target_level_in_another_director
     captured = capsys.readouterr()
     assert mask_durations(captured.out) == "approve: accept\nbuild: done\nEND · spent Ns\n"
     assert captured.err == ""
+    [run_record] = list_run_records()
     assert read_project_state(target_directory) == {
         "workflow": "demo",
+        "run_record": str(run_record),
         "input": "input",
         "node": "END",
         "visits": {"plan": 1},
@@ -672,6 +666,26 @@ def test_a_malformed_run_state_exits_with_an_error(
     STATE_FILE.write_text("")
     assert main([command]) == 1
     assert capsys.readouterr() == ("", EMPTY_STATE_ERROR)
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [["status"], ["show-journal"], ["resume"], ["run", "loop", "issue #5"]],
+    ids=["status", "show-journal", "resume", "run"],
+)
+def test_a_state_without_a_run_record_is_a_malformed_run_state(
+    project: Path, capsys: pytest.CaptureFixture[str], arguments: list[str]
+) -> None:
+    write_workflow(project, "loop")
+    write_state(project, workflow="loop", node="check")
+    entries_before = read_run_state_and_run_records_bytes()
+    assert main(arguments) == 1
+    assert capsys.readouterr() == (
+        "",
+        "malformed run state at .workgraph/run-state/state.json:"
+        ' expected a JSON object with string "workflow", "node", and "run_record"\n',
+    )
+    assert read_run_state_and_run_records_bytes() == entries_before
 
 
 def test_status_without_a_run_exits_with_an_error(
@@ -747,10 +761,8 @@ def test_status_reports_the_run_in_progress_from_the_last_start(
             timespec="seconds"
         )
     write_record(project, events, {"verify"})
-    STATE_FILE.write_text(
-        json.dumps({"workflow": "fan", "input": "i", "node": "verify", "spent_time": 65})
-    )
-    with JOURNAL_FILE.open("a") as journal_file:
+    write_state(project, workflow="fan", input="i", node="verify", spent_time=65)
+    with (find_run_record() / "journal.jsonl").open("a") as journal_file:
         journal_file.write('{"event": "sta')
     hold_run_lock(project)
     assert main(["status"]) == 0
@@ -824,6 +836,7 @@ def test_status_reports_an_interrupted_run(
     # No held lock and no stop event: the process died between events.
     write_workflow(project, "loop")
     LOCK_FILE.touch()
+    run_record = create_run_record()
     STATE_FILE.parent.mkdir()
     STATE_FILE.write_text(
         json.dumps(
@@ -833,10 +846,11 @@ def test_status_reports_an_interrupted_run(
                 "node": "check",
                 "spent_time": 3725,
                 "spent_cost": 0.5,
+                "run_record": str(run_record),
             }
         )
     )
-    JOURNAL_FILE.write_text(
+    (run_record / "journal.jsonl").write_text(
         '{"event": "run", "time": "2026-08-30T10:00:00+00:00", "start": "check"}\n'
     )
     assert main(["status"]) == 0
@@ -849,8 +863,13 @@ def test_status_reports_an_interrupted_run_without_a_journal(
     project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     write_workflow(project, "loop")
+    run_record = create_run_record()
     STATE_FILE.parent.mkdir()
-    STATE_FILE.write_text(json.dumps({"workflow": "loop", "input": "i", "node": "check"}))
+    STATE_FILE.write_text(
+        json.dumps(
+            {"workflow": "loop", "input": "i", "node": "check", "run_record": str(run_record)}
+        )
+    )
     assert main(["status"]) == 0
     assert capsys.readouterr().out == "interrupted at check · spent 0s\nspent time: 0 s\n"
 
@@ -889,8 +908,10 @@ def test_a_handled_interrupt_records_a_stop_that_adds_the_cut_node_run_to_the_sp
 ) -> None:
     run_until_the_node_run_interrupts_itself_after_a_second(project)
     assert re.fullmatch(r"interrupted at check · spent [1-9]\d*s\n", capsys.readouterr().out)
+    [run_record] = list_run_records()
     assert read_project_state() == {
         "workflow": "minimal",
+        "run_record": str(run_record),
         "input": "input",
         "node": "check",
         "visits": {"check": 1},
@@ -956,17 +977,24 @@ def test_status_reports_the_first_node_run_of_a_run_in_progress(
 ) -> None:
     write_workflow(project, "minimal", {"nodes.check.command": "workgraph status"})
     assert main(["run", "minimal", "input"]) == 0
-    stdout = read_project_output("check#1", "stdout")
+    stdout = read_node_run_file("check#1", "stdout")
     assert mask_durations(stdout) == "running check#1 Ns… · spent Ns\n"
 
 
 def test_status_reports_a_run_in_progress_before_its_first_node_run(
     project: Path, capsys: pytest.CaptureFixture[str], hold_run_lock: RunLockHolder
 ) -> None:
+    run_record = create_run_record()
     STATE_FILE.parent.mkdir(parents=True)
-    STATE_FILE.write_text(json.dumps({"workflow": "loop", "input": "i", "node": "check"}))
+    STATE_FILE.write_text(
+        json.dumps(
+            {"workflow": "loop", "input": "i", "node": "check", "run_record": str(run_record)}
+        )
+    )
     started = (datetime.now(UTC) - timedelta(seconds=3)).isoformat(timespec="seconds")
-    JOURNAL_FILE.write_text(json.dumps({"event": "run", "time": started, "start": "check"}) + "\n")
+    (run_record / "journal.jsonl").write_text(
+        json.dumps({"event": "run", "time": started, "start": "check"}) + "\n"
+    )
     hold_run_lock(project)
     assert main(["status"]) == 0
     assert mask_durations(capsys.readouterr().out) == "running check Ns… · spent Ns\n"
@@ -976,7 +1004,7 @@ def test_status_after_a_resume_drops_the_previous_stop(project: Path) -> None:
     write_workflow(project, "gated_probe")
     assert main(["run", "gated_probe", "input"]) == 4
     assert main(["resume", "--decision", "reject", "--feedback", "no"]) == 0
-    stdout = read_project_output("probe#1", "stdout")
+    stdout = read_node_run_file("probe#1", "stdout")
     assert mask_durations(stdout) == "running probe#1 Ns… · spent Ns\n"
 
 
@@ -985,10 +1013,17 @@ def test_status_reads_the_stop_from_the_journal(
 ) -> None:
     # A stop in the state without a stop event in the journal is an interruption.
     write_workflow(project, "loop")
+    run_record = create_run_record()
     STATE_FILE.parent.mkdir()
-    state = {"workflow": "loop", "input": "i", "node": "check", "stopped": "failure"}
+    state = {
+        "workflow": "loop",
+        "input": "i",
+        "node": "check",
+        "stopped": "failure",
+        "run_record": str(run_record),
+    }
     STATE_FILE.write_text(json.dumps(state))
-    JOURNAL_FILE.write_text(
+    (run_record / "journal.jsonl").write_text(
         '{"event": "run", "time": "2026-08-30T10:00:00+00:00", "start": "check"}\n'
     )
     assert main(["status"]) == 0

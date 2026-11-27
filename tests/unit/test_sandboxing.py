@@ -18,6 +18,7 @@ from tests.helpers import (
     write_user_configuration,
     write_workflow,
 )
+from workgraph.run import RUN_STATE_DIR
 from workgraph.sandboxing.sandboxing import (
     ContainerMount,
     PreparedDirectory,
@@ -91,7 +92,7 @@ def test_a_symbolic_link_to_a_missing_target_is_a_missing_source(
             workflow,
             user_configuration,
             os.path.realpath(project),
-            str(project / ".workgraph" / "run"),
+            str(project / RUN_STATE_DIR),
         )
     assert str(error.value) == (
         f"{WORKFLOW_NAME}: node 'check': mount 'cache': source {dangling_link} is missing"
@@ -134,7 +135,7 @@ def test_destinations_with_one_normalized_path_clash_and_the_message_names_the_f
             workflow,
             user_configuration,
             os.path.realpath(project),
-            str(project / ".workgraph" / "run"),
+            str(project / RUN_STATE_DIR),
         )
     assert str(error.value) == (
         f"{WORKFLOW_NAME}: node 'check': mounts 'beta' and 'alpha' "
@@ -143,17 +144,17 @@ def test_destinations_with_one_normalized_path_clash_and_the_message_names_the_f
 
 
 @pytest.mark.parametrize(
-    "path_inside_run_record_directory",
+    "path_inside_run_state_directory",
     ["", "node-run.store"],
-    ids=["the-run-record-directory", "a-path-inside-it"],
+    ids=["the-run-state-directory", "a-path-inside-it"],
 )
-def test_a_destination_at_or_inside_the_run_record_directory_is_provided_by_workgraph(
-    project: Path, tmp_path: Path, path_inside_run_record_directory: str
+def test_a_destination_at_or_inside_the_run_state_directory_is_provided_by_workgraph(
+    project: Path, tmp_path: Path, path_inside_run_state_directory: str
 ) -> None:
     cache_source = tmp_path / "cache-source"
     cache_source.mkdir()
-    run_record_directory = project / ".workgraph" / "run"
-    destination = run_record_directory / path_inside_run_record_directory
+    run_state_directory = project / ".workgraph" / "run-state"
+    destination = run_state_directory / path_inside_run_state_directory
     user_configuration = build_user_configuration(
         {"cache": build_mount(cache_source, destination=str(destination))}
     )
@@ -164,7 +165,7 @@ def test_a_destination_at_or_inside_the_run_record_directory_is_provided_by_work
             workflow,
             user_configuration,
             os.path.realpath(project),
-            str(run_record_directory),
+            run_state_directory=str(run_state_directory),
         )
     assert str(error.value) == (
         f"{WORKFLOW_NAME}: node 'check': mount 'cache': "
@@ -199,7 +200,7 @@ def test_the_interpreter_and_script_paths_are_provided_by_workgraph_for_a_script
             workflow,
             user_configuration,
             os.path.realpath(project),
-            str(project / ".workgraph" / "run"),
+            str(project / RUN_STATE_DIR),
         )
     assert str(error.value) == (
         f"{WORKFLOW_NAME}: node 'check': mount 'cache': "
@@ -224,7 +225,7 @@ def test_the_interpreter_paths_pass_for_a_command_node(
         workflow,
         user_configuration,
         os.path.realpath(project),
-        str(project / ".workgraph" / "run"),
+        str(project / RUN_STATE_DIR),
     )
     assert start_check_mounts.resolved_mounts == {
         "cache": Mount(str(cache_source), interpreter_path, read_only=True)
@@ -252,7 +253,7 @@ def test_the_home_path_and_the_target_directory_pass(
         workflow,
         user_configuration,
         os.path.realpath(project),
-        str(project / ".workgraph" / "run"),
+        str(project / RUN_STATE_DIR),
     )
     assert start_check_mounts.resolved_mounts == {
         "cache": Mount(str(cache_source), destination, read_only=True)
@@ -272,7 +273,7 @@ def test_a_name_listed_twice_counts_once(project: Path, tmp_path: Path) -> None:
         workflow,
         user_configuration,
         os.path.realpath(project),
-        str(project / ".workgraph" / "run"),
+        str(project / RUN_STATE_DIR),
     )
     assert start_check_mounts.resolved_mounts == {
         "cache": Mount(str(cache_source), str(cache_source), read_only=True)
@@ -311,7 +312,7 @@ def test_groups_expand_in_place_and_a_name_reached_twice_counts_once(
         workflow,
         user_configuration,
         os.path.realpath(project),
-        str(project / ".workgraph" / "run"),
+        str(project / RUN_STATE_DIR),
     )
 
     assert list(start_check_mounts.resolved_mounts) == ["two", "one"]
@@ -338,7 +339,7 @@ def test_a_network_rule_of_the_access_passes_the_start_check_and_is_neither_kept
         workflow,
         user_configuration,
         os.path.realpath(project),
-        str(project / ".workgraph" / "run"),
+        str(project / RUN_STATE_DIR),
     )
 
     assert start_check_mounts.resolved_mounts == {
@@ -368,7 +369,7 @@ def test_a_variable_entry_of_the_access_passes_the_access_name_rule_and_resolves
         workflow,
         user_configuration,
         os.path.realpath(project),
-        str(project / ".workgraph" / "run"),
+        str(project / RUN_STATE_DIR),
     )
 
     assert start_check_result.resolved_variables == {
@@ -412,7 +413,7 @@ def test_a_variable_set_by_two_entries_fails_and_names_the_first_entry_first(
             workflow,
             user_configuration,
             os.path.realpath(project),
-            str(project / ".workgraph" / "run"),
+            str(project / RUN_STATE_DIR),
         )
 
     assert str(error.value) == (
@@ -441,7 +442,7 @@ def test_the_duplicate_rule_compares_a_variable_that_an_optional_entry_skips(
             workflow,
             user_configuration,
             os.path.realpath(project),
-            str(project / ".workgraph" / "run"),
+            str(project / RUN_STATE_DIR),
         )
 
     assert str(error.value) == (
@@ -469,7 +470,7 @@ def test_an_entry_reached_twice_through_groups_counts_once(
         workflow,
         user_configuration,
         os.path.realpath(project),
-        str(project / ".workgraph" / "run"),
+        str(project / RUN_STATE_DIR),
     )
 
     assert start_check_result.resolved_variables == {
@@ -501,7 +502,7 @@ def test_a_missing_host_variable_of_a_non_optional_entry_fails_the_access_check(
             workflow,
             user_configuration,
             os.path.realpath(project),
-            str(project / ".workgraph" / "run"),
+            str(project / RUN_STATE_DIR),
         )
 
     assert str(error.value) == (
@@ -532,7 +533,7 @@ def test_an_optional_entry_skips_a_missing_host_variable_once_across_nodes_and_k
         workflow,
         user_configuration,
         os.path.realpath(project),
-        str(project / ".workgraph" / "run"),
+        str(project / RUN_STATE_DIR),
     )
 
     assert start_check_result.skipped_variables == [
@@ -562,7 +563,7 @@ def test_a_host_variable_set_to_the_empty_string_counts_as_set(
         workflow,
         user_configuration,
         os.path.realpath(project),
-        str(project / ".workgraph" / "run"),
+        str(project / RUN_STATE_DIR),
     )
 
     assert start_check_result.skipped_variables == []
@@ -623,7 +624,7 @@ def test_the_variable_rules_run_after_the_mount_point_rule_and_the_harness_rules
             workflow,
             user_configuration,
             os.path.realpath(project),
-            str(project / ".workgraph" / "run"),
+            str(project / RUN_STATE_DIR),
         )
 
     assert str(error.value) == build_expected_message(outer_source)
@@ -651,7 +652,7 @@ def test_a_variable_value_with_a_line_break_fails_the_access_check(
             workflow,
             user_configuration,
             os.path.realpath(project),
-            str(project / ".workgraph" / "run"),
+            str(project / RUN_STATE_DIR),
         )
 
     assert str(error.value) == (
@@ -672,7 +673,7 @@ def test_a_variable_line_of_65535_bytes_passes_the_access_check(project: Path) -
         workflow,
         user_configuration,
         os.path.realpath(project),
-        str(project / ".workgraph" / "run"),
+        str(project / RUN_STATE_DIR),
     )
 
     assert start_check_result.resolved_variables == {
@@ -697,7 +698,7 @@ def test_a_variable_line_of_65536_bytes_fails_the_access_check(project: Path) ->
             workflow,
             user_configuration,
             os.path.realpath(project),
-            str(project / ".workgraph" / "run"),
+            str(project / RUN_STATE_DIR),
         )
 
     assert str(error.value) == (
@@ -719,7 +720,7 @@ def test_the_length_rule_counts_the_utf8_bytes_of_the_variable_line(project: Pat
             workflow,
             user_configuration,
             os.path.realpath(project),
-            str(project / ".workgraph" / "run"),
+            str(project / RUN_STATE_DIR),
         )
 
     assert str(error.value) == (
@@ -743,7 +744,7 @@ def test_a_value_with_a_line_break_and_a_long_line_fails_with_the_line_break_mes
             workflow,
             user_configuration,
             os.path.realpath(project),
-            str(project / ".workgraph" / "run"),
+            str(project / RUN_STATE_DIR),
         )
 
     assert str(error.value) == (
@@ -768,7 +769,7 @@ def test_a_skipped_variable_of_an_optional_entry_passes_rule_3(
         workflow,
         user_configuration,
         os.path.realpath(project),
-        str(project / ".workgraph" / "run"),
+        str(project / RUN_STATE_DIR),
     )
 
     assert start_check_result.resolved_variables == {
@@ -1010,7 +1011,7 @@ def test_the_first_node_in_file_order_fails_and_a_fanned_out_node_is_checked(
             workflow,
             user_configuration,
             os.path.realpath(project),
-            str(project / ".workgraph" / "run"),
+            str(project / RUN_STATE_DIR),
         )
     failing_mount = f"{failing_node}-cache"
     assert str(error.value) == (
@@ -1029,7 +1030,7 @@ def test_a_node_without_access_takes_the_defaults_access(project: Path, tmp_path
             workflow,
             user_configuration,
             os.path.realpath(project),
-            str(project / ".workgraph" / "run"),
+            str(project / RUN_STATE_DIR),
         )
     assert str(error.value) == (
         f"{WORKFLOW_NAME}: node 'check': mount 'cache': source {missing_source} is missing"
@@ -1047,7 +1048,7 @@ def test_a_node_with_an_empty_access_does_not_take_the_defaults_access(
         workflow,
         user_configuration,
         os.path.realpath(project),
-        str(project / ".workgraph" / "run"),
+        str(project / RUN_STATE_DIR),
     )
     assert start_check_mounts.resolved_mounts == {}
     assert start_check_mounts.skipped_mounts == {}
@@ -1080,7 +1081,7 @@ def test_the_run_git_sources_resolve_to_the_run_working_tree_and_the_run_git_dir
         workflow,
         user_configuration,
         os.path.realpath(tmp_path / target_directory_name),
-        str(project / ".workgraph" / "run"),
+        str(project / RUN_STATE_DIR),
     )
 
     run_working_tree = os.path.realpath(tmp_path / working_tree_name)
@@ -1096,7 +1097,6 @@ def set_up_no_repository(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Pat
     """Return a directory that no git working tree contains, whatever lies above tmp_path."""
     target_directory = tmp_path / "outside"
     target_directory.mkdir()
-    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", os.path.realpath(tmp_path))
     return target_directory
 
 
@@ -1138,7 +1138,7 @@ def test_a_run_git_source_outside_a_git_working_tree_or_without_git_is_missing(
             workflow,
             user_configuration,
             os.path.realpath(target_directory),
-            str(project / ".workgraph" / "run"),
+            str(project / RUN_STATE_DIR),
         )
 
     assert str(error.value) == (
@@ -1177,7 +1177,7 @@ def test_optional_mounts_with_a_missing_source_are_skipped_once_in_the_order_the
         workflow,
         user_configuration,
         os.path.realpath(project),
-        str(project / ".workgraph" / "run"),
+        str(project / RUN_STATE_DIR),
     )
 
     assert list(start_check_mounts.skipped_mounts.items()) == list(skipped_mounts.items())
@@ -1203,7 +1203,7 @@ def test_a_skipped_mount_is_ignored_by_the_same_destination_rule(
         workflow,
         user_configuration,
         os.path.realpath(project),
-        str(project / ".workgraph" / "run"),
+        str(project / RUN_STATE_DIR),
     )
 
     assert start_check_mounts.resolved_mounts == {"data": data_mount}
@@ -1248,7 +1248,7 @@ def test_a_missing_mount_point_names_the_first_containing_mount_in_access_order(
             workflow,
             user_configuration,
             os.path.realpath(project),
-            str(project / ".workgraph" / "run"),
+            str(project / RUN_STATE_DIR),
         )
 
     assert str(error.value) == (
@@ -1275,7 +1275,7 @@ def test_the_mount_point_rule_ignores_a_skipped_mount(project: Path, tmp_path: P
         workflow,
         user_configuration,
         os.path.realpath(project),
-        str(project / ".workgraph" / "run"),
+        str(project / RUN_STATE_DIR),
     )
 
     assert start_check_mounts.resolved_mounts == {"inner": inner_mount}
@@ -1303,7 +1303,7 @@ def test_the_mount_point_rule_follows_no_symbolic_link(project: Path, tmp_path: 
         workflow,
         user_configuration,
         os.path.realpath(project),
-        str(project / ".workgraph" / "run"),
+        str(project / RUN_STATE_DIR),
     )
 
     assert start_check_mounts.resolved_mounts == {"outer": outer_mount, "inner": inner_mount}
@@ -1329,14 +1329,14 @@ def test_a_prepared_mount_without_include_includes_every_child_of_the_source_and
         workflow,
         user_configuration,
         os.path.realpath(project),
-        str(project / ".workgraph" / "run"),
+        str(project / RUN_STATE_DIR),
     )
 
     assert list(start_check_mounts.resolved_mounts) == ["data"]
     assert start_check_mounts.skipped_mounts == {}
     prepared_directory = start_check_mounts.resolved_mounts["data"].prepared_directory
     assert prepared_directory is not None
-    assert prepared_directory.path == str(project / ".workgraph" / "run" / "mounts" / "data")
+    assert prepared_directory.path == str(project / RUN_STATE_DIR / "mounts" / "data")
     assert prepared_directory.entries == (
         (".credentials.json", True),
         ("CLAUDE.md", True),
@@ -1365,14 +1365,14 @@ def test_an_excluded_path_expands_each_directory_that_holds_it(
         workflow,
         user_configuration,
         os.path.realpath(project),
-        str(project / ".workgraph" / "run"),
+        str(project / RUN_STATE_DIR),
     )
 
     assert list(start_check_mounts.resolved_mounts) == ["data"]
     assert start_check_mounts.skipped_mounts == {}
     prepared_directory = start_check_mounts.resolved_mounts["data"].prepared_directory
     assert prepared_directory is not None
-    assert prepared_directory.path == str(project / ".workgraph" / "run" / "mounts" / "data")
+    assert prepared_directory.path == str(project / RUN_STATE_DIR / "mounts" / "data")
     assert prepared_directory.entries == (("notes.txt", False), ("projects/other", False))
     assert prepared_directory.created_directories == ("projects",)
 
@@ -1395,14 +1395,14 @@ def test_exclude_wins_over_include_for_a_path_that_both_list(project: Path, tmp_
         workflow,
         user_configuration,
         os.path.realpath(project),
-        str(project / ".workgraph" / "run"),
+        str(project / RUN_STATE_DIR),
     )
 
     assert list(start_check_mounts.resolved_mounts) == ["data"]
     assert start_check_mounts.skipped_mounts == {}
     prepared_directory = start_check_mounts.resolved_mounts["data"].prepared_directory
     assert prepared_directory is not None
-    assert prepared_directory.path == str(project / ".workgraph" / "run" / "mounts" / "data")
+    assert prepared_directory.path == str(project / RUN_STATE_DIR / "mounts" / "data")
     assert prepared_directory.entries == (("kept.txt", False),)
     assert prepared_directory.created_directories == ()
 
@@ -1432,14 +1432,14 @@ def test_the_last_matching_include_item_decides_the_copy_and_an_unmatched_child_
         workflow,
         user_configuration,
         os.path.realpath(project),
-        str(project / ".workgraph" / "run"),
+        str(project / RUN_STATE_DIR),
     )
 
     assert list(start_check_mounts.resolved_mounts) == ["data"]
     assert start_check_mounts.skipped_mounts == {}
     prepared_directory = start_check_mounts.resolved_mounts["data"].prepared_directory
     assert prepared_directory is not None
-    assert prepared_directory.path == str(project / ".workgraph" / "run" / "mounts" / "data")
+    assert prepared_directory.path == str(project / RUN_STATE_DIR / "mounts" / "data")
     assert prepared_directory.entries == (
         ("notes.txt", False),
         ("projects/other", True),
@@ -1466,14 +1466,14 @@ def test_an_included_path_inside_another_included_path_belongs_to_the_outer_entr
         workflow,
         user_configuration,
         os.path.realpath(project),
-        str(project / ".workgraph" / "run"),
+        str(project / RUN_STATE_DIR),
     )
 
     assert list(start_check_mounts.resolved_mounts) == ["data"]
     assert start_check_mounts.skipped_mounts == {}
     prepared_directory = start_check_mounts.resolved_mounts["data"].prepared_directory
     assert prepared_directory is not None
-    assert prepared_directory.path == str(project / ".workgraph" / "run" / "mounts" / "data")
+    assert prepared_directory.path == str(project / RUN_STATE_DIR / "mounts" / "data")
     assert prepared_directory.entries == (("projects", False),)
     assert prepared_directory.created_directories == ()
 
@@ -1497,14 +1497,14 @@ def test_a_nested_include_entry_creates_its_parent_directories(
         workflow,
         user_configuration,
         os.path.realpath(project),
-        str(project / ".workgraph" / "run"),
+        str(project / RUN_STATE_DIR),
     )
 
     assert list(start_check_mounts.resolved_mounts) == ["data"]
     assert start_check_mounts.skipped_mounts == {}
     prepared_directory = start_check_mounts.resolved_mounts["data"].prepared_directory
     assert prepared_directory is not None
-    assert prepared_directory.path == str(project / ".workgraph" / "run" / "mounts" / "data")
+    assert prepared_directory.path == str(project / RUN_STATE_DIR / "mounts" / "data")
     assert prepared_directory.entries == (("a/b/c", False),)
     assert prepared_directory.created_directories == ("a", "a/b")
 
@@ -1566,14 +1566,14 @@ def test_a_symbolic_link_to_a_missing_target_is_absent_from_the_prepared_directo
         workflow,
         user_configuration,
         os.path.realpath(project),
-        str(project / ".workgraph" / "run"),
+        str(project / RUN_STATE_DIR),
     )
 
     assert list(start_check_mounts.resolved_mounts) == ["data"]
     assert start_check_mounts.skipped_mounts == {}
     prepared_directory = start_check_mounts.resolved_mounts["data"].prepared_directory
     assert prepared_directory is not None
-    assert prepared_directory.path == str(project / ".workgraph" / "run" / "mounts" / "data")
+    assert prepared_directory.path == str(project / RUN_STATE_DIR / "mounts" / "data")
     assert prepared_directory.entries == expected_entries
     assert prepared_directory.created_directories == expected_created_directories
 
@@ -1593,14 +1593,14 @@ def test_a_file_source_with_copy_has_one_entry(project: Path, tmp_path: Path, co
         workflow,
         user_configuration,
         os.path.realpath(project),
-        str(project / ".workgraph" / "run"),
+        str(project / RUN_STATE_DIR),
     )
 
     assert list(start_check_mounts.resolved_mounts) == ["data"]
     assert start_check_mounts.skipped_mounts == {}
     prepared_directory = start_check_mounts.resolved_mounts["data"].prepared_directory
     assert prepared_directory is not None
-    assert prepared_directory.path == str(project / ".workgraph" / "run" / "mounts" / "data")
+    assert prepared_directory.path == str(project / RUN_STATE_DIR / "mounts" / "data")
     assert prepared_directory.entries == ((".", copy),)
     assert prepared_directory.created_directories == ()
 
@@ -1630,7 +1630,7 @@ def test_include_or_exclude_on_a_file_source_fails(
             workflow,
             user_configuration,
             os.path.realpath(project),
-            str(project / ".workgraph" / "run"),
+            str(project / RUN_STATE_DIR),
         )
 
     assert str(error.value) == (
@@ -1682,7 +1682,7 @@ def test_a_literal_include_entry_that_is_missing_fails_even_for_an_optional_moun
             workflow,
             user_configuration,
             os.path.realpath(project),
-            str(project / ".workgraph" / "run"),
+            str(project / RUN_STATE_DIR),
         )
 
     assert str(error.value) == (
@@ -1724,7 +1724,7 @@ def test_the_prepared_mount_rules_run_after_the_source_rule_and_before_the_same_
             workflow,
             user_configuration,
             os.path.realpath(project),
-            str(project / ".workgraph" / "run"),
+            str(project / RUN_STATE_DIR),
         )
 
     assert str(error.value) == (
@@ -1750,14 +1750,14 @@ def test_a_wildcard_include_and_an_exclude_that_match_nothing_pass(
         workflow,
         user_configuration,
         os.path.realpath(project),
-        str(project / ".workgraph" / "run"),
+        str(project / RUN_STATE_DIR),
     )
 
     assert list(start_check_mounts.resolved_mounts) == ["data"]
     assert start_check_mounts.skipped_mounts == {}
     prepared_directory = start_check_mounts.resolved_mounts["data"].prepared_directory
     assert prepared_directory is not None
-    assert prepared_directory.path == str(project / ".workgraph" / "run" / "mounts" / "data")
+    assert prepared_directory.path == str(project / RUN_STATE_DIR / "mounts" / "data")
     assert prepared_directory.entries == ()
     assert prepared_directory.created_directories == ()
 
@@ -1790,7 +1790,7 @@ def test_a_mount_point_at_an_excluded_path_of_a_prepared_mount_fails(
             workflow,
             user_configuration,
             os.path.realpath(project),
-            str(project / ".workgraph" / "run"),
+            str(project / RUN_STATE_DIR),
         )
 
     assert str(error.value) == (
@@ -1858,7 +1858,7 @@ def test_a_mount_point_that_the_prepared_directory_holds_passes(
         workflow,
         user_configuration,
         os.path.realpath(project),
-        str(project / ".workgraph" / "run"),
+        str(project / RUN_STATE_DIR),
     )
 
     assert list(start_check_mounts.resolved_mounts) == ["outer", "inner"]
@@ -1866,7 +1866,7 @@ def test_a_mount_point_that_the_prepared_directory_holds_passes(
     assert start_check_mounts.resolved_mounts["inner"] == inner_mount
     prepared_directory = start_check_mounts.resolved_mounts["outer"].prepared_directory
     assert prepared_directory is not None
-    assert prepared_directory.path == str(project / ".workgraph" / "run" / "mounts" / "outer")
+    assert prepared_directory.path == str(project / RUN_STATE_DIR / "mounts" / "outer")
     assert prepared_directory.entries == expected_entries
     assert prepared_directory.created_directories == expected_created_directories
 
@@ -1919,7 +1919,7 @@ def test_a_second_home_mount_of_one_harness_fails_after_the_four_rules_of_its_ac
             workflow,
             user_configuration,
             os.path.realpath(project),
-            str(project / ".workgraph" / "run"),
+            str(project / RUN_STATE_DIR),
         )
         assert start_check_mounts.resolved_mounts == {"b": second_mount}
         assert start_check_mounts.skipped_mounts == {"a": first_mount}
@@ -1930,7 +1930,7 @@ def test_a_second_home_mount_of_one_harness_fails_after_the_four_rules_of_its_ac
             workflow,
             user_configuration,
             os.path.realpath(project),
-            str(project / ".workgraph" / "run"),
+            str(project / RUN_STATE_DIR),
         )
     assert str(error.value) == expected_message
 
@@ -1980,7 +1980,7 @@ def test_an_agent_node_without_a_home_mount_of_its_harness_fails(
             workflow,
             user_configuration,
             os.path.realpath(project),
-            str(project / ".workgraph" / "run"),
+            str(project / RUN_STATE_DIR),
         )
 
     assert str(error.value) == f"{WORKFLOW_NAME}: node 'plan': harness claude has no home mount"
@@ -2045,7 +2045,7 @@ def test_a_harness_executable_that_resolves_to_no_executable_file_fails(
             workflow,
             user_configuration,
             os.path.realpath(project),
-            str(project / ".workgraph" / "run"),
+            str(project / RUN_STATE_DIR),
         )
 
     assert str(error.value) == (
@@ -2086,7 +2086,7 @@ def test_a_relative_harness_executable_resolves_against_the_target_directory(
         workflow,
         user_configuration,
         str(target_directory),
-        str(project / ".workgraph" / "run"),
+        str(project / RUN_STATE_DIR),
     )
 
     assert start_check_mounts.resolved_mounts == {
@@ -2156,7 +2156,7 @@ def test_a_harness_executable_whose_real_path_is_in_no_mount_fails(
             workflow,
             user_configuration,
             os.path.realpath(project),
-            str(project / ".workgraph" / "run"),
+            str(project / RUN_STATE_DIR),
         )
 
     assert str(error.value) == (
@@ -2205,7 +2205,7 @@ def test_an_agent_node_access_resolves_and_its_harness_command_starts_with_the_r
         workflow,
         user_configuration,
         os.path.realpath(project),
-        str(project / ".workgraph" / "run"),
+        str(project / RUN_STATE_DIR),
     )
 
     assert list(start_check_result.resolved_mounts.items()) == [
@@ -2229,7 +2229,7 @@ def test_a_fanned_out_agent_node_is_checked_and_the_map_node_is_skipped(project:
             workflow,
             user_configuration,
             os.path.realpath(project),
-            str(project / ".workgraph" / "run"),
+            str(project / RUN_STATE_DIR),
         )
 
     assert str(error.value) == f"{WORKFLOW_NAME}: node 'lint': harness claude has no home mount"
@@ -2278,7 +2278,7 @@ def test_a_second_agent_node_of_one_harness_is_checked_against_its_own_mounts(
             workflow,
             user_configuration,
             os.path.realpath(project),
-            str(project / ".workgraph" / "run"),
+            str(project / RUN_STATE_DIR),
         )
 
     assert str(error.value) == (

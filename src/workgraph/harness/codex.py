@@ -128,7 +128,7 @@ def _build_web_search_argv(invocation: AgentInvocation) -> list[str]:
 def build_argv(invocation: AgentInvocation) -> Iterator[list[str]]:
     """Yield the argv that runs the agent through the Codex CLI.
 
-    The outcome schema lives in the run record file that the invocation names,
+    The outcome schema lives in the run state directory file that the invocation names,
     and the file stays after the with block.
     """
     session = invocation.session

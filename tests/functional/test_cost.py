@@ -21,6 +21,8 @@ from tests.helpers import (
     build_pi_message_end,
     build_pi_response,
     build_pi_session_event,
+    create_run_record,
+    list_run_records,
     mask_durations,
     queue_agent_responses,
     queue_responses,
@@ -59,8 +61,10 @@ def test_cost_limit_stops_the_run_before_the_next_node(
         == "plan: done\nbuild: budget\nbudget at build · spent Ns · $1.00\n"
     )
     assert captured.err == "node 'build': cost limit of 1 USD reached\n"
+    [run_record] = list_run_records()
     assert read_project_state() == {
         "workflow": "cost",
+        "run_record": str(run_record),
         "input": "input",
         "node": "build",
         "visits": {"plan": 1},
@@ -197,7 +201,13 @@ def test_spent_cost_and_grants_survive_an_escalation(
 ) -> None:
     write_workflow(project, "spin", {"nodes.spin.transitions.LIMIT": None})
     STATE_FILE.parent.mkdir()
-    state = {"workflow": "spin", "input": "input", "node": "spin", "visits": {"spin": 2}}
+    state = {
+        "workflow": "spin",
+        "input": "input",
+        "node": "spin",
+        "visits": {"spin": 2},
+        "run_record": str(create_run_record()),
+    }
     STATE_FILE.write_text(json.dumps({**state, "spent_cost": 0.5, "added_cost": 0.25}))
     assert main(["resume"]) == 3
     assert read_project_state()["stopped"] == "escalation"

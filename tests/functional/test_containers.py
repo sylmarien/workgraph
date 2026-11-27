@@ -27,18 +27,20 @@ from tests.helpers import (
     commit_index,
     find_event,
     find_flag_value,
+    find_run_record,
     init_repository,
     install_script,
     list_env_file_memfd_descriptors,
     list_run_containers,
+    list_run_records,
     mask_durations,
     queue_agent_responses,
     queue_responses,
     read_container_name,
+    read_node_run_file,
     read_project_journal,
-    read_project_output,
     read_project_state,
-    read_record_bytes,
+    read_run_state_and_run_records_bytes,
     read_spawn_argv,
     read_spawn_prompts,
     set_up_agent_container_mounts,
@@ -48,7 +50,7 @@ from tests.helpers import (
     write_workflow,
 )
 from workgraph.cli import main
-from workgraph.run import JOURNAL_FILE, RUN_DIR
+from workgraph.run import RUN_STATE_DIR
 
 pytestmark = pytest.mark.usefixtures("podman_image_store")
 
@@ -56,7 +58,7 @@ WORKFLOW_NAME = "contained"
 # The destination does not exist on the host, so a command that runs there cannot reach a mount.
 READ_ONLY_DESTINATION = "/workgraph-probe-ro"
 READ_WRITE_DESTINATION = "/workgraph-probe-rw"
-RUN_RECORD_DESTINATION = "/workgraph-run-record"
+RUN_STATE_DESTINATION = "/workgraph-run-state"
 MISSING_COMMAND = "workgraph-no-such-cmd"
 # The commit succeeds only where the git directory is writable, and the touch fails where the
 # working tree is read-only.
@@ -160,11 +162,11 @@ def assert_check_passes(
     captured = capsys.readouterr()
     assert mask_durations(captured.out) == "check: pass\nEND · spent Ns\n"
     assert captured.err == ""
-    assert read_project_output(node_run_name, "stderr", directory) == ""
+    assert read_node_run_file(node_run_name, "stderr", directory) == ""
     end_event = find_event(directory, node_run_name, "end")
     assert end_event["outcome"] == "pass"
     assert end_event["handoff"] is None
-    return read_project_output(node_run_name, "stdout", directory)
+    return read_node_run_file(node_run_name, "stdout", directory)
 
 
 def run_network_probe(
@@ -220,8 +222,8 @@ def run_fan_and_read_stdout(project: Path, capsys: pytest.CaptureFixture[str]) -
     stdout_of_node_runs = {}
     for node_run_name in ("lint#1", "typecheck#1"):
         assert find_event(project, node_run_name, "end")["outcome"] == "pass"
-        assert read_project_output(node_run_name, "stderr", project) == ""
-        stdout_of_node_runs[node_run_name] = read_project_output(node_run_name, "stdout", project)
+        assert read_node_run_file(node_run_name, "stderr", project) == ""
+        stdout_of_node_runs[node_run_name] = read_node_run_file(node_run_name, "stdout", project)
     return stdout_of_node_runs
 
 
@@ -261,7 +263,7 @@ def run_claude_agent_and_read_container_environment(
     captured = capsys.readouterr()
     assert mask_durations(captured.out) == "plan: done\nEND · spent Ns\n"
     assert captured.err == ""
-    assert read_project_output("plan#1", "stderr") == ""
+    assert read_node_run_file("plan#1", "stderr") == ""
     end_event = find_event(project, "plan#1", "end")
     assert end_event["outcome"] == "done"
     assert end_event["target"] == "END"
@@ -291,16 +293,16 @@ def test_a_write_to_a_read_only_mount_fails_the_node_run(
     captured = capsys.readouterr()
     assert mask_durations(captured.out) == "check: fail\nEND · spent Ns\n"
     assert captured.err == ""
-    assert read_project_output("check#1", "stdout") == ""
-    stderr_text = read_project_output("check#1", "stderr").removesuffix("\n")
+    assert read_node_run_file("check#1", "stdout") == ""
+    stderr_text = read_node_run_file("check#1", "stderr").removesuffix("\n")
     assert "Read-only file system" in stderr_text
     end_event = find_event(project, "check#1", "end")
     assert end_event["outcome"] == "fail"
     assert end_event["handoff"] == (
         f"{command}\n"
         "exit 1\n"
-        f"{project / RUN_DIR / 'check#1.stdout'}\n"
-        f"{project / RUN_DIR / 'check#1.stderr'}\n"
+        f"{find_run_record(project) / 'check#1.stdout'}\n"
+        f"{find_run_record(project) / 'check#1.stderr'}\n"
         "\n"
         "stderr:\n"
         f"{stderr_text}"
@@ -337,6 +339,30 @@ def test_a_mount_whose_source_and_destination_hold_a_comma_and_a_double_quote_gi
     )
     write_command_workflow(project, "cat '/pro,be\"x/file'", ["data"])
     assert assert_check_passes(capsys, project) == "probe"
+
+
+def test_a_command_node_run_in_a_container_leaves_its_output_in_the_run_record(
+    project: Path, home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_user_configuration(home, "podman")
+    write_command_workflow(
+        project, "sh -c 'echo container stdout line; echo container stderr line >&2'", []
+    )
+    assert main(["run", WORKFLOW_NAME, "input"]) == 0
+    captured = capsys.readouterr()
+    assert mask_durations(captured.out) == "check: pass\nEND · spent Ns\n"
+    assert captured.err == ""
+    [run_record] = list_run_records()
+    assert run_record.parent == home / ".workgraph" / "run-records" / "default"
+    assert find_run_record(project) == run_record
+    assert (run_record / "check#1.stdout").read_text() == "container stdout line\n"
+    assert (run_record / "check#1.stderr").read_text() == "container stderr line\n"
+    assert find_event(project, "check#1", "end")["outcome"] == "pass"
+    run_state_directory = project / RUN_STATE_DIR
+    assert (run_state_directory / "state.json").is_file()
+    run_state_entry_names = [path.name for path in run_state_directory.rglob("*")]
+    assert [name for name in run_state_entry_names if name.endswith((".stdout", ".stderr"))] == []
+    assert "journal.jsonl" not in run_state_entry_names
 
 
 def commit_readme(repository: Path) -> None:
@@ -397,17 +423,17 @@ def test_a_read_only_run_working_tree_and_a_read_write_run_git_directory_allow_a
     assert mask_durations(captured.out) == "check: fail\nEND · spent Ns\n"
     assert captured.err == ""
     # The commit prints its summary on stdout, and the touch fails on stderr.
-    stdout_text = read_project_output("check#1", "stdout").removesuffix("\n")
+    stdout_text = read_node_run_file("check#1", "stdout").removesuffix("\n")
     assert re.fullmatch(r"\[\S+ [0-9a-f]+\] probe", stdout_text)
-    stderr_text = read_project_output("check#1", "stderr").removesuffix("\n")
+    stderr_text = read_node_run_file("check#1", "stderr").removesuffix("\n")
     assert "Read-only file system" in stderr_text
     end_event = find_event(project, "check#1", "end")
     assert end_event["outcome"] == "fail"
     assert end_event["handoff"] == (
         f"{RUN_GIT_COMMIT_AND_TOUCH_COMMAND}\n"
         "exit 1\n"
-        f"{project / RUN_DIR / 'check#1.stdout'}\n"
-        f"{project / RUN_DIR / 'check#1.stderr'}\n"
+        f"{find_run_record(project) / 'check#1.stdout'}\n"
+        f"{find_run_record(project) / 'check#1.stderr'}\n"
         "\n"
         "stdout:\n"
         f"{stdout_text}\n"
@@ -425,12 +451,9 @@ def test_a_read_only_run_working_tree_and_a_read_write_run_git_directory_allow_a
 def test_an_optional_run_working_tree_outside_a_git_working_tree_is_skipped_with_a_journal_event(
     project: Path,
     home: Path,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     frozen_clock: None,
 ) -> None:
-    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", os.path.realpath(tmp_path))
     write_user_configuration(
         home,
         "podman",
@@ -728,6 +751,44 @@ def test_an_optional_mount_reached_through_two_groups_is_skipped_once(
     assert skipped_events[0]["source"] == str(missing_source)
 
 
+def test_a_prepared_mount_builds_its_prepared_directory_in_the_run_state_directory(
+    project: Path, home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    source = tmp_path / "source"
+    (source / "projects").mkdir(parents=True)
+    (source / "notes.txt").write_text("notes content")
+    write_user_configuration(
+        home,
+        "podman",
+        {
+            "mounts": {
+                "data": {
+                    **build_mount(source, "rw", READ_WRITE_DESTINATION),
+                    "include": ["projects", {"pattern": "notes.txt", "copy": True}],
+                }
+            }
+        },
+    )
+    write_command_workflow(
+        project,
+        f"sh -c 'ls -A {READ_WRITE_DESTINATION}; touch {READ_WRITE_DESTINATION}/probe'",
+        ["data"],
+    )
+    assert assert_check_passes(capsys, project) == "notes.txt\nprojects\n"
+    prepared_directory = project / ".workgraph" / "run-state" / "mounts" / "data"
+    assert sorted(path.name for path in prepared_directory.iterdir()) == [
+        "notes.txt",
+        "probe",
+        "projects",
+    ]
+    assert (prepared_directory / "notes.txt").read_text() == "notes content"
+    assert not (prepared_directory / "notes.txt").is_symlink()
+    assert (prepared_directory / "projects").is_dir()
+    assert (prepared_directory / "probe").is_file()
+    assert not (source / "probe").exists()
+    assert not (project / ".workgraph" / "run" / "mounts").exists()
+
+
 def test_a_resume_after_a_run_under_sandboxing_none_builds_the_prepared_directory(
     project: Path, home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -738,7 +799,7 @@ def test_a_resume_after_a_run_under_sandboxing_none_builds_the_prepared_director
     write_command_workflow(project, MISSING_COMMAND, ["data"])
     assert main(["run", WORKFLOW_NAME, "input"]) == 2
     capsys.readouterr()
-    assert not (project / RUN_DIR / "mounts").exists()
+    assert not (project / RUN_STATE_DIR / "mounts").exists()
     write_command_workflow(project, "true", ["data"])
     write_user_configuration(
         home,
@@ -753,7 +814,7 @@ def test_a_resume_after_a_run_under_sandboxing_none_builds_the_prepared_director
         },
     )
     assert assert_check_passes(capsys, project, ("resume",), "check#2") == ""
-    prepared_directory = project / RUN_DIR / "mounts" / "data"
+    prepared_directory = project / RUN_STATE_DIR / "mounts" / "data"
     assert sorted(path.name for path in prepared_directory.iterdir()) == ["notes.txt", "projects"]
     assert (prepared_directory / "projects").is_dir()
     assert list((prepared_directory / "projects").iterdir()) == []
@@ -783,7 +844,7 @@ def test_a_run_removes_a_copied_directory_without_the_owner_write_bit(
         },
     )
     write_command_workflow(project, "true", ["data"])
-    prepared_directory = project / RUN_DIR / "mounts" / "data"
+    prepared_directory = project / RUN_STATE_DIR / "mounts" / "data"
     copied_directory = prepared_directory / "tools"
     (source / "tools").chmod(0o555)
     try:
@@ -833,11 +894,12 @@ def test_a_copied_entry_that_cannot_be_read_refuses_the_run(
     captured = capsys.readouterr()
     assert captured.out == ""
     assert captured.err == (
-        f"mount 'data': cannot build {os.path.realpath(project)}/.workgraph/run/mounts/data/secret:"
+        f"mount 'data': cannot build {os.path.realpath(project)}/{RUN_STATE_DIR}/mounts/data/secret:"
         " Permission denied\n"
     )
-    assert not (project / JOURNAL_FILE).exists()
-    assert list((project / RUN_DIR).glob("check#1.*")) == []
+    [run_record] = list_run_records()
+    assert [path.name for path in run_record.iterdir()] == ["workflow.toml"]
+    assert list((project / RUN_STATE_DIR).glob("check#1.*")) == []
     assert list_run_containers(project) == []
 
 
@@ -888,7 +950,7 @@ def test_a_top_level_write_to_a_prepared_mount_stays_in_the_prepared_directory(
     )
     assert assert_check_passes(capsys, project) == ""
     assert not (source / "top-level-probe").exists()
-    assert (project / RUN_DIR / "mounts" / "claude-home" / "top-level-probe").is_file()
+    assert (project / RUN_STATE_DIR / "mounts" / "claude-home" / "top-level-probe").is_file()
 
 
 def test_an_excluded_path_inside_a_directory_is_absent_and_its_siblings_are_bound(
@@ -999,12 +1061,12 @@ def test_a_file_in_the_prepared_directory_survives_a_resume_and_run_discard_drop
         WORKFLOW_NAME,
     )
     parked_output = "approve: parked\nparked at approve: Ship it? · spent Ns\nNo review material.\n"
-    note_in_prepared_directory = project / RUN_DIR / "mounts" / "data" / "note"
+    note_in_prepared_directory = project / RUN_STATE_DIR / "mounts" / "data" / "note"
     assert main(["run", WORKFLOW_NAME, "input"]) == 4
     captured = capsys.readouterr()
     assert mask_durations(captured.out) == "check: pass\n" + parked_output
     assert captured.err == ""
-    assert read_project_output("check#1", "stdout", project) == ""
+    assert read_node_run_file("check#1", "stdout", project) == ""
     assert note_in_prepared_directory.is_file()
     assert not (source / "note").exists()
     assert main(["resume", "--decision", "reject", "--feedback", "again"]) == 4
@@ -1014,14 +1076,14 @@ def test_a_file_in_the_prepared_directory_survives_a_resume_and_run_discard_drop
         'Review material from approve:\n{"received": null, "feedback": "again"}\n'
     )
     assert captured.err == ""
-    assert read_project_output("check#1", "stdout", project) == ""
-    assert read_project_output("check#2", "stdout", project) == "kept\n"
+    assert read_node_run_file("check#1", "stdout", project) == ""
+    assert read_node_run_file("check#2", "stdout", project) == "kept\n"
     assert main(["run", "--discard", WORKFLOW_NAME, "input"]) == 4
     captured = capsys.readouterr()
     assert mask_durations(captured.out) == "check: pass\n" + parked_output
     assert captured.err == ""
-    assert read_project_output("check#1", "stdout", project) == ""
-    assert not (project / RUN_DIR / "check#2.stdout").exists()
+    assert read_node_run_file("check#1", "stdout", project) == ""
+    assert not (find_run_record(project) / "check#2.stdout").exists()
 
 
 def test_a_mount_at_the_destination_of_a_bound_entry_replaces_the_entry(
@@ -1196,8 +1258,8 @@ def test_no_variable_value_reaches_the_run_record(
         project, """sh -c 'test -n "$WG_LITERAL" && test -n "$WG_RENAMED"'""", ["probe-variables"]
     )
     assert assert_check_passes(capsys, project) == ""
-    record_bytes = read_record_bytes(project)
-    assert JOURNAL_FILE.name in record_bytes
+    record_bytes = read_run_state_and_run_records_bytes(project)
+    assert any(Path(entry_name).name == "journal.jsonl" for entry_name in record_bytes)
     for file_name, content in record_bytes.items():
         for marker in (literal_marker, host_marker):
             assert content is None or marker.encode() not in content, f"{file_name} holds {marker}"
@@ -1629,11 +1691,16 @@ def test_an_open_rule_and_a_rule_with_hosts_give_no_proxy_variable_and_no_networ
 def test_a_spawn_failure_of_a_node_run_with_a_network_rule_closes_its_listener(
     project: Path, home: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    # The mount of the run records directory lets the first node run reach the run record.
+    run_records_directory = os.path.realpath(home / ".workgraph" / "run-records")
+    os.makedirs(run_records_directory)
     write_user_configuration(
         home,
         "podman",
         {
-            "mounts": {"project": {"source": os.path.realpath(project), "mode": "rw"}},
+            "mounts": {
+                "run-records": build_mount(Path(run_records_directory), "rw", run_records_directory)
+            },
             "networks": {"web": {"hosts": ["example.com"]}},
         },
     )
@@ -1643,8 +1710,10 @@ def test_a_spawn_failure_of_a_node_run_with_a_network_rule_closes_its_listener(
         project,
         "chain",
         {
-            "nodes.first.command": "mkdir .workgraph/run/second#1.stdout",
-            "nodes.first.access": ["project"],
+            "nodes.first.command": (
+                f"sh -c 'mkdir \"$(echo {run_records_directory}/default/*)\"/second#1.stdout'"
+            ),
+            "nodes.first.access": ["run-records"],
             "nodes.second.access": ["web"],
         },
     )
@@ -1656,7 +1725,7 @@ def test_a_spawn_failure_of_a_node_run_with_a_network_rule_closes_its_listener(
     )
     assert captured.err == (
         "node 'second': spawn failure:"
-        " [Errno 21] Is a directory: '.workgraph/run/second#1.stdout'\n"
+        f" [Errno 21] Is a directory: '{find_run_record() / 'second#1.stdout'}'\n"
     )
     listener_thread_names = [
         thread.name for thread in threading.enumerate() if thread.name.startswith("connect-proxy-")
@@ -1727,8 +1796,8 @@ def test_a_script_node_run_reads_its_slot_and_handoff_with_the_interpreter_of_wo
         "design: done\nplan: done\nbuild: done\ncheck: pass\nEND · spent Ns\n"
     )
     assert captured.err == ""
-    assert read_project_output("check#1", "stderr") == ""
-    assert read_project_output("check#1", "stdout") == f"Brief.\nBuilt.\n{sys.executable}\nTrue\n"
+    assert read_node_run_file("check#1", "stderr") == ""
+    assert read_node_run_file("check#1", "stdout") == f"Brief.\nBuilt.\n{sys.executable}\nTrue\n"
     end_event = find_event(project, "check#1", "end")
     assert end_event["outcome"] == "pass"
     assert end_event["handoff"] is None
@@ -1770,13 +1839,13 @@ def test_a_command_node_run_after_a_resume_reads_the_instruction(
         "approve: accept\nreset: pass\ndesign: done\nsnapshot: pass\nEND · spent Ns\n"
     )
     assert captured.err == ""
-    assert read_project_output("reset#1", "stdout") == "I"
-    assert read_project_output("reset#1", "stderr") == ""
-    assert read_project_output("reset#1", "instruction") == "I"
+    assert read_node_run_file("reset#1", "stdout") == "I"
+    assert read_node_run_file("reset#1", "stderr") == ""
+    assert read_node_run_file("reset#1", "instruction") == "I"
     end_event = find_event(project, "reset#1", "end")
     assert end_event["outcome"] == "pass"
     assert end_event["handoff"] is None
-    assert read_project_output("design#1", "prompt") == "issue #9\n\nInstruction from the human:\nI"
+    assert read_node_run_file("design#1", "prompt") == "issue #9\n\nInstruction from the human:\nI"
 
 
 @pytest.mark.parametrize(
@@ -1841,7 +1910,7 @@ def test_a_mount_point_under_the_home_path_belongs_to_the_user_and_the_home_dire
     # that workgraph made it. The command has no shell, so the `sh` expands `~` with `HOME`.
     write_command_workflow(project, "sh -c 'stat -c %u ~/.config'", ["probe"])
     assert assert_check_passes(capsys, project) == f"{os.getuid()}\n"
-    assert not (project / RUN_DIR / "check#1.home").exists()
+    assert not (project / RUN_STATE_DIR / "check#1.home").exists()
 
 
 def test_a_file_mount_under_the_home_path_shows_the_file(
@@ -1857,7 +1926,7 @@ def test_a_file_mount_under_the_home_path_shows_the_file(
     # The command has no shell, so the `sh` expands `~` with `HOME`.
     write_command_workflow(project, "sh -c 'cat ~/.config/probe.txt'", ["probe"])
     assert assert_check_passes(capsys, project) == "mounted text\n"
-    assert not (project / RUN_DIR / "check#1.home").exists()
+    assert not (project / RUN_STATE_DIR / "check#1.home").exists()
 
 
 def test_a_mount_at_the_home_path_replaces_the_home_directory(
@@ -1865,29 +1934,27 @@ def test_a_mount_at_the_home_path_replaces_the_home_directory(
 ) -> None:
     source = tmp_path / "source"
     source.mkdir()
-    # The run-record mount lets the command list the run record while the node run runs.
-    (project / RUN_DIR).mkdir(parents=True)
+    # The run-state mount lets the command list the run state directory while the node run runs.
+    (project / RUN_STATE_DIR).mkdir(parents=True)
     write_user_configuration(
         home,
         "podman",
         {
             "mounts": {
                 "home": build_mount(source, "rw", "~"),
-                "run-record": build_mount(project / RUN_DIR, "ro", RUN_RECORD_DESTINATION),
+                "run-state": build_mount(project / RUN_STATE_DIR, "ro", RUN_STATE_DESTINATION),
             }
         },
     )
     # The command has no shell, so the `sh` expands `~` with `HOME`.
     write_command_workflow(
-        project, f"sh -c 'touch ~/probe; ls {RUN_RECORD_DESTINATION}'", ["home", "run-record"]
+        project, f"sh -c 'touch ~/probe; ls {RUN_STATE_DESTINATION}'", ["home", "run-state"]
     )
-    # The run record holds the output files of the node run, the journal, and the state, and no home directory.
-    assert assert_check_passes(capsys, project) == (
-        "check#1.stderr\ncheck#1.stdout\njournal.jsonl\nstate.json\n"
-    )
+    # The run state directory holds the state and no home directory.
+    assert assert_check_passes(capsys, project) == "state.json\n"
     assert (source / "probe").is_file()
     assert os.stat(source / "probe").st_uid == os.getuid()
-    assert not (project / RUN_DIR / "check#1.home").exists()
+    assert not (project / RUN_STATE_DIR / "check#1.home").exists()
 
 
 def test_a_mount_at_the_target_directory_replaces_the_tmpfs(
@@ -1915,7 +1982,7 @@ def test_a_target_directory_at_the_home_path_gets_no_tmpfs(
     cli_arguments = ("--directory", str(home), "run", WORKFLOW_NAME, "input")
     # The host home path holds `.workgraph`, which the empty home directory of the node run hides.
     assert assert_check_passes(capsys, home, cli_arguments) == f"{os.path.realpath(home)}\n"
-    assert not (home / RUN_DIR / "check#1.home").exists()
+    assert not (home / RUN_STATE_DIR / "check#1.home").exists()
 
 
 def test_a_command_that_shlex_cannot_split_is_a_spawn_failure(
@@ -1933,7 +2000,7 @@ def test_a_command_that_shlex_cannot_split_is_a_spawn_failure(
     assert end_event["failure"] == message
     assert end_event["target"] is None
     assert read_project_state()["stopped"] == "failure"
-    assert not (project / RUN_DIR / "check#1.home").exists()
+    assert not (project / RUN_STATE_DIR / "check#1.home").exists()
 
 
 @pytest.mark.parametrize(
@@ -1980,7 +2047,7 @@ def test_an_agent_node_runs_in_a_container_on_its_home_mount(
     captured = capsys.readouterr()
     assert mask_durations(captured.out) == "plan: done\nEND · spent Ns\n"
     assert captured.err == ""
-    assert read_project_output("plan#1", "stderr") == ""
+    assert read_node_run_file("plan#1", "stderr") == ""
     end_event = find_event(project, "plan#1", "end")
     assert end_event["outcome"] == "done"
     assert end_event["target"] == "END"
@@ -2147,7 +2214,7 @@ def test_the_next_node_run_resumes_its_session_in_a_new_container_on_the_same_ho
     assert second_end_event["target"] == "END"
     assert "fallback" not in [event["event"] for event in read_project_journal(project)]
     for node_run_name in ("plan#1", "plan#2"):
-        assert read_project_output(node_run_name, "stderr") == ""
+        assert read_node_run_file(node_run_name, "stderr") == ""
     first_argv, second_argv = read_spawn_argv(project)
     assert "--resume" not in first_argv
     assert find_flag_value(second_argv, "--resume") == "plan-1"
@@ -2213,7 +2280,7 @@ def test_a_fallback_spawns_in_its_own_container_and_no_container_remains(
     assert find_flag_value(resumed_argv, "--resume") == "plan-1"
     assert "--resume" not in fresh_argv
     for stream in ("stderr", "resume.stderr"):
-        assert read_project_output("plan#2", stream) == ""
+        assert read_node_run_file("plan#2", stream) == ""
     container_names, container_markers, literal_values = zip(
         *(line.split(",") for line in (project / "seen.txt").read_text().splitlines()),
         strict=True,
@@ -2222,7 +2289,7 @@ def test_a_fallback_spawns_in_its_own_container_and_no_container_remains(
     assert literal_values == ("literal value", "literal value", "literal value")
     assert len(set(container_names)) == 3
     assert list_run_containers(project) == []
-    assert list((project / RUN_DIR).glob("*.home")) == []
+    assert list((project / RUN_STATE_DIR).glob("*.home")) == []
 
 
 def test_fanned_out_agent_node_runs_run_in_their_own_containers(
@@ -2260,7 +2327,7 @@ def test_fanned_out_agent_node_runs_run_in_their_own_containers(
         ("summarize#1", "done"),
     ):
         assert find_event(project, node_run_name, "end")["outcome"] == outcome
-        assert read_project_output(node_run_name, "stderr") == ""
+        assert read_node_run_file(node_run_name, "stderr") == ""
     agent_names = [find_flag_value(argv, "--agent") for argv in read_spawn_argv(project)]
     assert sorted(agent_names) == ["linter", "reviewer", "summarizer"]
     containers_of_spawns = (project / "seen.txt").read_text().splitlines()
@@ -2317,7 +2384,7 @@ def test_a_codex_agent_node_runs_in_a_container_on_its_home_mount_and_prices_by_
     captured = capsys.readouterr()
     assert mask_durations(captured.out) == "plan: done\nEND · spent Ns · $0.02\n"
     assert captured.err == ""
-    assert read_project_output("plan#1", "stderr") == ""
+    assert read_node_run_file("plan#1", "stderr") == ""
     end_event = find_event(project, "plan#1", "end")
     assert end_event["outcome"] == "done"
     assert end_event["target"] == "END"
@@ -2330,7 +2397,7 @@ def test_a_codex_agent_node_runs_in_a_container_on_its_home_mount_and_prices_by_
     )
     assert container_environment["CODEX_HOME"] == str(codex_home)
     schema_text = (project / "schema.txt").read_text()
-    assert schema_text == read_project_output("plan#1", "schema.json", project)
+    assert schema_text == read_node_run_file("plan#1", "schema.json", project)
     assert json.loads(schema_text)["properties"]["outcome"] == {"enum": ["done"]}
     assert int((project / "write-status.txt").read_text()) != 0
 
@@ -2370,7 +2437,7 @@ def test_a_harness_executable_behind_a_symbolic_link_runs_by_its_real_path(
     captured = capsys.readouterr()
     assert mask_durations(captured.out) == "plan: done\nEND · spent Ns\n"
     assert captured.err == ""
-    assert read_project_output("plan#1", "stderr") == ""
+    assert read_node_run_file("plan#1", "stderr") == ""
     end_event = find_event(project, "plan#1", "end")
     assert end_event["outcome"] == "done"
     assert end_event["target"] == "END"
@@ -2425,7 +2492,7 @@ def test_a_resume_under_podman_falls_back_when_the_home_mount_holds_no_session(
     assert fallback_event["error"] == "node 'plan': agent exited with code 1"
     assert [event["event"] for event in read_project_journal(project)].count("fallback") == 1
     for stream in ("stderr", "resume.stderr"):
-        assert read_project_output("plan#2", stream) == ""
+        assert read_node_run_file("plan#2", stream) == ""
     resumed_line, fresh_line = (project / "argv.txt").read_text().splitlines()
     assert find_flag_value(resumed_line.split(), "--resume") == session
     assert "--resume" not in fresh_line.split()
@@ -2455,7 +2522,7 @@ def test_an_agent_node_spawns_on_the_host_with_sandboxing_none(
     captured = capsys.readouterr()
     assert mask_durations(captured.out) == "plan: done\nEND · spent Ns\n"
     assert captured.err == ""
-    assert read_project_output("plan#1", "stderr") == ""
+    assert read_node_run_file("plan#1", "stderr") == ""
     end_event = find_event(project, "plan#1", "end")
     assert end_event["outcome"] == "done"
     assert end_event["target"] == "END"

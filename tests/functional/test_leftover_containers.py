@@ -16,7 +16,7 @@ from tests.helpers import (
     list_run_containers,
     mask_durations,
     read_project_journal,
-    read_record_bytes,
+    read_run_state_and_run_records_bytes,
     write_user_configuration,
     write_workflow,
 )
@@ -282,7 +282,7 @@ def test_a_resume_that_a_limit_refuses_leaves_the_leftover_container(
     assert main(["run", "hard", "input"]) == 2
     write_user_configuration(home, "podman")
     container_name = start_labelled_container(os.path.realpath(project))
-    record_before_resume = read_record_bytes(project)
+    record_before_resume = read_run_state_and_run_records_bytes(project)
     capsys.readouterr()
 
     assert main(["resume"]) == 1
@@ -293,7 +293,7 @@ def test_a_resume_that_a_limit_refuses_leaves_the_leftover_container(
         captured.err
         == "the run is at or past its hard time limit of 0.3 s; pass --add-time to resume\n"
     )
-    assert read_record_bytes(project) == record_before_resume
+    assert read_run_state_and_run_records_bytes(project) == record_before_resume
     assert is_container_running(container_name)
 
 
@@ -308,7 +308,7 @@ def test_a_failed_podman_ps_refuses_the_command_and_keeps_the_run_record(
 ) -> None:
     write_user_configuration(home, "podman")
     container_name = start_killed_run(project)
-    record_before_command = read_record_bytes(project)
+    record_before_command = read_run_state_and_run_records_bytes(project)
     install_failing_podman(tmp_path, monkeypatch, "ps")
 
     assert main(command_argv) == 1
@@ -316,7 +316,7 @@ def test_a_failed_podman_ps_refuses_the_command_and_keeps_the_run_record(
     captured = capsys.readouterr()
     assert captured.out == ""
     assert captured.err == "cannot list leftover containers: podman ps exited with code 125\n"
-    assert read_record_bytes(project) == record_before_command
+    assert read_run_state_and_run_records_bytes(project) == record_before_command
     assert is_container_running(container_name)
 
 
@@ -331,7 +331,7 @@ def test_a_failed_podman_rm_refuses_the_command_and_keeps_the_run_record(
 ) -> None:
     write_user_configuration(home, "podman")
     container_name = start_killed_run(project)
-    record_before_command = read_record_bytes(project)
+    record_before_command = read_run_state_and_run_records_bytes(project)
     install_failing_podman(tmp_path, monkeypatch, "rm")
 
     assert main(command_argv) == 1
@@ -342,5 +342,5 @@ def test_a_failed_podman_rm_refuses_the_command_and_keeps_the_run_record(
         captured.err
         == f"cannot remove leftover container {container_name}: podman rm exited with code 125\n"
     )
-    assert read_record_bytes(project) == record_before_command
+    assert read_run_state_and_run_records_bytes(project) == record_before_command
     assert is_container_running(container_name)

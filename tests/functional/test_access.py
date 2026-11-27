@@ -1,6 +1,5 @@
 """Tests of the access node setting: the workflow check and its effect with sandboxing off."""
 
-import os
 from pathlib import Path
 
 import pytest
@@ -14,7 +13,7 @@ from tests.helpers import (
     write_workflow,
 )
 from workgraph.cli import main
-from workgraph.run import RUN_DIR
+from workgraph.run import RUN_STATE_DIR
 
 WORKFLOW_NAME = "accessing"
 ACCESS_SHAPE_MESSAGE = (
@@ -73,7 +72,7 @@ def test_an_invalid_access_refuses_viz_and_run(
     captured = capsys.readouterr()
     assert captured.out == ""
     assert captured.err == f"{expected_message}\n"
-    assert not RUN_DIR.exists()
+    assert not RUN_STATE_DIR.exists()
 
 
 def test_access_has_no_effect_with_sandboxing_none(
@@ -81,9 +80,7 @@ def test_access_has_no_effect_with_sandboxing_none(
     home: Path,
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
 ) -> None:
-    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", os.path.realpath(tmp_path))
     missing_source = home / "no-such-cache"
     missing_optional_source = home / "no-such-optional-cache"
     missing_home_source = home / "no-such-claude-home"
@@ -146,7 +143,7 @@ def test_access_has_no_effect_with_sandboxing_none(
     assert not missing_source.exists()
     assert not missing_optional_source.exists()
     assert not missing_home_source.exists()
-    assert not (RUN_DIR / "mounts").exists()
+    assert not (RUN_STATE_DIR / "mounts").exists()
     assert "mount_skipped" not in [event["event"] for event in read_project_journal(project)]
 
 

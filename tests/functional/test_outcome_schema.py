@@ -25,7 +25,7 @@ from tests.helpers import (
 )
 from workgraph.cli import main
 from workgraph.harness.harness import OUTCOME_INSTRUCTION
-from workgraph.run import RUN_DIR, is_in_progress
+from workgraph.run import RUN_STATE_DIR, is_in_progress
 
 OUTCOMES = ["done", "again"]
 # The response of each harness, built from the outcome the agent reports.
@@ -53,7 +53,7 @@ def read_spawn_schema(project: Path, harness: str) -> dict[str, Any]:
     if harness == "claude":
         schema_text = find_flag_value(argv, "--json-schema")
     elif harness == "codex":
-        schema_text = (project / RUN_DIR / "plan#1.schema.json").read_text()
+        schema_text = (project / RUN_STATE_DIR / "plan#1.schema.json").read_text()
     elif harness == "pi":
         schema_text = find_flag_value(argv, "--append-system-prompt").partition(
             OUTCOME_INSTRUCTION
@@ -61,7 +61,9 @@ def read_spawn_schema(project: Path, harness: str) -> dict[str, Any]:
     elif harness == "amp":
         schema_text = argv[0].partition(OUTCOME_INSTRUCTION)[2]
     else:
-        agent_file = project / RUN_DIR / "plan#1.agent" / ".github" / "agents" / "planner.agent.md"
+        agent_file = (
+            project / RUN_STATE_DIR / "plan#1.agent" / ".github" / "agents" / "planner.agent.md"
+        )
         schema_text = agent_file.read_text().partition(OUTCOME_INSTRUCTION)[2]
     schema: dict[str, Any] = json.loads(schema_text)
     return schema

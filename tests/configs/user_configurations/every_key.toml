@@ -1,4 +1,5 @@
 sandboxing = "none"
+run_records_directory = "~/.workgraph/run-records"
 
 [harnesses]
 claude = "claude"

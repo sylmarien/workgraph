@@ -1,5 +1,7 @@
 """Tests for the user configuration file: the harness command of each spawn of an agent node."""
 
+import json
+import re
 import tomllib
 from pathlib import Path
 
@@ -13,10 +15,12 @@ from tests.helpers import (
     build_pi_response,
     find_flag_value,
     install_script,
+    list_run_records,
     mask_durations,
     queue_agent_responses,
     queue_responses,
-    read_record_bytes,
+    read_project_state,
+    read_run_state_and_run_records_bytes,
     read_spawn_argv,
     read_spawn_prompts,
     write_rework_project,
@@ -25,7 +29,7 @@ from tests.helpers import (
     write_workflow,
 )
 from workgraph.cli import main
-from workgraph.run import LOCK_FILE, RUN_DIR
+from workgraph.run import LOCK_FILE, RUN_STATE_DIR
 
 FIRST_HARNESS_ARGUMENTS = {"claude": "-p", "codex": "exec", "pi": "--mode"}
 DONE_RESPONSES = {
@@ -290,6 +294,11 @@ INVALID_HARNESS_COMMAND_VALUES = {
     "integer": 3,
     "list-with-integer": ["x", 3],
 }
+INVALID_RUN_RECORDS_DIRECTORY_VALUES = {
+    "relative": "records",
+    "user-home": "~user/records",
+    "not-a-string": 3,
+}
 # A fixture name with its overrides, or the content of a file that does not parse as TOML.
 CaseConfiguration = tuple[str, dict[str, object]] | str | bytes
 # The pytest id of each case maps to the configuration and the message after `<path>: `.
@@ -311,6 +320,13 @@ INVALID_CONFIGURATION_CASES: dict[str, tuple[CaseConfiguration, str]] = {
         )
         for harness in ["claude", "codex", "pi"]
         for value_name, value in INVALID_HARNESS_COMMAND_VALUES.items()
+    },
+    **{
+        f"run-records-directory-{value_name}": (
+            ("every_key", {"run_records_directory": value}),
+            "'run_records_directory' must be an absolute path, ~, or a path that starts with ~/",
+        )
+        for value_name, value in INVALID_RUN_RECORDS_DIRECTORY_VALUES.items()
     },
     "invalid-toml": ("[harnesses", f"invalid TOML: {read_toml_error_reason('[harnesses')}"),
     "invalid-utf-8": (
@@ -343,13 +359,13 @@ def test_an_invalid_user_configuration_file_refuses_the_run(
     write_agents_project(project, "claude")
     assert main(["run", "agents", "issue #9"]) == 0
     capsys.readouterr()
-    record_bytes = read_record_bytes()
+    record_bytes = read_run_state_and_run_records_bytes()
     configuration_path = write_case_configuration(home, configuration)
     assert main(["run", "agents", "issue #9"]) == 1
     captured = capsys.readouterr()
     assert captured.out == ""
     assert captured.err == f"{configuration_path}: {message}\n"
-    assert read_record_bytes() == record_bytes
+    assert read_run_state_and_run_records_bytes() == record_bytes
     assert len(read_spawn_argv(project)) == 1
 
 
@@ -370,13 +386,13 @@ def test_an_invalid_user_configuration_file_refuses_the_resume(
     queue_responses(project, build_claude_session_event("plan-1") + "\tEXIT2")
     assert main(["run", "agents", "issue #9"]) == 2
     capsys.readouterr()
-    record_bytes = read_record_bytes()
+    record_bytes = read_run_state_and_run_records_bytes()
     configuration_path = write_case_configuration(home, configuration)
     assert main(["resume"]) == 1
     captured = capsys.readouterr()
     assert captured.out == ""
     assert captured.err == f"{configuration_path}: {message}\n"
-    assert read_record_bytes() == record_bytes
+    assert read_run_state_and_run_records_bytes() == record_bytes
     assert len(read_spawn_argv(project)) == 1
 
 
@@ -989,7 +1005,7 @@ def test_an_invalid_sandboxing_key_refuses_the_run(
     write_agents_project(project, "claude")
     assert main(["run", "agents", "issue #9"]) == 0
     capsys.readouterr()
-    record_bytes = read_record_bytes()
+    record_bytes = read_run_state_and_run_records_bytes()
     LOCK_FILE.unlink()
     configuration_path = write_user_configuration(
         home, "every_key", {"sandboxing": sandboxing_mode, **overrides}
@@ -998,7 +1014,7 @@ def test_an_invalid_sandboxing_key_refuses_the_run(
     captured = capsys.readouterr()
     assert captured.out == ""
     assert captured.err == f"{configuration_path}: {message}\n"
-    assert read_record_bytes() == record_bytes
+    assert read_run_state_and_run_records_bytes() == record_bytes
     assert not LOCK_FILE.exists()
     assert len(read_spawn_argv(project)) == 1
 
@@ -1029,7 +1045,7 @@ def test_a_prepared_mount_that_no_node_lists_loads_in_both_sandboxing_modes(
     captured = capsys.readouterr()
     assert mask_durations(captured.out) == "check: pass\nEND · spent Ns\n"
     assert captured.err == ""
-    assert not (RUN_DIR / "mounts").exists()
+    assert not (RUN_STATE_DIR / "mounts").exists()
 
 
 @pytest.mark.parametrize(
@@ -1047,7 +1063,7 @@ def test_an_invalid_sandboxing_value_refuses_the_run(
     write_agents_project(project, "claude")
     assert main(["run", "agents", "issue #9"]) == 0
     capsys.readouterr()
-    record_bytes = read_record_bytes()
+    record_bytes = read_run_state_and_run_records_bytes()
     configuration_path = write_user_configuration(
         home, "every_key", {"sandboxing": sandboxing_value}
     )
@@ -1055,7 +1071,7 @@ def test_an_invalid_sandboxing_value_refuses_the_run(
     captured = capsys.readouterr()
     assert captured.out == ""
     assert captured.err == f"{configuration_path}: 'sandboxing' must be {SANDBOXING_SHAPE}\n"
-    assert read_record_bytes() == record_bytes
+    assert read_run_state_and_run_records_bytes() == record_bytes
     assert len(read_spawn_argv(project)) == 1
 
 
@@ -1074,7 +1090,7 @@ def test_podman_sandboxing_without_an_image_refuses_the_run(
     write_agents_project(project, "claude")
     assert main(["run", "agents", "issue #9"]) == 0
     capsys.readouterr()
-    record_bytes = read_record_bytes()
+    record_bytes = read_run_state_and_run_records_bytes()
     configuration_path = write_user_configuration(home, "podman", podman_overrides)
     assert main(["run", "agents", "issue #9"]) == 1
     captured = capsys.readouterr()
@@ -1082,7 +1098,7 @@ def test_podman_sandboxing_without_an_image_refuses_the_run(
     assert captured.err == (
         f"{configuration_path}: 'podman.image' is required when 'sandboxing' is \"podman\"\n"
     )
-    assert read_record_bytes() == record_bytes
+    assert read_run_state_and_run_records_bytes() == record_bytes
     assert len(read_spawn_argv(project)) == 1
 
 
@@ -1187,7 +1203,7 @@ def test_an_invalid_configuration_across_levels_refuses_the_run(
     captured = capsys.readouterr()
     assert captured.out == ""
     assert captured.err == f"{configuration_paths[named_level]}: {message}\n"
-    assert not (target / RUN_DIR).exists()
+    assert not (target / RUN_STATE_DIR).exists()
     assert not (target / LOCK_FILE).exists()
     assert not (target / "claude-calls.txt").exists()
 
@@ -1233,4 +1249,79 @@ def test_an_unreadable_user_configuration_file_refuses_the_run(
     assert captured.out == ""
     assert captured.err == f"{configuration_path}: Is a directory\n"
     assert not (project / "claude-calls.txt").exists()
-    assert not RUN_DIR.exists()
+    assert not RUN_STATE_DIR.exists()
+
+
+@pytest.mark.parametrize(
+    ("configured_value", "records_path_below_tmp"),
+    [("{tmp_path}/records", "records"), ("~/records", "home/records")],
+    ids=["absolute", "tilde"],
+)
+def test_run_creates_the_run_record_under_the_configured_run_records_directory(
+    project: Path,
+    home: Path,
+    tmp_path: Path,
+    frozen_clock: None,
+    capsys: pytest.CaptureFixture[str],
+    configured_value: str,
+    records_path_below_tmp: str,
+) -> None:
+    run_records_directory = tmp_path / records_path_below_tmp
+    write_workflow(project, "minimal")
+    write_user_configuration(
+        home,
+        "every_key",
+        {"run_records_directory": configured_value.format(tmp_path=tmp_path)},
+    )
+    assert main(["run", "minimal", "input"]) == 0
+    captured = capsys.readouterr()
+    assert mask_durations(captured.out) == "check: pass\nEND · spent Ns\n"
+    assert captured.err == ""
+    [run_record] = list_run_records(run_records_directory)
+    assert run_record.parent == run_records_directory / "default"
+    assert re.fullmatch(r"20260831T100200Z-minimal-[0-9a-f]{4}", run_record.name)
+    assert read_project_state()["run_record"] == str(run_record)
+    journal_lines = (run_record / "journal.jsonl").read_text().splitlines()
+    run_event = json.loads(journal_lines[0])
+    assert (run_event["event"], run_event["workflow"], run_event["input"]) == (
+        "run",
+        "minimal",
+        "input",
+    )
+    assert not (home / ".workgraph" / "run-records").exists()
+
+
+def test_run_takes_the_run_records_directory_of_the_target_configuration_file(
+    project: Path,
+    home: Path,
+    tmp_path: Path,
+    frozen_clock: None,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    target = tmp_path / "target"
+    target.mkdir()
+    target_records_directory = tmp_path / "target-records"
+    home_records_directory = tmp_path / "home-records"
+    write_workflow(project, "minimal")
+    write_user_configuration(
+        target, "every_key", {"run_records_directory": str(target_records_directory)}
+    )
+    write_user_configuration(
+        home, "every_key", {"run_records_directory": str(home_records_directory)}
+    )
+    assert main(["--directory", str(target), "run", "minimal", "input"]) == 0
+    captured = capsys.readouterr()
+    assert mask_durations(captured.out) == "check: pass\nEND · spent Ns\n"
+    assert captured.err == ""
+    [run_record] = list_run_records(target_records_directory)
+    assert run_record.parent == target_records_directory / "default"
+    assert re.fullmatch(r"20260831T100200Z-minimal-[0-9a-f]{4}", run_record.name)
+    assert read_project_state(target)["run_record"] == str(run_record)
+    run_event = json.loads((run_record / "journal.jsonl").read_text().splitlines()[0])
+    assert (run_event["event"], run_event["workflow"], run_event["input"]) == (
+        "run",
+        "minimal",
+        "input",
+    )
+    assert not home_records_directory.exists()
+    assert not (home / ".workgraph" / "run-records").exists()
