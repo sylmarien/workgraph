@@ -25,6 +25,7 @@ from tests.helpers import (
     read_project_journal,
     read_project_state,
     set_up_agent_container_mounts,
+    write_logging_podman_wrapper,
     write_user_configuration,
     write_workflow,
 )
@@ -258,16 +259,6 @@ def test_an_interrupt_removes_the_container_of_an_agent_node_spawn(
         "plan",
     )
     assert read_project_state()["stopped"] == "interrupted"
-
-
-def write_logging_podman_wrapper(directory: Path, podman_path: str, log_file: Path) -> None:
-    """Write a `podman` wrapper in the directory that logs its arguments to the file, then runs podman."""
-    directory.mkdir()
-    podman_wrapper = directory / "podman"
-    podman_wrapper.write_text(
-        f'#!/bin/sh\nprintf \'%s\\n\' "$*" >> {log_file}\nexec {podman_path} "$@"\n'
-    )
-    podman_wrapper.chmod(0o755)
 
 
 def test_the_removal_runs_podman_in_the_environment_of_the_podman_run_process(

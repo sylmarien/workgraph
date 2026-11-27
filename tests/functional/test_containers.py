@@ -4,6 +4,7 @@ import contextlib
 import json
 import os
 import re
+import shutil
 import socket
 import stat
 import subprocess
@@ -18,6 +19,7 @@ from tests.helpers import (
     AGENT_CONTAINER_ACCESS,
     CONTAINER_NAME_SUBSTITUTION,
     FIXTURES_DIR,
+    PODMAN_IMAGE,
     add_linked_worktree,
     build_claude_session_event,
     build_codex_response,
@@ -45,6 +47,7 @@ from tests.helpers import (
     read_spawn_prompts,
     set_up_agent_container_mounts,
     stage_paths,
+    write_logging_podman_wrapper,
     write_script,
     write_user_configuration,
     write_workflow,
@@ -58,6 +61,13 @@ WORKFLOW_NAME = "contained"
 # The destination does not exist on the host, so a command that runs there cannot reach a mount.
 READ_ONLY_DESTINATION = "/workgraph-probe-ro"
 READ_WRITE_DESTINATION = "/workgraph-probe-rw"
+INTERPRETER_SHEBANG_LINE = f"#!{sys.executable}\n"
+# The image holds no Python, so a Python script reaches the interpreter of the test process through these mounts.
+INTERPRETER_MOUNTS: dict[str, dict[str, str]] = {
+    f"interpreter-{index}": {"source": path, "mode": "ro", "destination": path}
+    for index, path in enumerate(dict.fromkeys([sys.prefix, sys.base_prefix, sys.base_exec_prefix]))
+}
+INTERPRETER_ACCESS: list[str] = list(INTERPRETER_MOUNTS)
 RUN_STATE_DESTINATION = "/workgraph-run-state"
 MISSING_COMMAND = "workgraph-no-such-cmd"
 # The commit succeeds only where the git directory is writable, and the touch fails where the
@@ -73,14 +83,11 @@ HOST_ONLY_HARNESS_SCRIPT = (
 )
 # One line per fact, so the stdout file of the script node run shows each of them.
 PRINT_DELIVERY_SCRIPT = """\
-import os
-import sys
-from pathlib import Path
-
-print((Path(os.environ["WORKGRAPH_STORE"]) / "brief").read_text())
-print(Path(os.environ["WORKGRAPH_HANDOFF"]).read_text())
-print(sys.executable)
-print(os.path.exists("/run/.containerenv"))
+#!/bin/sh
+printf '%s\\n' "$(cat "$WORKGRAPH_STORE/brief")"
+printf '%s\\n' "$(cat "$WORKGRAPH_HANDOFF")"
+printf '%s\\n' "$0"
+if [ -e /run/.containerenv ]; then echo True; else echo False; fi
 """
 # One line for the proxy URL, then one line with the status code the proxy gives each target.
 CONNECT_PROBE_SCRIPT = """\
@@ -178,9 +185,18 @@ def run_network_probe(
     targets: list[tuple[str, int]],
 ) -> list[str]:
     """Run the script node `check` with the network rules and access, and return the probe lines."""
-    write_user_configuration(home, "podman", {"networks": networks})
-    write_workflow(project, "script_with_access", {"nodes.check.access": access}, WORKFLOW_NAME)
-    write_script(project, "probe", f"TARGETS = {targets!r}\n{NETWORK_PROBE_SCRIPT}")
+    write_user_configuration(home, "podman", {"networks": networks, "mounts": INTERPRETER_MOUNTS})
+    write_workflow(
+        project,
+        "script_with_access",
+        {"nodes.check.access": [*access, *INTERPRETER_ACCESS]},
+        WORKFLOW_NAME,
+    )
+    write_script(
+        project,
+        "probe.py",
+        f"{INTERPRETER_SHEBANG_LINE}TARGETS = {targets!r}\n{NETWORK_PROBE_SCRIPT}",
+    )
     return assert_check_passes(capsys, project).splitlines()
 
 
@@ -1419,9 +1435,18 @@ def test_a_denied_connect_gets_403_once_in_the_journal_and_the_listener_closes_w
     capsys: pytest.CaptureFixture[str],
     frozen_clock: None,
 ) -> None:
-    write_user_configuration(home, "podman", {"networks": {"alpha": {"hosts": ["alpha.invalid"]}}})
-    write_workflow(project, "script_with_access", {"nodes.check.access": ["alpha"]}, WORKFLOW_NAME)
-    write_script(project, "probe", CONNECT_PROBE_SCRIPT)
+    write_user_configuration(
+        home,
+        "podman",
+        {"networks": {"alpha": {"hosts": ["alpha.invalid"]}}, "mounts": INTERPRETER_MOUNTS},
+    )
+    write_workflow(
+        project,
+        "script_with_access",
+        {"nodes.check.access": ["alpha", *INTERPRETER_ACCESS]},
+        WORKFLOW_NAME,
+    )
+    write_script(project, "probe.py", INTERPRETER_SHEBANG_LINE + CONNECT_PROBE_SCRIPT)
     proxy_line, *status_lines = assert_check_passes(capsys, project).splitlines()
     proxy_match = re.fullmatch(r"http://127\.0\.0\.1:(\d+)", proxy_line)
     assert proxy_match is not None
@@ -1461,18 +1486,19 @@ def test_two_fanned_out_node_runs_get_their_own_listener_and_allowlist(
             "networks": {
                 "alpha": {"hosts": ["alpha.invalid"]},
                 "beta": {"hosts": ["beta.invalid"]},
-            }
+            },
+            "mounts": INTERPRETER_MOUNTS,
         },
     )
     write_workflow(
         project,
         "fan",
         {
-            "nodes.lint": {"script": "probe", "access": ["alpha"]},
-            "nodes.typecheck": {"script": "probe", "access": ["beta"]},
+            "nodes.lint": {"script": "probe.py", "access": ["alpha", *INTERPRETER_ACCESS]},
+            "nodes.typecheck": {"script": "probe.py", "access": ["beta", *INTERPRETER_ACCESS]},
         },
     )
-    write_script(project, "probe", CONNECT_PROBE_SCRIPT)
+    write_script(project, "probe.py", INTERPRETER_SHEBANG_LINE + CONNECT_PROBE_SCRIPT)
     stdout_of_node_runs = run_fan_and_read_stdout(project, capsys)
     lint_proxy_line, *lint_status_lines = stdout_of_node_runs["lint#1"].splitlines()
     typecheck_proxy_line, *typecheck_status_lines = stdout_of_node_runs["typecheck#1"].splitlines()
@@ -1760,7 +1786,41 @@ def test_a_command_node_run_sees_the_home_variable_of_its_home_mount(
     assert container_environment["PATH"] == os.environ["PATH"]
 
 
-def test_a_script_node_run_reads_its_slot_and_handoff_with_the_interpreter_of_workgraph(
+def test_the_podman_run_argv_of_a_script_node_run_ends_with_the_image_and_the_script_path(
+    project: Path,
+    home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    podman_path = shutil.which("podman")
+    assert podman_path is not None
+    podman_log = tmp_path / "podman.log"
+    wrapper_directory = tmp_path / "podman-wrapper"
+    write_logging_podman_wrapper(wrapper_directory, podman_path, podman_log)
+    monkeypatch.setenv("PATH", f"{wrapper_directory}{os.pathsep}{os.environ['PATH']}")
+    write_user_configuration(home, "podman")
+    write_workflow(
+        project,
+        "script_with_access",
+        {"nodes.check.script": "check.sh", "nodes.check.access": []},
+        WORKFLOW_NAME,
+    )
+    write_script(project, "check.sh", '#!/bin/sh\nprintf \'%s\\n\' "$0" "$#"\n')
+    script_path = project / ".workgraph" / "scripts" / "check.sh"
+
+    assert assert_check_passes(capsys, project) == f"{script_path}\n0\n"
+
+    run_calls = [
+        podman_call
+        for podman_call in podman_log.read_text().splitlines()
+        if podman_call.startswith("run ")
+    ]
+    assert len(run_calls) == 1
+    assert run_calls[0].endswith(f" {PODMAN_IMAGE} {script_path}")
+
+
+def test_a_script_node_run_reads_its_slot_and_handoff_in_the_container(
     project: Path,
     home: Path,
     tmp_path: Path,
@@ -1779,14 +1839,14 @@ def test_a_script_node_run_reads_its_slot_and_handoff_with_the_interpreter_of_wo
         {
             "defaults.access": AGENT_CONTAINER_ACCESS,
             "nodes.check": {
-                "script": "print_delivery",
+                "script": "print_delivery.sh",
                 "read": ["brief"],
                 "access": [],
                 "transitions": {"pass": "END", "fail": "END"},
             },
         },
     )
-    write_script(project, "print_delivery", PRINT_DELIVERY_SCRIPT)
+    write_script(project, "print_delivery.sh", PRINT_DELIVERY_SCRIPT)
     queue_agent_responses(project, "designer", build_outcome_response("done", "Brief."))
     queue_agent_responses(project, "planner", build_outcome_response("done"))
     queue_agent_responses(project, "builder", build_outcome_response("done", "Built."))
@@ -1797,7 +1857,8 @@ def test_a_script_node_run_reads_its_slot_and_handoff_with_the_interpreter_of_wo
     )
     assert captured.err == ""
     assert read_node_run_file("check#1", "stderr") == ""
-    assert read_node_run_file("check#1", "stdout") == f"Brief.\nBuilt.\n{sys.executable}\nTrue\n"
+    script_path = project / ".workgraph" / "scripts" / "print_delivery.sh"
+    assert read_node_run_file("check#1", "stdout") == f"Brief.\nBuilt.\n{script_path}\nTrue\n"
     end_event = find_event(project, "check#1", "end")
     assert end_event["outcome"] == "pass"
     assert end_event["handoff"] is None

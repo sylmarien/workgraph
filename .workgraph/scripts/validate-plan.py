@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Check the plan against the specification: the links, the hashes, the plan shape, and criteria coverage."""
 
 import hashlib

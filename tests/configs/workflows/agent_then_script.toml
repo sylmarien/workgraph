@@ -13,7 +13,7 @@ outcomes = ["done"]
 done = "report"
 
 [nodes.report]
-script = "report"
+script = "report.py"
 
 [nodes.report.transitions]
 pass = "END"

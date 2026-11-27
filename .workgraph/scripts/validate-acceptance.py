@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Check the acceptance evidence against the specification: the entries, the head, and the hash."""
 
 import hashlib

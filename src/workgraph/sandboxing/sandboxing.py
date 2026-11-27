@@ -6,7 +6,6 @@ import os
 import re
 import shutil
 import subprocess
-import sys
 from collections.abc import Iterable
 from contextlib import suppress
 from dataclasses import dataclass, replace
@@ -663,18 +662,10 @@ def _check_mount_points(message_prefix: str, node_mounts: dict[str, Mount]) -> N
 
 
 def _get_script_node_paths(node_definition: NodeDefinition) -> set[str]:
-    """Return the interpreter and script paths that workgraph mounts for a script node."""
+    """Return the path that workgraph mounts for a script node, the script file."""
     if "script_path" not in node_definition:
         return set()
-    return {
-        os.path.normpath(path)
-        for path in (*_get_interpreter_paths(), node_definition["script_path"])
-    }
-
-
-def _get_interpreter_paths() -> list[str]:
-    """Return each distinct path of the interpreter that runs workgraph."""
-    return list(dict.fromkeys((sys.prefix, sys.base_prefix, sys.base_exec_prefix)))
+    return {os.path.normpath(node_definition["script_path"])}
 
 
 def _is_at_or_inside(path: str, directory: str) -> bool:
@@ -811,7 +802,7 @@ def list_container_mounts(
     It leaves out an expanded name that the configuration files have no mount for, a skipped mount.
     The home directory is read-write at the host home path unless a mount of the access has that
     destination. The read-only paths are the paths that the node run file variables of env name,
-    the interpreter paths and the script path of a script node, then the harness read-only paths.
+    the script path of a script node, then the harness read-only paths.
     The tmpfs is at the target directory unless a mount of the access has it or an ancestor as
     destination, or it is the host home path.
     """
@@ -831,7 +822,7 @@ def list_container_mounts(
     )
     read_only_paths = [env[name] for name in _list_node_run_file_variables(env)]
     if script_path is not None:
-        read_only_paths += [*_get_interpreter_paths(), script_path]
+        read_only_paths.append(script_path)
     read_only_paths += harness_read_only_paths
     target_directory_is_host_home_path = target_directory == normalized_host_home_path
     target_directory_is_mounted = any(

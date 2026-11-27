@@ -120,7 +120,7 @@ accept = "build"             # both decisions need a transition
 reject = "implement"
 ```
 
-A command node may declare `script = "<name>"` in place of `command`.
+A command node may declare `script = "<file name>"` in place of `command`.
 
 ## Harness settings
 
@@ -343,26 +343,49 @@ blocks, the handoff, then the instruction block.
 
 ## Scripts
 
-A command node declares `script = "<name>"` in place of `command`. The key
-names a Python file. workgraph looks for `scripts/<name>.py` in the target
-level, the invocation level, and the home level, and takes the first match.
-This repository holds the scripts `validate-plan` and `validate-acceptance`.
-Its workflows run `validate-plan` at their `validate-plan` node to check the
-plan against the specification. They run `validate-acceptance` at their
-`validate-acceptance` node to check the entries, the head, and the specification hash of the
-acceptance evidence.
+A command node declares `script = "<file name>"` in place of `command`. The
+value is the file name with its extension, such as `script = "check.sh"`.
+workgraph looks for `scripts/<file name>` in the target level, the invocation
+level, and the home level. The strongest level that holds the file wins.
+workgraph adds no extension.
+This repository holds the scripts `validate-plan.py` and
+`validate-acceptance.py`. Its workflows run `validate-plan.py` at their
+`validate-plan` node to check the plan against the specification. They run
+`validate-acceptance.py` at their `validate-acceptance` node to check the
+entries, the head, and the specification hash of the acceptance evidence.
 
 The loader resolves the script of every script node, fanned-out nodes
-included. `run` and `resume` resolve it again each time they load the
-workflow.
+included. It refuses the workflow when the user that runs workgraph cannot
+execute the resolved file. The message is
+`<workflow>: node '<node>': 'script': script file <resolved path> is not executable`.
+The check applies to `.py` files too and reads only the file of the strongest
+level. `run` exits 1 and creates no run record. `run` and `resume` resolve the
+script again each time they load the workflow.
 
-workgraph runs the interpreter that runs workgraph, with the resolved path as
-its only argument and no stdin, in the target directory. Exit 0 is `pass` and
-any other exit is `fail`. `WORKGRAPH_STORE`, `WORKGRAPH_HANDOFF`,
-`WORKGRAPH_INSTRUCTION`, the output files, the hard time limit, and interrupts
-follow the command node rules. A
-script deleted after the load makes the interpreter exit non-zero, so the node
-run ends with `fail`.
+workgraph spawns the resolved file as the whole argv, with no stdin, in the
+target directory. The shebang of the file selects the interpreter. A `.py` file
+has no special case. Exit 0 is `pass` and any other exit is `fail`.
+`WORKGRAPH_STORE`, `WORKGRAPH_HANDOFF`, `WORKGRAPH_INSTRUCTION`, the output
+files, the hard time limit, and interrupts follow the command node rules.
+
+On the host, a file deleted after the load, a shebang that names a missing
+interpreter, and a file with no shebang each end the node run with the node
+failure `node '<node>': spawn failure: <error>`. The run stops and
+`workgraph run` exits with code 2.
+
+workgraph has no dependency feature. A script brings its dependencies through
+its shebang. This shebang block declares the dependencies of a Python script:
+
+```python
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["<package>"]
+# ///
+```
+
+uv reads the block, builds a cached environment with the dependencies, and runs
+the script in it.
 
 ## Store
 
@@ -626,6 +649,8 @@ Rules, all validated at load time:
   nodes included, and refuses the workflow when one is missing.
 - The loader refuses the workflow when the script of a script node is
   missing.
+- The loader refuses the workflow when the user that runs workgraph cannot
+  execute the script file of a script node.
 - An agent node declares a non-empty `outcomes` list; `harness`, `model`, and
   `effort` must each resolve from the node or `[defaults]`. `harness` is
   `claude`, `codex`, `pi`, `copilot`, or `amp`.
@@ -697,8 +722,7 @@ Rules, all validated at load time:
   ```
 
   `<command>` is the node's `command` string as the workflow file declares it.
-  For a script node, it is the interpreter path and the script path joined
-  into one shell-quoted line.
+  For a script node, it is the resolved script path, shell-quoted.
   `<code>` is the exit code of the process. Both paths are absolute and name
   the output files in the run record. A node run in a container reads these
   paths only through a mount that holds them. The text has no trailing

@@ -470,7 +470,7 @@ def test_start_events_record_the_harness_the_node_run_resolves(
     assert harnesses == {"plan#1": "claude", "build#1": "codex"}
 
 
-def test_node_runs_read_no_stdin(project: Path) -> None:
+def test_node_runs_read_no_stdin(project: Path, stdin_holding_a_line: None) -> None:
     # ponytail: /proc is Linux-only; the test suite already assumes a POSIX sh.
     write_workflow(project, "minimal", {"nodes.check.command": "sh -c 'readlink /proc/$$/fd/0'"})
     assert main(["run", "minimal", "input"]) == 0
