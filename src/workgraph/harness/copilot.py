@@ -156,11 +156,15 @@ def read_usage_cost(
 
 
 def read_session(stdout_lines: Sequence[str]) -> str | None:
-    """Return the session id the last result event names."""
-    result_events = (
-        event for event in iter_jsonl_events(stdout_lines) if event.get("type") == "result"
+    """Return the session id of the last result event that names one, else of the last session.start event."""
+    events = list(iter_jsonl_events(stdout_lines))
+    result_events = (event for event in events if event.get("type") == "result")
+    session_start_data = (
+        _read_data(event) for event in events if event.get("type") == "session.start"
     )
-    return read_last_value(result_events, "sessionId")
+    return read_last_value(result_events, "sessionId") or read_last_value(
+        session_start_data, "sessionId"
+    )
 
 
 def _summarize_arguments(arguments: object) -> str:

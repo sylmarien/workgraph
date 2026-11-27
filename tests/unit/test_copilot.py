@@ -244,6 +244,49 @@ def test_the_session_is_the_id_of_the_last_result_event() -> None:
     assert copilot.read_session(stdout) == "second"
 
 
+@pytest.mark.parametrize(
+    ("stdout_lines", "expected_session"),
+    [
+        ([build_event("session.start", sessionId="killed-1")], "killed-1"),
+        (
+            [
+                build_event("session.start", sessionId="start-1"),
+                build_result(session_id="result-1"),
+            ],
+            "result-1",
+        ),
+        ([build_event("session.resume")], None),
+        (
+            [
+                build_event("session.start", sessionId="first"),
+                build_event("session.start", sessionId="second"),
+                build_event("session.start", sessionId=""),
+            ],
+            "second",
+        ),
+        (
+            [build_event("session.start", sessionId="killed-1"), build_result(session_id=None)],
+            "killed-1",
+        ),
+        ([json.dumps({"type": "session.start", "data": "killed-1"})], None),
+        ([build_event("session.start", sessionId=5)], None),
+    ],
+    ids=[
+        "session-start-alone",
+        "result-over-session-start",
+        "session-resume-alone",
+        "last-session-start",
+        "result-without-session",
+        "data-not-an-object",
+        "session-id-not-a-string",
+    ],
+)
+def test_the_session_is_the_last_result_session_else_the_last_session_start_session(
+    stdout_lines: list[str], expected_session: str | None
+) -> None:
+    assert copilot.read_session(stdout_lines) == expected_session
+
+
 def test_a_stream_without_a_result_names_no_session() -> None:
     assert copilot.read_session([build_checkpoint(1)]) is None
 
