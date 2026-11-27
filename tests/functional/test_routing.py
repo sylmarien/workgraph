@@ -554,7 +554,11 @@ def test_directory_takes_the_workflow_the_agent_definition_and_the_script_from_t
     for level, base_directory, overrides in levels:
         write_workflow(base_directory, "agent_then_script", overrides, workflow_name="demo")
         write_agent(base_directory, "planner", f"You are the planner of the {level} level.")
-        write_script(base_directory, "report", f"print('report of the {level} level')\n")
+        write_script(
+            base_directory,
+            "report.py",
+            f"#!/usr/bin/env python3\nprint('report of the {level} level')\n",
+        )
     queue_responses(target_directory, build_outcome_response("done"))
     assert main(["--directory", str(target_directory), "run", "demo", "input"]) == 0
     captured = capsys.readouterr()

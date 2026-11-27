@@ -65,6 +65,24 @@ def hold_run_lock() -> Iterator[RunLockHolder]:
 
 
 @pytest.fixture
+def stdin_holding_a_line(tmp_path: Path) -> Iterator[None]:
+    """Put a file holding one line on fd 0 of the test process and restore fd 0 at teardown.
+
+    A child process that inherits fd 0 reads the line.
+    """
+    line_path = tmp_path / "stdin-line.txt"
+    line_path.write_text("a line on stdin\n")
+    original_stdin = os.dup(0)
+    try:
+        with line_path.open("rb") as line_file:
+            os.dup2(line_file.fileno(), 0)
+        yield
+    finally:
+        os.dup2(original_stdin, 0)
+        os.close(original_stdin)
+
+
+@pytest.fixture
 def podman_image_store(monkeypatch: pytest.MonkeyPatch) -> None:
     """Point rootless podman at the image store of the real user, which the fake HOME lacks."""
     real_home = Path(pwd.getpwuid(os.getuid()).pw_dir)

@@ -20,7 +20,7 @@ A node that runs a command. The node reports `pass` when the command exits with 
 _Avoid_: Check node, deterministic check
 
 **Script**:
-A Python file a command node runs in place of a command, resolved by name from the definition directories like an agent definition.
+An executable file that a command node runs in place of a command, resolved by file name from the levels.
 _Avoid_: Hook, checker
 
 **Script node**:

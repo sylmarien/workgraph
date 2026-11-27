@@ -62,8 +62,7 @@ podman run --rm --init --interactive --userns=keep-id --pull never
 - `<argv>` is, for an agent node, the real path of the harness executable, the
   leading arguments of the harness command, and the harness arguments. For a
   command node, it is the `shlex.split` of the command of the node. For a
-  script node, it is the interpreter that runs workgraph, then the resolved
-  script path.
+  script node, it is the resolved script path.
 
 An agent node run keeps the rules of an agent node run on the host: the output
 files, the agent session that stdout names, the fallback after a resumed spawn
@@ -107,10 +106,7 @@ The container receives these mounts, each at its destination, in this order:
    paths that `WORKGRAPH_STORE`, `WORKGRAPH_HANDOFF`, and
    `WORKGRAPH_INSTRUCTION` name. The container receives only the ones that the
    node run receives.
-4. For a script node, the interpreter paths, then the resolved script file,
-   read-only, at their paths. The interpreter paths are `sys.prefix`,
-   `sys.base_prefix`, and `sys.base_exec_prefix` of the interpreter that runs
-   workgraph. A path that appears more than once mounts once.
+4. For a script node, the resolved script file, read-only, at its path.
 5. For a Codex agent node run, the outcome schema file
    `<run state directory>/<node run>.schema.json`, read-only, at its host path.
 6. An empty tmpfs owned by the user at the target directory, under the tmpfs
@@ -119,6 +115,17 @@ The container receives these mounts, each at its destination, in this order:
 The container of an agent node run receives the mounts of items 1, 2, and 6, and
 of item 5 for a Codex agent node run. It receives no store directory, no handoff
 file, and no instruction file, because the prompt holds their content.
+
+The image, or a mount of the access of the node, provides the shebang
+interpreter of a script. The start check does not check it. A script that cannot
+start in the container ends its node run with `fail`, as a command node run
+does.
+
+A script with the uv shebang of [Scripts](workflow-files.md#scripts) needs `uv`
+in the access of the node, such as the `uv` group of
+[catalog.toml](catalog.toml). It also needs either a network rule for the
+package index or a mount of a filled uv cache. The home directory of a node run
+is a fresh directory, so `~/.cache/uv` is empty unless a mount provides it.
 
 workgraph mounts no path of the run record in a container. The
 workgraph process writes the output files and the prompt file of a node run in
@@ -582,10 +589,9 @@ The rules and messages are:
 - A destination that workgraph provides fails with
   `mount '<name>': destination <path> is provided by workgraph`. A destination
   equal to the run state directory `.workgraph/run-state/` of the target
-  directory, or inside it, fails. For a script node, a destination equal to `sys.prefix`,
-  `sys.base_prefix`, `sys.base_exec_prefix`, or the resolved script path fails
-  too. A destination equal to the host home path or to the target directory
-  passes.
+  directory, or inside it, fails. For a script node, a destination equal to the
+  resolved script path fails too. A destination equal to the host home path or
+  to the target directory passes.
 
 For each name, the check applies these rules in this order: the name is in the
 catalog, the source exists or the mount is skipped, a prepared mount with
@@ -904,9 +910,8 @@ The paths that workgraph provides need these types too:
   and the prepared directories in `.workgraph/run-state/mounts/`.
   `run` recreates `.workgraph/run-state/`, and the new directory takes the type
   of `.workgraph/`.
-- For a script node, the interpreter paths and the resolved script file need
-  `container_ro_file_t` or a system type. A `uv tool install` of workgraph
-  places `sys.prefix` under `~/.local/share/uv/tools/workgraph`.
+- For a script node, the resolved script file needs `container_ro_file_t` or a
+  system type.
 
 workgraph does not relabel a source or a provided path and does not inspect
 its label. To label a directory, run these commands as root, with `<type>` one
