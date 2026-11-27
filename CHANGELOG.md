@@ -2,6 +2,30 @@
 
 <!-- version list -->
 
+## v4.0.0 (2026-11-27)
+
+### Bug Fixes
+
+- Disable Codex web search through the web_search key and the search app
+  ([`d7a16e5`](https://github.com/sylmarien/workgraph/commit/d7a16e5eb867d791fe0849a99760db2deaa134de))
+
+- Keep the agent session of a failed agent node run
+  ([`955d7f6`](https://github.com/sylmarien/workgraph/commit/955d7f68538d79c7a5d4e1c077b094276262b347))
+
+### Features
+
+- Add the remove-run-records command
+  ([`ba5ef48`](https://github.com/sylmarien/workgraph/commit/ba5ef484a31f2093016bc0750be1c9a4b26ce417))
+
+- Spawn a script node's file through its shebang
+  ([`e2cc38a`](https://github.com/sylmarien/workgraph/commit/e2cc38a7698932ac0fe72cd936985ef99354f053))
+
+### Breaking Changes
+
+- `script` takes the file name with its extension, such as `script = "check.sh"`. A script needs a
+  shebang and the executable bit, and the load rejects a workflow file whose script lacks either.
+
+
 ## v3.0.0 (2026-11-27)
 
 ### Features

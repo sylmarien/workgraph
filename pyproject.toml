@@ -1,6 +1,6 @@
 [project]
 name = "workgraph"
-version = "3.0.0"
+version = "4.0.0"
 description = "Graph workflow orchestrator."
 readme = "README.md"
 requires-python = ">=3.12"
