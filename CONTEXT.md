@@ -234,8 +234,11 @@ The `FALLBACK → fresh spawn` text a view draws where a node run fell back. It 
 _Avoid_: Fallback line, fallback row
 
 **Run record**:
-The files a run leaves under `.workgraph/run/`: the state, the journal, every node run output, and the prompt file of every agent node run. `run` wipes the previous run record when that run reached `END`, and the record of a stopped run only with `--discard`; `resume` appends to it.
+The folder of a run in the run records directory. It holds the journal, every node run output, the prompt file of every agent node run, and the copy of the workflow file. `run` creates it, `resume` appends to it, and workgraph never removes it.
 _Avoid_: Logs, artifacts, history
+
+**Run state directory**:
+The directory `.workgraph/run-state/` of the target directory. It holds the state and the files that a node process reads by path. The state is not a part of the run record.
 
 **Node run output**:
 The stdout and stderr the process of a node run writes. workgraph keeps them for observation. A map node run and a gate node run have none.
@@ -257,7 +260,7 @@ The prefix show-journal `--with-nodes` puts on every line to name its source: `[
 _Avoid_: Tag, label, source column
 
 **Observe**:
-Reading the run record while or after a run: `status`, `show-node`, `show-journal`, and the follows. Observing never writes the run record.
+Reading the state and the run record while or after a run: `status`, `show-node`, `show-journal`, and the follows. Observing never writes the state or the run record.
 _Avoid_: Inspect, monitor
 
 **Follow**:

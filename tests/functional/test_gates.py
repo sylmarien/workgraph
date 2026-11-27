@@ -9,6 +9,7 @@ from tests.helpers import (
     ANY_SPENT_SECONDS,
     PLANNER_DEFINITION,
     build_outcome_response,
+    list_run_records,
     mask_durations,
     queue_agent_responses,
     queue_responses,
@@ -37,8 +38,10 @@ def test_run_parks_at_a_gate(project: Path, capsys: pytest.CaptureFixture[str]) 
     captured = capsys.readouterr()
     assert mask_durations(captured.out) == "check: pass\n" + PARKED_OUTPUT
     assert captured.err == ""
+    [run_record] = list_run_records()
     assert read_project_state() == {
         "workflow": "gated",
+        "run_record": str(run_record),
         "input": "issue #5",
         "node": "approve",
         "visits": {"check": 1},
@@ -70,8 +73,10 @@ def test_accept_forwards_the_pending_handoff_unchanged(
         "issue #9",
         "issue #9\n\nHandoff from plan:\nSplit the work in two.",
     ]
+    [run_record] = list_run_records()
     assert read_project_state() == {
         "workflow": "gated_agents",
+        "run_record": str(run_record),
         "input": "issue #9",
         "node": "END",
         "visits": {"plan": 1},
@@ -176,8 +181,10 @@ def test_accept_into_end_completes_the_run(
     capsys.readouterr()
     assert main(["resume", "--decision", "accept"]) == 0
     assert mask_durations(capsys.readouterr().out) == "approve: accept\nEND · spent Ns\n"
+    [run_record] = list_run_records()
     assert read_project_state() == {
         "workflow": "gated",
+        "run_record": str(run_record),
         "input": "input",
         "node": "END",
         "visits": {"check": 1},

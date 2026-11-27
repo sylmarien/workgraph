@@ -24,7 +24,12 @@ from typing import Any, NamedTuple, NoReturn, cast
 from rich.console import Console
 from rich.text import Text
 
-from workgraph.git import read_head, read_run_git_directory, read_working_tree_git_directory
+from workgraph.git import (
+    read_head,
+    read_repository_name,
+    read_run_git_directory,
+    read_working_tree_git_directory,
+)
 from workgraph.harness.harness import (
     AgentInvocation,
     Harness,
@@ -59,7 +64,6 @@ from workgraph.workflow import (
     END,
     ESCALATE,
     LIMIT,
-    AgentSettings,
     NodeDefinition,
     WorkflowDefinition,
     describe_missing_agent_definition,
@@ -70,9 +74,11 @@ from workgraph.workflow import (
     resolve_agent_settings,
 )
 
-RUN_DIR = Path(".workgraph") / "run"
-STATE_FILE = RUN_DIR / "state.json"
-JOURNAL_FILE = RUN_DIR / "journal.jsonl"
+RUN_STATE_DIR = Path(".workgraph") / "run-state"
+STATE_FILE = RUN_STATE_DIR / "state.json"
+JOURNAL_FILE_NAME = "journal.jsonl"
+WORKFLOW_FILE_NAME = "workflow.toml"
+DEFAULT_REPOSITORY_FOLDER = "default"
 LOCK_FILE = Path(".workgraph") / "run.lock"
 LOCK_RETRY_TIMEOUT_SECONDS = 1.0
 LOCK_RETRY_INTERVAL_SECONDS = 0.05
@@ -123,11 +129,12 @@ class NodeRunResult:
 
 @dataclass(frozen=True)
 class RunContext:
-    """The workflow, the mutable run state, the target directory, the hard limit, and the merged configuration."""
+    """The workflow, the run state, the target directory, the run record, the hard limit, and the configuration."""
 
     workflow: WorkflowDefinition
     state: dict[str, Any]
     directory: Path
+    run_record: Path
     hard_time_limit: float | None
     user_configuration: UserConfiguration
 
@@ -137,7 +144,7 @@ class RunInProgress(Exception):
 
 
 class StoppedRunExists(Exception):
-    """A stopped run is in the directory; run refuses to wipe its record."""
+    """A stopped run is in the directory; run refuses to wipe its run state directory."""
 
 
 class NothingToResume(Exception):
@@ -175,19 +182,19 @@ def run_workflow(
 
     Reads the configuration files of the target, invocation, and home levels, then takes the
     lock on LOCK_FILE in directory and holds it for the whole run;
-    one run per directory. Inside the lock, a run wipes the previous run record when
-    that run reached END or has no state file, or when discard_stopped_run is true.
-    Otherwise run_workflow raises StoppedRunExists and keeps the record; a malformed
-    state file raises RecordError and the record stays. An invalid configuration
-    file raises UserConfigurationError before the lock. With sandboxing "podman", a missing
-    podman on PATH raises SandboxingError before the lock, and a failed start check raises
-    SandboxingError before the wipe and keeps the record, and a failed listing or removal of
-    a leftover container does the same. A failed build of a prepared mount raises
-    SandboxingError after the wipe, before the run event.
-    Writes the run record under RUN_DIR:
-    - STATE_FILE before and after each node run
-    - JOURNAL_FILE as events happen
-    - one output file per stream per node run
+    one run per directory. Inside the lock, a run wipes the run state directory when the
+    previous run reached END or has no state file, or when discard_stopped_run is true.
+    Otherwise run_workflow raises StoppedRunExists and keeps the run state directory; a
+    malformed state file raises RecordError and the run state directory stays. An invalid
+    configuration file raises UserConfigurationError before the lock. With sandboxing "podman",
+    a missing podman on PATH raises SandboxingError before the lock, and a failed start check
+    raises SandboxingError before the run record exists, and a failed listing or removal of a
+    leftover container does the same. A failed creation of the run record raises RecordError
+    before the wipe. A failed build of a prepared mount raises SandboxingError after the wipe,
+    before the run event.
+    Writes the run record, which holds the journal, the copy of the workflow file, and one
+    output file per stream per node run. Writes STATE_FILE, which names the run record, before
+    the first node run and after each node run.
     Prints one progress line per node run and ends on the stop line.
     """
     state: dict[str, Any] = {
@@ -210,13 +217,28 @@ def run_workflow(
         removed_containers = _remove_leftover_containers_when_sandboxed(
             user_configuration, directory
         )
-        _wipe_run_record(directory)
-        (directory / RUN_DIR).mkdir()
+        repository_name = read_repository_name(directory)
+        run_record = _create_run_record(
+            workflow_name,
+            workflow,
+            repository_name or DEFAULT_REPOSITORY_FOLDER,
+            user_configuration.run_records_directory,
+        )
+        _wipe_run_state_directory(directory)
+        (directory / RUN_STATE_DIR).mkdir()
         build_prepared_mounts(user_configuration.mounts)
         _append_journal_event(
-            directory, "run", workflow=workflow_name, input=run_input, start=workflow["start"]
+            run_record,
+            "run",
+            workflow=workflow_name,
+            input=run_input,
+            start=workflow["start"],
+            directory=os.path.abspath(directory),
+            **({} if repository_name is None else {"repository": repository_name}),
         )
-        _append_sandboxing_events(directory, skipped_mounts, skipped_variables, removed_containers)
+        state["run_record"] = str(run_record)
+        save_state(state, directory)
+        _append_sandboxing_events(run_record, skipped_mounts, skipped_variables, removed_containers)
         _run_nodes(
             workflow,
             state,
@@ -227,8 +249,40 @@ def run_workflow(
         )
 
 
-def _wipe_run_record(directory: Path) -> None:
-    """Remove RUN_DIR in directory, also a directory that lacks the owner write bit."""
+def _create_run_record(
+    workflow_name: str,
+    workflow: WorkflowDefinition,
+    repository_folder: str,
+    run_records_directory: str,
+) -> Path:
+    """Create the run record of a new run, copy the workflow file into it, and return its path.
+
+    It raises RecordError when the folder exists, when the creation of the folder fails, or when the copy fails.
+    """
+    run_id = "-".join(
+        [
+            datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ"),
+            workflow_name.replace("/", "_"),
+            secrets.token_hex(2),
+        ]
+    )
+    run_record = Path(run_records_directory) / repository_folder / run_id
+    try:
+        run_record.parent.mkdir(parents=True, exist_ok=True)
+        run_record.mkdir()
+        _copy_workflow_file(workflow, run_record)
+    except OSError as error:
+        raise RecordError(f"cannot create the run record {run_record}: {error.strerror}") from None
+    return run_record
+
+
+def _copy_workflow_file(workflow: WorkflowDefinition, run_record: Path) -> None:
+    """Copy the workflow file to WORKFLOW_FILE_NAME in the run record, replacing any copy."""
+    shutil.copyfile(workflow["path"], run_record / WORKFLOW_FILE_NAME)
+
+
+def _wipe_run_state_directory(directory: Path) -> None:
+    """Remove RUN_STATE_DIR in directory, also a directory that lacks the owner write bit."""
 
     def retry_with_writable_parent(
         failed_function: Callable[[str], object], failed_path: str, error: BaseException
@@ -238,7 +292,7 @@ def _wipe_run_record(directory: Path) -> None:
             parent.chmod(parent.stat().st_mode | stat.S_IWUSR)
             failed_function(failed_path)
 
-    shutil.rmtree(directory / RUN_DIR, onexc=retry_with_writable_parent)
+    shutil.rmtree(directory / RUN_STATE_DIR, onexc=retry_with_writable_parent)
 
 
 def _load_user_configuration_for_run(directory: Path) -> UserConfiguration:
@@ -269,7 +323,7 @@ def _check_start_when_sandboxed(
         workflow,
         user_configuration,
         os.path.realpath(directory),
-        os.path.abspath(directory / RUN_DIR),
+        os.path.abspath(directory / RUN_STATE_DIR),
     )
     return (
         replace(
@@ -299,17 +353,17 @@ def _remove_leftover_containers_when_sandboxed(
 
 
 def _append_sandboxing_events(
-    directory: Path,
+    run_record: Path,
     skipped_mounts: dict[str, Mount],
     skipped_variables: list[SkippedVariable],
     removed_containers: list[LeftoverContainer],
 ) -> None:
     """Append the mount_skipped, variable_skipped, and container_removed events, in that order."""
     for mount_name, mount in skipped_mounts.items():
-        _append_journal_event(directory, "mount_skipped", mount=mount_name, source=mount.source)
+        _append_journal_event(run_record, "mount_skipped", mount=mount_name, source=mount.source)
     for skipped_variable in skipped_variables:
         _append_journal_event(
-            directory,
+            run_record,
             "variable_skipped",
             entry=skipped_variable.entry,
             variable=skipped_variable.variable,
@@ -317,7 +371,7 @@ def _append_sandboxing_events(
         )
     for removed_container in removed_containers:
         _append_journal_event(
-            directory,
+            run_record,
             "container_removed",
             container=removed_container.name,
             node_run=removed_container.node_run,
@@ -327,7 +381,8 @@ def _append_sandboxing_events(
 def read_state(directory: Path) -> dict[str, Any] | None:
     """Read the run state from STATE_FILE in directory; None when there is no state file.
 
-    read_state raises RecordError when the file is not a JSON object with string workflow and node.
+    read_state raises RecordError when the file is not a JSON object with string workflow, node,
+    and run_record.
     """
     path = directory / STATE_FILE
     try:
@@ -340,11 +395,18 @@ def read_state(directory: Path) -> dict[str, Any] | None:
         isinstance(state, dict)
         and isinstance(state.get("workflow"), str)
         and isinstance(state.get("node"), str)
+        and isinstance(state.get("run_record"), str)
     ):
         raise RecordError(
-            f'malformed run state at {path}: expected a JSON object with string "workflow" and "node"'
+            f"malformed run state at {path}: expected a JSON object with string"
+            ' "workflow", "node", and "run_record"'
         )
     return cast(dict[str, Any], state)
+
+
+def get_run_record(state: dict[str, Any]) -> Path:
+    """Return the run record that the state names."""
+    return Path(state["run_record"])
 
 
 def load_state(directory: Path) -> dict[str, Any]:
@@ -429,9 +491,9 @@ def format_running_line(state: dict[str, Any], journal: list[dict[str, Any]]) ->
     return text.append(_format_spent_text(state), GREY)
 
 
-def read_journal(directory: Path) -> list[dict[str, Any]]:
+def read_journal(run_record: Path) -> list[dict[str, Any]]:
     """Read the journal events; a trailing partial line is dropped, a missing journal is empty."""
-    path = directory / JOURNAL_FILE
+    path = run_record / JOURNAL_FILE_NAME
     lines = path.read_text().split("\n")[:-1] if path.exists() else []
     return [json.loads(line) for line in lines]
 
@@ -487,11 +549,17 @@ def resume_run(
     lock, and a failed start check raises SandboxingError before the resume event and
     keeps the run record, and a failed listing or removal of a leftover container does the
     same. A failed build of a prepared mount raises SandboxingError before the resume event.
-    The resume appends to the run record.
+    The resume appends to the run record that the state names. resume_run raises
+    NothingToResume when that run record is not a directory, before it loads the workflow.
+    Right before the resume event, the resume replaces the copy of the workflow file in the
+    run record.
     """
     user_configuration = _load_user_configuration_for_run(directory)
     with _lock(directory):
         state = load_state(directory)
+        run_record = get_run_record(state)
+        if not run_record.is_dir():
+            raise NothingToResume(f"no run record at {run_record}; nothing to resume")
         workflow = load_workflow(state["workflow"], directory)
         current_node = state["node"]
         stop_reason = state.get("stopped")
@@ -512,10 +580,11 @@ def resume_run(
             user_configuration, directory
         )
         build_prepared_mounts(user_configuration.mounts)
+        _copy_workflow_file(workflow, run_record)
         # The resume drops the stop it resumes from.
         state.update(stopped=None, reason=None)
-        _record_event(directory, current_node, decision, "resume", **resume_event)
-        _append_sandboxing_events(directory, skipped_mounts, skipped_variables, removed_containers)
+        _record_event(run_record, current_node, decision, "resume", **resume_event)
+        _append_sandboxing_events(run_record, skipped_mounts, skipped_variables, removed_containers)
         _run_nodes(
             workflow, state, directory, user_configuration, grace_entry=True, stop_node=current_node
         )
@@ -660,7 +729,12 @@ def _run_nodes(
     state.setdefault("node_runs", {})
     diverted_nodes: set[str] = set()
     run_context = RunContext(
-        workflow, state, directory, time_limits.get("hard"), user_configuration
+        workflow,
+        state,
+        directory,
+        get_run_record(state),
+        time_limits.get("hard"),
+        user_configuration,
     )
     while current_node != END:
         node_definition = nodes[current_node]
@@ -784,7 +858,7 @@ def _divert_at_visit_limit(
         )
     diverted_nodes.add(node_name)
     limit_target = node_definition["transitions"][LIMIT]
-    _append_journal_event(run_context.directory, "limit", node=node_name, target=limit_target)
+    _append_journal_event(run_context.run_record, "limit", node=node_name, target=limit_target)
     return limit_target
 
 
@@ -828,10 +902,9 @@ def _run_node_and_add_spent_amounts(
     node_run_name = _name_next_node_run(run_context, node_name)
     delivered_slots = _collect_delivered_slots(run_context.state.get("store", {}), node_definition)
     _start_node_run(
-        run_context.directory,
+        run_context,
         node_run_name,
         node_definition,
-        run_context.workflow["defaults"],
         handoff,
         delivered_slots,
         session=resumed_session,
@@ -983,7 +1056,7 @@ def _stop_run(
     reported_node = stop_line_node or node_name
     message = f"node '{node_name}': interrupted" if stop_reason == "interrupted" else error_message
     _record_event(
-        run_context.directory,
+        run_context.run_record,
         node_name,
         progress_word,
         "stop",
@@ -997,7 +1070,7 @@ def _stop_run(
 
 
 def _record_event(
-    directory: Path,
+    run_record: Path,
     progress_node: str,
     progress_word: str | None,
     event_kind: str,
@@ -1006,14 +1079,14 @@ def _record_event(
     """Print the event's progress line when it has one, then append the event to the journal."""
     if progress_word is not None:
         print(f"{progress_node}: {progress_word}", flush=True)
-    _append_journal_event(directory, event_kind, **fields)
+    _append_journal_event(run_record, event_kind, **fields)
 
 
-def _append_journal_event(directory: Path, event_kind: str, **fields: Any) -> None:
-    """Append one event to the journal: one write per line under the in-process lock."""
+def _append_journal_event(run_record: Path, event_kind: str, **fields: Any) -> None:
+    """Append one event to the journal of the run record: one write per line under the in-process lock."""
     now = datetime.now(UTC).isoformat(timespec="seconds")
     line = json.dumps({"event": event_kind, "time": now, **fields}) + "\n"
-    with _JOURNAL_LOCK, (directory / JOURNAL_FILE).open("a") as journal_file:
+    with _JOURNAL_LOCK, (run_record / JOURNAL_FILE_NAME).open("a") as journal_file:
         journal_file.write(line)
 
 
@@ -1034,9 +1107,14 @@ def parse_node_name(node_run_name: str) -> str:
     return node_run_name.rpartition("#")[0]
 
 
-def build_node_run_file_path(directory: Path, node_run_name: str, suffix: str) -> Path:
-    """Return the path of a file that a node run leaves in the run record: `<run dir>/<node run>.<suffix>`."""
-    return directory / RUN_DIR / f"{node_run_name}.{suffix}"
+def build_run_record_file_path(run_record: Path, node_run_name: str, suffix: str) -> Path:
+    """Return the path of a node run file of the run record: `<node run>.<suffix>`."""
+    return run_record / f"{node_run_name}.{suffix}"
+
+
+def build_run_state_file_path(directory: Path, node_run_name: str, suffix: str) -> Path:
+    """Return the path of a node run file of the run state directory: `<node run>.<suffix>`."""
+    return directory / RUN_STATE_DIR / f"{node_run_name}.{suffix}"
 
 
 def _take_session(
@@ -1062,7 +1140,7 @@ def _read_cut_session(
         return None
     node_run_name = f"{node_name}#{run_context.state['node_runs'][node_name]}"
     try:
-        journal = read_journal(run_context.directory)
+        journal = read_journal(run_context.run_record)
     except ValueError:
         return None
     node_run_events = [
@@ -1072,7 +1150,7 @@ def _read_cut_session(
     if "end" in event_kinds:
         return None
     try:
-        stdout_lines = read_stdout_lines(run_context.directory, node_run_name)
+        stdout_lines = read_stdout_lines(run_context.run_record, node_run_name)
     except (OSError, UnicodeDecodeError):
         stdout_lines = []
     harness = find_harness(
@@ -1106,7 +1184,7 @@ def _store_interrupted_session(
         resolve_agent_settings(node_definition, run_context.workflow["defaults"])["harness"]
     )
     session = (
-        harness.read_session(read_stdout_lines(run_context.directory, node_run_name))
+        harness.read_session(read_stdout_lines(run_context.run_record, node_run_name))
         or resumed_session
     )
     if session is None:
@@ -1126,10 +1204,9 @@ def _collect_delivered_slots(
 
 
 def _start_node_run(
-    directory: Path,
+    run_context: RunContext,
     node_run_name: str,
     node_definition: NodeDefinition,
-    defaults: AgentSettings,
     handoff: tuple[str, str] | None,
     delivered_slots: dict[str, str],
     map_name: str | None = None,
@@ -1147,9 +1224,10 @@ def _start_node_run(
     """
     if "map" not in node_definition:
         for stream in ("stdout", "stderr"):
-            build_node_run_file_path(directory, node_run_name, stream).touch()
+            build_run_record_file_path(run_context.run_record, node_run_name, stream).touch()
+    defaults = run_context.workflow["defaults"]
     _append_journal_event(
-        directory,
+        run_context.run_record,
         "start",
         node=node_run_name,
         kind=find_node_kind(node_definition),
@@ -1163,7 +1241,7 @@ def _start_node_run(
         **({"store": delivered_slots} if delivered_slots else {}),
         **({} if map_name is None else {"map": map_name}),
         **({} if session is None else {"session": session}),
-        **_build_head_field(directory, node_definition),
+        **_build_head_field(run_context.directory, node_definition),
     )
 
 
@@ -1207,7 +1285,7 @@ def _end_node_run(
         {} if map_name is not None else {key: run_context.state[key] for key in SPENT_AMOUNT_KEYS}
     )
     _record_event(
-        run_context.directory,
+        run_context.run_record,
         node_name if map_name is None else f"{map_name}/{node_name}",
         progress_word,
         "end",
@@ -1287,27 +1365,28 @@ def _split_command(node_run_name: str, command: str | list[str]) -> list[str]:
 
 
 def _start_spawn(
+    run_context: RunContext,
     node_run_name: str,
     command: str | list[str],
-    directory: Path,
     env: dict[str, str] | None,
     prompt: str | None,
     container_name: str | None,
     pass_fds: tuple[int, ...] = (),
 ) -> subprocess.Popen[bytes]:
-    """Open the node run files and start the command; raise KeyboardInterrupt for a refused spawn.
+    """Open the node run files of the run record and start the command in the target directory.
 
-    It closes each descriptor of pass_fds in workgraph, also when the start fails or workgraph
-    refuses the spawn.
+    It raises KeyboardInterrupt for a refused spawn. It closes each descriptor of pass_fds in
+    workgraph, also when the start fails or workgraph refuses the spawn.
     """
+    run_record = run_context.run_record
     try:
         argv = _split_command(node_run_name, command)
-        prompt_path = build_node_run_file_path(directory, node_run_name, "prompt")
+        prompt_path = build_run_record_file_path(run_record, node_run_name, "prompt")
         if prompt is not None:
             prompt_path.write_text(prompt, encoding="utf-8")
         with (
-            build_node_run_file_path(directory, node_run_name, "stdout").open("w") as stdout,
-            build_node_run_file_path(directory, node_run_name, "stderr").open("w") as stderr,
+            build_run_record_file_path(run_record, node_run_name, "stdout").open("w") as stdout,
+            build_run_record_file_path(run_record, node_run_name, "stderr").open("w") as stderr,
             prompt_path.open("rb")
             if prompt is not None
             else nullcontext(subprocess.DEVNULL) as stdin,
@@ -1319,7 +1398,7 @@ def _start_spawn(
                 raise KeyboardInterrupt
             process = subprocess.Popen(
                 argv,
-                cwd=directory,
+                cwd=run_context.directory,
                 env=env,
                 stdin=stdin,
                 stdout=stdout,
@@ -1339,17 +1418,16 @@ def _start_spawn(
 
 
 def _spawn(
+    run_context: RunContext,
     node_run_name: str,
     command: str | list[str],
-    directory: Path,
-    hard_time_limit: float | None,
     spent_time: float,
     env: dict[str, str] | None = None,
     prompt: str | None = None,
     container_name: str | None = None,
     pass_fds: tuple[int, ...] = (),
 ) -> subprocess.Popen[bytes]:
-    """Run the command in its own process group in directory; write its output to the node run's files.
+    """Run the command in its own process group in the target directory; write its output to the run record.
 
     The command reads the prompt on stdin when _spawn receives one, and no stdin otherwise.
     The command runs in env, which defaults to workgraph's environment.
@@ -1360,8 +1438,11 @@ def _spawn(
     reaches it. _spawn raises KeyboardInterrupt for a spawn that cancel_spawns_in_progress
     cancelled or refused.
     """
+    hard_time_limit = run_context.hard_time_limit
     timeout = None if hard_time_limit is None else hard_time_limit - spent_time
-    process = _start_spawn(node_run_name, command, directory, env, prompt, container_name, pass_fds)
+    process = _start_spawn(
+        run_context, node_run_name, command, env, prompt, container_name, pass_fds
+    )
     try:
         process.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -1402,7 +1483,7 @@ def _spawn_in_container(
     """
     command_argv = _split_command(node_run_name, command)
     target_directory = os.path.realpath(run_context.directory)
-    home_directory = build_node_run_file_path(
+    home_directory = build_run_state_file_path(
         run_context.directory, node_run_name, "home"
     ).absolute()
     access = resolve_access(node_definition, run_context.workflow["defaults"])
@@ -1422,7 +1503,7 @@ def _spawn_in_container(
 
     def report_denial(host: str, port: int) -> None:
         _append_journal_event(
-            run_context.directory, "network_denied", node=node_run_name, host=host, port=port
+            run_context.run_record, "network_denied", node=node_run_name, host=host, port=port
         )
 
     proxy = (
@@ -1456,10 +1537,9 @@ def _spawn_in_container(
             unmask_proc=is_proc_unmasked(run_context.user_configuration, access),
         )
         return _spawn(
+            run_context,
             node_run_name,
             podman_argv,
-            run_context.directory,
-            run_context.hard_time_limit,
             spent_time,
             {**env, **home_variables, **proxy_variables},
             prompt,
@@ -1480,16 +1560,14 @@ def _read_environment_without_node_run_file_variables() -> dict[str, str]:
 
 
 def _format_command_handoff(
-    node_run_name: str, command: str, exit_code: int, directory: Path
+    node_run_name: str, command: str, exit_code: int, run_record: Path
 ) -> str:
     """Return the handoff of a failed command node run, with the last lines of each non-empty node run output."""
     output_paths = {
-        stream: build_node_run_file_path(directory, node_run_name, stream)
+        stream: build_run_record_file_path(run_record, node_run_name, stream)
         for stream in ("stdout", "stderr")
     }
-    header = "\n".join(
-        [command, f"exit {exit_code}", *(str(path.absolute()) for path in output_paths.values())]
-    )
+    header = "\n".join([command, f"exit {exit_code}", *map(str, output_paths.values())])
     sections = [header]
     for stream, path in output_paths.items():
         output_bytes = path.read_bytes()
@@ -1500,8 +1578,8 @@ def _format_command_handoff(
 
 
 def _write_node_run_text_file(directory: Path, node_run_name: str, suffix: str, text: str) -> str:
-    """Write the text in UTF-8 to the node run file with the suffix and return its absolute path."""
-    file_path = build_node_run_file_path(directory, node_run_name, suffix).absolute()
+    """Write the text in UTF-8 to the run state file with the suffix and return its absolute path."""
+    file_path = build_run_state_file_path(directory, node_run_name, suffix).absolute()
     file_path.write_text(text, encoding="utf-8")
     return str(file_path)
 
@@ -1526,7 +1604,7 @@ def _run_command(
     """
     env = _read_environment_without_node_run_file_variables()
     if "read" in node_definition:
-        store_directory = build_node_run_file_path(
+        store_directory = build_run_state_file_path(
             run_context.directory, node_run_name, "store"
         ).absolute()
         store_directory.mkdir()
@@ -1553,19 +1631,12 @@ def _run_command(
             run_context, node_run_name, node_definition, command, env, spent_time
         )
     else:
-        process = _spawn(
-            node_run_name,
-            command,
-            run_context.directory,
-            run_context.hard_time_limit,
-            spent_time,
-            env,
-        )
+        process = _spawn(run_context, node_run_name, command, spent_time, env)
     if process.returncode == 0:
         return NodeRunResult("pass", None, 0.0)
     return NodeRunResult(
         "fail",
-        _format_command_handoff(node_run_name, command, process.returncode, run_context.directory),
+        _format_command_handoff(node_run_name, command, process.returncode, run_context.run_record),
         0.0,
     )
 
@@ -1615,10 +1686,9 @@ def _run_fanned_out_node(
     """Run one fanned-out node and return its node run result and its handoff block."""
     fanned_out_definition = run_context.workflow["nodes"][fanned_out_node]
     _start_node_run(
-        run_context.directory,
+        run_context,
         fanned_out_run_name,
         fanned_out_definition,
-        run_context.workflow["defaults"],
         handoff,
         delivered_slots,
         map_name=map_name,
@@ -1776,30 +1846,30 @@ def _build_agent_message(
     return "\n\n".join([*leading_blocks, *instruction_blocks])
 
 
-def read_stdout_lines(directory: Path, node_run_name: str) -> list[str]:
-    """Read the lines a node run wrote to its stdout file, split at newlines only."""
-    stdout_path = build_node_run_file_path(directory, node_run_name, "stdout")
+def read_stdout_lines(run_record: Path, node_run_name: str) -> list[str]:
+    """Read the lines a node run wrote to its stdout file in the run record, split at newlines only."""
+    stdout_path = build_run_record_file_path(run_record, node_run_name, "stdout")
     return split_at_newlines(stdout_path.read_text(encoding="utf-8"))
 
 
-def _record_fallback(directory: Path, node_run_name: str, exit_message: str) -> None:
+def _record_fallback(run_record: Path, node_run_name: str, exit_message: str) -> None:
     """Move the resumed spawn's output aside, open fresh files, then journal the fallback.
 
     The event comes last, so a follower that reads it finds the fresh output files.
     """
     for stream in ("stdout", "stderr"):
-        plain_path = build_node_run_file_path(directory, node_run_name, stream)
-        plain_path.rename(build_node_run_file_path(directory, node_run_name, f"resume.{stream}"))
+        plain_path = build_run_record_file_path(run_record, node_run_name, stream)
+        plain_path.rename(build_run_record_file_path(run_record, node_run_name, f"resume.{stream}"))
         plain_path.touch()
-    _append_journal_event(directory, "fallback", node=node_run_name, error=exit_message)
+    _append_journal_event(run_record, "fallback", node=node_run_name, error=exit_message)
 
 
 def _read_output_cost(
-    harness: Harness, invocation: AgentInvocation, directory: Path, node_run_name: str
+    harness: Harness, invocation: AgentInvocation, run_record: Path, node_run_name: str
 ) -> float:
     """Return what the spawn spent, whether or not its output holds a result."""
     try:
-        return harness.read_result(invocation, read_stdout_lines(directory, node_run_name))[1]
+        return harness.read_result(invocation, read_stdout_lines(run_record, node_run_name))[1]
     except NodeFailure as read_failure:
         return read_failure.cost
 
@@ -1817,7 +1887,7 @@ def _read_usage_cost(
 
     The window covers whole seconds, and its end is exclusive.
     """
-    session = harness.read_session(read_stdout_lines(run_context.directory, node_run_name))
+    session = harness.read_session(read_stdout_lines(run_context.run_record, node_run_name))
     if session is None:
         return 0.0
     window_start = spawn_started.replace(microsecond=0)
@@ -1908,7 +1978,7 @@ def _add_cost_and_session_to_failure(
 ) -> None:
     """Add the resumed spawn's cost and the output's agent session to a failure."""
     error.cost += resumed_cost
-    error.session = harness.read_session(read_stdout_lines(run_context.directory, node_run_name))
+    error.session = harness.read_session(read_stdout_lines(run_context.run_record, node_run_name))
     if error.session is not None:
         _store_spawn_session_cost(
             run_context.state, invocation, error.session, error.cost - resumed_cost
@@ -1954,12 +2024,7 @@ def _spawn_agent(
             )
         else:
             process = _spawn(
-                node_run_name,
-                command,
-                run_context.directory,
-                run_context.hard_time_limit,
-                spent_time,
-                prompt=invocation.prompt,
+                run_context, node_run_name, command, spent_time, prompt=invocation.prompt
             )
     return process.returncode
 
@@ -1996,7 +2061,7 @@ def _read_outcome_and_handoff(
     spawn_usage_cost: float,
 ) -> NodeRunResult:
     """Return the outcome, the handoff, the cost, and the agent session of a finished spawn."""
-    stdout_lines = read_stdout_lines(run_context.directory, node_run_name)
+    stdout_lines = read_stdout_lines(run_context.run_record, node_run_name)
     try:
         structured_output, cost = harness.read_result(invocation, stdout_lines)
     except NodeFailure as error:
@@ -2053,8 +2118,8 @@ def _run_agent(
         handoff,
         run_context.state,
         resumed_session,
-        build_node_run_file_path(run_context.directory, node_run_name, "schema.json").absolute(),
-        build_node_run_file_path(run_context.directory, node_run_name, "agent").absolute(),
+        build_run_state_file_path(run_context.directory, node_run_name, "schema.json").absolute(),
+        build_run_state_file_path(run_context.directory, node_run_name, "agent").absolute(),
         read_run_git_directory(run_context.directory),
         read_working_tree_git_directory(run_context.directory),
         find_home_mount_source(
@@ -2076,7 +2141,7 @@ def _run_agent(
         spawn_ended = datetime.now(UTC)
         if invocation.session is not None and exit_code != 0:
             resumed_cost = _read_output_cost(
-                harness, invocation, run_context.directory, node_run_name
+                harness, invocation, run_context.run_record, node_run_name
             ) + _read_usage_cost(
                 run_context,
                 harness,
@@ -2087,7 +2152,7 @@ def _run_agent(
                 spawn_ended,
             )
             _record_fallback(
-                run_context.directory,
+                run_context.run_record,
                 node_run_name,
                 f"node '{invocation.agent_node_name}': agent exited with code {exit_code}",
             )
@@ -2116,7 +2181,7 @@ def _run_agent(
         if exit_code != 0:
             raise NodeFailure(
                 f"node '{invocation.agent_node_name}': agent exited with code {exit_code}",
-                _read_output_cost(harness, invocation, run_context.directory, node_run_name)
+                _read_output_cost(harness, invocation, run_context.run_record, node_run_name)
                 + spawn_usage_cost,
             )
         return _read_outcome_and_handoff(
@@ -2185,7 +2250,7 @@ def save_state(state: dict[str, Any], directory: Path) -> None:
     """
     written_text = json.dumps({key: value for key, value in state.items() if value is not None})
     with tempfile.NamedTemporaryFile(
-        "w", dir=directory / RUN_DIR, delete_on_close=False
+        "w", dir=directory / RUN_STATE_DIR, delete_on_close=False
     ) as temporary_file:
         temporary_file.write(written_text)
         temporary_file.close()

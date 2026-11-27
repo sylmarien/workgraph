@@ -39,7 +39,14 @@ if TYPE_CHECKING:
     from workgraph.sandboxing.sandboxing import PreparedDirectory
 
 CATALOG_TABLE_NAMES = ("mounts", "networks", "variables", "containers", "groups")
-TOP_LEVEL_KEYS = ("harnesses", "sandboxing", "podman", *CATALOG_TABLE_NAMES)
+TOP_LEVEL_KEYS = (
+    "harnesses",
+    "sandboxing",
+    "podman",
+    "run_records_directory",
+    *CATALOG_TABLE_NAMES,
+)
+DEFAULT_RUN_RECORDS_DIRECTORY = "~/.workgraph/run-records"
 MergedTable = dict[str, tuple[int, Any]]
 PODMAN_SHAPES = {"image": "a non-empty string", "selinux": SELINUX_SHAPE}
 MOUNT_SHAPES = {
@@ -132,9 +139,10 @@ class ContainerSetting:
 
 @dataclass(frozen=True)
 class UserConfiguration:
-    """The harness commands, sandboxing mode, podman settings, and catalog entries of the merged configuration files.
+    """The settings of the merged configuration files.
 
-    The start check fills the resolved variable entries.
+    The settings are the harness commands, sandboxing mode, podman settings, run records
+    directory, and catalog entries. The start check fills the resolved variable entries.
     """
 
     harness_commands: dict[str, list[str]]
@@ -142,6 +150,9 @@ class UserConfiguration:
     podman_image: str | None
     podman_selinux: str
     mounts: dict[str, Mount]
+    run_records_directory: str = field(
+        default_factory=lambda: os.path.expanduser(DEFAULT_RUN_RECORDS_DIRECTORY)
+    )
     groups: dict[str, list[str]] = field(default_factory=dict)
     networks: dict[str, NetworkRule] = field(default_factory=dict)
     variables: dict[str, VariableEntry] = field(default_factory=dict)
@@ -457,7 +468,11 @@ def _read_configuration_file(path: Path) -> dict[str, Any]:
     validate_table(
         message_prefix,
         configuration,
-        {**dict.fromkeys(TOP_LEVEL_KEYS, "a table"), "sandboxing": SANDBOXING_SHAPE},
+        {
+            **dict.fromkeys(TOP_LEVEL_KEYS, "a table"),
+            "sandboxing": SANDBOXING_SHAPE,
+            "run_records_directory": MOUNT_PATH_SHAPE,
+        },
         error_type=UserConfigurationError,
     )
     validate_table(
@@ -549,6 +564,9 @@ def load_user_configuration(target_directory: Path) -> UserConfiguration:
         podman_image=configured_podman.get("image"),
         podman_selinux=configured_podman.get("selinux", "confined"),
         mounts=_convert_entries(merged_tables["mounts"], _convert_mount),
+        run_records_directory=os.path.expanduser(
+            ChainMap(*configurations).get("run_records_directory", DEFAULT_RUN_RECORDS_DIRECTORY)
+        ),
         groups=_convert_entries(merged_tables["groups"], list),
         networks=_convert_entries(merged_tables["networks"], _convert_network_rule),
         variables=_convert_entries(merged_tables["variables"], _convert_variable_entry),

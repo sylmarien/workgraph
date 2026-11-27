@@ -112,13 +112,17 @@ The container receives these mounts, each at its destination, in this order:
    `sys.base_prefix`, and `sys.base_exec_prefix` of the interpreter that runs
    workgraph. A path that appears more than once mounts once.
 5. For a Codex agent node run, the outcome schema file
-   `<run dir>/<node run>.schema.json`, read-only, at its host path.
+   `<run state directory>/<node run>.schema.json`, read-only, at its host path.
 6. An empty tmpfs owned by the user at the target directory, under the tmpfs
    rule below.
 
 The container of an agent node run receives the mounts of items 1, 2, and 6, and
 of item 5 for a Codex agent node run. It receives no store directory, no handoff
 file, and no instruction file, because the prompt holds their content.
+
+workgraph mounts no path of the run record in a container. The
+workgraph process writes the output files and the prompt file of a node run in
+the run record, and the spawn receives them as open files.
 
 A [prepared mount](#prepared-mounts) of item 1 mounts these, in this order, each
 in the mode of the prepared mount:
@@ -135,7 +139,7 @@ copy. The mounts of a prepared mount follow these rules:
 - A write inside a bound entry reaches the source.
 - A file that a node run creates in the prepared directory outside every bound
   entry stays in the prepared directory. It survives a `resume`, and
-  `run --discard` drops it with the run record.
+  `run --discard` drops it with the run state directory.
 - A prepared mount with a file source is one mount at its destination. It mounts
   the copy in the prepared directory when `copy = true` and the source when
   `copy = false`.
@@ -158,7 +162,7 @@ The tmpfs rule:
 
 ### Home directory
 
-workgraph creates the home directory `<run dir>/<node run>.home/` before each
+workgraph creates the home directory `<run state directory>/<node run>.home/` before each
 spawn. Inside it, workgraph creates every mount point of the container that
 lies under the host home path, with its parent directories:
 
@@ -183,7 +187,7 @@ A mount with `include`, `exclude`, or `copy` is a prepared mount; see
 [access check](#access-check) computes the entries of each kept prepared
 mount and its created directories, the directories that workgraph creates in
 its prepared directory. The prepared directory of the mount `<name>` is
-`.workgraph/run/mounts/<name>` in the target directory.
+`.workgraph/run-state/mounts/<name>` in the target directory.
 
 ### Patterns
 
@@ -252,13 +256,13 @@ With `copy = true`, the build of a prepared mount with a file source is a
 the prepared mount. With `copy = false`, the build creates nothing, and the file
 mounts as a bound mount mounts it.
 
-`run` builds the prepared mounts after it wipes the run record and before it
+`run` builds the prepared mounts after it wipes the run state directory and before it
 writes the `run` event. `resume` keeps every path that the prepared directory
 holds and creates each missing path, before it writes the `resume` event. A
 `resume` of a run that started under sandboxing `"none"` builds the whole
 prepared directory.
 
-`run` discards every prepared directory with the run record, also a copied
+`run` discards every prepared directory with the run state directory, also a copied
 directory that lacks the owner write bit. workgraph copies no write back to the
 source.
 
@@ -271,8 +275,9 @@ mount '<name>': cannot build <path>: <reason>
 - `<path>` is the path in the prepared directory that the failed step creates.
 - `<reason>` is the `strerror` of the operating system error.
 
-A failed build at `run` happens after the wipe, so the run record holds no
-journal. A failed build at `resume` writes no `resume` event.
+A failed build at `run` happens after the wipe of the run state directory, so
+the run state directory holds no state, and the run record holds only
+`workflow.toml`. A failed build at `resume` writes no `resume` event.
 
 ## Environment
 
@@ -444,7 +449,7 @@ workgraph runs no other liveness check.
 The removal has this place:
 
 - `run` removes the leftover containers after the start check and before it
-  wipes the run record.
+  creates the run record and wipes the run state directory.
 - `resume` removes them after the start check and after the grants of time and
   cost, and before it builds the prepared mounts and writes the `resume` event.
   A `resume` that a limit refuses removes no container.
@@ -480,9 +485,10 @@ cannot remove leftover container <container>: podman rm exited with code <code>
 `podman rm -f` exits with code 0 for a container that no longer exists, so a
 container that exits between the listing and its removal causes no failure.
 
-After either failure, the command starts no spawn, leaves the run record
-unchanged, and writes no `container_removed` event, also for a container that it
-removed before the failure.
+After either failure, the command starts no spawn and writes no
+`container_removed` event, also for a container that it removed before the
+failure. `run` creates no run record. `resume` leaves the run record unchanged.
+Both leave the run state directory unchanged.
 
 ## Start check
 
@@ -490,7 +496,8 @@ With sandboxing `"podman"`, `run` and `resume` check the podman installation and
 the workflow before the first spawn. With `"none"`, they run no check.
 
 A failed check prints one message on stderr and exits with code 1. It starts no
-spawn and leaves the run record unchanged.
+spawn and leaves the run state directory unchanged. `run` creates no run record.
+`resume` leaves the run record unchanged.
 
 ### Podman check
 
@@ -574,8 +581,8 @@ The rules and messages are:
   `os.path.normpath`, and it follows no symbolic link.
 - A destination that workgraph provides fails with
   `mount '<name>': destination <path> is provided by workgraph`. A destination
-  equal to the run record directory `.workgraph/run/` of the target directory,
-  or inside it, fails. For a script node, a destination equal to `sys.prefix`,
+  equal to the run state directory `.workgraph/run-state/` of the target
+  directory, or inside it, fails. For a script node, a destination equal to `sys.prefix`,
   `sys.base_prefix`, `sys.base_exec_prefix`, or the resolved script path fails
   too. A destination equal to the host home path or to the target directory
   passes.
@@ -696,7 +703,7 @@ With sandboxing `"none"`, workgraph runs no start check and writes no event.
 
 - `run` applies the podman check before the lock. Inside the lock, it applies
   the image check and the access check after the stopped-run check and before
-  it wipes the run record.
+  it creates the run record.
 - `resume` applies the podman check before the lock. Inside the lock, it
   applies the image check and the access check after the decision check and
   the instruction check, and before it writes the `resume` event.
@@ -860,7 +867,7 @@ AMP_API_KEY = { source = "WG_AMP_API_KEY" }
   the node run. workgraph deletes the home directory after the node run.
 - workgraph sets no constraint on the tools of an Amp node run, so sandboxing
   `"podman"` is the only containment of an Amp node run.
-- workgraph records no sandboxing mode in the run record. A `resume` under
+- workgraph records no sandboxing mode in the state or the run record. A `resume` under
   another sandboxing mode than the `run` resumes an agent session in another
   harness home when the home mount source differs from the harness home of the
   earlier spawn. The harness then finds no session, the resumed spawn exits
@@ -883,11 +890,11 @@ can use:
 The paths that workgraph provides need these types too:
 
 - `.workgraph/` of the target directory needs `container_file_t`. It holds the
-  run record directory `.workgraph/run/`, with the home directory, the store
-  directory, the handoff file, and the instruction file of each node run, and
-  the prepared directories in `.workgraph/run/mounts/`.
-  `run` recreates `.workgraph/run/`, and the new directory takes the type of
-  `.workgraph/`.
+  run state directory `.workgraph/run-state/`, with the home directory, the
+  store directory, the handoff file, and the instruction file of each node run,
+  and the prepared directories in `.workgraph/run-state/mounts/`.
+  `run` recreates `.workgraph/run-state/`, and the new directory takes the type
+  of `.workgraph/`.
 - For a script node, the interpreter paths and the resolved script file need
   `container_ro_file_t` or a system type. A `uv tool install` of workgraph
   places `sys.prefix` under `~/.local/share/uv/tools/workgraph`.

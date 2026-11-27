@@ -29,7 +29,7 @@ from tests.helpers import (
     write_workflow,
 )
 from workgraph.cli import main
-from workgraph.run import RUN_DIR
+from workgraph.run import RUN_STATE_DIR
 
 pytestmark = pytest.mark.usefixtures("podman_image_store")
 
@@ -39,7 +39,7 @@ SLEEP_OVERRIDES: dict[str, object] = {"budget": None, "nodes.wait.command": "sle
 
 def list_home_directories(directory: Path) -> list[str]:
     """List the names of the node run home directories in the run record of the directory."""
-    return sorted(path.name for path in (directory / RUN_DIR).glob("*.home"))
+    return sorted(path.name for path in (directory / RUN_STATE_DIR).glob("*.home"))
 
 
 @pytest.fixture(autouse=True)

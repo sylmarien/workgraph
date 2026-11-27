@@ -9,8 +9,8 @@ files are:
   directory.
 
 The files hold the settings of a run. A file holds the keys `harnesses`,
-`sandboxing`, `podman`, `mounts`, `networks`, `variables`, `containers`, and
-`groups`. `harnesses`, `podman`, `mounts`, `networks`, `variables`,
+`sandboxing`, `podman`, `run_records_directory`, `mounts`, `networks`,
+`variables`, `containers`, and `groups`. `harnesses`, `podman`, `mounts`, `networks`, `variables`,
 `containers`, and `groups` are tables. The keys of `harnesses` are `claude`,
 `codex`, `pi`, `copilot`, and `amp`.
 
@@ -36,6 +36,8 @@ The files merge as follows:
 
 - `sandboxing` takes the value of the strongest file that sets it. Without a
   value, it is `"none"`.
+- `run_records_directory` takes the value of the strongest file that sets it.
+  Without a value, it is `~/.workgraph/run-records`.
 - `[harnesses]` and `[podman]` merge key by key. Each key takes the value of the
   strongest file that sets it. A key that no file sets takes its default.
 - `[mounts]`, `[networks]`, `[variables]`, `[containers]`, and `[groups]` merge
@@ -178,6 +180,19 @@ selinux = "confined"
 - `selinux` is `"confined"` or `"disabled"`. It defaults to `"confined"`.
   `"confined"` keeps the SELinux label separation of podman. `"disabled"`
   turns it off.
+
+## Run records directory
+
+The key `run_records_directory` sets the run records directory:
+
+```toml
+run_records_directory = "~/records"
+```
+
+- The value is an absolute path, `~`, or a path that starts with `~/`.
+- workgraph expands a leading `~` in the value.
+- The default is `~/.workgraph/run-records`.
+- The run record of a run is `<run records directory>/<repository>/<run id>/`.
 
 ## Mounts
 
@@ -390,13 +405,13 @@ base = ["system", "notes"]
 
 `run` and `resume` validate every configured harness, whether the run has an
 agent node of that harness or not. They validate `sandboxing`, `[podman]`,
-every `[mounts.<name>]`, every `[networks.<name>]`, every
+`run_records_directory`, every `[mounts.<name>]`, every `[networks.<name>]`, every
 `[variables.<name>]`, every `[containers.<name>]`, and `[groups]` in both
 sandboxing modes. They validate
 every group, whether a node lists it or not.
 
 An invalid configuration file or an invalid merged result makes `run` or
-`resume` print one message on stderr and exit with code 1. No node runs. The run record and the lock file stay unchanged.
+`resume` print one message on stderr and exit with code 1. No node runs. `run` creates no run record. The run state directory and the lock file stay unchanged.
 
 workgraph validates in two phases and reports the first error:
 
@@ -416,8 +431,8 @@ group members. A message names the file that holds the key. The messages are:
 
 - `<path>: invalid TOML: <reason>` for a file that is not valid TOML.
 - `<path>: unknown key '<key>'` for a top-level key other than `harnesses`,
-  `sandboxing`, `podman`, `mounts`, `networks`, `variables`, `containers`, and
-  `groups`.
+  `sandboxing`, `podman`, `run_records_directory`, `mounts`, `networks`,
+  `variables`, `containers`, and `groups`.
 - `<path>: unknown key 'harnesses.<key>'` for a key of `harnesses` other than
   `claude`, `codex`, `pi`, `copilot`, and `amp`.
 - `<path>: 'harnesses' must be a table` for a `harnesses` value that is not a
@@ -433,6 +448,8 @@ group members. A message names the file that holds the key. The messages are:
   that is not a non-empty string.
 - `<path>: 'podman.selinux' must be "confined" or "disabled"` for a `selinux`
   value that is neither.
+- `<path>: 'run_records_directory' must be an absolute path, ~, or a path that starts with ~/`
+  for a `run_records_directory` value that is not of that shape.
 - `<path>: 'mounts' must be a table` for a `mounts` value that is not a table.
 - `<path>: catalog name '<name>' must be a non-empty string of ASCII letters, digits, '_', and '-'`
   for a mount name that is empty or holds another character.

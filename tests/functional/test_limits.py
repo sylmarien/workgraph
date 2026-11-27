@@ -10,6 +10,7 @@ from tests.helpers import (
     PLANNER_DEFINITION,
     AtLeastSeconds,
     build_outcome_response,
+    list_run_records,
     mask_durations,
     queue_responses,
     read_project_state,
@@ -19,7 +20,7 @@ from tests.helpers import (
 )
 from workgraph.cli import main
 from workgraph.run import (
-    RUN_DIR,
+    RUN_STATE_DIR,
     STATE_FILE,
     is_in_progress,
 )
@@ -54,7 +55,7 @@ def test_a_malformed_visit_limit_refuses_the_run(
     captured = capsys.readouterr()
     assert captured.out == ""
     assert captured.err == "spin: node 'spin': 'limits.visits' must be an integer of at least 1\n"
-    assert not RUN_DIR.exists()
+    assert not RUN_STATE_DIR.exists()
 
 
 def test_reset_outcome_clears_the_visit_count(
@@ -147,8 +148,10 @@ def test_soft_limit_stops_the_run_before_the_next_node(
     captured = capsys.readouterr()
     assert mask_durations(captured.out) == "wait: pass\nwait: budget\nbudget at wait · spent Ns\n"
     assert captured.err == "node 'wait': soft time limit of 0.1 s reached\n"
+    [run_record] = list_run_records()
     assert read_project_state() == {
         "workflow": "soft",
+        "run_record": str(run_record),
         "input": "input",
         "node": "wait",
         "visits": {"wait": 1},
@@ -251,8 +254,10 @@ def test_hard_limit_cuts_the_node_run_as_a_failure(
     captured = capsys.readouterr()
     assert mask_durations(captured.out) == "wait: failure\nfailure at wait · spent Ns\n"
     assert captured.err == "node 'wait': hard time limit of 0.3 s reached\n"
+    [run_record] = list_run_records()
     assert read_project_state() == {
         "workflow": "hard",
+        "run_record": str(run_record),
         "input": "input",
         "node": "wait",
         "visits": {"wait": 1},

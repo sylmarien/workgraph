@@ -14,12 +14,12 @@ from typing import Any
 
 import pytest
 
+from tests.helpers import find_run_record, write_workflow
 from workgraph.harness.harness import iter_jsonl_events
 from workgraph.run import (
-    RUN_DIR,
+    RUN_STATE_DIR,
     STATE_FILE,
     RecordError,
-    build_node_run_file_path,
     cancel_spawn,
     cancel_spawns_in_progress,
     compute_cost_limit,
@@ -30,12 +30,12 @@ from workgraph.run import (
     run_workflow,
     save_state,
 )
-from workgraph.workflow import END, Budget, WorkflowDefinition
+from workgraph.workflow import Budget, WorkflowDefinition, load_workflow
 
 
 def build_budgeted_workflow(budget: Budget) -> WorkflowDefinition:
     """Build a workflow that holds a start node name, no nodes, and the budget."""
-    return {"start": "check", "defaults": {}, "nodes": {}, "budget": budget}
+    return {"start": "check", "defaults": {}, "nodes": {}, "budget": budget, "path": "/check.toml"}
 
 
 @pytest.mark.parametrize(
@@ -76,17 +76,17 @@ def test_the_cost_limit_adds_the_granted_cost_to_the_declared_limit(
     assert compute_cost_limit(workflow, state) == cost_limit
 
 
-FIRST_STATE = {"workflow": "loop", "node": "check"}
-SECOND_STATE = {"workflow": "loop", "node": "fix"}
+FIRST_STATE = {"workflow": "loop", "node": "check", "run_record": "/records/default/first"}
+SECOND_STATE = {"workflow": "loop", "node": "fix", "run_record": "/records/default/first"}
 
 
 def save_first_state(directory: Path) -> None:
-    (directory / RUN_DIR).mkdir(parents=True)
+    (directory / RUN_STATE_DIR).mkdir(parents=True)
     save_state(FIRST_STATE, directory)
 
 
 def list_run_directory(directory: Path) -> list[str]:
-    return sorted(path.name for path in (directory / RUN_DIR).iterdir())
+    return sorted(path.name for path in (directory / RUN_STATE_DIR).iterdir())
 
 
 def test_save_state_shows_a_reader_the_previous_state_until_it_replaces_it(
@@ -130,7 +130,7 @@ def test_nested_saves_keep_the_outer_state_and_leave_no_temporary_file(
 ) -> None:
     save_first_state(tmp_path)
     original_replace = os.replace
-    third_state = {"workflow": "loop", "node": "done"}
+    third_state = {"workflow": "loop", "node": "done", "run_record": "/records/default/first"}
     replaced_sources = []
 
     def save_then_replace(source: str, destination: Path) -> None:
@@ -147,7 +147,7 @@ def test_nested_saves_keep_the_outer_state_and_leave_no_temporary_file(
     assert list_run_directory(tmp_path) == ["state.json"]
 
 
-SHAPE_REASON = 'expected a JSON object with string "workflow" and "node"'
+SHAPE_REASON = 'expected a JSON object with string "workflow", "node", and "run_record"'
 
 
 @pytest.mark.parametrize(
@@ -160,15 +160,29 @@ SHAPE_REASON = 'expected a JSON object with string "workflow" and "node"'
         ),
         (b"\xff", "'utf-8' codec can't decode byte 0xff in position 0: invalid start byte"),
         (b'["loop", "check"]', SHAPE_REASON),
-        (b'{"workflow": "loop"}', SHAPE_REASON),
-        (b'{"workflow": 7, "node": "check"}', SHAPE_REASON),
+        (b'{"workflow": "loop", "run_record": "/records/default/first"}', SHAPE_REASON),
+        (
+            b'{"workflow": 7, "node": "check", "run_record": "/records/default/first"}',
+            SHAPE_REASON,
+        ),
+        (b'{"workflow": "loop", "node": "check"}', SHAPE_REASON),
+        (b'{"workflow": "loop", "node": "check", "run_record": 3}', SHAPE_REASON),
     ],
-    ids=["empty", "truncated", "not-utf-8", "array", "no-node", "numeric-workflow"],
+    ids=[
+        "empty",
+        "truncated",
+        "not-utf-8",
+        "array",
+        "no-node",
+        "numeric-workflow",
+        "no-run-record",
+        "run-record-not-a-string",
+    ],
 )
 def test_read_state_rejects_a_malformed_state_file(
     tmp_path: Path, content: bytes, reason: str
 ) -> None:
-    (tmp_path / RUN_DIR).mkdir(parents=True)
+    (tmp_path / RUN_STATE_DIR).mkdir(parents=True)
     (tmp_path / STATE_FILE).write_bytes(content)
 
     with pytest.raises(RecordError) as error_info:
@@ -193,9 +207,7 @@ def test_read_stdout_lines_keeps_an_event_with_unicode_line_separators_in_one_li
         },
     }
     event_line = json.dumps(event, ensure_ascii=False)
-    stdout_path = build_node_run_file_path(tmp_path, "plan#1", "stdout")
-    stdout_path.parent.mkdir(parents=True)
-    stdout_path.write_text(event_line + "\n", encoding="utf-8")
+    (tmp_path / "plan#1.stdout").write_text(event_line + "\n", encoding="utf-8")
 
     stdout_lines = read_stdout_lines(tmp_path, "plan#1")
 
@@ -211,9 +223,7 @@ def test_read_stdout_lines_keeps_an_event_with_unicode_line_separators_in_one_li
 def test_read_stdout_lines_returns_no_empty_last_line(
     tmp_path: Path, stdout_text: str, stdout_lines: list[str]
 ) -> None:
-    stdout_path = build_node_run_file_path(tmp_path, "plan#1", "stdout")
-    stdout_path.parent.mkdir(parents=True)
-    stdout_path.write_text(stdout_text, encoding="utf-8")
+    (tmp_path / "plan#1.stdout").write_text(stdout_text, encoding="utf-8")
 
     assert read_stdout_lines(tmp_path, "plan#1") == stdout_lines
 
@@ -378,39 +388,33 @@ def test_cancel_spawn_kills_and_reaps_the_spawn_when_the_collection_fails(
         assert process.returncode == -signal.SIGKILL
 
 
-FAN_OUT_WORKFLOW: WorkflowDefinition = {
-    "start": "checks",
-    "defaults": {},
-    "budget": {},
-    "nodes": {
-        "checks": {
-            "map": ["touch_ran"],
-            "resolve": "all",
-            "limits": {},
-            "transitions": {"pass": END, "fail": END},
-        },
-        "touch_ran": {"command": "touch ran", "limits": {}, "transitions": {}},
-    },
-}
+def write_fan_out_workflow(directory: Path) -> WorkflowDefinition:
+    """Write the fan-out workflow `fan` whose one mapped node touches `ran`, and return it loaded."""
+    write_workflow(directory, "fan_of_one", {"nodes.lint.command": "touch ran"}, "fan")
+    return load_workflow("fan", directory)
 
 
 def test_a_fan_out_refuses_its_spawns_after_the_spawns_in_progress_are_cancelled(
     tmp_path: Path,
 ) -> None:
+    fan_out_workflow = write_fan_out_workflow(tmp_path)
     cancel_spawns_in_progress()
 
     with pytest.raises(KeyboardInterrupt):
-        run_workflow("fan", FAN_OUT_WORKFLOW, "input", tmp_path)
+        run_workflow("fan", fan_out_workflow, "input", tmp_path)
 
     assert not (tmp_path / "ran").exists()
-    assert [event for event in read_journal(tmp_path) if event["event"] == "end"] == []
+    assert [
+        event for event in read_journal(find_run_record(tmp_path)) if event["event"] == "end"
+    ] == []
 
 
 def test_the_refusal_of_spawns_ends_with_the_fan_out(tmp_path: Path) -> None:
+    fan_out_workflow = write_fan_out_workflow(tmp_path)
     cancel_spawns_in_progress()
     with pytest.raises(KeyboardInterrupt):
-        run_workflow("fan", FAN_OUT_WORKFLOW, "input", tmp_path)
+        run_workflow("fan", fan_out_workflow, "input", tmp_path)
 
-    run_workflow("fan", FAN_OUT_WORKFLOW, "input", tmp_path, discard_stopped_run=True)
+    run_workflow("fan", fan_out_workflow, "input", tmp_path, discard_stopped_run=True)
 
     assert (tmp_path / "ran").exists()

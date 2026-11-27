@@ -9,7 +9,7 @@ pass = "second"
 fail = "second"
 
 [nodes.second]
-command = "cp .workgraph/run/state.json snapshot.json"
+command = "cp .workgraph/run-state/state.json snapshot.json"
 access = []
 
 [nodes.second.transitions]

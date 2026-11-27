@@ -14,13 +14,13 @@ from tests.helpers import (
     install_script,
     mask_durations,
     queue_responses,
-    read_record_bytes,
+    read_run_state_and_run_records_bytes,
     read_spawn_argv,
     write_user_configuration,
     write_workflow,
 )
 from workgraph.cli import main
-from workgraph.run import RUN_DIR
+from workgraph.run import RUN_STATE_DIR
 
 pytestmark = pytest.mark.usefixtures("podman_image_store")
 
@@ -100,17 +100,18 @@ START_CHECK_CASES: dict[str, tuple[list[str], MountsBuilder, dict[str, list[str]
         {},
         "mounts 'alpha' and 'beta' have the same destination /srv/shared",
     ),
-    "destination-provided-by-workgraph": (
+    "destination-inside-the-run-state-directory": (
         ["cache"],
         lambda sources, run_record: {
             "cache": {
                 "source": str(sources),
                 "mode": "ro",
-                "destination": f"{run_record}/probe.store",
+                # The `project` fixture makes the target directory the cwd.
+                "destination": f"{Path.cwd()}/.workgraph/run-state/probe.store",
             }
         },
         {},
-        "mount 'cache': destination {run_record}/probe.store is provided by workgraph",
+        "mount 'cache': destination {target}/.workgraph/run-state/probe.store is provided by workgraph",
     ),
     "tree-outside-a-git-working-tree": (
         ["cache"],
@@ -201,7 +202,6 @@ def test_a_start_check_message_refuses_the_run_and_keeps_the_ended_run_record(
     project: Path,
     home: Path,
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     access: list[str],
     build_mounts: MountsBuilder,
@@ -210,26 +210,25 @@ def test_a_start_check_message_refuses_the_run_and_keeps_the_ended_run_record(
 ) -> None:
     sources = tmp_path / "sources"
     sources.mkdir()
-    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", os.path.realpath(tmp_path))
     write_workflow(project, WORKFLOW_NAME, {"nodes.check.access": access})
     assert main(["run", WORKFLOW_NAME, "input"]) == 0
     captured = capsys.readouterr()
     assert mask_durations(captured.out) == "check: pass\nEND · spent Ns\n"
     assert captured.err == ""
-    record_bytes = read_record_bytes()
+    record_bytes = read_run_state_and_run_records_bytes()
     path_values = {
         "sources": sources,
-        "run_record": project / RUN_DIR,
+        "run_record": project / RUN_STATE_DIR,
         "target": os.path.realpath(project),
     }
     write_user_configuration(
-        home, "podman", {"mounts": build_mounts(sources, project / RUN_DIR), "groups": groups}
+        home, "podman", {"mounts": build_mounts(sources, project / RUN_STATE_DIR), "groups": groups}
     )
     assert main(["run", WORKFLOW_NAME, "input"]) == 1
     captured = capsys.readouterr()
     assert captured.out == ""
     assert captured.err == f"{WORKFLOW_NAME}: node 'check': {message.format(**path_values)}\n"
-    assert read_record_bytes() == record_bytes
+    assert read_run_state_and_run_records_bytes() == record_bytes
     assert not (sources / "missing").exists()
 
 
@@ -245,7 +244,7 @@ def test_a_missing_host_variable_refuses_the_run_and_keeps_the_ended_run_record(
     captured = capsys.readouterr()
     assert mask_durations(captured.out) == "check: pass\nEND · spent Ns\n"
     assert captured.err == ""
-    record_bytes = read_record_bytes()
+    record_bytes = read_run_state_and_run_records_bytes()
     write_user_configuration(
         home,
         "podman",
@@ -255,7 +254,7 @@ def test_a_missing_host_variable_refuses_the_run_and_keeps_the_ended_run_record(
     captured = capsys.readouterr()
     assert captured.out == ""
     assert captured.err == f"{WORKFLOW_NAME}: node 'check': host variable WG_MISSING is not set\n"
-    assert read_record_bytes() == record_bytes
+    assert read_run_state_and_run_records_bytes() == record_bytes
 
 
 @pytest.mark.parametrize(
@@ -275,7 +274,7 @@ def test_two_entries_that_set_one_variable_refuse_the_run(
     captured = capsys.readouterr()
     assert mask_durations(captured.out) == "check: pass\nEND · spent Ns\n"
     assert captured.err == ""
-    record_bytes = read_record_bytes()
+    record_bytes = read_run_state_and_run_records_bytes()
     write_user_configuration(
         home,
         "podman",
@@ -293,7 +292,7 @@ def test_two_entries_that_set_one_variable_refuse_the_run(
     assert captured.err == (
         f"{WORKFLOW_NAME}: node 'check': variable WG_SHARED is set by 'zeta' and 'alpha'\n"
     )
-    assert read_record_bytes() == record_bytes
+    assert read_run_state_and_run_records_bytes() == record_bytes
 
 
 def test_a_variable_value_with_a_line_break_fails_the_start_check(
@@ -304,7 +303,7 @@ def test_a_variable_value_with_a_line_break_fails_the_start_check(
     captured = capsys.readouterr()
     assert mask_durations(captured.out) == "check: pass\nEND · spent Ns\n"
     assert captured.err == ""
-    record_bytes = read_record_bytes()
+    record_bytes = read_run_state_and_run_records_bytes()
     write_user_configuration(
         home,
         "podman",
@@ -316,7 +315,7 @@ def test_a_variable_value_with_a_line_break_fails_the_start_check(
     assert captured.err == (
         f"{WORKFLOW_NAME}: node 'check': variable WG_X of 'probe' holds a line break\n"
     )
-    assert read_record_bytes() == record_bytes
+    assert read_run_state_and_run_records_bytes() == record_bytes
 
 
 def test_one_entry_reached_twice_through_groups_passes_the_start_check(
@@ -423,13 +422,13 @@ def test_a_start_check_message_of_an_agent_node_refuses_the_run_and_keeps_the_en
     captured = capsys.readouterr()
     assert mask_durations(captured.out) == "plan: done\nEND · spent Ns\n"
     assert captured.err == ""
-    record_bytes = read_record_bytes()
+    record_bytes = read_run_state_and_run_records_bytes()
     spawns = read_spawn_argv(project)
     write_user_configuration(
         home,
         "podman_harnesses",
         {
-            "mounts": build_mounts(sources, project / RUN_DIR),
+            "mounts": build_mounts(sources, project / RUN_STATE_DIR),
             "harnesses.claude": claude_executable,
         },
     )
@@ -437,7 +436,7 @@ def test_a_start_check_message_of_an_agent_node_refuses_the_run_and_keeps_the_en
     captured = capsys.readouterr()
     assert captured.out == ""
     assert captured.err == f"{AGENT_WORKFLOW_NAME}: node 'plan': {message.format(home=home)}\n"
-    assert read_record_bytes() == record_bytes
+    assert read_run_state_and_run_records_bytes() == record_bytes
     assert read_spawn_argv(project) == spawns
 
 
@@ -492,7 +491,6 @@ def test_a_start_check_message_refuses_the_resume_and_keeps_the_stopped_run(
     project: Path,
     home: Path,
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     access: list[str],
     build_mounts: MountsBuilder,
@@ -501,7 +499,6 @@ def test_a_start_check_message_refuses_the_resume_and_keeps_the_stopped_run(
 ) -> None:
     sources = tmp_path / "sources"
     sources.mkdir()
-    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", os.path.realpath(tmp_path))
     write_workflow(
         project,
         WORKFLOW_NAME,
@@ -513,20 +510,20 @@ def test_a_start_check_message_refuses_the_resume_and_keeps_the_stopped_run(
     assert captured.err == (
         f"node 'check': spawn failure: [Errno 2] No such file or directory: '{MISSING_COMMAND}'\n"
     )
-    record_bytes = read_record_bytes()
+    record_bytes = read_run_state_and_run_records_bytes()
     path_values = {
         "sources": sources,
-        "run_record": project / RUN_DIR,
+        "run_record": project / RUN_STATE_DIR,
         "target": os.path.realpath(project),
     }
     write_user_configuration(
-        home, "podman", {"mounts": build_mounts(sources, project / RUN_DIR), "groups": groups}
+        home, "podman", {"mounts": build_mounts(sources, project / RUN_STATE_DIR), "groups": groups}
     )
     assert main(["resume"]) == 1
     captured = capsys.readouterr()
     assert captured.out == ""
     assert captured.err == f"{WORKFLOW_NAME}: node 'check': {message.format(**path_values)}\n"
-    assert read_record_bytes() == record_bytes
+    assert read_run_state_and_run_records_bytes() == record_bytes
     assert not (sources / "missing").exists()
 
 
@@ -548,7 +545,7 @@ def test_a_missing_host_variable_refuses_the_resume_and_keeps_the_stopped_run(
     assert captured.err == (
         f"node 'check': spawn failure: [Errno 2] No such file or directory: '{MISSING_COMMAND}'\n"
     )
-    record_bytes = read_record_bytes()
+    record_bytes = read_run_state_and_run_records_bytes()
     write_user_configuration(
         home,
         "podman",
@@ -558,7 +555,7 @@ def test_a_missing_host_variable_refuses_the_resume_and_keeps_the_stopped_run(
     captured = capsys.readouterr()
     assert captured.out == ""
     assert captured.err == f"{WORKFLOW_NAME}: node 'check': host variable WG_MISSING is not set\n"
-    assert read_record_bytes() == record_bytes
+    assert read_run_state_and_run_records_bytes() == record_bytes
 
 
 def test_a_run_working_tree_mount_and_a_mount_of_its_real_path_have_the_same_destination(
@@ -599,7 +596,7 @@ def test_a_missing_image_refuses_the_run(
     assert captured.err == (
         f"image {MISSING_IMAGE} is not present; pull it with podman pull {MISSING_IMAGE}\n"
     )
-    assert not (project / RUN_DIR).exists()
+    assert not (project / RUN_STATE_DIR).exists()
 
 
 def test_run_without_podman_on_path_creates_no_workgraph_directory(
@@ -633,11 +630,11 @@ def test_resume_without_podman_on_path_refuses_the_resume(
     write_workflow(project, WORKFLOW_NAME, {"nodes.check.command": MISSING_COMMAND})
     assert main(["run", WORKFLOW_NAME, "input"]) == 2
     capsys.readouterr()
-    record_bytes = read_record_bytes()
+    record_bytes = read_run_state_and_run_records_bytes()
     write_user_configuration(home, "podman")
     monkeypatch.setenv("PATH", str(empty_directory))
     assert main(["resume"]) == 1
     captured = capsys.readouterr()
     assert captured.out == ""
     assert captured.err == 'sandboxing "podman" needs podman on PATH\n'
-    assert read_record_bytes() == record_bytes
+    assert read_run_state_and_run_records_bytes() == record_bytes

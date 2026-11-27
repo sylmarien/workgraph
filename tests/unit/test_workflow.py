@@ -397,6 +397,16 @@ def test_non_string_description_is_an_error(project: Path, description: object) 
     assert str(excinfo.value) == "described: 'description' must be a string"
 
 
+@pytest.mark.parametrize("level", ["target", "home"], ids=["target-level", "home-level"])
+def test_load_workflow_returns_the_absolute_path_of_the_workflow_file(
+    project: Path, home: Path, level: str
+) -> None:
+    base_directory = {"target": project, "home": home}[level]
+    write_workflow(base_directory, "minimal")
+    workflow = load_workflow("minimal", Path())
+    assert workflow["path"] == str(base_directory / ".workgraph" / "workflows" / "minimal.toml")
+
+
 def test_workflow_is_not_searched_in_parent_directories(
     project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

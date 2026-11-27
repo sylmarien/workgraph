@@ -8,6 +8,7 @@ from tests.helpers import (
     build_outcome_response,
     find_event,
     find_flag_value,
+    find_run_record,
     mask_durations,
     queue_agent_responses,
     read_project_journal,
@@ -16,7 +17,6 @@ from tests.helpers import (
     write_workflow,
 )
 from workgraph.cli import main
-from workgraph.run import RUN_DIR
 
 STALE_PLAN: dict[str, object] = {
     "nodes.plan.outcomes": ["done", "stale"],
@@ -88,8 +88,8 @@ def test_a_failed_command_routed_to_escalate_stops_with_its_handoff(
     handoff_text = (
         "false\n"
         "exit 1\n"
-        f"{project / RUN_DIR / 'check#1.stdout'}\n"
-        f"{project / RUN_DIR / 'check#1.stderr'}"
+        f"{find_run_record(project) / 'check#1.stdout'}\n"
+        f"{find_run_record(project) / 'check#1.stderr'}"
     )
     captured = capsys.readouterr()
     assert mask_durations(captured.out) == "check: fail\nescalation at check · spent Ns\n"
@@ -277,8 +277,8 @@ def test_a_failed_fanned_out_command_routed_to_escalate_stops_with_its_handoff(
     handoff_text = (
         "false\n"
         "exit 1\n"
-        f"{project / RUN_DIR / 'lint#1.stdout'}\n"
-        f"{project / RUN_DIR / 'lint#1.stderr'}"
+        f"{find_run_record(project) / 'lint#1.stdout'}\n"
+        f"{find_run_record(project) / 'lint#1.stderr'}"
     )
     captured = capsys.readouterr()
     lines = mask_durations(captured.out).splitlines()

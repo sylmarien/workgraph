@@ -30,6 +30,7 @@ from workgraph.run import (
     format_review_material,
     format_running_line,
     format_stop_line,
+    get_run_record,
     is_in_progress,
     read_journal,
     read_state,
@@ -96,7 +97,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--directory",
         type=_parse_directory_argument,
         default=Path("."),
-        help="Directory that the run executes in, stores its run record in, and resolves files from first.",
+        help="Directory that the run executes in, keeps its run state directory in, and resolves files from first.",
     )
     subparsers = parser.add_subparsers(dest="command")
     _add_run_parser(subparsers)
@@ -142,7 +143,7 @@ def _add_run_parser(subparsers: "argparse._SubParsersAction[argparse.ArgumentPar
     run_parser.add_argument(
         "--discard",
         action="store_true",
-        help="Wipe the record of a stopped run and start a new run.",
+        help="Wipe the run state directory of a stopped run and start a new run.",
     )
 
 
@@ -281,7 +282,7 @@ def _print_status(args: argparse.Namespace) -> int:
         state = read_state(args.directory)
         if state is None:
             raise NothingToResume(f"no run in {args.directory}")
-        journal = read_journal(args.directory)
+        journal = read_journal(get_run_record(state))
         if is_in_progress(args.directory):
             echo(format_running_line(state, journal))
             return

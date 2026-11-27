@@ -15,7 +15,9 @@ from tests.helpers import (
     build_outcome_response,
     find_event,
     find_flag_value,
+    find_run_record,
     install_script,
+    list_run_records,
     mask_durations,
     queue_agent_responses,
     queue_responses,
@@ -27,7 +29,7 @@ from tests.helpers import (
 )
 from workgraph import run
 from workgraph.cli import main
-from workgraph.run import RUN_DIR, is_in_progress
+from workgraph.run import is_in_progress
 
 
 def test_map_all_passes_when_every_fanned_out_node_passes(
@@ -38,8 +40,10 @@ def test_map_all_passes_when_every_fanned_out_node_passes(
     lines = mask_durations(capsys.readouterr().out).splitlines()
     assert sorted(lines[:2]) == ["checks/lint: pass", "checks/typecheck: pass"]
     assert lines[2:] == ["checks: pass", "END · spent Ns"]
+    [run_record] = list_run_records()
     assert read_project_state() == {
         "workflow": "fan",
+        "run_record": str(run_record),
         "input": "input",
         "node": "END",
         "visits": {"checks": 1},
@@ -238,8 +242,8 @@ def test_a_failed_fanned_out_command_fills_its_block_with_its_handoff(
         "typecheck: fail\n"
         "false\n"
         "exit 1\n"
-        f"{project / RUN_DIR / 'typecheck#1.stdout'}\n"
-        f"{project / RUN_DIR / 'typecheck#1.stderr'}"
+        f"{find_run_record(project) / 'typecheck#1.stdout'}\n"
+        f"{find_run_record(project) / 'typecheck#1.stderr'}"
     )
 
 

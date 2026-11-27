@@ -21,10 +21,10 @@ directory without one. Use its absolute path.
    `date -u +%Y-%m-%dT%H:%M:%S+00:00` right before the launch.
 3. Launch the run and print the follow line as the `workflow` skill states.
 4. Wait until one of two conditions holds:
-   - The first line of `<run directory>/.workgraph/run/journal.jsonl`, read
-     with `head -n 1`, is a `run` event whose `time` is not earlier than the
-     launch time. Both values have the same format, so compare them as
-     strings.
+   - `<run directory>/.workgraph/run-state/state.json` holds `run_record`,
+     and the first line of `<run_record>/journal.jsonl`, read with
+     `head -n 1`, is a `run` event whose `time` is not earlier than the launch
+     time. Both values have the same format, so compare them as strings.
    - The background command has stopped.
 5. When the background command has stopped with exit code 1, open no pane.
    In every other case, open the pane with this one command:

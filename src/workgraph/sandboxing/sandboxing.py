@@ -190,7 +190,7 @@ def run_start_check(
     workflow: WorkflowDefinition,
     user_configuration: UserConfiguration,
     target_directory: str,
-    run_record_directory: str,
+    run_state_directory: str,
 ) -> StartCheckResult:
     """Raise SandboxingError unless the podman image exists and the access of every node can mount.
 
@@ -201,7 +201,7 @@ def run_start_check(
     if _run_podman_quietly("image", "exists", image) != 0:
         raise SandboxingError(f"image {image} is not present; pull it with podman pull {image}")
     return check_node_access(
-        workflow_name, workflow, user_configuration, target_directory, run_record_directory
+        workflow_name, workflow, user_configuration, target_directory, run_state_directory
     )
 
 
@@ -210,7 +210,7 @@ def check_node_access(
     workflow: WorkflowDefinition,
     user_configuration: UserConfiguration,
     target_directory: str,
-    run_record_directory: str,
+    run_state_directory: str,
 ) -> StartCheckResult:
     """Raise SandboxingError unless the access of every agent node, command node, and script node can mount.
 
@@ -238,7 +238,7 @@ def check_node_access(
                 user_configuration,
                 run_git_sources,
                 _get_script_node_paths(node_definition),
-                run_record_directory,
+                run_state_directory,
             )
             if node_kind == "agent":
                 harness_name = resolve_agent_settings(node_definition, workflow["defaults"])[
@@ -397,7 +397,7 @@ def _check_node_mounts(
     user_configuration: UserConfiguration,
     run_git_sources: dict[str, RunGitSource],
     script_node_paths: set[str],
-    run_record_directory: str,
+    run_state_directory: str,
 ) -> dict[str, Mount]:
     """Raise SandboxingError unless every access name of a node names a catalog entry other than a group.
 
@@ -449,7 +449,7 @@ def _check_node_mounts(
             mount = replace(
                 mount,
                 prepared_directory=_get_prepared_directory(
-                    mount, os.path.join(run_record_directory, "mounts", access_name)
+                    mount, os.path.join(run_state_directory, "mounts", access_name)
                 ),
             )
         destination = mount.destination
@@ -459,7 +459,7 @@ def _check_node_mounts(
                 f"and '{access_name}' have the same destination {destination}"
             )
         access_name_by_destination[destination] = access_name
-        if destination in script_node_paths or _is_at_or_inside(destination, run_record_directory):
+        if destination in script_node_paths or _is_at_or_inside(destination, run_state_directory):
             raise SandboxingError(
                 f"{message_prefix}mount '{access_name}': "
                 f"destination {destination} is provided by workgraph"

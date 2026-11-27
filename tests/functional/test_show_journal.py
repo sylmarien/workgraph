@@ -33,12 +33,14 @@ from tests.helpers import (
     build_event,
     build_start_event,
     build_text_block,
+    create_run_record,
+    find_run_record,
     write_record,
     write_state,
     write_workflow,
 )
 from workgraph.cli import main
-from workgraph.run import JOURNAL_FILE, LOCK_FILE, RUN_DIR, STATE_FILE
+from workgraph.run import LOCK_FILE, RUN_STATE_DIR, STATE_FILE
 from workgraph.view import show
 
 
@@ -352,7 +354,9 @@ def test_with_nodes_prints_each_node_run_output_before_its_end_line(
 def test_with_nodes_splits_output_on_newlines_only(
     in_progress_project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    (in_progress_project / RUN_DIR / "lint#1.stdout").write_text("progress\rAll checks passed!\n")
+    (find_run_record(in_progress_project) / "lint#1.stdout").write_text(
+        "progress\rAll checks passed!\n"
+    )
     assert main(["show-journal", "--with-nodes"]) == 0
     assert re.search(
         r"\n\[checks/lint#1\] progress\r?All checks passed!\n\[checks/lint#1 stderr\] ",
@@ -397,22 +401,34 @@ def test_with_nodes_reports_a_missing_output_file(
 ) -> None:
     write_record(dev_project, IN_PROGRESS_EVENTS, {"checks"})
     hold_run_lock(dev_project)
-    (dev_project / RUN_DIR / "test#2.stdout").unlink()
+    output_path = find_run_record(dev_project) / "test#2.stdout"
+    output_path.unlink()
     assert main(["show-journal", "--with-nodes"]) == 1
-    assert capsys.readouterr().err == "no output file .workgraph/run/test#2.stdout\n"
+    assert capsys.readouterr().err == f"no output file {output_path}\n"
 
 
-@pytest.mark.parametrize("journal_text", [None, ""])
+@pytest.mark.parametrize(
+    ("state_names_a_run_record", "journal_text"),
+    [
+        pytest.param(False, None, id="no-state"),
+        pytest.param(True, None, id="no-journal"),
+        pytest.param(True, "", id="empty-journal"),
+    ],
+)
 def test_no_run_is_an_error(
     project: Path,
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
+    state_names_a_run_record: bool,
     journal_text: str | None,
 ) -> None:
     monkeypatch.setattr(show, "RUN_START_WAIT_SECONDS", 0)
-    (project / RUN_DIR).mkdir(parents=True)
-    if journal_text is not None:
-        (project / JOURNAL_FILE).write_text(journal_text)
+    (project / RUN_STATE_DIR).mkdir(parents=True)
+    if state_names_a_run_record:
+        run_record = create_run_record()
+        if journal_text is not None:
+            (run_record / "journal.jsonl").write_text(journal_text)
+        write_state(project, node="plan", run_record=str(run_record))
     assert main(["show-journal"]) == 1
     assert capsys.readouterr() == ("", "no run in .\n")
 
@@ -477,6 +493,7 @@ def test_sessions_and_a_fallback_leave_the_status_unchanged(
     assert main(["status"]) == 0
     plain_output = capsys.readouterr().out
     write_record(dev_project, FALLBACK_EVENTS, {"checks"})
+    write_state(dev_project, node="ship", spent_time=3770, spent_cost=2.27)
     assert main(["status"]) == 0
     assert capsys.readouterr().out == plain_output
 

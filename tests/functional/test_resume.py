@@ -2,6 +2,8 @@
 
 import json
 import re
+import shutil
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -12,6 +14,7 @@ from tests.helpers import (
     PLANNER_DEFINITION,
     SHARED_CLAUDE_FLAGS,
     add_linked_worktree,
+    add_origin,
     build_amp_response,
     build_claude_session_event,
     build_codex_response,
@@ -23,26 +26,31 @@ from tests.helpers import (
     build_pi_session_event,
     commit_index,
     find_flag_value,
+    find_run_record,
     init_repository,
+    list_run_records,
     mask_durations,
     queue_agent_responses,
     queue_responses,
     read_codex_resumed_session,
+    read_directory_bytes,
+    read_node_run_file,
     read_project_journal,
-    read_project_output,
     read_project_state,
     read_spawn_argv,
     read_spawn_prompts,
     write_agent,
     write_rework_project,
+    write_user_configuration,
     write_workflow,
 )
 from workgraph.cli import main
 from workgraph.harness.harness import OUTCOME_INSTRUCTION
 from workgraph.run import (
-    JOURNAL_FILE,
+    JOURNAL_FILE_NAME,
+    RUN_STATE_DIR,
     STATE_FILE,
-    build_node_run_file_path,
+    WORKFLOW_FILE_NAME,
 )
 
 
@@ -543,7 +551,7 @@ def test_a_failed_resume_falls_back_to_one_fresh_spawn(
         "Handoff from plan:\nAgain.",
         "issue #9\n\nHandoff from plan:\nAgain.",
     ]
-    assert read_project_output("plan#2", "prompt") == "issue #9\n\nHandoff from plan:\nAgain."
+    assert read_node_run_file("plan#2", "prompt") == "issue #9\n\nHandoff from plan:\nAgain."
     state = read_project_state()
     assert state["visits"] == {"plan": 2}
     assert state["sessions"] == {"plan": "plan-2"}
@@ -644,7 +652,7 @@ def test_a_failed_codex_resume_falls_back_to_a_fresh_session(
     assert read_codex_resumed_session(argvs[1]) == "plan-1"
     assert argvs[2][:2] == ["exec", "--json"]
     assert "-C" not in argvs[2]
-    schema_file = project / ".workgraph" / "run" / "plan#2.schema.json"
+    schema_file = project / RUN_STATE_DIR / "plan#2.schema.json"
     assert find_flag_value(argvs[1], "--output-schema") == str(schema_file)
     assert find_flag_value(argvs[2], "--output-schema") == str(schema_file)
     assert schema_file.is_file()
@@ -794,6 +802,11 @@ def drop_stored_session(node_name: str, session_cost: float | None = None) -> No
     STATE_FILE.write_text(json.dumps(state))
 
 
+def find_journal_file() -> Path:
+    """Return the journal of the run record that the state names."""
+    return find_run_record() / "journal.jsonl"
+
+
 def drop_journal_events(node_run_name: str, event_kind: str) -> None:
     """Rewrite the journal without the node run's events of the kind."""
     kept_events = [
@@ -801,7 +814,7 @@ def drop_journal_events(node_run_name: str, event_kind: str) -> None:
         for event in read_project_journal()
         if (event.get("node"), event["event"]) != (node_run_name, event_kind)
     ]
-    JOURNAL_FILE.write_text("".join(json.dumps(event) + "\n" for event in kept_events))
+    find_journal_file().write_text("".join(json.dumps(event) + "\n" for event in kept_events))
 
 
 def cut_the_first_plan_node_run(
@@ -815,7 +828,9 @@ def cut_the_first_plan_node_run(
     drop_stored_session("plan")
 
 
-PLAN_STDOUT_FILE = build_node_run_file_path(Path(), "plan#1", "stdout")
+def find_plan_stdout_file() -> Path:
+    """Return the stdout file of plan#1 in the run record that the state names."""
+    return find_run_record() / "plan#1.stdout"
 
 
 def resume_into_the_next_plan_spawn(project: Path, spawn_index: int = 1) -> list[str]:
@@ -910,7 +925,7 @@ def test_a_cut_fanned_out_agent_node_run_is_resumed_and_a_command_runs_as_before
     }
     assert start_events["review#2"]["session"] == "review-1"
     assert "session" not in start_events["lint#2"]
-    assert read_project_output("lint#2", "stdout") == '{"session_id": "lint-1"}\n'
+    assert read_node_run_file("lint#2", "stdout") == '{"session_id": "lint-1"}\n'
 
 
 @pytest.mark.parametrize(("cut_session", "spent_cost"), [("plan-1", 0.75), ("plan-2", 1.25)])
@@ -944,7 +959,7 @@ def test_a_cut_node_run_without_a_stdout_file_starts_fresh(
     project: Path, fake_claude: None
 ) -> None:
     cut_the_first_plan_node_run(project, build_claude_session_event("plan-1") + "\tINTERRUPT")
-    PLAN_STDOUT_FILE.unlink()
+    find_plan_stdout_file().unlink()
     assert "--resume" not in resume_into_the_next_plan_spawn(project)
 
 
@@ -952,7 +967,7 @@ def test_a_cut_node_run_whose_stdout_is_not_utf_8_starts_fresh(
     project: Path, fake_claude: None
 ) -> None:
     cut_the_first_plan_node_run(project, "INTERRUPT")
-    PLAN_STDOUT_FILE.write_bytes(build_claude_session_event("plan-1").encode() + b"\n\xff\n")
+    find_plan_stdout_file().write_bytes(build_claude_session_event("plan-1").encode() + b"\n\xff\n")
     assert "--resume" not in resume_into_the_next_plan_spawn(project)
 
 
@@ -960,7 +975,7 @@ def test_a_cut_node_run_is_resumed_from_the_valid_lines_of_its_stdout(
     project: Path, fake_claude: None
 ) -> None:
     cut_the_first_plan_node_run(project, "INTERRUPT")
-    PLAN_STDOUT_FILE.write_text(
+    find_plan_stdout_file().write_text(
         "not json\n" + build_claude_session_event("plan-1") + '\n{"type": "assistant", "mess'
     )
     assert find_flag_value(resume_into_the_next_plan_spawn(project), "--resume") == "plan-1"
@@ -996,7 +1011,7 @@ def test_a_cut_node_run_with_neither_a_start_event_nor_a_stdout_file_starts_fres
 ) -> None:
     cut_the_first_plan_node_run(project, "INTERRUPT")
     drop_journal_events("plan#1", "start")
-    PLAN_STDOUT_FILE.unlink()
+    find_plan_stdout_file().unlink()
     assert "--resume" not in resume_into_the_next_plan_spawn(project)
 
 
@@ -1005,7 +1020,7 @@ def test_an_unreadable_journal_starts_the_node_run_fresh(
     project: Path, fake_claude: None, journal_line: bytes
 ) -> None:
     cut_the_first_plan_node_run(project, build_claude_session_event("plan-1") + "\tINTERRUPT")
-    with JOURNAL_FILE.open("ab") as journal_file:
+    with find_journal_file().open("ab") as journal_file:
         journal_file.write(journal_line + b"\n")
     assert "--resume" not in resume_into_the_next_plan_spawn(project)
 
@@ -1019,7 +1034,7 @@ def test_a_journal_line_that_is_no_event_does_not_stop_the_read(
     project: Path, fake_claude: None, journal_line: str
 ) -> None:
     cut_the_first_plan_node_run(project, build_claude_session_event("plan-1") + "\tINTERRUPT")
-    with JOURNAL_FILE.open("a") as journal_file:
+    with find_journal_file().open("a") as journal_file:
         journal_file.write(journal_line + "\n")
     assert find_flag_value(resume_into_the_next_plan_spawn(project), "--resume") == "plan-1"
 
@@ -1048,7 +1063,7 @@ def test_a_cut_node_run_whose_stdout_names_no_session_is_resumed_from_the_sessio
     )
     assert main(["run", "rework", "issue #9"]) == 130
     drop_stored_session("plan", session_cost=0.5)
-    change_stdout_file(build_node_run_file_path(Path(), "plan#2", "stdout"))
+    change_stdout_file(find_run_record() / "plan#2.stdout")
     queue_responses(project, build_outcome_response("done", cost=0.75, session="plan-1"))
     assert main(["resume"]) == 0
     resumed_argv = read_spawn_argv(project)[2]
@@ -1086,7 +1101,7 @@ def test_a_cut_node_run_is_resumed_from_the_session_of_a_start_event_after_its_f
     )
     assert main(["run", "rework", "issue #9"]) == 130
     drop_stored_session("plan")
-    with JOURNAL_FILE.open("a") as journal_file:
+    with find_journal_file().open("a") as journal_file:
         journal_file.write(
             json.dumps(
                 {
@@ -1116,7 +1131,7 @@ def test_a_start_event_session_that_is_not_a_non_empty_string_starts_the_node_ru
     journal = read_project_journal()
     cut_start_event = next(event for event in journal if event.get("node") == "plan#2")
     cut_start_event["session"] = start_session
-    JOURNAL_FILE.write_text("".join(json.dumps(event) + "\n" for event in journal))
+    find_journal_file().write_text("".join(json.dumps(event) + "\n" for event in journal))
     assert "--resume" not in resume_into_the_next_plan_spawn(project, spawn_index=2)
 
 
@@ -1339,8 +1354,8 @@ def test_a_refused_amp_resume_falls_back_to_a_fresh_spawn(
     assert resumed_argv[:3] == ["threads", "continue", "T-1"]
     assert fallback_argv == fresh_argv
     assert read_spawn_prompts(project, "amp")[2] == "issue #9\n\nHandoff from plan:\nAgain."
-    assert read_project_output("plan#2", "resume.stderr") == "fixture refusal\n"
-    assert read_project_output("plan#2", "resume.stdout") == ""
+    assert read_node_run_file("plan#2", "resume.stderr") == "fixture refusal\n"
+    assert read_node_run_file("plan#2", "resume.stdout") == ""
     assert main(["show-node", "plan#2"]) == 0
     shown_lines = capsys.readouterr().out.splitlines()
     time_pattern = r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d"
@@ -1349,3 +1364,214 @@ def test_a_refused_amp_resume_falls_back_to_a_fresh_spawn(
         for line in shown_lines
     )
     assert read_project_state()["sessions"] == {"plan": "T-2"}
+
+
+def test_a_resume_appends_to_the_run_record_that_the_state_names(
+    project: Path, fake_claude: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(
+        project,
+        "agent_then_command",
+        {"nodes.snapshot.command": "sh -c 'echo shipped; echo warned >&2'"},
+    )
+    queue_responses(project, "INTERRUPT")
+    assert main(["run", "agent_then_command", "issue #9"]) == 130
+    assert read_project_state()["stopped"] == "interrupted"
+    run_record = find_run_record()
+    stopped_record_bytes = read_directory_bytes(run_record)
+    stopped_journal_bytes = (run_record / JOURNAL_FILE_NAME).read_bytes()
+    capsys.readouterr()
+    agent_response = build_outcome_response("done")
+    queue_responses(project, agent_response)
+    assert main(["resume"]) == 0
+    output = capsys.readouterr()
+    assert (mask_durations(output.out), output.err) == (
+        "review: done\nsnapshot: pass\nEND · spent Ns\n",
+        "",
+    )
+    assert list_run_records() == [run_record]
+    assert find_run_record() == run_record
+    assert read_project_state()["node"] == "END"
+    resumed_journal_bytes = (run_record / JOURNAL_FILE_NAME).read_bytes()
+    assert resumed_journal_bytes.startswith(stopped_journal_bytes)
+    resumed_events = [
+        json.loads(line)
+        for line in resumed_journal_bytes.removeprefix(stopped_journal_bytes).splitlines()
+    ]
+    assert [(event["event"], event.get("node")) for event in resumed_events] == [
+        ("resume", None),
+        ("start", "review#2"),
+        ("end", "review#2"),
+        ("start", "snapshot#1"),
+        ("end", "snapshot#1"),
+        ("stop", "snapshot"),
+    ]
+    assert resumed_events[-1]["reason"] == "end"
+    resumed_record_bytes = read_directory_bytes(run_record)
+    assert sorted(resumed_record_bytes) == [
+        "journal.jsonl",
+        "review#1.prompt",
+        "review#1.stderr",
+        "review#1.stdout",
+        "review#2.prompt",
+        "review#2.stderr",
+        "review#2.stdout",
+        "snapshot#1.stderr",
+        "snapshot#1.stdout",
+        "workflow.toml",
+    ]
+    for file_name, file_bytes in stopped_record_bytes.items():
+        if file_name != JOURNAL_FILE_NAME:
+            assert resumed_record_bytes[file_name] == file_bytes
+    assert resumed_record_bytes["review#2.prompt"] == b"issue #9"
+    assert resumed_record_bytes["review#2.stdout"] == f"{agent_response}\n".encode()
+    assert resumed_record_bytes["review#2.stderr"] == b""
+    assert resumed_record_bytes["snapshot#1.stdout"] == b"shipped\n"
+    assert resumed_record_bytes["snapshot#1.stderr"] == b"warned\n"
+    run_state_file_names = [path.name for path in (project / RUN_STATE_DIR).iterdir()]
+    assert [
+        file_name
+        for file_name in run_state_file_names
+        if file_name == JOURNAL_FILE_NAME or file_name.endswith((".stdout", ".stderr", ".prompt"))
+    ] == []
+
+
+@pytest.mark.parametrize(
+    "remove_workflow_file", [False, True], ids=["workflow-file-present", "workflow-file-missing"]
+)
+def test_resume_refuses_a_missing_run_record(
+    project: Path,
+    fake_claude: None,
+    capsys: pytest.CaptureFixture[str],
+    remove_workflow_file: bool,
+) -> None:
+    write_workflow(project, "agents")
+    write_agent(project, "planner", PLANNER_DEFINITION)
+    queue_responses(project, "INTERRUPT")
+    assert main(["run", "agents", "issue #9"]) == 130
+    run_record = read_project_state()["run_record"]
+    shutil.rmtree(find_run_record())
+    if remove_workflow_file:
+        (project / ".workgraph" / "workflows" / "agents.toml").unlink()
+    stopped_state_bytes = STATE_FILE.read_bytes()
+    stopped_run_state_bytes = read_directory_bytes(project / RUN_STATE_DIR)
+    capsys.readouterr()
+    assert main(["resume"]) == 1
+    output = capsys.readouterr()
+    assert (output.out, output.err) == ("", f"no run record at {run_record}; nothing to resume\n")
+    assert STATE_FILE.read_bytes() == stopped_state_bytes
+    assert read_directory_bytes(project / RUN_STATE_DIR) == stopped_run_state_bytes
+    assert list_run_records() == []
+
+
+def test_a_resume_keeps_its_run_record_after_a_change_of_the_run_records_directory_and_of_the_origin_url(
+    project: Path,
+    home: Path,
+    tmp_path: Path,
+    fake_claude: None,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    first_run_records_directory = tmp_path / "first-records"
+    second_run_records_directory = tmp_path / "second-records"
+    init_repository(project)
+    add_origin(project, "https://example.com/owner/workgraph.git")
+    write_workflow(project, "agent_then_command")
+    write_user_configuration(
+        home, "every_key", {"run_records_directory": str(first_run_records_directory)}
+    )
+    queue_responses(project, "INTERRUPT")
+    assert main(["run", "agent_then_command", "issue #9"]) == 130
+    [run_record] = list_run_records(first_run_records_directory)
+    assert run_record.parent == first_run_records_directory / "workgraph"
+    assert find_run_record() == run_record
+    stopped_journal_bytes = (run_record / JOURNAL_FILE_NAME).read_bytes()
+    write_user_configuration(
+        home, "every_key", {"run_records_directory": str(second_run_records_directory)}
+    )
+    subprocess.run(
+        ["git", "remote", "set-url", "origin", "https://example.com/owner/renamed.git"],
+        check=True,
+        cwd=project,
+    )
+    capsys.readouterr()
+    agent_response = build_outcome_response("done")
+    queue_responses(project, agent_response)
+    assert main(["resume"]) == 0
+    output = capsys.readouterr()
+    assert (mask_durations(output.out), output.err) == (
+        "review: done\nsnapshot: pass\nEND · spent Ns\n",
+        "",
+    )
+    assert list_run_records(first_run_records_directory) == [run_record]
+    assert not second_run_records_directory.exists()
+    assert not (home / ".workgraph" / "run-records").exists()
+    state = read_project_state()
+    assert (state["node"], state["run_record"]) == ("END", str(run_record))
+    resumed_journal_bytes = (run_record / JOURNAL_FILE_NAME).read_bytes()
+    assert resumed_journal_bytes.startswith(stopped_journal_bytes)
+    resumed_events = [
+        json.loads(line)
+        for line in resumed_journal_bytes.removeprefix(stopped_journal_bytes).splitlines()
+    ]
+    assert [(event["event"], event.get("node")) for event in resumed_events] == [
+        ("resume", None),
+        ("start", "review#2"),
+        ("end", "review#2"),
+        ("start", "snapshot#1"),
+        ("end", "snapshot#1"),
+        ("stop", "snapshot"),
+    ]
+    assert (run_record / "review#2.stdout").read_text() == f"{agent_response}\n"
+    assert (run_record / "snapshot#1.stdout").is_file()
+
+
+def test_resume_replaces_the_copy_of_the_workflow_file(
+    project: Path, fake_claude: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    workflow_file = project / ".workgraph" / "workflows" / "agent_then_command.toml"
+    write_workflow(project, "agent_then_command", {"nodes.snapshot.command": "echo stopped"})
+    stopped_workflow_bytes = workflow_file.read_bytes()
+    queue_responses(project, "INTERRUPT")
+    assert main(["run", "agent_then_command", "issue #9"]) == 130
+    run_record = find_run_record()
+    assert (run_record / WORKFLOW_FILE_NAME).read_bytes() == stopped_workflow_bytes
+    write_workflow(project, "agent_then_command", {"nodes.snapshot.command": "echo resumed"})
+    resumed_workflow_bytes = workflow_file.read_bytes()
+    assert resumed_workflow_bytes != stopped_workflow_bytes
+    capsys.readouterr()
+    queue_responses(project, build_outcome_response("done"))
+    assert main(["resume"]) == 0
+    output = capsys.readouterr()
+    assert (mask_durations(output.out), output.err) == (
+        "review: done\nsnapshot: pass\nEND · spent Ns\n",
+        "",
+    )
+    assert (run_record / WORKFLOW_FILE_NAME).read_bytes() == resumed_workflow_bytes
+    assert (run_record / "snapshot#1.stdout").read_bytes() == b"resumed\n"
+    assert list_run_records() == [run_record]
+
+
+def test_a_refused_resume_keeps_the_copy_of_the_workflow_file(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    workflow_file = project / ".workgraph" / "workflows" / "gated.toml"
+    write_workflow(project, "gated")
+    parked_workflow_bytes = workflow_file.read_bytes()
+    assert main(["run", "gated", "issue #5"]) == 4
+    run_record = find_run_record()
+    assert (run_record / WORKFLOW_FILE_NAME).read_bytes() == parked_workflow_bytes
+    parked_record_bytes = read_directory_bytes(run_record)
+    parked_state_bytes = STATE_FILE.read_bytes()
+    write_workflow(project, "gated", {"nodes.approve.gate": "Ship it now?"})
+    resumed_workflow_bytes = workflow_file.read_bytes()
+    assert resumed_workflow_bytes != parked_workflow_bytes
+    capsys.readouterr()
+    assert main(["resume"]) == 1
+    output = capsys.readouterr()
+    assert (output.out, output.err) == (
+        "",
+        "the run is parked at gate 'approve'; pass --decision accept or reject\n",
+    )
+    assert read_directory_bytes(run_record) == parked_record_bytes
+    assert (run_record / WORKFLOW_FILE_NAME).read_bytes() == parked_workflow_bytes
+    assert STATE_FILE.read_bytes() == parked_state_bytes

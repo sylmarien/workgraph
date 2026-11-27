@@ -16,19 +16,19 @@ from tests.helpers import (
     find_event,
     find_event_index,
     find_flag_value,
+    find_run_record,
     mask_durations,
     queue_agent_responses,
     queue_responses,
     queue_uv_exits,
+    read_node_run_file,
     read_project_journal,
-    read_project_output,
     read_repository_head,
     read_spawn_argv,
     read_spawn_prompts,
     stage_paths,
 )
 from workgraph.cli import main
-from workgraph.run import RUN_DIR
 
 REPOSITORY_WORKFLOW_NAMES = ("wg", "wg-eco")
 for_each_repository_workflow = pytest.mark.parametrize("workflow_name", REPOSITORY_WORKFLOW_NAMES)
@@ -501,13 +501,13 @@ def test_a_failed_test_reruns_implement_with_its_handoff(
     assert read_last_stop(git_project) == ("end", "pr")
     assert find_event(git_project, "test#1", "end")["outcome"] == "fail"
     assert find_event(git_project, "test#2", "end")["outcome"] == "pass"
-    assert read_project_output("test#1", "stdout", git_project) == "?? untracked.txt\n"
+    assert read_node_run_file("test#1", "stdout", git_project) == "?? untracked.txt\n"
     # The failed command node reports its exit code, output paths, and the uncommitted paths.
     handoff = find_event(git_project, "test#1", "end")["handoff"]
     assert handoff.endswith(
         "\nexit 1\n"
-        f"{git_project / RUN_DIR / 'test#1.stdout'}\n"
-        f"{git_project / RUN_DIR / 'test#1.stderr'}\n\n"
+        f"{find_run_record(git_project) / 'test#1.stdout'}\n"
+        f"{find_run_record(git_project) / 'test#1.stderr'}\n\n"
         "stdout:\n?? untracked.txt"
     )
     assert build_prompt("test", handoff, ACCEPTED_PATH_STORE) in read_spawn_prompts(git_project)
@@ -1134,7 +1134,7 @@ def test_a_plan_missing_an_item_reruns_plan_with_the_script_report(
     validation_end = run_until_a_failed_validation_reruns_plan(
         git_project, workflow_name, design_handoff, plan_text, capsys
     )
-    assert read_project_output("validate-plan#1", "stdout", git_project) == f"{missing_item_line}\n"
+    assert read_node_run_file("validate-plan#1", "stdout", git_project) == f"{missing_item_line}\n"
     assert (
         f"{RUN_INPUT}\n\nStore design:\n{design_handoff}\n\n"
         f"Handoff from validate-plan:\n{validation_end['handoff']}"
@@ -1177,8 +1177,8 @@ def test_a_plan_the_script_cannot_check_reruns_plan_with_the_reason(
     run_until_a_failed_validation_reruns_plan(
         git_project, workflow_name, design_handoff, plan_text, capsys
     )
-    assert read_project_output("validate-plan#1", "stdout", git_project) == ""
-    assert read_project_output("validate-plan#1", "stderr", git_project) == f"{reason}\n"
+    assert read_node_run_file("validate-plan#1", "stdout", git_project) == ""
+    assert read_node_run_file("validate-plan#1", "stderr", git_project) == f"{reason}\n"
 
 
 @for_each_repository_workflow
@@ -1201,8 +1201,8 @@ def test_acceptance_evidence_the_script_cannot_check_reruns_acceptance_with_the_
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     run_until_a_failed_validation_reruns_acceptance(git_project, workflow_name, evidence, capsys)
-    assert read_project_output("validate-acceptance#1", "stdout", git_project) == ""
-    assert read_project_output("validate-acceptance#1", "stderr", git_project) == f"{reason}\n"
+    assert read_node_run_file("validate-acceptance#1", "stdout", git_project) == ""
+    assert read_node_run_file("validate-acceptance#1", "stderr", git_project) == f"{reason}\n"
 
 
 @for_each_repository_workflow
@@ -1252,10 +1252,10 @@ def test_acceptance_evidence_missing_an_item_reruns_acceptance_with_the_script_r
     head = read_repository_head(git_project)
     evidence = build_acceptance_evidence(evidence_head or head, entries, specification_hash)
     run_until_a_failed_validation_reruns_acceptance(git_project, workflow_name, evidence, capsys)
-    assert read_project_output("validate-acceptance#1", "stdout", git_project) == (
+    assert read_node_run_file("validate-acceptance#1", "stdout", git_project) == (
         f"{failed_check_line.format(head=head)}\n"
     )
-    assert read_project_output("validate-acceptance#1", "stderr", git_project) == ""
+    assert read_node_run_file("validate-acceptance#1", "stderr", git_project) == ""
 
 
 @for_each_repository_workflow
@@ -1301,7 +1301,7 @@ def test_a_linked_specification_and_plan_pass_to_implement(
     assert find_event(git_project, "validate-plan#1", "end")["outcome"] == "pass"
     assert find_event(git_project, "validate-acceptance#1", "end")["outcome"] == "pass"
     assert read_last_stop(git_project) == ("end", "pr")
-    assert read_project_output("validate-plan#1", "stdout", git_project) == ""
+    assert read_node_run_file("validate-plan#1", "stdout", git_project) == ""
     assert build_prompt(
         "plan", PLAN_COMMENT_LINK, {"design": LINKED_DESIGN_HANDOFF, "plan": PLAN_COMMENT_LINK}
     ) in read_spawn_prompts(git_project)
@@ -1340,7 +1340,7 @@ def test_a_linked_specification_with_a_semver_category_reports_no_category_item(
         ),
         capsys,
     )
-    assert read_project_output("validate-plan#1", "stdout", git_project) == (
+    assert read_node_run_file("validate-plan#1", "stdout", git_project) == (
         "AC2 is in no task's criteria: line\n"
     )
 
@@ -1352,8 +1352,8 @@ def test_a_failing_gh_call_reruns_plan_with_the_reason(
     run_until_a_failed_validation_reruns_plan(
         git_project, workflow_name, LINKED_DESIGN_HANDOFF, VALID_PLAN_TEXT, capsys
     )
-    assert read_project_output("validate-plan#1", "stdout", git_project) == ""
-    assert read_project_output("validate-plan#1", "stderr", git_project) == (
+    assert read_node_run_file("validate-plan#1", "stdout", git_project) == ""
+    assert read_node_run_file("validate-plan#1", "stderr", git_project) == (
         "gh api repos/acme/widgets/issues/9 exited 1: "
         "gh: no canned response for api repos/acme/widgets/issues/9\n"
     )
@@ -1374,7 +1374,7 @@ def test_a_later_specification_comment_reruns_plan_with_its_link(
     run_until_a_failed_validation_reruns_plan(
         git_project, workflow_name, LINKED_DESIGN_HANDOFF, PLAN_COMMENT_LINK, capsys
     )
-    assert read_project_output("validate-plan#1", "stdout", git_project) == (
+    assert read_node_run_file("validate-plan#1", "stdout", git_project) == (
         f"{SPECIFICATION_ISSUE_LINK} is not the last text under ## Specification; "
         f"{later_specification_link} is\n"
     )
