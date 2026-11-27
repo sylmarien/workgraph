@@ -757,6 +757,7 @@ node or an Amp node. An agent node with `harness = "copilot"` also needs
 | `gitconfig` | mount: `~/.gitconfig`, `ro` |
 | `github-read` | group: `github-read-token` (`GH_TOKEN` from `WG_GH_READ_TOKEN`, `GH_TELEMETRY`), `github-api` (`api.github.com`) |
 | `github-issues` | group: `github-issues-token` (`GH_TOKEN` from `WG_GH_ISSUES_TOKEN`, `GH_TELEMETRY`), `github-api` (`api.github.com`) |
+| `github-claim` | group: `github-claim-token` (`GH_TOKEN` from `WG_GH_CLAIM_TOKEN`, `GH_TELEMETRY`), `github-api` (`api.github.com`) |
 | `github-pr` | group: `github-pr-token` (`GH_TOKEN` from `WG_GH_PR_TOKEN`, `GH_TELEMETRY`, and the nine `GIT_CONFIG_*` variables), `github-api` (`api.github.com`), `github-web` (`github.com`) |
 | `uv` | group: `local-bin` (`~/.local/bin`, `ro`), `uv-python` (`~/.local/share/uv/python`, `ro`), `uv-cache` (`~/.cache/uv`, `rw`), `pypi` (`pypi.org`, `files.pythonhosted.org`) |
 | `podman` | group: `nested` (`unmask_proc = true`), `dev-tun` (`/dev/net/tun`, `rw`), `etc-containers` (`/etc/containers`, `ro`), `host-image-store` (`~/.local/share/containers/storage` at `/var/lib/host-containers-storage`, `ro`), `nested-podman-config` (`~/.workgraph/nested-podman` at `~/.config/containers`, `ro`) |
@@ -782,6 +783,12 @@ To run these workflows under sandboxing `"podman"`:
 
    A push that changes a file under `.github/workflows/` also needs Workflows
    write on `WG_GH_PR_TOKEN`.
+
+   Set `WG_GH_CLAIM_TOKEN` for the `claim` node, in the group `github-claim`.
+   It holds a classic token with the `repo`, `project`, and `read:org`
+   scopes. A fine-grained token cannot edit a Project that a user owns.
+   `gh project` needs `read:org` to tell a user owner from an organization
+   owner.
 5. Copy the files of [nested-podman](nested-podman/) into
    `~/.workgraph/nested-podman`.
 

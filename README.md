@@ -13,7 +13,9 @@ them. This repository runs the `wg` workflow of its own
 
 ```mermaid
 flowchart TD
-    dispatch([dispatch])
+    claim([claim])
+    claim -->|done| dispatch
+    claim -->|blocked| ESCALATE
     dispatch -->|defect| diagnose
     dispatch -->|change| design
     diagnose -->|done| reset-tree
@@ -145,6 +147,7 @@ workgraph run wg "#12"
 ```
 
 ```
+claim: done
 dispatch: change
 design: done
 approve-design: parked

@@ -12,13 +12,20 @@ The domain language lives in `CONTEXT.md`.
 
 Issues and PRDs live as GitHub issues on `sylmarien/workgraph`, driven by the `gh` CLI. See `docs/agents/issue-tracker.md`.
 
-### Triage labels
+### Issues
 
-The five canonical triage roles are used as-is: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`. See `docs/agents/triage-labels.md`.
+An agent creates an issue by these rules. `docs/agents/issue-workflow.md` lists the labels, the Project fields, and the Status moves.
+
+- The body is the brief. The next agent of the pipeline reads it by its sections. No brief goes in a comment.
+  - An `implement` issue holds `## Goal` (what to change and why), `## Done when`, and `## Fix` once the fix is chosen.
+  - An `investigate` issue holds `## Goal` (why the answer is needed), `## Questions`, and `## Done when`. `## Questions` is a numbered list with one checkable question per item, and the verdict last when one is wanted. #460 shows the shape; its list "What the investigation answers" is `## Questions`.
+- The kind label is `implement` or `investigate`.
+- The agent does not add the issue to the Project. The Project workflow "Auto-add to project" adds every new issue of workgraph.
+- The agent sets the priority only when the human names one, with `gh project item-edit 2 --owner sylmarien --url <issue URL> --field Priority --value <P0|P1|P2>`.
 
 ### Domain docs
 
-Single-context — domain docs go to `CONTEXT.md` and `docs/adr/` at the repo root. `docs/adr/` does not exist yet; `/domain-modeling` creates it lazily. See `docs/agents/domain.md`.
+Single-context — domain docs go to `CONTEXT.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`.
 
 ## Writing
 

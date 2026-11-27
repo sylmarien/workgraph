@@ -41,6 +41,12 @@ def repository_definitions(home: Path) -> None:
         shutil.copytree(REPOSITORY_DEFINITIONS_DIR / kind, home / ".workgraph" / kind)
 
 
+@pytest.fixture(autouse=True)
+def queued_claim_response(project: Path) -> None:
+    """Queue the response of the claim node, which every run spawns first."""
+    queue_agent_responses(project, "claim", build_outcome_response("done"))
+
+
 RUN_INPUT = "issue #9"
 ACCEPT_ARGV = ["resume", "--decision", "accept"]
 REJECT_ARGV = ["resume", "--decision", "reject", "--feedback", "Rework."]
@@ -151,7 +157,9 @@ LINKED_PLAN_TEXT = build_plan_text(
 DIAGNOSIS_LINK = f"{SPECIFICATION_ISSUE_LINK}#issuecomment-41"
 DEFECT_PATH_MERMAID_LINES = (
     "flowchart TD",
-    "    dispatch([dispatch])",
+    "    claim([claim])",
+    "    claim -->|done| dispatch",
+    "    claim -->|blocked| ESCALATE",
     "    dispatch -->|defect| diagnose",
     "    dispatch -->|change| design",
     "    diagnose -->|done| reset-tree",
@@ -294,6 +302,7 @@ def run_until_a_failed_validation_reruns_plan(
         "escalation at plan · spent Ns",
     ]
     assert read_node_run_names(project) == [
+        "claim#1",
         "dispatch#1",
         "design#1",
         "plan#1",
@@ -338,6 +347,7 @@ def run_until_a_failed_validation_reruns_acceptance(
         "escalation at acceptance · spent Ns",
     ]
     assert read_node_run_names(project) == [
+        "claim#1",
         "dispatch#1",
         "design#1",
         "plan#1",
@@ -374,6 +384,7 @@ def test_the_accepted_path_reaches_end(
     captured = capsys.readouterr()
     assert captured.err == ""
     assert mask_durations(captured.out).splitlines() == [
+        "claim: done",
         "dispatch: change",
         "design: done",
         "approve-design: parked",
@@ -395,6 +406,7 @@ def test_the_accepted_path_reaches_end(
     assert sorted(lines[7:11]) == PASSING_REVIEWER_LINES
     assert lines[11:] == ["review: pass", "pr: done", "END · spent Ns"]
     assert read_node_run_names(git_project) == [
+        "claim#1",
         "dispatch#1",
         "design#1",
         "plan#1",
@@ -447,7 +459,7 @@ def test_a_rejected_design_reruns_design_with_the_feedback(
     )
     assert main(["run", workflow_name, RUN_INPUT]) == 4
     assert main(REJECT_ARGV) == 4
-    assert read_node_run_names(git_project) == ["dispatch#1", "design#1", "design#2"]
+    assert read_node_run_names(git_project) == ["claim#1", "dispatch#1", "design#1", "design#2"]
     assert read_last_stop(git_project) == ("gate", "approve-design")
     assert build_prompt(
         "approve-design", json.dumps({"received": "Brief.", "feedback": "Rework."})
@@ -472,6 +484,7 @@ def test_a_failed_test_reruns_implement_with_its_handoff(
     assert main(["run", workflow_name, RUN_INPUT]) == 4
     assert main(ACCEPT_ARGV) == 0
     assert read_node_run_names(git_project) == [
+        "claim#1",
         "dispatch#1",
         "design#1",
         "plan#1",
@@ -538,6 +551,7 @@ def test_a_failed_acceptance_check_reruns_implement_with_the_evidence(
     assert sorted(lines[10:14]) == PASSING_REVIEWER_LINES
     assert lines[14:] == ["review: pass", "pr: done", "END · spent Ns"]
     assert read_node_run_names(git_project) == [
+        "claim#1",
         "dispatch#1",
         "design#1",
         "plan#1",
@@ -601,6 +615,7 @@ def test_a_blocked_implement_rejected_at_resolve_dispute_reruns_implement_with_t
     assert read_last_stop(git_project) == ("gate", "resolve-dispute")
     assert main(REJECT_ARGV) == 0
     assert read_node_run_names(git_project) == [
+        "claim#1",
         "dispatch#1",
         "design#1",
         "plan#1",
@@ -730,6 +745,7 @@ def test_a_test_failing_on_every_entry_escalates_on_the_sixth(
     assert main(["run", workflow_name, RUN_INPUT]) == 4
     assert main(ACCEPT_ARGV) == 3
     assert read_node_run_names(git_project) == [
+        "claim#1",
         "dispatch#1",
         "design#1",
         "plan#1",
@@ -784,6 +800,7 @@ def test_an_acceptance_check_failing_on_every_entry_escalates_on_the_sixth(
         == "node 'acceptance' reached its visit limit of 5 and has no LIMIT transition\n"
     )
     assert read_node_run_names(git_project) == [
+        "claim#1",
         "dispatch#1",
         "design#1",
         "plan#1",
@@ -834,6 +851,7 @@ def test_a_failed_review_reruns_implement_with_the_findings(
     assert main(["run", workflow_name, RUN_INPUT]) == 4
     assert main(ACCEPT_ARGV) == 0
     assert read_node_run_names(git_project) == [
+        "claim#1",
         "dispatch#1",
         "design#1",
         "plan#1",
@@ -891,6 +909,7 @@ def test_a_failed_reviewer_spawn_reruns_implement_with_its_failure_block(
     ]
     assert lines[11:13] == ["review: fail", "review-loop: pass"]
     assert read_node_run_names(git_project) == [
+        "claim#1",
         "dispatch#1",
         "design#1",
         "plan#1",
@@ -942,6 +961,7 @@ def test_exhausted_review_attempts_divert_to_summary(git_project: Path, workflow
     assert main(["run", workflow_name, RUN_INPUT]) == 4
     assert main(ACCEPT_ARGV) == 0
     assert read_node_run_names(git_project) == [
+        "claim#1",
         "dispatch#1",
         "design#1",
         "plan#1",
@@ -1007,7 +1027,7 @@ def test_a_stale_plan_escalates_at_plan(
         "escalation at plan · spent Ns",
     ]
     assert captured.err == f"{STALE_HANDOFF}\n"
-    assert read_node_run_names(git_project) == ["dispatch#1", "design#1", "plan#1"]
+    assert read_node_run_names(git_project) == ["claim#1", "dispatch#1", "design#1", "plan#1"]
     assert read_last_stop(git_project) == ("escalation", "plan")
 
 
@@ -1379,6 +1399,7 @@ def test_a_defect_without_a_diagnosis_runs_diagnose_and_reset_tree_before_design
     captured = capsys.readouterr()
     assert captured.err == ""
     assert mask_durations(captured.out).splitlines() == [
+        "claim: done",
         "dispatch: defect",
         "diagnose: done",
         "reset-tree: pass",
@@ -1389,6 +1410,7 @@ def test_a_defect_without_a_diagnosis_runs_diagnose_and_reset_tree_before_design
         *DESIGN_HANDOFF.splitlines(),
     ]
     assert read_node_run_names(git_project) == [
+        "claim#1",
         "dispatch#1",
         "diagnose#1",
         "reset-tree#1",
@@ -1449,6 +1471,7 @@ def test_a_blocked_diagnosis_accepted_at_its_gate_reaches_design_after_a_failed_
         *DESIGN_HANDOFF.splitlines(),
     ]
     assert read_node_run_names(git_project) == [
+        "claim#1",
         "dispatch#1",
         "diagnose#1",
         "reset-tree#1",
@@ -1460,7 +1483,7 @@ def test_a_blocked_diagnosis_accepted_at_its_gate_reaches_design_after_a_failed_
 
 
 @for_each_repository_workflow
-def test_viz_draws_dispatch_as_the_start_node_and_the_defect_path(
+def test_viz_draws_claim_as_the_start_node_and_the_defect_path(
     project: Path, workflow_name: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
     assert main(["viz", "--mermaid", workflow_name]) == 0

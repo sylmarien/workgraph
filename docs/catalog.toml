@@ -173,6 +173,12 @@ GH_TELEMETRY = "false"
 GH_TOKEN = { source = "WG_GH_ISSUES_TOKEN" }
 GH_TELEMETRY = "false"
 
+# WG_GH_CLAIM_TOKEN holds a classic token with the repo, project, and read:org scopes, because a fine-grained token cannot edit a Project of a user.
+# `gh project` needs read:org to tell a user owner from an organization owner.
+[variables.github-claim-token.set]
+GH_TOKEN = { source = "WG_GH_CLAIM_TOKEN" }
+GH_TELEMETRY = "false"
+
 # WG_GH_PR_TOKEN holds a fine-grained token with Contents write, Pull requests write, and Issues read.
 # The empty GIT_CONFIG_VALUE_0 resets the credential helpers of the user's git config.
 # GIT_CONFIG_VALUE_1 makes git ask `gh` for the credential of https://github.com.
@@ -203,6 +209,7 @@ copilot = ["copilot-home", "copilot-install", "local-bin", "copilot-hosts"]
 amp = ["amp-home", "amp-install", "amp-hosts", "local-bin"]
 github-read = ["github-read-token", "github-api"]
 github-issues = ["github-issues-token", "github-api"]
+github-claim = ["github-claim-token", "github-api"]
 github-pr = ["github-pr-token", "github-api", "github-web"]
 uv = ["local-bin", "uv-python", "uv-cache", "pypi"]
 podman = ["nested", "dev-tun", "etc-containers", "host-image-store", "nested-podman-config"]
