@@ -2,6 +2,19 @@
 
 <!-- version list -->
 
+## v3.0.0 (2026-11-27)
+
+### Features
+
+- Refuse the harness setting trust on a Copilot node
+  ([`b7588e8`](https://github.com/sylmarien/workgraph/commit/b7588e8f1e8f0bb2e9aa527cc10efa936e52c22b))
+
+### Breaking Changes
+
+- A workflow whose Copilot node declares trust fails to load, and a trust default no longer reaches
+  Copilot nodes.
+
+
 ## v2.0.0 (2026-11-27)
 
 ### Bug Fixes
