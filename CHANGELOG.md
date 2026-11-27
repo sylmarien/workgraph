@@ -2,6 +2,30 @@
 
 <!-- version list -->
 
+## v2.0.0 (2026-11-27)
+
+### Bug Fixes
+
+- Release weekly and install the CLI from the Git repository
+  ([`535644c`](https://github.com/sylmarien/workgraph/commit/535644cb754f0781cdee817197ebdf82167706fd))
+
+- Resume a Codex session in the directory of the spawn
+  ([`b4e4d66`](https://github.com/sylmarien/workgraph/commit/b4e4d669bf15e1f1240ce6e37151c2ce39080500))
+
+### Features
+
+- Follow the issue workflow of the automation pipeline
+  ([`df098ba`](https://github.com/sylmarien/workgraph/commit/df098ba5756dd27985d9c34a9e60e644f56cb41d))
+
+- Keep run records outside the target directory
+  ([`b032d1e`](https://github.com/sylmarien/workgraph/commit/b032d1eca7af37892b2d06ac21edda83f0a8be69))
+
+### Breaking Changes
+
+- `.workgraph/run/` no longer exists, so a workflow file or an agent definition that names a path
+  under it must name the new path, and a run that stopped before the upgrade does not resume.
+
+
 ## v1.4.0 (2026-11-24)
 
 ### Features
