@@ -1186,10 +1186,7 @@ def _store_interrupted_session(
     harness = find_harness(
         resolve_agent_settings(node_definition, run_context.workflow["defaults"])["harness"]
     )
-    session = (
-        harness.read_session(read_stdout_lines(run_context.run_record, node_run_name))
-        or resumed_session
-    )
+    session = _read_node_run_session(run_context, harness, node_run_name, resumed_session)
     if session is None:
         return
     node_name = parse_node_name(node_run_name)
@@ -1855,6 +1852,16 @@ def read_stdout_lines(run_record: Path, node_run_name: str) -> list[str]:
     return split_at_newlines(stdout_path.read_text(encoding="utf-8"))
 
 
+def _read_node_run_session(
+    run_context: RunContext, harness: Harness, node_run_name: str, resumed_session: str | None
+) -> str | None:
+    """Return the agent session the node run's stdout names, else the one the node run resumed."""
+    return (
+        harness.read_session(read_stdout_lines(run_context.run_record, node_run_name))
+        or resumed_session
+    )
+
+
 def _record_fallback(run_record: Path, node_run_name: str, exit_message: str) -> None:
     """Move the resumed spawn's output aside, open fresh files, then journal the fallback.
 
@@ -1979,9 +1986,9 @@ def _add_cost_and_session_to_failure(
     resumed_cost: float,
     node_run_name: str,
 ) -> None:
-    """Add the resumed spawn's cost and the output's agent session to a failure."""
+    """Add the resumed spawn's cost and the output's agent session, else the resumed one, to a failure."""
     error.cost += resumed_cost
-    error.session = harness.read_session(read_stdout_lines(run_context.run_record, node_run_name))
+    error.session = _read_node_run_session(run_context, harness, node_run_name, invocation.session)
     if error.session is not None:
         _store_spawn_session_cost(
             run_context.state, invocation, error.session, error.cost - resumed_cost

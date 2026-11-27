@@ -425,6 +425,16 @@ def build_amp_response(outcome: str, handoff: str | None = None, session: str = 
     return "\t".join(lines)
 
 
+def build_copilot_session_start_event(session_id: str) -> str:
+    """Build the session.start event that a fresh fake Copilot spawn prints first."""
+    return json.dumps({"type": "session.start", "data": {"sessionId": session_id}})
+
+
+def build_copilot_session_resume_event() -> str:
+    """Build the session.resume event that a resumed fake Copilot spawn prints first."""
+    return json.dumps({"type": "session.resume", "data": {}})
+
+
 def build_copilot_response(outcome: str, handoff: str | None = None, nano_aiu: int = 0) -> str:
     """Build a fake Copilot spawn that checkpoints the nano AI units and reports the outcome."""
     structured_output = {"outcome": outcome}

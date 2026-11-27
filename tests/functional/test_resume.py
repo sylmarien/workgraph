@@ -21,11 +21,14 @@ from tests.helpers import (
     build_codex_thread_event,
     build_codex_usage,
     build_copilot_response,
+    build_copilot_session_resume_event,
+    build_copilot_session_start_event,
     build_outcome_response,
     build_pi_message_end,
     build_pi_response,
     build_pi_session_event,
     commit_index,
+    find_event,
     find_flag_value,
     find_run_record,
     init_repository,
@@ -633,6 +636,8 @@ def test_a_resumed_spawn_cut_at_the_hard_time_limit_fails_the_node(
     assert captured.err == "node 'plan': hard time limit of 0.3 s reached\n"
     assert len(read_spawn_argv(project)) == 2
     assert "fallback" not in [event["event"] for event in read_project_journal()]
+    assert find_event(project, "plan#2", "end").get("session") == "plan-1"
+    assert read_project_state()["sessions"] == {"plan": "plan-1"}
 
 
 def test_a_failed_codex_resume_falls_back_to_a_fresh_session(
@@ -1602,3 +1607,147 @@ def test_a_re_entered_copilot_node_with_a_trust_default_resumes_its_session(
     assert start_events[1]["session"] == "copilot-session-1"
     end_events = [event for event in journal if event["event"] == "end"]
     assert [event["session"] for event in end_events] == ["copilot-session-1", "copilot-session-1"]
+
+
+def test_a_copilot_spawn_cancelled_at_the_hard_limit_keeps_the_session_of_its_session_start(
+    project: Path, fake_copilot: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "rework_hard_limit", {"defaults.harness": "copilot"})
+    write_agent(project, "planner", PLANNER_DEFINITION)
+    queue_responses(project, build_copilot_session_start_event("killed-1") + "\tSLEEP10")
+    assert main(["run", "rework_hard_limit", "issue #9"]) == 2
+    captured = capsys.readouterr()
+    assert mask_durations(captured.out) == "plan: failure\nfailure at plan · spent Ns\n"
+    assert captured.err == "node 'plan': hard time limit of 0.3 s reached\n"
+    assert find_event(project, "plan#1", "end").get("session") == "killed-1"
+    assert read_project_state()["sessions"] == {"plan": "killed-1"}
+    queue_responses(project, build_copilot_response("done"))
+    assert main(["resume", "--add-time", "60"]) == 0
+    assert mask_durations(capsys.readouterr().out) == "plan: done\nEND · spent Ns\n"
+    assert read_spawn_argv(project, "copilot")[1][-1] == "--resume=killed-1"
+    assert find_event(project, "plan#2", "start")["session"] == "killed-1"
+    assert main(["show-node", "plan#2"]) == 0
+    shown_lines = capsys.readouterr().out.splitlines()
+    time_pattern = r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d"
+    assert any(
+        re.fullmatch(f"started  {time_pattern}  resumed plan#1", line) for line in shown_lines
+    )
+
+
+def test_a_copilot_spawn_that_exits_after_its_session_start_keeps_that_session(
+    project: Path, fake_copilot: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "agents", {"defaults.harness": "copilot"})
+    write_agent(project, "planner", PLANNER_DEFINITION)
+    queue_responses(project, build_copilot_session_start_event("killed-1") + "\tEXIT1")
+    assert main(["run", "agents", "issue #9"]) == 2
+    captured = capsys.readouterr()
+    assert mask_durations(captured.out) == "plan: failure\nfailure at plan · spent Ns\n"
+    assert captured.err == "node 'plan': agent exited with code 1\n"
+    assert find_event(project, "plan#1", "end").get("session") == "killed-1"
+    assert read_project_state()["sessions"] == {"plan": "killed-1"}
+
+
+def test_an_interrupted_copilot_node_run_stores_the_session_of_its_session_start(
+    project: Path, fake_copilot: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "agents", {"defaults.harness": "copilot"})
+    write_agent(project, "planner", PLANNER_DEFINITION)
+    queue_responses(project, build_copilot_session_start_event("plan-1") + "\tINTERRUPT")
+    assert main(["run", "agents", "issue #9"]) == 130
+    interrupted_output = capsys.readouterr()
+    assert mask_durations(interrupted_output.out) == "interrupted at plan · spent Ns\n"
+    assert interrupted_output.err == ""
+    assert read_project_state()["sessions"] == {"plan": "plan-1"}
+    assert read_project_state()["session_costs"] == {"plan": 0.0}
+    queue_responses(project, build_copilot_response("done"))
+    assert main(["resume"]) == 0
+    resumed_output = capsys.readouterr()
+    assert mask_durations(resumed_output.out) == "plan: done\nEND · spent Ns\n"
+    assert resumed_output.err == ""
+    assert read_spawn_argv(project, "copilot")[1][-1] == "--resume=plan-1"
+    assert read_spawn_prompts(project, "copilot")[1] == "The run re-entered plan with no handoff."
+    journal = read_project_journal()
+    start_events = [event for event in journal if event["event"] == "start"]
+    assert start_events[1]["node"] == "plan#2"
+    assert start_events[1]["session"] == "plan-1"
+    assert "fallback" not in [event["event"] for event in journal]
+
+
+def test_a_resumed_copilot_spawn_cancelled_at_the_hard_limit_keeps_the_resumed_session(
+    project: Path, fake_copilot: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "rework_hard_limit", {"defaults.harness": "copilot"})
+    write_agent(project, "planner", PLANNER_DEFINITION)
+    queue_responses(
+        project,
+        build_copilot_response("rework", handoff="Again.", nano_aiu=100_000_000_000),
+        build_copilot_session_resume_event() + "\tSLEEP10",
+    )
+    assert main(["run", "rework_hard_limit", "issue #9"]) == 2
+    captured = capsys.readouterr()
+    assert (
+        mask_durations(captured.out)
+        == "plan: rework\nplan: failure\nfailure at plan · spent Ns · $1.00\n"
+    )
+    assert captured.err == "node 'plan': hard time limit of 0.3 s reached\n"
+    assert find_event(project, "plan#2", "end").get("session") == "copilot-session-1"
+    assert read_project_state()["sessions"] == {"plan": "copilot-session-1"}
+    queue_responses(project, build_copilot_response("done", nano_aiu=300_000_000_000))
+    assert main(["resume", "--add-time", "60"]) == 0
+    assert mask_durations(capsys.readouterr().out) == "plan: done\nEND · spent Ns · $3.00\n"
+    assert find_event(project, "plan#3", "start")["session"] == "copilot-session-1"
+    assert find_event(project, "plan#3", "end")["cost"] == pytest.approx(2.0)
+    assert read_project_state()["spent_cost"] == pytest.approx(3.0)
+
+
+@pytest.mark.parametrize(
+    ("workflow_name", "responses", "failure_message", "expected_session", "expected_sessions"),
+    [
+        pytest.param(
+            "rework_hard_limit",
+            ["SLEEP10"],
+            "node 'plan': hard time limit of 0.3 s reached\n",
+            "thread-1",
+            {"plan": "thread-1"},
+            id="cancelled",
+        ),
+        pytest.param(
+            "rework",
+            ["EXIT1", "EXIT2"],
+            "node 'plan': agent exited with code 2\n",
+            None,
+            {},
+            id="fell-back",
+        ),
+    ],
+)
+def test_a_failed_resumed_codex_node_run_keeps_the_resumed_session_unless_it_fell_back(
+    project: Path,
+    fake_codex: None,
+    capsys: pytest.CaptureFixture[str],
+    workflow_name: str,
+    responses: list[str],
+    failure_message: str,
+    expected_session: str | None,
+    expected_sessions: dict[str, str],
+) -> None:
+    write_workflow(project, workflow_name, {"defaults.harness": "codex"})
+    write_agent(project, "planner", PLANNER_DEFINITION)
+    queue_responses(
+        project,
+        build_codex_thread_event("thread-1")
+        + "\t"
+        + build_codex_response("rework", handoff="Again."),
+        *responses,
+    )
+    assert main(["run", workflow_name, "issue #9"]) == 2
+    captured = capsys.readouterr()
+    assert (
+        mask_durations(captured.out) == "plan: rework\nplan: failure\nfailure at plan · spent Ns\n"
+    )
+    assert captured.err == failure_message
+    end_event = find_event(project, "plan#2", "end")
+    assert end_event.get("session") == expected_session
+    assert ("session" in end_event) == (expected_session is not None)
+    assert read_project_state()["sessions"] == expected_sessions

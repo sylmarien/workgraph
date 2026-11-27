@@ -287,9 +287,16 @@ node run's session is resumed too.
   prompt, the model, and the effort of its fresh spawn. A fresh Amp spawn
   passes `--no-archive-after-execute`, which keeps the agent session
   resumable.
+- A Copilot node run reads its agent session from the `sessionId` of the
+  last `result` event, else from `data.sessionId` of the last `session.start`
+  event. The `session.resume` event of a resumed spawn names no agent session.
 - The first node run of a node starts fresh. A new `run` wipes the run state
   directory and creates a new run record, so its first node run of each node
   starts fresh.
+- A failed agent node run stores the agent session that its stdout names. When
+  the stdout names none, it stores the agent session the node run resumed. A
+  node run that fell back stores only the agent session that the stdout of the
+  fresh spawn names.
 - An interruption during an agent node run that is not fanned out stores the
   session the node run's stdout names. When the stdout names none, it stores
   the session the node run resumed. The grace entry of the following
