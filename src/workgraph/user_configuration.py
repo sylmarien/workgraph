@@ -77,7 +77,10 @@ RESERVED_VARIABLE_NAMES = (
 
 
 class UserConfigurationError(Exception):
-    """A configuration file or the merged configuration is invalid; run and resume refuse to start."""
+    """A configuration file or the merged configuration is invalid.
+
+    run, resume, and remove-run-records refuse to start.
+    """
 
 
 @dataclass(frozen=True)

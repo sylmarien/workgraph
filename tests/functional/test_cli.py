@@ -162,13 +162,13 @@ def test_help_lists_the_commands_and_describes_the_directory_flag(
     captured = capsys.readouterr()
     assert captured.out == (
         "usage: workgraph [-h] [--version] [--directory DIRECTORY]\n"
-        "                 {run,resume,status,show-node,show-journal,viz,list-workflows}\n"
+        "                 {run,resume,status,show-node,show-journal,viz,list-workflows,remove-run-records}\n"
         "                 ...\n"
         "\n"
         "Graph workflow orchestrator.\n"
         "\n"
         "positional arguments:\n"
-        "  {run,resume,status,show-node,show-journal,viz,list-workflows}\n"
+        "  {run,resume,status,show-node,show-journal,viz,list-workflows,remove-run-records}\n"
         "    run                 Run a workflow.\n"
         "    resume              Resume a stopped run, or deliver a decision to a\n"
         "                        parked one.\n"
@@ -178,6 +178,8 @@ def test_help_lists_the_commands_and_describes_the_directory_flag(
         "    viz                 Print a workflow graph.\n"
         "    list-workflows      List the workflows run resolves, with their labels,\n"
         "                        paths, and descriptions.\n"
+        "    remove-run-records  Remove the run records whose run started before an\n"
+        "                        age.\n"
         "\n"
         "options:\n"
         "  -h, --help            show this help message and exit\n"
@@ -185,6 +187,52 @@ def test_help_lists_the_commands_and_describes_the_directory_flag(
         "  --directory DIRECTORY\n"
         "                        Directory that the run executes in, keeps its run\n"
         "                        state directory in, and resolves files from first.\n"
+    )
+    assert captured.err == ""
+
+
+def test_resume_help_names_the_units_of_add_time(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as excinfo:
+        main(["resume", "--help"])
+    assert excinfo.value.code == 0
+    captured = capsys.readouterr()
+    assert captured.out == (
+        "usage: workgraph resume [-h] [--decision {accept,reject}]\n"
+        "                        [--feedback FEEDBACK] [--add-time ADD_TIME]\n"
+        "                        [--add-cost ADD_COST] [--instruction INSTRUCTION]\n"
+        "\n"
+        "options:\n"
+        "  -h, --help            show this help message and exit\n"
+        "  --decision {accept,reject}\n"
+        "                        Decision for the gate the run parked at.\n"
+        "  --feedback FEEDBACK   Feedback delivered with a reject.\n"
+        "  --add-time ADD_TIME   Grant the run more time: seconds, or a number with\n"
+        "                        unit s, m, h, or d.\n"
+        "  --add-cost ADD_COST   Grant the run more cost, in USD.\n"
+        "  --instruction INSTRUCTION\n"
+        "                        Instruction delivered to the node run the resume\n"
+        "                        starts.\n"
+    )
+    assert captured.err == ""
+
+
+def test_remove_run_records_help_lists_its_flags(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as excinfo:
+        main(["remove-run-records", "--help"])
+    assert excinfo.value.code == 0
+    captured = capsys.readouterr()
+    assert captured.out == (
+        "usage: workgraph remove-run-records [-h] --older-than OLDER_THAN\n"
+        "                                    [--include-stopped] [--dry-run]\n"
+        "\n"
+        "options:\n"
+        "  -h, --help            show this help message and exit\n"
+        "  --older-than OLDER_THAN\n"
+        "                        Age of the run records to remove: seconds, or a number\n"
+        "                        with unit s, m, h, or d.\n"
+        "  --include-stopped     Also remove the run record of a stopped run.\n"
+        "  --dry-run             Print the run records that the command would remove,\n"
+        "                        and remove none.\n"
     )
     assert captured.err == ""
 

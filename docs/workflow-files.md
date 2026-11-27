@@ -496,8 +496,8 @@ time_hard = 2700             # hard limit: kill the node run in progress
 ```
 
 - A duration is a bare number of seconds, or a string of a number with the
-  unit `s`, `m`, or `h`: `90`, `"90s"`, `"1.5m"`, `"2h"`. It must be positive
-  and finite. The same grammar applies to `--add-time`.
+  unit `s`, `m`, `h`, or `d`: `90`, `"90s"`, `"1.5m"`, `"2h"`, `"1d"`. It must
+  be positive and finite. The same grammar applies to `--add-time`.
 - Either key may be absent. `time_hard` must not be below `time_soft`.
 - Spent time is the sum of the wall-clock durations of the run's node runs,
   carried across resumes. A map node's run counts once, as the wall-clock of

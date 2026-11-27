@@ -227,6 +227,76 @@
   grey. A name appears once, and its entry describes the file `run` uses. A
   file that fails to load appears with the body line `error: <message>`. The
   command exits 0, including when an entry shows an error.
+- `workgraph remove-run-records --older-than <duration>` — remove the run
+  records whose run started before an age.
+  - `--older-than` is required. It takes the durations of
+    [Time budget](workflow-files.md#time-budget), and no key of `config.toml`
+    sets it. Its value is the age.
+  - `--include-stopped` also removes the run record of a stopped run.
+  - `--dry-run` prints the run records that the command would remove, and
+    removes none.
+  - The command reads the [configuration files](configuration.md) of
+    `--directory` to find the run records directory, and it applies no podman
+    check.
+  - The command looks at every repository folder of the run records directory.
+    A run records directory that does not exist counts as empty.
+  - A run record is a folder whose name is a run id. The command leaves every
+    other entry and every repository folder in place, and prints no line for
+    them.
+  - The start of a run is the UTC time of its run id. The command decides for
+    each run record whose run started before the current time minus the age,
+    and keeps the others without a line.
+  - The target directory of a run record is the `directory` of its `run`
+    event, the first line of `journal.jsonl`. A run record has no `run` event
+    when `journal.jsonl` is missing, or when its first line is not a JSON
+    object whose `event` is `run` and whose `directory` is a string.
+  - The state of the target directory names the run record when the real path
+    of its `run_record` equals the real path of the run record.
+  - A run is in progress when a process holds the lock of the target
+    directory, and the state names the run record or does not exist. The
+    command keeps its run record, with and without `--include-stopped`.
+  - A run is stopped when no process holds the lock, the state names the run
+    record, and its `node` is not `END`. The command keeps its run record.
+    Only `--include-stopped` removes it.
+  - The command removes every other run record older than the age:
+    - a run record without a `run` event;
+    - the run record of a run that reached `END`, also when the state still
+      names it;
+    - a run record that the state of its target directory does not name;
+    - a run record whose target directory is removed or holds no state, while
+      no process holds the lock.
+  - The command never writes in a target directory. It creates no file and no
+    folder, and a state that names a removed run record keeps its bytes.
+  - The command prints one line on stdout per run record that it handles, in
+    the order of the repository folder, then of the run id. `<path>` is
+    `<run records directory>/<repository>/<run id>`, and `<directory>` is the
+    target directory:
+    - `removed <path>` after it removed the run record.
+    - `would remove <path>` with `--dry-run`, for each run record that the
+      same call without `--dry-run` removes.
+    - `kept <path>: run stopped in <directory>` for the run record of a
+      stopped run, without `--include-stopped`.
+    - `kept <path>: run in progress in <directory>` for the run record of a
+      run in progress.
+
+    The `kept` lines are the same with and without `--dry-run`.
+  - When the state of a target directory is malformed, the command prints
+    `malformed run state at <path>: <reason>` on stderr, keeps the run record,
+    prints no stdout line for it, and goes on with the other run records.
+  - When the operating system refuses the read of `journal.jsonl`, the command
+    prints `cannot read the journal <path>/journal.jsonl: <reason>` on stderr,
+    keeps the run record, prints no stdout line for it, and goes on with the
+    other run records.
+  - When the operating system refuses a removal, the command prints
+    `cannot remove the run record <path>: <reason>` on stderr and no stdout
+    line for that run record, and it goes on with the other run records.
+    `<reason>` is the `strerror` of the operating system error.
+  - Exit codes: `0` when the command printed no message on stderr, also when it
+    removed nothing; `1` for a refused removal, a refused read of
+    `journal.jsonl`, a malformed state, or an invalid
+    [configuration file](configuration.md#validation); `2` for a
+    refused command line, such as a missing `--older-than` or an invalid
+    duration.
 
 A follow polls the run record every 0.5 s and never writes to it. For a
 stopped run without `--until-end`, or for an ended node run, it prints the
@@ -298,8 +368,8 @@ directory, and that the commands resolve files from first:
   a new run record. `resume` appends to the run record that the state names.
   When that run record is not a directory, `resume` prints
   `no run record at <path>; nothing to resume` on stderr, exits 1, and changes
-  nothing. `<path>` is the `run_record` value of the state. workgraph never
-  removes a run record. The user removes a run record by hand.
+  nothing. `<path>` is the `run_record` value of the state. Only
+  `remove-run-records` removes a run record. `run` and `resume` remove none.
 - The `.gitignore` of a project lists `.workgraph/run-state/`.
 - The run holds a lock on `.workgraph/run.lock` while it is in progress. The
   file stays on disk after the run.

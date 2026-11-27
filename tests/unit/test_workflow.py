@@ -568,23 +568,45 @@ def test_one_budget_limit_loads_alone(project: Path) -> None:
     assert load_workflow("budgeted", Path())["budget"] == {"time_hard": 3600.0}
 
 
+def test_a_time_limit_in_days_loads_as_seconds(project: Path) -> None:
+    write_workflow(
+        project,
+        "budgeted",
+        {"budget.time_soft": "1d", "budget.time_hard": None, "budget.cost": None},
+    )
+    assert load_workflow("budgeted", Path())["budget"] == {"time_soft": 86400.0}
+
+
 @pytest.mark.parametrize(
     ("value", "seconds"),
-    [(90, 90.0), (1.5, 1.5), ("90", 90.0), ("90s", 90.0), ("1.5m", 90.0), ("2h", 7200.0)],
+    [
+        (90, 90.0),
+        (1.5, 1.5),
+        ("90", 90.0),
+        ("90s", 90.0),
+        ("1.5m", 90.0),
+        ("2h", 7200.0),
+        ("1d", 86400.0),
+        ("1.5d", 129600.0),
+        ("30d", 2592000.0),
+    ],
 )
 def test_parse_duration_accepts_seconds_and_units(value: object, seconds: float) -> None:
     assert parse_duration(value) == seconds
 
 
+FORM_REASON = "expected seconds or a number with unit s, m, h, or d"
+
+
 @pytest.mark.parametrize(
-    ("value", "message"),
+    ("value", "reason"),
     [
-        ("30x", "expected seconds or a number with unit s, m, or h"),
-        ("", "expected seconds"),
-        ("-5", "expected seconds"),
-        ("m", "expected seconds"),
-        (True, "expected seconds"),
-        (None, "expected seconds"),
+        ("30x", FORM_REASON),
+        ("", FORM_REASON),
+        ("-5", FORM_REASON),
+        ("m", FORM_REASON),
+        (True, FORM_REASON),
+        (None, FORM_REASON),
         (0, "must be positive"),
         ("0s", "must be positive"),
         (-1, "must be positive"),
@@ -593,12 +615,13 @@ def test_parse_duration_accepts_seconds_and_units(value: object, seconds: float)
         pytest.param("9" * 400, "must be finite", id="digit-string-overflow"),
         pytest.param(10**400, "must be finite", id="integer-overflow"),
         pytest.param(-(10**400), "must be positive", id="negative-integer-overflow"),
-        ("inf", "expected seconds"),
+        ("inf", FORM_REASON),
     ],
 )
-def test_parse_duration_rejects_other_input(value: object, message: str) -> None:
-    with pytest.raises(ValueError, match=message):
+def test_parse_duration_rejects_other_input(value: object, reason: str) -> None:
+    with pytest.raises(ValueError) as error:
         parse_duration(value)
+    assert str(error.value) == f"invalid duration {value!r}: {reason}"
 
 
 @pytest.mark.parametrize("value", [float("nan"), -(10**400)], ids=["nan", "negative-overflow"])

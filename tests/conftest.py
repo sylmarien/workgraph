@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from tests.helpers import FROZEN_NOW
-from workgraph import run
+from workgraph import run, run_records
 from workgraph.view import graph, show
 
 
@@ -60,5 +60,5 @@ class FrozenDatetime(datetime):
 @pytest.fixture
 def frozen_clock(monkeypatch: pytest.MonkeyPatch) -> None:
     """Freeze the wall clock of every module that reads it."""
-    for module in (graph, run, show):
+    for module in (graph, run, run_records, show):
         monkeypatch.setattr(module, "datetime", FrozenDatetime)
