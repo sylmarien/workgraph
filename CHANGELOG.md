@@ -2,6 +2,28 @@
 
 <!-- version list -->
 
+## v4.1.0 (2026-11-28)
+
+### Bug Fixes
+
+- Correct the exit code of an Amp error result line
+  ([`8bc5962`](https://github.com/sylmarien/workgraph/commit/8bc5962dec53600b79bb60702ae9b79348db47f8))
+
+- Count the cost of a node run that the hard limit kills
+  ([`5b16d36`](https://github.com/sylmarien/workgraph/commit/5b16d36c60e7ee1a86578a1c976cfbf049f82232))
+
+- End a container node run with a spawn failure on a podman error
+  ([`7b7593c`](https://github.com/sylmarien/workgraph/commit/7b7593ceecd9a4b70c87c8829587870acc1a53a0))
+
+- End a container node run with a spawn failure when catatonit cannot start the command
+  ([`744b338`](https://github.com/sylmarien/workgraph/commit/744b3382c76909860d0683a58c65a93ba72511d4))
+
+### Features
+
+- Render a Codex MCP tool call as a transcript row
+  ([`f02799b`](https://github.com/sylmarien/workgraph/commit/f02799bc8eecadf0260a23d6ad6db2200a554351))
+
+
 ## v4.0.0 (2026-11-27)
 
 ### Bug Fixes
