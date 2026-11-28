@@ -12,17 +12,17 @@ if [ "$1" = threads ] && [ "$2" = usage ]; then
 fi
 # Append the call record, the argv then the stdin, to the log while holding a lock on the log.
 { flock 9; printf '%s\0' "$@" '===stdin' >&9; cat >&9; printf '\0===\0' >&9; } 9>> "$(basename "$0")-calls.txt"
-# The response key is the Claude agent, the Codex thread a spawn resumes, the first word of a
-# fresh Codex spawn's developer instructions, the Pi session a spawn resumes, or the first word
-# of a fresh Pi spawn's system prompt. A Pi session wins over a system prompt.
+# The response key is the Claude agent, the first word of a fresh Codex spawn's developer
+# instructions, or the first word of a fresh Pi spawn's system prompt. The Codex agent session
+# after `resume` and the Pi session a spawn resumes win over them.
 key=
 session=
 prev=
 for arg in "$@"; do
   case "$prev" in
-    --agent | resume) key="$arg" ;;
+    --agent) key="$arg" ;;
     --system-prompt) key="${arg%%[[:space:]]*}" ;;
-    --session) session="$arg" ;;
+    --session | resume) session="$arg" ;;
   esac
   case "$arg" in
     --resume=*) session="${arg#--resume=}" ;;
