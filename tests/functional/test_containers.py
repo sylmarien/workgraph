@@ -17,6 +17,7 @@ import pytest
 
 from tests.helpers import (
     AGENT_CONTAINER_ACCESS,
+    CATATONIT_EXEC_FAILURE_LINE,
     CONTAINER_NAME_SUBSTITUTION,
     FIXTURES_DIR,
     PODMAN_IMAGE,
@@ -174,6 +175,31 @@ def assert_check_passes(
     assert end_event["outcome"] == "pass"
     assert end_event["handoff"] is None
     return read_node_run_file(node_run_name, "stdout", directory)
+
+
+def assert_spawn_failure(project: Path, capsys: pytest.CaptureFixture[str], message: str) -> None:
+    """Run workgraph, and assert that the node run of `check` ends with the spawn failure message."""
+    assert main(["run", WORKFLOW_NAME, "input"]) == 2
+    captured = capsys.readouterr()
+    assert mask_durations(captured.out) == "check: failure\nfailure at check · spent Ns\n"
+    assert captured.err == f"{message}\n"
+    end_event = find_event(project, "check#1", "end")
+    assert end_event["failure"] == message
+    assert end_event["target"] is None
+    assert end_event["handoff"] is None
+    assert read_project_state(project)["stopped"] == "failure"
+    assert not (project / RUN_STATE_DIR / "check#1.home").exists()
+
+
+def assert_catatonit_spawn_failure(
+    project: Path, capsys: pytest.CaptureFixture[str], reason: str
+) -> None:
+    """Assert the spawn failure of the reason, and that the stderr file starts with the catatonit line."""
+    assert_spawn_failure(project, capsys, f"node 'check': spawn failure: {reason}")
+    first_stderr_line = read_node_run_file("check#1", "stderr", project).splitlines()[0]
+    assert re.fullmatch(
+        rf"ERROR \(catatonit:\d+\): failed to exec pid1: {re.escape(reason)}", first_stderr_line
+    )
 
 
 def run_network_probe(
@@ -2052,16 +2078,74 @@ def test_a_command_that_shlex_cannot_split_is_a_spawn_failure(
     write_user_configuration(home, "podman")
     # The quote is never closed, so `shlex.split` cannot split the command.
     write_command_workflow(project, "sh -c 'x", [])
-    assert main(["run", WORKFLOW_NAME, "input"]) == 2
+    assert_spawn_failure(project, capsys, "node 'check': spawn failure: No closing quotation")
+
+
+@pytest.mark.parametrize(
+    ("command", "reason"),
+    [
+        (MISSING_COMMAND, "No such file or directory"),
+        ("/etc/debian_version", "Permission denied"),
+    ],
+    ids=["missing-path", "no-executable-bit"],
+)
+def test_a_command_that_the_container_cannot_start_is_a_spawn_failure(
+    project: Path, home: Path, capsys: pytest.CaptureFixture[str], command: str, reason: str
+) -> None:
+    write_user_configuration(home, "podman")
+    write_command_workflow(project, command, [])
+    assert_catatonit_spawn_failure(project, capsys, reason)
+
+
+def test_a_script_whose_shebang_interpreter_the_container_lacks_is_a_spawn_failure(
+    project: Path, home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_user_configuration(home, "podman")
+    write_workflow(
+        project,
+        "script_with_access",
+        {"nodes.check.script": "check.sh", "nodes.check.access": []},
+        WORKFLOW_NAME,
+    )
+    write_script(project, "check.sh", "#!/workgraph-no-such-interpreter\n")
+    assert_catatonit_spawn_failure(project, capsys, "No such file or directory")
+
+
+@pytest.mark.parametrize(
+    ("stderr_lines", "exit_code"),
+    [
+        ([CATATONIT_EXEC_FAILURE_LINE], 2),
+        (["ERROR (catatonit:2): failed to fork: Resource temporarily unavailable"], 1),
+        # The first line holds the marker of an exec failure without the catatonit prefix.
+        (["probe: failed to exec pid1: Permission denied", CATATONIT_EXEC_FAILURE_LINE], 1),
+    ],
+    ids=["exit-code-2", "first-line-without-marker", "catatonit-line-second"],
+)
+def test_a_command_in_a_container_that_matches_a_catatonit_exec_failure_only_in_part_fails_the_node_run(
+    project: Path,
+    home: Path,
+    capsys: pytest.CaptureFixture[str],
+    stderr_lines: list[str],
+    exit_code: int,
+) -> None:
+    echo_commands = "".join(f'echo "{line}" >&2; ' for line in stderr_lines)
+    command = f"sh -c '{echo_commands}exit {exit_code}'"
+    write_user_configuration(home, "podman")
+    write_command_workflow(project, command, [])
+    assert main(["run", WORKFLOW_NAME, "input"]) == 0
     captured = capsys.readouterr()
-    assert mask_durations(captured.out) == "check: failure\nfailure at check · spent Ns\n"
-    message = "node 'check': spawn failure: No closing quotation"
-    assert captured.err == f"{message}\n"
+    assert mask_durations(captured.out) == "check: fail\nEND · spent Ns\n"
+    assert captured.err == ""
     end_event = find_event(project, "check#1", "end")
-    assert end_event["failure"] == message
-    assert end_event["target"] is None
-    assert read_project_state()["stopped"] == "failure"
-    assert not (project / RUN_STATE_DIR / "check#1.home").exists()
+    assert end_event["outcome"] == "fail"
+    assert end_event["handoff"] == (
+        f"{command}\n"
+        f"exit {exit_code}\n"
+        f"{find_run_record(project) / 'check#1.stdout'}\n"
+        f"{find_run_record(project) / 'check#1.stderr'}\n"
+        "\n"
+        "stderr:\n" + "\n".join(stderr_lines)
+    )
 
 
 @pytest.mark.parametrize(

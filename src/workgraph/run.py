@@ -87,6 +87,9 @@ LOCK_RETRY_TIMEOUT_SECONDS = 1.0
 LOCK_RETRY_INTERVAL_SECONDS = 0.05
 HARD_LIMIT_SIGINT_WAIT_SECONDS = 5.0
 COMMAND_HANDOFF_OUTPUT_LINE_LIMIT = 100
+# The parts of the stderr line of catatonit, the init process of a container.
+CATATONIT_LINE_PREFIX = "ERROR (catatonit:"
+CATATONIT_EXEC_FAILURE_MARKER = "failed to exec pid1: "
 SPENT_AMOUNT_KEYS = ("spent_time", "spent_cost")
 
 # Secondary text style.
@@ -1374,7 +1377,7 @@ def cancel_spawns_in_progress() -> None:
         cancel_spawn(process)
 
 
-def _build_spawn_failure(node_run_name: str, error: Exception) -> NodeFailure:
+def _build_spawn_failure(node_run_name: str, error: Exception | str) -> NodeFailure:
     """Return the failure of a node run whose command cannot start."""
     return NodeFailure(f"node '{parse_node_name(node_run_name)}': spawn failure: {error}")
 
@@ -1586,6 +1589,21 @@ def _read_environment_without_node_run_file_variables() -> dict[str, str]:
     }
 
 
+def _read_node_run_output_text(output_path: Path) -> str:
+    """Return the text of a node run output file, with each invalid UTF-8 byte replaced."""
+    return output_path.read_bytes().decode("utf-8", errors="replace")
+
+
+def _read_catatonit_exec_failure_reason(run_record: Path, node_run_name: str) -> str | None:
+    """Return the reason of a catatonit exec failure on the first stderr line, else None."""
+    stderr_path = build_run_record_file_path(run_record, node_run_name, "stderr")
+    first_line = _read_node_run_output_text(stderr_path).partition("\n")[0]
+    if not first_line.startswith(CATATONIT_LINE_PREFIX):
+        return None
+    _, marker, reason = first_line.partition(CATATONIT_EXEC_FAILURE_MARKER)
+    return reason if marker else None
+
+
 def _format_command_handoff(
     node_run_name: str, command: str, exit_code: int, run_record: Path
 ) -> str:
@@ -1597,9 +1615,8 @@ def _format_command_handoff(
     header = "\n".join([command, f"exit {exit_code}", *map(str, output_paths.values())])
     sections = [header]
     for stream, path in output_paths.items():
-        output_bytes = path.read_bytes()
-        if output_bytes:
-            lines = split_at_newlines(output_bytes.decode("utf-8", errors="replace"))
+        lines = split_at_newlines(_read_node_run_output_text(path))
+        if lines:
             sections.append("\n".join([f"{stream}:", *lines[-COMMAND_HANDOFF_OUTPUT_LINE_LIMIT:]]))
     return "\n\n".join(sections)
 
@@ -1622,7 +1639,9 @@ def _run_command(
     """Run the command. A node run that ends with `fail` reports a handoff. A command node reports no cost.
 
     A script node spawns its resolved script file, and the shebang of the file selects the
-    interpreter. With sandboxing "podman", the command runs in a container.
+    interpreter. With sandboxing "podman", the command runs in a container. A container spawn that
+    exits with code 1 and whose stderr file starts with the catatonit line raises the spawn failure
+    with the text after `failed to exec pid1: `.
 
     A node that reads slots finds them in the files of WORKGRAPH_STORE, and a node with an incoming
     handoff finds it in the file WORKGRAPH_HANDOFF names. A node run that starts while the run state
@@ -1653,7 +1672,8 @@ def _run_command(
         if "script_path" in node_definition
         else node_definition["command"]
     )
-    if run_context.user_configuration.sandboxing == "podman":
+    in_container = run_context.user_configuration.sandboxing == "podman"
+    if in_container:
         process = _spawn_in_container(
             run_context, node_run_name, node_definition, command, env, spent_time
         )
@@ -1661,6 +1681,10 @@ def _run_command(
         process = _spawn(run_context, node_run_name, command, spent_time, env)
     if process.returncode == 0:
         return NodeRunResult("pass", None, 0.0)
+    if in_container and process.returncode == 1:
+        reason = _read_catatonit_exec_failure_reason(run_context.run_record, node_run_name)
+        if reason is not None:
+            raise _build_spawn_failure(node_run_name, reason)
     return NodeRunResult(
         "fail",
         _format_command_handoff(node_run_name, command, process.returncode, run_context.run_record),

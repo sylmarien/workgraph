@@ -18,6 +18,7 @@ import pytest
 
 from tests.helpers import (
     ANY_SPENT_SECONDS,
+    CATATONIT_EXEC_FAILURE_LINE,
     EMPTY_STATE_ERROR,
     FROZEN_NOW,
     PLANNER_DEFINITION,
@@ -418,6 +419,28 @@ def test_a_failed_command_reads_bytes_that_are_not_utf8_as_the_replacement_chara
         "\n"
         "stdout:\n"
         "a\ufffdb"
+    )
+
+
+def test_a_command_on_the_host_that_writes_the_catatonit_line_and_exits_1_fails_the_node_run(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    command = f"sh -c 'echo \"{CATATONIT_EXEC_FAILURE_LINE}\" >&2; exit 1'"
+    write_workflow(project, "minimal", {"nodes.check.command": command})
+    assert main(["run", "minimal", "input"]) == 0
+    captured = capsys.readouterr()
+    assert mask_durations(captured.out) == "check: fail\nEND · spent Ns\n"
+    assert captured.err == ""
+    end_event = find_event(project, "check#1", "end")
+    assert end_event["outcome"] == "fail"
+    assert end_event["handoff"] == (
+        f"{command}\n"
+        "exit 1\n"
+        f"{find_run_record(project) / 'check#1.stdout'}\n"
+        f"{find_run_record(project) / 'check#1.stderr'}\n"
+        "\n"
+        "stderr:\n"
+        f"{CATATONIT_EXEC_FAILURE_LINE}"
     )
 
 
