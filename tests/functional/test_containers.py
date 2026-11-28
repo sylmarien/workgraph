@@ -2111,17 +2111,52 @@ def test_a_script_whose_shebang_interpreter_the_container_lacks_is_a_spawn_failu
     assert_catatonit_spawn_failure(project, capsys, "No such file or directory")
 
 
+def test_a_podman_error_before_the_command_starts_is_a_spawn_failure(
+    project: Path, home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    source = tmp_path / "source"
+    source.mkdir()
+    # podman cannot mount a directory over a file of the image.
+    write_user_configuration(
+        home, "podman", {"mounts": {"data": build_mount(source, "ro", "/etc/debian_version")}}
+    )
+    write_command_workflow(project, "true", ["data"])
+    assert main(["run", WORKFLOW_NAME, "input"]) == 2
+    first_stderr_line = read_node_run_file("check#1", "stderr", project).splitlines()[0]
+    assert first_stderr_line.startswith("Error: ")
+    message = f"node 'check': spawn failure: {first_stderr_line.removeprefix('Error: ')}"
+    assert capsys.readouterr().err == f"{message}\n"
+    assert find_event(project, "check#1", "end")["failure"] == message
+
+
+@pytest.mark.parametrize("exit_code", [125, 126, 127])
+def test_a_command_in_a_container_that_writes_a_podman_error_line_and_exits_as_podman_is_a_spawn_failure(
+    project: Path, home: Path, capsys: pytest.CaptureFixture[str], exit_code: int
+) -> None:
+    write_user_configuration(home, "podman")
+    write_command_workflow(project, f"sh -c 'echo \"Error: probe\" >&2; exit {exit_code}'", [])
+    assert_spawn_failure(project, capsys, "node 'check': spawn failure: probe")
+
+
 @pytest.mark.parametrize(
     ("stderr_lines", "exit_code"),
     [
         ([CATATONIT_EXEC_FAILURE_LINE], 2),
+        (["Error: probe"], 2),
+        (["sh: 1: probe: not found"], 127),
         (["ERROR (catatonit:2): failed to fork: Resource temporarily unavailable"], 1),
         # The first line holds the marker of an exec failure without the catatonit prefix.
         (["probe: failed to exec pid1: Permission denied", CATATONIT_EXEC_FAILURE_LINE], 1),
     ],
-    ids=["exit-code-2", "first-line-without-marker", "catatonit-line-second"],
+    ids=[
+        "catatonit-line-exit-code-2",
+        "podman-error-line-exit-code-2",
+        "exit-code-127-without-podman-error-line",
+        "first-line-without-marker",
+        "catatonit-line-second",
+    ],
 )
-def test_a_command_in_a_container_that_matches_a_catatonit_exec_failure_only_in_part_fails_the_node_run(
+def test_a_command_in_a_container_that_matches_a_start_failure_rule_only_in_part_fails_the_node_run(
     project: Path,
     home: Path,
     capsys: pytest.CaptureFixture[str],
