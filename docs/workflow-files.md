@@ -265,18 +265,21 @@ node run's session is resumed too.
   only. Codex runs
   `codex exec -C . resume <session>`. `-C .` makes the directory where the
   spawn starts, the target directory, the working directory of the resumed
-  agent session. Codex passes the sandbox as
+  agent session. A resumed Codex spawn passes the prompt of the current agent
+  definition. The agent session holds the prompt of its first spawn until Codex
+  compacts it. At a compaction, Codex rebuilds the agent session with the prompt
+  of the current spawn. An edited agent definition therefore takes effect in a
+  resumed Codex agent session at its next compaction. Codex passes
   `-c sandbox_mode=<value>` because `codex exec resume` has no `--sandbox`
-  flag, passes
-  `-c sandbox_workspace_write.writable_roots=[<run git directory>]` after it
-  under `workspace-write`, and passes no `developer_instructions`; the session
-  holds them. In a linked worktree, the override names the working tree git
-  directory as a second writable root, which makes `git add` and `git commit`
-  work there. Outside a git repository, a resumed spawn under `workspace-write`
-  passes `-c sandbox_workspace_write.writable_roots=[]`. A fresh spawn outside
-  a git repository passes no override. The writable roots of the user's Codex
-  configuration therefore apply to the fresh spawn and not to the resumed
-  spawn. Pi resumes with
+  flag, then `-c developer_instructions=<prompt>`, then
+  `-c sandbox_workspace_write.writable_roots=[<run git directory>]` under
+  `workspace-write`. In a linked worktree, the override names the working tree
+  git directory as a second writable root, which makes `git add` and
+  `git commit` work there. Outside a git repository, a resumed spawn under
+  `workspace-write` passes `-c sandbox_workspace_write.writable_roots=[]`. A
+  fresh spawn outside a git repository passes no override. The writable roots of
+  the user's Codex configuration therefore apply to the fresh spawn and not to
+  the resumed spawn. Pi resumes with
   `--session <session>` and passes every flag of a fresh spawn again,
   `--system-prompt` included. Copilot resumes with `--resume=<session>` and
   passes every flag of a fresh spawn again, `--agent` and `--add-dir` included.

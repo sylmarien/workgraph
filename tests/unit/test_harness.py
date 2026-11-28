@@ -177,6 +177,7 @@ def test_a_resumed_codex_argv_names_the_session_and_overrides_the_sandbox(projec
     assert find_config_overrides(resumed_argv) == [
         'model_reasoning_effort="high"',
         'sandbox_mode="read-only"',
+        'developer_instructions="You are the planner."',
         'web_search="live"',
     ]
     assert resumed_argv[-1] == "-"

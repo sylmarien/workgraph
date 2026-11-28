@@ -28,6 +28,7 @@ from tests.helpers import (
     build_pi_response,
     build_pi_session_event,
     commit_index,
+    find_config_overrides,
     find_event,
     find_flag_value,
     find_run_record,
@@ -268,9 +269,13 @@ def test_a_re_entered_codex_node_resumes_its_session(project: Path, fake_codex: 
     first_plan_argv, _, second_plan_argv, _ = read_spawn_argv(project, "codex")
     assert read_codex_resumed_session(second_plan_argv) == "plan-1"
     assert "-C" not in first_plan_argv
-    assert "sandbox_workspace_write.writable_roots=[]" in second_plan_argv
     assert not any("sandbox_workspace_write" in arg for arg in first_plan_argv)
-    assert not any(arg.startswith("developer_instructions=") for arg in second_plan_argv)
+    assert find_config_overrides(second_plan_argv) == [
+        'model_reasoning_effort="high"',
+        'sandbox_mode="workspace-write"',
+        'developer_instructions="You are the planner."',
+        "sandbox_workspace_write.writable_roots=[]",
+    ]
     for flag in ("--model", "-c"):
         assert find_flag_value(second_plan_argv, flag) == find_flag_value(first_plan_argv, flag)
     assert read_spawn_prompts(project, "codex")[2] == "Handoff from build:\nRedo the plan."

@@ -83,17 +83,17 @@ def _format_toml_value(value: Any) -> str:
 
 
 def _build_session_dependent_argv(invocation: AgentInvocation) -> list[str]:
-    """Return the argv elements that differ between a fresh and a resumed agent session."""
-    # A resumed session already holds the developer instructions, and `codex exec resume`
-    # has no --sandbox flag, so the sandbox goes as a configuration override.
+    """Return the Codex sandbox and developer instructions argv elements of a spawn."""
+    # Every spawn passes the prompt of the agent definition as developer instructions. A resumed
+    # spawn passes the Codex sandbox as `-c sandbox_mode` because `codex exec resume` has no
+    # `--sandbox` flag.
+    developer_instructions = (
+        f"developer_instructions={_format_toml_value(invocation.agent_definition['prompt'])}"
+    )
     if invocation.session is None:
-        return [
-            "--sandbox",
-            invocation.sandbox,
-            "-c",
-            f"developer_instructions={_format_toml_value(invocation.agent_definition['prompt'])}",
-        ]
-    return ["-c", f"sandbox_mode={_format_toml_value(invocation.sandbox)}"]
+        return ["--sandbox", invocation.sandbox, "-c", developer_instructions]
+    sandbox_mode = f"sandbox_mode={_format_toml_value(invocation.sandbox)}"
+    return ["-c", sandbox_mode, "-c", developer_instructions]
 
 
 def _build_writable_roots_argv(invocation: AgentInvocation) -> list[str]:
