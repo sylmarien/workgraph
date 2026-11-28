@@ -508,11 +508,11 @@ The journal `journal.jsonl` of the run record holds the facts that
   `leftover container <container> of <node_run> removed`, and as
   `leftover container <container> removed` when `node_run` is `null`. The event
   prints no progress line.
-- `network_denied` carries `node`, the node run name, `host`, the lowercase
-  host of the request, and `port`. The proxy writes one event per distinct
-  `host:port` per listener. `show-journal` renders it as
-  `node '<node>': network denied <host>:<port>`, with `<node>` the node name.
-  The event prints no progress line.
+- `network_denied` carries `node`, the node run name, `host`, and `port`. `host`
+  is the lowercase host of the request, or the IPv4 address of a denied direct
+  connection. The proxy writes one event per distinct `host:port` per spawn.
+  `show-journal` renders it as `node '<node>': network denied <host>:<port>`,
+  with `<node>` the node name. The event prints no progress line.
 - `start` carries `kind`, the node kind: `agent`, `command`, or `map`. On a
   node run of an agent node, it also carries `harness`, the harness that node
   run resolves. A fanned-out node run carries both as any other node run does.

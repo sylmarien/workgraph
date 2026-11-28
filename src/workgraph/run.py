@@ -8,6 +8,7 @@ import secrets
 import shlex
 import shutil
 import signal
+import socket
 import stat
 import subprocess
 import sys
@@ -16,7 +17,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager, nullcontext, suppress
+from contextlib import ExitStack, contextmanager, nullcontext, suppress
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -39,7 +40,7 @@ from workgraph.harness.harness import (
     read_last_value,
     split_at_newlines,
 )
-from workgraph.sandboxing.proxy import start_connect_proxy
+from workgraph.sandboxing.proxy import ConnectProxy, resolve_pinned_addresses, start_connect_proxy
 from workgraph.sandboxing.sandboxing import (
     NODE_RUN_FILE_VARIABLES,
     LeftoverContainer,
@@ -59,8 +60,14 @@ from workgraph.sandboxing.sandboxing import (
     remove_container,
     remove_leftover_containers,
     run_start_check,
+    write_network_hook_file,
 )
-from workgraph.user_configuration import Mount, UserConfiguration, load_user_configuration
+from workgraph.user_configuration import (
+    Mount,
+    NetworkRule,
+    UserConfiguration,
+    load_user_configuration,
+)
 from workgraph.workflow import (
     END,
     ESCALATE,
@@ -1511,8 +1518,10 @@ def _spawn_in_container(
     A command text splits with shlex.split. The container reads the prompt on stdin when
     _spawn_in_container receives one. The container mounts the harness read-only paths, the files
     the harness wrote for the spawn, read-only.
-    A node run with hosts and no open rule gets a proxy, and the harness name selects its proxy
-    variables.
+    A node run with hosts and no open rule gets the network of
+    _start_network_of_node_run_with_hosts, and the harness name selects its proxy variables.
+    podman runs the network hook of the hook directory, and the container finds the pinned address
+    of each pinned host in /etc/hosts.
     """
     command_argv = _split_command(node_run_name, command)
     target_directory = os.path.realpath(run_context.directory)
@@ -1539,50 +1548,101 @@ def _spawn_in_container(
             run_context.run_record, "network_denied", node=node_run_name, host=host, port=port
         )
 
-    proxy = (
-        start_connect_proxy(network_rule.hosts, report_denial)
-        if network_rule.hosts and not network_rule.open
-        else None
-    )
+    proxy_port: int | None = None
+    proxy_variables: dict[str, str] = {}
+    hooks_directory: str | None = None
+    pinned_addresses: dict[str, str] = {}
     try:
-        proxy_port: int | None = None
-        proxy_variables: dict[str, str] = {}
-        if proxy is not None:
-            proxy_port = proxy.port
-            proxy_variables = list_proxy_variables(proxy.port, harness_name)
-        create_home_directory(home_directory, container_mounts)
-        env_file_descriptor = create_env_file(entry_variables)
-        podman_argv = build_podman_argv(
-            container_name,
-            node_run_name,
-            run_context.user_configuration,
-            target_directory,
-            container_mounts,
-            env,
-            home_variables,
-            command_argv,
-            interactive=prompt is not None,
-            network_rule=network_rule,
-            proxy_port=proxy_port,
-            proxy_variables=proxy_variables,
-            entry_variables=entry_variables,
-            env_file_descriptor=env_file_descriptor,
-            unmask_proc=is_proc_unmasked(run_context.user_configuration, access),
-        )
-        return _spawn(
-            run_context,
-            node_run_name,
-            podman_argv,
-            spent_time,
-            {**env, **home_variables, **proxy_variables},
-            prompt,
-            container_name,
-            pass_fds=() if env_file_descriptor is None else (env_file_descriptor,),
-        )
+        with ExitStack() as network_cleanup:
+            if network_rule.hosts and not network_rule.open:
+                proxy, hook_directory, pinned_addresses = network_cleanup.enter_context(
+                    _start_network_of_node_run_with_hosts(
+                        node_run_name, network_rule, report_denial
+                    )
+                )
+                proxy_port = proxy.port
+                proxy_variables = list_proxy_variables(proxy.port, harness_name)
+                hooks_directory = str(hook_directory)
+            create_home_directory(home_directory, container_mounts)
+            env_file_descriptor = create_env_file(entry_variables)
+            podman_argv = build_podman_argv(
+                container_name,
+                node_run_name,
+                run_context.user_configuration,
+                target_directory,
+                container_mounts,
+                env,
+                home_variables,
+                command_argv,
+                interactive=prompt is not None,
+                network_rule=network_rule,
+                proxy_port=proxy_port,
+                proxy_variables=proxy_variables,
+                entry_variables=entry_variables,
+                env_file_descriptor=env_file_descriptor,
+                unmask_proc=is_proc_unmasked(run_context.user_configuration, access),
+                hooks_directory=hooks_directory,
+                pinned_addresses=pinned_addresses,
+            )
+            return _spawn(
+                run_context,
+                node_run_name,
+                podman_argv,
+                spent_time,
+                {**env, **home_variables, **proxy_variables},
+                prompt,
+                container_name,
+                pass_fds=() if env_file_descriptor is None else (env_file_descriptor,),
+            )
     finally:
-        if proxy is not None:
-            proxy.close()
         shutil.rmtree(home_directory, ignore_errors=True)
+
+
+@contextmanager
+def _start_network_of_node_run_with_hosts(
+    node_run_name: str, network_rule: NetworkRule, report_denial: Callable[[str, int], None]
+) -> Iterator[tuple[ConnectProxy, Path, dict[str, str]]]:
+    """Yield the proxy, the hook directory, and the pinned addresses of a node run with hosts.
+
+    The node run needs ip on PATH and host entry ports that differ from its loopback ports and
+    from the proxy port. The hook directory holds the hook file of the network hook, and the proxy
+    relays the direct connections to the pinned pairs. The exit closes the proxy and removes the
+    hook directory.
+    """
+    ip_path = shutil.which("ip")
+    if ip_path is None:
+        raise _build_spawn_failure(node_run_name, "a node run with hosts needs ip on PATH")
+    proxy = start_connect_proxy(network_rule.hosts, report_denial)
+    hook_directory: Path | None = None
+    try:
+        host_entry_ports = {port for _, port in network_rule.hosts}
+        if conflicting_ports := host_entry_ports & network_rule.loopback_ports:
+            raise _build_spawn_failure(
+                node_run_name,
+                f"host entry port {min(conflicting_ports)} is a loopback port of the node run",
+            )
+        if proxy.port in host_entry_ports:
+            raise _build_spawn_failure(
+                node_run_name, f"host entry port {proxy.port} is the proxy port"
+            )
+        pinned_addresses = resolve_pinned_addresses(network_rule.hosts)
+        pinned_pairs = frozenset(
+            (pinned_addresses[host], port)
+            for host, port in network_rule.hosts
+            if host in pinned_addresses
+        )
+        hook_directory = Path(tempfile.mkdtemp(prefix="workgraph-hooks-"))
+        descriptor_socket_path = hook_directory / "listeners.sock"
+        descriptor_listener = socket.socket(socket.AF_UNIX)
+        descriptor_listener.bind(str(descriptor_socket_path))
+        descriptor_listener.listen()
+        write_network_hook_file(hook_directory, descriptor_socket_path, ip_path, pinned_pairs)
+        proxy.relay_direct_connections(descriptor_listener, pinned_pairs)
+        yield proxy, hook_directory, pinned_addresses
+    finally:
+        proxy.close()
+        if hook_directory is not None:
+            shutil.rmtree(hook_directory, ignore_errors=True)
 
 
 def _read_environment_without_node_run_file_variables() -> dict[str, str]:

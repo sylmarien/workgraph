@@ -1,6 +1,8 @@
 """Shared fixtures of the test suites."""
 
 import os
+import socket
+import tempfile
 import time
 from collections.abc import Iterator
 from datetime import UTC, datetime, tzinfo
@@ -47,6 +49,16 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     project.mkdir()
     monkeypatch.chdir(project)
     return project
+
+
+@pytest.fixture
+def descriptor_listener() -> Iterator[socket.socket]:
+    """Bind the Unix socket listener that receives the listeners of the network hook."""
+    # The path of `tmp_path` can exceed the length limit of a Unix socket path.
+    with tempfile.TemporaryDirectory() as hook_directory, socket.socket(socket.AF_UNIX) as listener:
+        listener.bind(str(Path(hook_directory) / "listeners.sock"))
+        listener.listen()
+        yield listener
 
 
 class FrozenDatetime(datetime):

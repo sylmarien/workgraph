@@ -1,5 +1,7 @@
 """Tests for the start check of a podman run, called through `check_node_access` without a run."""
 
+import importlib.util
+import json
 import os
 import stat
 import sys
@@ -35,6 +37,7 @@ from workgraph.sandboxing.sandboxing import (
     list_home_variables,
     list_proxy_variables,
     merge_network_rules,
+    write_network_hook_file,
 )
 from workgraph.user_configuration import (
     ContainerSetting,
@@ -882,6 +885,8 @@ def test_build_podman_argv_passes_the_security_options_before_the_network(
         entry_variables={},
         env_file_descriptor=None,
         unmask_proc=unmask_proc,
+        hooks_directory=None,
+        pinned_addresses={},
     )
 
     security_options = [
@@ -941,6 +946,8 @@ def test_build_podman_argv_quotes_a_mount_field_that_holds_a_comma_or_a_double_q
         entry_variables={},
         env_file_descriptor=None,
         unmask_proc=False,
+        hooks_directory=None,
+        pinned_addresses={},
     )
 
     assert [argv[index + 1] for index, argument in enumerate(argv) if argument == "--mount"] == [
@@ -2491,6 +2498,8 @@ def test_list_container_mounts_puts_the_prepared_directory_then_its_bound_entrie
         entry_variables={},
         env_file_descriptor=None,
         unmask_proc=False,
+        hooks_directory=None,
+        pinned_addresses={},
     )
 
     prepared_mode = ",ro=true" if read_only else ""
@@ -2573,6 +2582,8 @@ def test_build_podman_argv_passes_the_network_and_the_proxy_variables_after_the_
         entry_variables={},
         env_file_descriptor=None,
         unmask_proc=False,
+        hooks_directory=None,
+        pinned_addresses={},
     )
 
     assert [argv[index + 1] for index, argument in enumerate(argv) if argument == "--network"] == [
@@ -2643,6 +2654,8 @@ def test_build_podman_argv_passes_the_entry_variables_through_the_env_file_after
         entry_variables=entry_variables,
         env_file_descriptor=7,
         unmask_proc=False,
+        hooks_directory=None,
+        pinned_addresses={},
     )
 
     assert [
@@ -2658,6 +2671,75 @@ def test_build_podman_argv_passes_the_entry_variables_through_the_env_file_after
     ]
     for value in entry_variables.values():
         assert not [item for item in argv if value in item]
+
+
+@pytest.mark.parametrize(
+    ("hooks_directory", "pinned_addresses", "expected_global_options", "expected_host_options"),
+    [
+        (None, {}, [], []),
+        (
+            "/tmp/workgraph-hooks-probe",
+            {"smtp.example": "192.0.2.10", "api.example": "192.0.2.20"},
+            ["--hooks-dir", "/tmp/workgraph-hooks-probe"],
+            ["--add-host", "api.example:192.0.2.20", "--add-host", "smtp.example:192.0.2.10"],
+        ),
+    ],
+    ids=["no-hooks-directory-and-no-pinned-host", "a-hooks-directory-and-two-pinned-hosts"],
+)
+def test_build_podman_argv_passes_the_hooks_directory_before_run_and_one_add_host_per_pinned_host_after_the_http_proxy_option(  # noqa: E501
+    hooks_directory: str | None,
+    pinned_addresses: dict[str, str],
+    expected_global_options: list[str],
+    expected_host_options: list[str],
+) -> None:
+    argv = build_podman_argv(
+        "container",
+        "node#1",
+        build_user_configuration({}),
+        "/work",
+        [],
+        {},
+        {},
+        ["true"],
+        interactive=False,
+        network_rule=NetworkRule(frozenset({("smtp.example", 587), ("api.example", 443)})),
+        proxy_port=4567,
+        proxy_variables={},
+        entry_variables={},
+        env_file_descriptor=None,
+        unmask_proc=False,
+        hooks_directory=hooks_directory,
+        pinned_addresses=pinned_addresses,
+    )
+
+    assert argv == [
+        "podman",
+        *expected_global_options,
+        "run",
+        "--rm",
+        "--init",
+        "--userns=keep-id",
+        "--pull",
+        "never",
+        "--name",
+        "container",
+        "--label",
+        "workgraph.directory=/work",
+        "--label",
+        "workgraph.node-run=node#1",
+        "--network",
+        "pasta:--splice-only,-T,4567",
+        "--http-proxy=false",
+        *expected_host_options,
+        "--workdir",
+        "/work",
+        "--env",
+        "HOME",
+        "--env",
+        "PATH",
+        "docker.io/library/debian:bookworm-slim",
+        "true",
+    ]
 
 
 @pytest.mark.parametrize("copy", [True, False], ids=["copied-file-source", "bound-file-source"])
@@ -2996,3 +3078,33 @@ def test_build_prepared_mounts_raises_the_build_message_on_the_first_failure(
         (source / unreadable_path).chmod(0o700)
 
     assert str(error.value) == f"mount 'data': cannot build {prepared / entry}: Permission denied"
+
+
+def test_write_network_hook_file_writes_a_create_runtime_hook_that_runs_the_network_hook(
+    tmp_path: Path,
+) -> None:
+    descriptor_socket_path = tmp_path / "listeners.sock"
+    network_hook_spec = importlib.util.find_spec("workgraph.sandboxing.network_hook")
+    assert network_hook_spec is not None
+
+    pinned_pairs = frozenset({("192.0.2.10", 8443), ("192.0.2.11", 587), ("192.0.2.12", 8443)})
+
+    write_network_hook_file(tmp_path, descriptor_socket_path, "/usr/sbin/ip", pinned_pairs)
+
+    assert json.loads((tmp_path / "network.json").read_text()) == {
+        "version": "1.0.0",
+        "hook": {
+            "path": sys.executable,
+            "args": [
+                sys.executable,
+                "-I",
+                network_hook_spec.origin,
+                str(descriptor_socket_path),
+                "/usr/sbin/ip",
+                "587",
+                "8443",
+            ],
+        },
+        "when": {"always": True},
+        "stages": ["createRuntime"],
+    }
