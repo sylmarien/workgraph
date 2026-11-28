@@ -9,9 +9,12 @@ import socket
 import stat
 import subprocess
 import sys
+import tempfile
 import threading
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -30,8 +33,10 @@ from tests.helpers import (
     commit_index,
     find_event,
     find_flag_value,
+    find_logged_hooks_directory,
     find_run_record,
     init_repository,
+    install_logging_podman_wrapper,
     install_script,
     list_env_file_memfd_descriptors,
     list_run_containers,
@@ -48,7 +53,6 @@ from tests.helpers import (
     read_spawn_prompts,
     set_up_agent_container_mounts,
     stage_paths,
-    write_logging_podman_wrapper,
     write_script,
     write_user_configuration,
     write_workflow,
@@ -136,6 +140,26 @@ try:
 except socket.gaierror:
     print("gaierror")
 """
+# The helper prepends the lines `NAMES = [name, ...]` and `TARGETS = [(host, port), ...]`. The output
+# holds one line per name with its address or `gaierror`, then one line per target with the bytes
+# that its server sent first or `closed`.
+DIRECT_CONNECTION_PROBE_SCRIPT = """\
+import socket
+
+for name in NAMES:
+    try:
+        print(name, socket.getaddrinfo(name, None, socket.AF_INET)[0][4][0])
+    except socket.gaierror:
+        print(name, "gaierror")
+for host, port in TARGETS:
+    with socket.create_connection((host, port), timeout=10) as connection:
+        server_bytes = connection.recv(1024)
+        if server_bytes:
+            connection.sendall(b"ping")
+    print(f"{host}:{port}", server_bytes.decode() or "closed")
+"""
+# A server of a test gives up after this time, so a connection that never arrives cannot block it.
+SERVER_TIMEOUT_SECONDS = 20
 VARIABLE_ENTRY_WITH_A_LITERAL_AND_A_RENAMED_HOST_VARIABLE: dict[str, object] = {
     "probe-variables": {
         "set": {
@@ -180,6 +204,13 @@ def assert_check_passes(
 def assert_spawn_failure(project: Path, capsys: pytest.CaptureFixture[str], message: str) -> None:
     """Run workgraph, and assert that the node run of `check` ends with the spawn failure message."""
     assert main(["run", WORKFLOW_NAME, "input"]) == 2
+    assert_spawn_failure_was_reported(project, capsys, message)
+
+
+def assert_spawn_failure_was_reported(
+    project: Path, capsys: pytest.CaptureFixture[str], message: str
+) -> None:
+    """Assert the output, the journal, and the state of a run that ended with the spawn failure message."""
     captured = capsys.readouterr()
     assert mask_durations(captured.out) == "check: failure\nfailure at check · spent Ns\n"
     assert captured.err == f"{message}\n"
@@ -189,6 +220,24 @@ def assert_spawn_failure(project: Path, capsys: pytest.CaptureFixture[str], mess
     assert end_event["handoff"] is None
     assert read_project_state(project)["stopped"] == "failure"
     assert not (project / RUN_STATE_DIR / "check#1.home").exists()
+
+
+def assert_spawn_failure_with_no_container(
+    project: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    message: str,
+) -> None:
+    """Assert the spawn failure message, and that no `podman run` of the node run of `check` ran."""
+    podman_log = install_logging_podman_wrapper(tmp_path, monkeypatch)
+
+    assert_spawn_failure(project, capsys, message)
+
+    podman_calls = podman_log.read_text().splitlines()
+    # The call of the start check shows that the run reaches podman through the wrapper.
+    assert f"image exists {PODMAN_IMAGE}" in podman_calls
+    assert [call for call in podman_calls if "workgraph.node-run=check#1" in call] == []
 
 
 def assert_catatonit_spawn_failure(
@@ -202,6 +251,38 @@ def assert_catatonit_spawn_failure(
     )
 
 
+def resolve_hosts_in_workgraph(
+    monkeypatch: pytest.MonkeyPatch, host_addresses: dict[str, str]
+) -> None:
+    """Make each host of `host_addresses` resolve to its address in the `workgraph run` process."""
+    look_up_address = socket.getaddrinfo
+
+    def look_up_named_host_address(host: Any, *arguments: Any, **options: Any) -> Any:
+        return look_up_address(host_addresses.get(host, host), *arguments, **options)
+
+    monkeypatch.setattr(socket, "getaddrinfo", look_up_named_host_address)
+
+
+def run_probe_script(
+    project: Path,
+    home: Path,
+    capsys: pytest.CaptureFixture[str],
+    networks: dict[str, object],
+    access: list[str],
+    probe_script: str,
+) -> list[str]:
+    """Run the Python script as the node `check` with the network rules and access, and return its lines."""
+    write_user_configuration(home, "podman", {"networks": networks, "mounts": INTERPRETER_MOUNTS})
+    write_workflow(
+        project,
+        "script_with_access",
+        {"nodes.check.access": [*access, *INTERPRETER_ACCESS]},
+        WORKFLOW_NAME,
+    )
+    write_script(project, "probe.py", INTERPRETER_SHEBANG_LINE + probe_script)
+    return assert_check_passes(capsys, project).splitlines()
+
+
 def run_network_probe(
     project: Path,
     home: Path,
@@ -211,19 +292,44 @@ def run_network_probe(
     targets: list[tuple[str, int]],
 ) -> list[str]:
     """Run the script node `check` with the network rules and access, and return the probe lines."""
-    write_user_configuration(home, "podman", {"networks": networks, "mounts": INTERPRETER_MOUNTS})
-    write_workflow(
-        project,
-        "script_with_access",
-        {"nodes.check.access": [*access, *INTERPRETER_ACCESS]},
-        WORKFLOW_NAME,
-    )
-    write_script(
-        project,
-        "probe.py",
-        f"{INTERPRETER_SHEBANG_LINE}TARGETS = {targets!r}\n{NETWORK_PROBE_SCRIPT}",
-    )
-    return assert_check_passes(capsys, project).splitlines()
+    probe_script = f"TARGETS = {targets!r}\n{NETWORK_PROBE_SCRIPT}"
+    return run_probe_script(project, home, capsys, networks, access, probe_script)
+
+
+def run_direct_connection_probe(
+    project: Path,
+    home: Path,
+    capsys: pytest.CaptureFixture[str],
+    networks: dict[str, object],
+    access: list[str],
+    names: list[str],
+    targets: list[tuple[str, int]],
+) -> list[str]:
+    """Run the script node `check` that looks up the names and connects to the targets, and return its lines."""
+    probe_script = f"NAMES = {names!r}\nTARGETS = {targets!r}\n{DIRECT_CONNECTION_PROBE_SCRIPT}"
+    return run_probe_script(project, home, capsys, networks, access, probe_script)
+
+
+def find_non_loopback_address() -> str:
+    """Return the local address of a UDP socket connected to the documentation address 192.0.2.1.
+
+    Skip the test on a machine with no route to this address.
+    """
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp_socket:
+        try:
+            udp_socket.connect(("192.0.2.1", 9))
+        except OSError:
+            pytest.skip("the test machine has no non-loopback address")
+        return str(udp_socket.getsockname()[0])
+
+
+def send_pong_and_read_answer(server: socket.socket) -> bytes:
+    """Accept one connection of the server, send `pong`, and return the 4 bytes of the answer."""
+    connection, _ = server.accept()
+    with connection:
+        connection.settimeout(SERVER_TIMEOUT_SECONDS)
+        connection.sendall(b"pong")
+        return connection.makefile("rb").read(4)
 
 
 def parse_environment(env_output: str) -> dict[str, str]:
@@ -1490,11 +1596,12 @@ def test_a_denied_connect_gets_403_once_in_the_journal_and_the_listener_closes_w
     assert denied_events[0]["host"] == "beta.invalid"
     assert denied_events[0]["port"] == 443
     assert main(["show-journal"]) == 0
-    assert (
-        capsys.readouterr()
-        .out.splitlines()
-        .count("2026-08-31T12:02:00+02:00  node 'check': network denied beta.invalid:443")
-        == 1
+    assert mask_durations(capsys.readouterr().out) == (
+        '2026-08-31T12:02:00+02:00  run: contained "input"\n'
+        "2026-08-31T12:02:00+02:00  check#1: started\n"
+        "2026-08-31T12:02:00+02:00  node 'check': network denied beta.invalid:443\n"
+        "2026-08-31T12:02:00+02:00  check#1: pass → END  Ns\n"
+        "2026-08-31T12:02:00+02:00  END · spent Ns\n"
     )
     with pytest.raises(ConnectionRefusedError):
         socket.create_connection(("127.0.0.1", int(proxy_match.group(1))), timeout=5)
@@ -1589,7 +1696,126 @@ def test_a_node_run_container_gets_no_proxy_variable_of_the_host_environment(
     assert typecheck_environment["no_proxy"] == "localhost,127.0.0.1,::1"
 
 
-def test_a_direct_connection_and_a_name_lookup_are_unreachable_in_the_container_and_write_no_event(
+def test_a_direct_connection_to_a_host_entry_by_name_reaches_the_server_at_its_pinned_address(
+    project: Path,
+    home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    podman_log = install_logging_podman_wrapper(tmp_path, monkeypatch)
+    pinned_address = find_non_loopback_address()
+    resolve_hosts_in_workgraph(monkeypatch, {"pinned.invalid": pinned_address})
+
+    with (
+        ThreadPoolExecutor(max_workers=1) as server_thread,
+        socket.create_server((pinned_address, 0)) as server,
+    ):
+        server.settimeout(SERVER_TIMEOUT_SECONDS)
+        server_port = server.getsockname()[1]
+        server_exchange = server_thread.submit(send_pong_and_read_answer, server)
+        try:
+            lines = run_direct_connection_probe(
+                project,
+                home,
+                capsys,
+                {"web": {"hosts": [f"pinned.invalid:{server_port}"]}},
+                ["web"],
+                ["pinned.invalid", "unlisted.invalid"],
+                [("pinned.invalid", server_port)],
+            )
+        finally:
+            # The shutdown ends a blocked `accept`, so a failed test does not wait for its timeout.
+            server.shutdown(socket.SHUT_RDWR)
+
+    assert lines == [
+        f"pinned.invalid {pinned_address}",
+        "unlisted.invalid gaierror",
+        f"pinned.invalid:{server_port} pong",
+    ]
+    assert server_exchange.result() == b"ping"
+    assert [
+        event for event in read_project_journal(project) if event["event"] == "network_denied"
+    ] == []
+    [spawn_arguments] = [
+        podman_call.split()
+        for podman_call in podman_log.read_text().splitlines()
+        if podman_call.startswith("--hooks-dir ")
+    ]
+    assert spawn_arguments.count("--add-host") == 1
+    assert find_flag_value(spawn_arguments, "--add-host") == f"pinned.invalid:{pinned_address}"
+    hooks_directory = find_logged_hooks_directory(podman_log)
+    assert hooks_directory.name.startswith("workgraph-hooks-")
+    assert not hooks_directory.exists()
+
+
+def test_two_direct_connections_to_another_address_on_a_pinned_port_are_closed_with_one_network_denied_event(
+    project: Path,
+    home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    frozen_clock: None,
+) -> None:
+    resolve_hosts_in_workgraph(monkeypatch, {"pinned.invalid": "192.0.2.10"})
+
+    lines = run_direct_connection_probe(
+        project,
+        home,
+        capsys,
+        {"web": {"hosts": ["pinned.invalid:587"]}},
+        ["web"],
+        [],
+        [("192.0.2.20", 587), ("192.0.2.20", 587)],
+    )
+
+    assert lines == ["192.0.2.20:587 closed", "192.0.2.20:587 closed"]
+    [denied_event] = [
+        event for event in read_project_journal(project) if event["event"] == "network_denied"
+    ]
+    assert set(denied_event) == {"event", "time", "node", "host", "port"}
+    assert denied_event["node"] == "check#1"
+    assert denied_event["host"] == "192.0.2.20"
+    assert denied_event["port"] == 587
+    assert main(["show-journal"]) == 0
+    assert mask_durations(capsys.readouterr().out) == (
+        '2026-08-31T12:02:00+02:00  run: contained "input"\n'
+        "2026-08-31T12:02:00+02:00  check#1: started\n"
+        "2026-08-31T12:02:00+02:00  node 'check': network denied 192.0.2.20:587\n"
+        "2026-08-31T12:02:00+02:00  check#1: pass → END  Ns\n"
+        "2026-08-31T12:02:00+02:00  END · spent Ns\n"
+    )
+
+
+def test_a_direct_connection_to_a_pinned_pair_without_a_server_is_closed_and_writes_no_event(
+    project: Path,
+    home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    pinned_address = find_non_loopback_address()
+    resolve_hosts_in_workgraph(monkeypatch, {"pinned.invalid": pinned_address})
+
+    # The socket does not listen, so its port stays taken and refuses every connection.
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as bound_socket:
+        bound_socket.bind((pinned_address, 0))
+        port_without_a_server = bound_socket.getsockname()[1]
+        lines = run_direct_connection_probe(
+            project,
+            home,
+            capsys,
+            {"web": {"hosts": [f"pinned.invalid:{port_without_a_server}"]}},
+            ["web"],
+            [],
+            [("pinned.invalid", port_without_a_server)],
+        )
+
+    assert lines == [f"pinned.invalid:{port_without_a_server} closed"]
+    assert [
+        event for event in read_project_journal(project) if event["event"] == "network_denied"
+    ] == []
+
+
+def test_a_direct_connection_to_a_port_with_no_listener_is_refused_and_a_name_lookup_fails_and_neither_writes_an_event(
     project: Path,
     home: Path,
     capsys: pytest.CaptureFixture[str],
@@ -1605,7 +1831,7 @@ def test_a_direct_connection_and_a_name_lookup_are_unreachable_in_the_container_
     assert lines == [
         "proxy variables: HTTPS_PROXY NO_PROXY https_proxy no_proxy",
         "proxy listener connected",
-        "1.1.1.1:443 Network is unreachable",
+        "1.1.1.1:443 Connection refused",
         "gaierror",
     ]
     assert [
@@ -1643,8 +1869,10 @@ def test_a_node_run_with_loopback_ports_reaches_only_those_host_loopback_ports_a
 def test_a_node_run_with_hosts_and_loopback_ports_receives_the_proxy_variables_and_reaches_the_host_loopback_port(
     project: Path,
     home: Path,
+    monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
+    resolve_hosts_in_workgraph(monkeypatch, {"example.com": "192.0.2.10"})
     with socket.create_server(("127.0.0.1", 0)) as forwarded_listener:
         forwarded_port = forwarded_listener.getsockname()[1]
         lines = run_network_probe(
@@ -1662,7 +1890,7 @@ def test_a_node_run_with_hosts_and_loopback_ports_receives_the_proxy_variables_a
         "proxy variables: HTTPS_PROXY NO_PROXY https_proxy no_proxy",
         "proxy listener connected",
         f"127.0.0.1:{forwarded_port} connected",
-        "gaierror",
+        "resolved",
     ]
 
 
@@ -1779,10 +2007,174 @@ def test_a_spawn_failure_of_a_node_run_with_a_network_rule_closes_its_listener(
         "node 'second': spawn failure:"
         f" [Errno 21] Is a directory: '{find_run_record() / 'second#1.stdout'}'\n"
     )
-    listener_thread_names = [
+    served_listener_names = [
         thread.name for thread in threading.enumerate() if thread.name.startswith("connect-proxy-")
     ]
-    assert listener_thread_names == []
+    assert served_listener_names == []
+
+
+def test_a_node_run_with_hosts_without_ip_on_path_is_a_spawn_failure(
+    project: Path,
+    home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    find_executable = shutil.which
+
+    def find_every_executable_but_ip(executable_name: str) -> str | None:
+        return None if executable_name == "ip" else find_executable(executable_name)
+
+    monkeypatch.setattr(shutil, "which", find_every_executable_but_ip)
+    write_user_configuration(home, "podman", {"networks": {"web": {"hosts": ["pinned.invalid"]}}})
+    write_command_workflow(project, "true", ["web"])
+    assert_spawn_failure_with_no_container(
+        project,
+        tmp_path,
+        monkeypatch,
+        capsys,
+        "node 'check': spawn failure: a node run with hosts needs ip on PATH",
+    )
+
+
+def test_a_host_entry_port_equal_to_a_loopback_port_is_a_spawn_failure_that_names_the_lowest_port(
+    project: Path,
+    home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    network_with_two_conflicting_ports = {
+        "hosts": ["pinned.invalid:8080", "pinned.invalid:9090"],
+        "loopback_ports": [9090, 8080],
+    }
+    write_user_configuration(
+        home, "podman", {"networks": {"web": network_with_two_conflicting_ports}}
+    )
+    write_command_workflow(project, "true", ["web"])
+    assert_spawn_failure_with_no_container(
+        project,
+        tmp_path,
+        monkeypatch,
+        capsys,
+        "node 'check': spawn failure: host entry port 8080 is a loopback port of the node run",
+    )
+    served_listener_names = [
+        thread.name for thread in threading.enumerate() if thread.name.startswith("connect-proxy-")
+    ]
+    assert served_listener_names == []
+
+
+def test_a_host_entry_port_equal_to_the_proxy_port_is_a_spawn_failure(
+    project: Path,
+    home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # The test binds the proxy listener, so the host entry can name the proxy port before the run.
+    with socket.create_server(("127.0.0.1", 0)) as proxy_listener:
+        proxy_port = proxy_listener.getsockname()[1]
+
+        def return_the_bound_listener(address: tuple[str, int]) -> socket.socket:
+            assert address == ("127.0.0.1", 0)
+            return proxy_listener
+
+        monkeypatch.setattr(socket, "create_server", return_the_bound_listener)
+        write_user_configuration(
+            home, "podman", {"networks": {"web": {"hosts": [f"pinned.invalid:{proxy_port}"]}}}
+        )
+        write_command_workflow(project, "true", ["web"])
+        assert_spawn_failure_with_no_container(
+            project,
+            tmp_path,
+            monkeypatch,
+            capsys,
+            f"node 'check': spawn failure: host entry port {proxy_port} is the proxy port",
+        )
+        # The `with` block still holds the listener, so only the run can have closed it.
+        with pytest.raises(ConnectionRefusedError):
+            socket.create_connection(("127.0.0.1", proxy_port), timeout=5)
+
+
+def test_a_network_hook_that_exits_non_zero_is_a_spawn_failure_and_the_command_does_not_run(
+    project: Path,
+    home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    podman_log = install_logging_podman_wrapper(tmp_path, monkeypatch)
+    # The network hook runs this `ip` and then exits with a non-zero code.
+    failing_ip = tmp_path / "podman-wrapper" / "ip"
+    failing_ip.write_text("#!/bin/sh\nexit 1\n")
+    failing_ip.chmod(0o755)
+    write_user_configuration(home, "podman", {"networks": {"web": {"hosts": ["pinned.invalid"]}}})
+    write_command_workflow(project, "sh -c 'echo ran'", ["web"])
+
+    assert main(["run", WORKFLOW_NAME, "input"]) == 2
+
+    first_stderr_line = read_node_run_file("check#1", "stderr", project).splitlines()[0]
+    assert first_stderr_line.startswith("Error: ")
+    reason = first_stderr_line.removeprefix("Error: ")
+    # The OCI runtime writes this text, and the executable of the network hook is `sys.executable`.
+    assert f"error executing hook `{sys.executable}` (exit code: 1)" in reason
+    assert_spawn_failure_was_reported(project, capsys, f"node 'check': spawn failure: {reason}")
+    assert read_node_run_file("check#1", "stdout", project) == ""
+    assert not find_logged_hooks_directory(podman_log).exists()
+
+
+@pytest.mark.parametrize(
+    ("networks", "access"),
+    [
+        ({}, []),
+        ({"local": {"loopback_ports": [8080]}}, ["local"]),
+        ({"internet": {"open": True}}, ["internet"]),
+        (
+            {"internet": {"open": True}, "web": {"hosts": ["pinned.invalid"]}},
+            ["internet", "web"],
+        ),
+    ],
+    ids=["no-network-rule", "loopback-ports-only", "open-rule", "open-rule-with-hosts"],
+)
+def test_a_node_run_without_hosts_passes_no_hooks_directory_and_no_add_host_and_creates_no_hook_directory(
+    project: Path,
+    home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    networks: dict[str, object],
+    access: list[str],
+) -> None:
+    podman_log = install_logging_podman_wrapper(tmp_path, monkeypatch)
+    # The host of the open rule with hosts resolves, so a pinned address of it would be possible.
+    resolve_hosts_in_workgraph(monkeypatch, {"pinned.invalid": "192.0.2.10"})
+    make_temporary_directory = tempfile.mkdtemp
+    temporary_directory_names: list[str] = []
+
+    def record_temporary_directory(*arguments: Any, **options: Any) -> str:
+        temporary_directory: str = make_temporary_directory(*arguments, **options)
+        temporary_directory_names.append(Path(temporary_directory).name)
+        return temporary_directory
+
+    monkeypatch.setattr(tempfile, "mkdtemp", record_temporary_directory)
+    write_user_configuration(home, "podman", {"networks": networks})
+    write_command_workflow(project, "true", access)
+
+    assert assert_check_passes(capsys, project) == ""
+
+    [spawn_arguments] = [
+        podman_call.split()
+        for podman_call in podman_log.read_text().splitlines()
+        if "workgraph.node-run=check#1" in podman_call
+    ]
+    assert spawn_arguments[0] == "run"
+    assert [
+        argument
+        for argument in spawn_arguments
+        if argument.startswith(("--hooks-dir", "--add-host"))
+    ] == []
+    assert [name for name in temporary_directory_names if name.startswith("workgraph-hooks-")] == []
 
 
 def test_a_command_node_run_sees_the_home_variable_of_its_home_mount(
@@ -1819,12 +2211,7 @@ def test_the_podman_run_argv_of_a_script_node_run_ends_with_the_image_and_the_sc
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    podman_path = shutil.which("podman")
-    assert podman_path is not None
-    podman_log = tmp_path / "podman.log"
-    wrapper_directory = tmp_path / "podman-wrapper"
-    write_logging_podman_wrapper(wrapper_directory, podman_path, podman_log)
-    monkeypatch.setenv("PATH", f"{wrapper_directory}{os.pathsep}{os.environ['PATH']}")
+    podman_log = install_logging_podman_wrapper(tmp_path, monkeypatch)
     write_user_configuration(home, "podman")
     write_workflow(
         project,

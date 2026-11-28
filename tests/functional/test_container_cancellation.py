@@ -19,7 +19,9 @@ from tests.helpers import (
     AGENT_CONTAINER_ACCESS,
     AtLeastSeconds,
     find_flag_value,
+    find_logged_hooks_directory,
     init_repository,
+    install_logging_podman_wrapper,
     list_run_containers,
     mask_durations,
     queue_responses,
@@ -173,9 +175,14 @@ def test_an_interrupt_removes_the_container(
     assert read_project_state()["stopped"] == "interrupted"
 
 
-def test_an_interrupt_closes_the_listener_of_a_node_run_with_a_network_rule(
-    project: Path, home: Path, capsys: pytest.CaptureFixture[str]
+def test_an_interrupt_closes_the_listener_and_removes_the_hook_directory_of_a_node_run_with_hosts(
+    project: Path,
+    home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
+    podman_log = install_logging_podman_wrapper(tmp_path, monkeypatch)
     write_user_configuration(home, "podman", {"networks": {"web": {"hosts": ["example.com"]}}})
     write_workflow(
         project,
@@ -183,6 +190,8 @@ def test_an_interrupt_closes_the_listener_of_a_node_run_with_a_network_rule(
         {"nodes.check.command": "sleep 60", "nodes.check.access": ["web"]},
     )
     listener_ports: list[int] = []
+    # The check during the spawn shows that the interrupt is what removes the hook directory.
+    hooks_directory_existed_during_spawn: list[bool] = []
 
     def connect_to_the_listener_then_interrupt() -> None:
         try:
@@ -191,6 +200,9 @@ def test_an_interrupt_closes_the_listener_of_a_node_run_with_a_network_rule(
             listener_port = int(find_flag_value(create_command, "--network").rpartition(",")[2])
             socket.create_connection(("127.0.0.1", listener_port), timeout=5).close()
             listener_ports.append(listener_port)
+            hooks_directory_existed_during_spawn.append(
+                find_logged_hooks_directory(podman_log).is_dir()
+            )
         finally:
             os.kill(os.getpid(), signal.SIGINT)
 
@@ -202,6 +214,8 @@ def test_an_interrupt_closes_the_listener_of_a_node_run_with_a_network_rule(
     (listener_port,) = listener_ports
     with pytest.raises(ConnectionRefusedError):
         socket.create_connection(("127.0.0.1", listener_port), timeout=5)
+    assert hooks_directory_existed_during_spawn == [True]
+    assert not find_logged_hooks_directory(podman_log).exists()
 
 
 def test_an_interrupt_removes_the_container_of_every_fanned_out_node_run(

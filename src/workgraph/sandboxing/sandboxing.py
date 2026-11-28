@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from collections.abc import Iterable
 from contextlib import suppress
 from dataclasses import dataclass, replace
@@ -14,6 +15,7 @@ from typing import NamedTuple, cast
 
 from workgraph.git import read_git_output, read_run_git_directory
 from workgraph.harness.harness import find_harness, resolve_default_home
+from workgraph.sandboxing.proxy import list_pinned_ports
 from workgraph.user_configuration import (
     Mount,
     NetworkRule,
@@ -31,6 +33,7 @@ from workgraph.workflow import (
 
 NODE_RUN_FILE_VARIABLES = ("WORKGRAPH_STORE", "WORKGRAPH_HANDOFF", "WORKGRAPH_INSTRUCTION")
 MAX_ENV_FILE_LINE_BYTES = 65535
+NETWORK_HOOK_PATH = Path(__file__).with_name("network_hook.py")
 
 
 class SandboxingError(Exception):
@@ -901,9 +904,15 @@ def build_podman_argv(
     entry_variables: dict[str, str],
     env_file_descriptor: int | None,
     unmask_proc: bool,
+    hooks_directory: str | None,
+    pinned_addresses: dict[str, str],
 ) -> list[str]:
     """Return the podman run command that runs command_argv in a container with the mounts.
 
+    The command passes the global option --hooks-dir <hooks_directory> before run unless
+    hooks_directory is None.
+    It passes --add-host <host>:<address> for each host of pinned_addresses, in ascending host
+    order, after --http-proxy=false.
     An interactive container passes the stdin of the podman process to command_argv.
     The proxy port and the loopback ports of network_rule forward the loopback ports of the
     container to the same ports of the host.
@@ -916,6 +925,7 @@ def build_podman_argv(
     """
     return [
         "podman",
+        *([] if hooks_directory is None else ["--hooks-dir", hooks_directory]),
         "run",
         "--rm",
         "--init",
@@ -938,28 +948,32 @@ def build_podman_argv(
         "--network",
         _format_container_network(network_rule, proxy_port),
         "--http-proxy=false",
+        *_list_option_arguments(
+            "--add-host",
+            (f"{host}:{address}" for host, address in sorted(pinned_addresses.items())),
+        ),
         "--workdir",
         target_directory,
-        *(
-            argument
-            for container_mount in container_mounts
-            for argument in ("--mount", _format_mount_option(container_mount))
-        ),
-        *(
-            argument
-            for name in (
+        *_list_option_arguments("--mount", map(_format_mount_option, container_mounts)),
+        *_list_option_arguments(
+            "--env",
+            (
                 "HOME",
                 *([] if "PATH" in entry_variables else ["PATH"]),
                 *home_variables,
                 *proxy_variables,
                 *_list_node_run_file_variables(env),
-            )
-            for argument in ("--env", name)
+            ),
         ),
         *([] if env_file_descriptor is None else ["--env-file", f"/dev/fd/{env_file_descriptor}"]),
         cast(str, user_configuration.podman_image),
         *command_argv,
     ]
+
+
+def _list_option_arguments(option: str, values: Iterable[str]) -> list[str]:
+    """Return the arguments that pass the option once for each value."""
+    return [argument for value in values for argument in (option, value)]
 
 
 def _format_container_network(network_rule: NetworkRule, proxy_port: int | None) -> str:
@@ -974,6 +988,36 @@ def _format_container_network(network_rule: NetworkRule, proxy_port: int | None)
         *(f"-T,{port}" for port in forwarded_ports),
     ]
     return f"pasta:{','.join(options)}" if options else "pasta"
+
+
+def write_network_hook_file(
+    hook_directory: Path,
+    descriptor_socket_path: Path,
+    ip_path: str,
+    pinned_pairs: frozenset[tuple[str, int]],
+) -> None:
+    """Write network.json in hook_directory, the podman hook file that runs the network hook.
+
+    The network hook gets the distinct ports of pinned_pairs.
+    """
+    hook_argv = [
+        sys.executable,
+        "-I",
+        str(NETWORK_HOOK_PATH),
+        str(descriptor_socket_path),
+        ip_path,
+        *(str(port) for port in list_pinned_ports(pinned_pairs)),
+    ]
+    (hook_directory / "network.json").write_text(
+        json.dumps(
+            {
+                "version": "1.0.0",
+                "hook": {"path": sys.executable, "args": hook_argv},
+                "when": {"always": True},
+                "stages": ["createRuntime"],
+            }
+        )
+    )
 
 
 def _quote_mount_field(field: str) -> str:

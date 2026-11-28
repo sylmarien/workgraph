@@ -19,15 +19,19 @@ home directory of a resumed spawn before the fresh spawn of its fallback starts.
 The spawn runs the following command.
 
 ```
-podman run --rm --init --interactive --userns=keep-id --pull never
+podman [--hooks-dir <directory>] run --rm --init --interactive --userns=keep-id --pull never
   --name workgraph-<16 random lowercase hex digits>
   --label workgraph.directory=<real path of the target directory>
   --label workgraph.node-run=<node>#<n>
   [--security-opt label=disable] [--security-opt unmask=/proc/*]
-  --network <network> --http-proxy=false --workdir <real path of the target directory>
+  --network <network> --http-proxy=false [--add-host <host>:<address>]…
+  --workdir <real path of the target directory>
   <mounts> <--env NAME for each variable> [--env-file /dev/fd/<n>] <image> <argv>
 ```
 
+- `--hooks-dir <directory>` appears only for a node run with hosts. `<directory>`
+  is the hook directory of the spawn; see
+  [Direct connections](#direct-connections).
 - `--rm` removes the container when its process exits.
 - `--init` runs an init process as process 1 of the container.
 - `--interactive` passes the stdin of the `podman run` process, the prompt, to
@@ -49,6 +53,9 @@ podman run --rm --init --interactive --userns=keep-id --pull never
   [Network](#network).
 - `--http-proxy=false` makes podman copy no proxy variable of the environment of
   the `podman` process into the container.
+- `--add-host <host>:<address>` appears once for each pinned host of a node run
+  with hosts, in ascending host order. podman writes the entry to `/etc/hosts` of
+  the container; see [Direct connections](#direct-connections).
 - `--workdir` sets the working directory to the real path of the target
   directory.
 - `<mounts>` are the mounts of [What workgraph provides](#what-workgraph-provides).
@@ -391,16 +398,31 @@ node run whose expanded access reaches an open rule gets no listener, no proxy
 variable, and no `network_denied` event, also when its expanded access reaches
 hosts. Every spawn keeps `--http-proxy=false`, also on the open network.
 
+workgraph checks each spawn of a node run with hosts before it starts the
+container, in this order:
+
+1. Before it binds the proxy listener, it checks that `ip` resolves through
+   `PATH`. The failure is
+   `node '<node>': spawn failure: a node run with hosts needs ip on PATH`.
+2. It checks that no port of a host entry equals a loopback port of the node
+   run. The failure names the lowest equal port:
+   `node '<node>': spawn failure: host entry port <port> is a loopback port of the node run`.
+3. It checks that no port of a host entry equals the proxy port. The failure is
+   `node '<node>': spawn failure: host entry port <port> is the proxy port`.
+
+A failed check ends the node run with its failure, and no container starts.
+
 For a node run with hosts, workgraph binds a listener on `127.0.0.1` with an
 ephemeral port before it builds the `podman run` command. `-T,<proxy port>`
 forwards that loopback port of the container to the listener. Each spawn gets
 its own listener and its own allowlist, so two fanned-out node runs get two
-listeners. The listener closes when the spawn ends, also after a cancellation
-and after a spawn failure. The close also ends every open relay of the listener.
-A node run with loopback ports only gets no listener and no proxy variable.
+listeners. The proxy closes when the spawn ends, also after a cancellation and
+after a spawn failure. The close ends every listener and every open relay of the
+proxy, those of the [direct connections](#direct-connections) included. A node
+run with loopback ports only gets no listener and no proxy variable.
 
-The proxy runs in the `workgraph run` process. It handles each connection with
-these rules, in this order:
+The proxy runs in the `workgraph run` process. It handles each connection to
+`<proxy port>` with these rules, in this order:
 
 1. It reads the request line and the headers up to the first empty line, and it
    ignores the headers. A client that closes first, or sends 64 KiB without an
@@ -420,20 +442,77 @@ these rules, in this order:
    directions. A side that closes ends its direction, and the proxy shuts down
    the write side of the other side.
 
-A `403 Forbidden` is a denial. The listener appends one `network_denied` event
-to the journal for each distinct `host:port` that it denies. The event holds
-`node`, the node run name, `host`, the lowercase host of the request, and
-`port`. `show-journal` renders it as
+A `403 Forbidden` is a denial, and so is a
+[direct connection](#direct-connections) that the proxy closes because its
+destination is not a pinned pair. The proxy appends one `network_denied` event to
+the journal for each distinct `host:port` that it denies in a spawn. The event
+holds `node`, the node run name, `host`, and `port`. `host` is the lowercase host
+of the request, or the IPv4 address of a denied direct connection.
+`show-journal` renders the event as
 `node '<node>': network denied <host>:<port>`, with `<node>` the node name. The
-event prints no progress line. A fresh spawn of a fallback gets a new listener,
-so a target that both spawns deny writes two events.
+event prints no progress line. A fresh spawn of a fallback gets a new proxy, so
+a target that both spawns deny writes two events.
 
 The container of a node run with hosts and the container of a node run with
-loopback ports only have no route and no DNS. A direct TCP connection to a
-non-loopback address and a DNS query from these containers fail with
-`Network is unreachable`. A connection to a loopback port without `-T` fails
-with `Connection refused`. These attempts reach no proxy and write no journal
-line.
+loopback ports only have no DNS and send no packet to another machine. In both, a
+connection to a loopback port without `-T` fails with `Connection refused` and
+writes no journal line. The port of a pinned pair is an exception; see
+[Direct connections](#direct-connections). A direct TCP connection from a node
+run with loopback ports only to a non-loopback address fails with
+`Network is unreachable` and writes no journal line.
+
+### Direct connections
+
+A direct connection is a TCP connection that a program in the container opens to
+its destination without a `CONNECT` request. The proxy relays a direct
+connection of a node run with hosts when its destination is a pinned pair.
+
+After the three checks, workgraph looks up the IPv4 addresses of each host of the
+host entries once, in the `workgraph run` process. The first address of the
+result is the pinned address of the host. A host has no pinned address when its
+lookup fails, or when its first address is loopback, link-local, unspecified, or
+multicast. A pinned host is a host with a pinned address. A pinned pair is the
+pinned address of a host and the port of one host entry of that host. A program
+in the container finds a pinned host in `/etc/hosts`.
+
+For each spawn of a node run with hosts, workgraph creates a hook directory with
+`tempfile.mkdtemp(prefix="workgraph-hooks-")`. The directory holds the Unix
+socket `listeners.sock` and the hook file `network.json`. The hook file makes
+podman run the network hook of workgraph at the `createRuntime` stage, on the
+host, with the Python interpreter of workgraph. workgraph removes the hook
+directory when the spawn ends, also after a cancellation and after a spawn
+failure.
+
+The network hook does these steps:
+
+1. It enters the network namespace of the container.
+2. It sets `lo` up and adds the route `local default dev lo` with the `ip` of the
+   first check. With this route, the kernel delivers every IPv4 connection of the
+   container inside the container.
+3. It opens one listener on `0.0.0.0:<port>` for each distinct port of the pinned
+   pairs. A spawn without a pinned host gets the route and no listener.
+4. It sends the listeners to the `workgraph run` process over `listeners.sock`.
+
+When the network hook fails, podman does not start the container. A command node
+run and a script node run then end with the spawn failure of a podman error, and
+an agent node run treats the exit as any other non-zero exit of the harness; see
+[Container](#container).
+
+The proxy accepts the connections of these listeners. The destination of a
+connection is the address and the port that the program connected to.
+
+- For a pinned pair, the proxy connects to that address and port from the host
+  and relays bytes in both directions. It sends no HTTP line. When the connection
+  from the host fails, the proxy closes the connection of the container and
+  writes no journal event.
+- For any other destination, a loopback address included, the proxy closes the
+  connection, relays no byte, and denies the address and the port.
+
+A direct IPv4 connection from a node run with hosts to a port with no listener
+fails with `Connection refused` and writes no journal event. pasta listens on the
+proxy port and on each loopback port of the node run. pasta accepts a connection
+to a non-loopback address on one of these ports and relays no byte of it. Such a
+connection writes no journal event.
 
 ## Cancellation
 
@@ -875,15 +954,25 @@ AMP_API_KEY = { source = "WG_AMP_API_KEY" }
 - A `resume` keeps the paths that a prepared directory holds. An `exclude` that
   the user adds before a `resume` takes effect at the next `run`.
 - The [network](#network) of a node run with hosts has these limits:
-  - The allowlist limits destinations by name and port, not by content. The
-    proxy inspects no TLS.
-  - workgraph supports no plain HTTP. workgraph sets no `HTTP_PROXY`, and the
-    proxy answers no method other than `CONNECT`.
+  - For a `CONNECT` request, the allowlist limits destinations by name and port,
+    not by content. workgraph inspects no TLS.
+  - workgraph checks a [direct connection](#direct-connections) by address and
+    port, not by name. Another site on the same address and port is reachable.
+  - The pinned address of a host stays the same for the whole spawn.
+  - A direct connection works over IPv4 and TCP only.
+  - workgraph sets no `HTTP_PROXY`, and the proxy answers no method other than
+    `CONNECT`. A plain HTTP client reaches a pinned pair over a direct
+    connection.
   - A client that ignores `HTTPS_PROXY` reaches only the forwarded loopback
-    ports.
-  - An SSH remote needs a `github.com:22` host entry and a `ProxyCommand` that
-    tunnels through `$HTTPS_PROXY`. This command node reaches GitHub over SSH
-    with the host entry `github.com:22` and a mount of `/usr` of a Debian host:
+    ports and the pinned pairs.
+  - A program in the container cannot bind the port of a pinned pair on an IPv4
+    address.
+  - podman runs the network hook and no hook of its default hook directories.
+  - An SSH remote needs a `github.com:22` host entry. ssh reaches the pinned
+    pair of that host entry directly. A host without a pinned address needs a
+    `ProxyCommand` that tunnels through `$HTTPS_PROXY`. This command node reaches
+    GitHub over SSH through the proxy with the host entry `github.com:22` and a
+    mount of `/usr` of a Debian host:
 
     ```
     ssh -o 'ProxyCommand=nc.openbsd -X connect -x ${HTTPS_PROXY#http://} %h %p' git@github.com
@@ -891,6 +980,8 @@ AMP_API_KEY = { source = "WG_AMP_API_KEY" }
 
     `nc.openbsd` is the OpenBSD netcat of the `/usr` mount. The shell removes
     `http://` from the value of `HTTPS_PROXY`.
+  - A host entry port equal to a loopback port or to the proxy port ends the
+    node run with a spawn failure.
 - A bound harness home shares the locks inside it with every container and with
   the user's interactive session. Claude also writes the legacy lock
   `<home>.lock` in the parent directory of its home. That lock coordinates only
