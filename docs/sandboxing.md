@@ -73,11 +73,20 @@ of an agent node spawn works as for a command node run; see
 [Cancellation](#cancellation).
 
 A command node run and a script node run keep the rules of a command node run on
-the host: the output files, no stdin, the hard time limit, exit 0 for `pass`,
-and any other exit for `fail`. podman exits with a code from 125 to 127 on its
-own errors and writes them to the stderr file, so the node run ends with
-`fail`. The handoff of a failed node run names the node's command, not the
-podman command.
+the host: the output files, no stdin, the hard time limit, and exit 0 for
+`pass`. When the container cannot start the command, catatonit, the init process
+that `--init` runs, exits with code 1 and writes
+`ERROR (catatonit:<number>): failed to exec pid1: <reason>` as the first line of
+the stderr file. The node run then ends with the failure
+`node '<node>': spawn failure: <reason>`, as a spawn failure on the host does.
+The run stops, and `workgraph run` exits with code 2. The container cannot start
+the command in these cases: a path that the container lacks, a shebang
+interpreter that the container lacks, and a file without the executable bit.
+
+Any other non-zero exit ends the node run with `fail`. podman exits with a code
+from 125 to 127 on its own errors and writes them to the stderr file, so the
+node run ends with `fail`. The handoff of a failed node run names the node's
+command, not the podman command.
 
 The `podman` process runs with the environment of workgraph, the home
 variables, and the proxy variables. No value of a variable entry reaches it. For
@@ -117,9 +126,10 @@ of item 5 for a Codex agent node run. It receives no store directory, no handoff
 file, and no instruction file, because the prompt holds their content.
 
 The image, or a mount of the access of the node, provides the shebang
-interpreter of a script. The start check does not check it. A script that cannot
-start in the container ends its node run with `fail`, as a command node run
-does.
+interpreter of a script. The start check does not check it. A script whose
+interpreter the container lacks ends its node run with the failure
+`node '<node>': spawn failure: No such file or directory`; see
+[Container](#container).
 
 A script with the uv shebang of [Scripts](workflow-files.md#scripts) needs `uv`
 in the access of the node, such as the `uv` group of
@@ -897,6 +907,19 @@ AMP_API_KEY = { source = "WG_AMP_API_KEY" }
   find the [leftover containers](#leftover-containers) of the old path.
   `podman rm -f -t0 --filter label=workgraph.directory=<old real path>` removes
   them.
+- The spawn failure of a command that the [container](#container) cannot start
+  has these limits:
+  - The rule depends on the message text of catatonit. With another init
+    program, which `init_path` in `containers.conf` selects, a command that
+    cannot start ends its node run with `fail`.
+  - A command that starts, writes the line
+    `ERROR (catatonit:<number>): failed to exec pid1: <reason>` as the first
+    line of its stderr, and exits with code 1 ends its node run with the
+    failure.
+  - An executable file with no shebang ends its node run with the failure
+    `node '<node>': spawn failure: [Errno 8] Exec format error: '<path>'` on the
+    host. In the container, catatonit runs it with `/bin/sh`, and the exit code
+    of `/bin/sh` selects `pass` or `fail`.
 
 ### SELinux
 

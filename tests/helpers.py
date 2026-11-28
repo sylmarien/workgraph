@@ -33,6 +33,8 @@ EMPTY_STATE_ERROR = (
 DURATION_PATTERN = re.compile(r"\b\d+( ?s)\b")
 # The shell command substitution that prints the container name read_container_name returns.
 CONTAINER_NAME_SUBSTITUTION = '$(grep -o "workgraph-[0-9a-f]*" /etc/hosts | tail -n 1)'
+# The stderr line of catatonit, the init process of a container, for a path that does not exist.
+CATATONIT_EXEC_FAILURE_LINE = "ERROR (catatonit:2): failed to exec pid1: No such file or directory"
 
 
 def read_container_name() -> str:
