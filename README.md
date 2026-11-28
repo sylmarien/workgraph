@@ -204,3 +204,7 @@ The dogfood workflow runs the same gate: `workgraph run wg "#<issue>"`.
 version, and a `feat!:` commit bumps the major version. The highest bump
 among the commits since the last release wins. A commit with no recognized
 prefix makes no release.
+
+`release.yml` first runs the steps of the `gate` job through `ci.yml`, on the
+commit it releases. It makes no release commit, no tag, and no GitHub release
+when a step fails.
