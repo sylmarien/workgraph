@@ -83,10 +83,13 @@ The run stops, and `workgraph run` exits with code 2. The container cannot start
 the command in these cases: a path that the container lacks, a shebang
 interpreter that the container lacks, and a file without the executable bit.
 
-Any other non-zero exit ends the node run with `fail`. podman exits with a code
-from 125 to 127 on its own errors and writes them to the stderr file, so the
-node run ends with `fail`. The handoff of a failed node run names the node's
-command, not the podman command.
+podman exits with a code from 125 to 127 on its own errors, such as a mount that
+it cannot make, and writes `Error: <reason>` as the first line of the stderr
+file. The node run then ends with the same failure,
+`node '<node>': spawn failure: <reason>`.
+
+Any other non-zero exit ends the node run with `fail`. The handoff of a failed
+node run names the node's command, not the podman command.
 
 The `podman` process runs with the environment of workgraph, the home
 variables, and the proxy variables. No value of a variable entry reaches it. For
@@ -920,6 +923,14 @@ AMP_API_KEY = { source = "WG_AMP_API_KEY" }
     `node '<node>': spawn failure: [Errno 8] Exec format error: '<path>'` on the
     host. In the container, catatonit runs it with `/bin/sh`, and the exit code
     of `/bin/sh` selects `pass` or `fail`.
+- The spawn failure of a podman error in a [container](#container) has these
+  limits:
+  - The rule depends on the message text of podman. When podman writes another
+    line before the `Error: ` line, such as a warning, the node run ends with
+    `fail`.
+  - A command that starts, writes a line that starts with `Error: ` as the first
+    line of its stderr, and exits with a code from 125 to 127 ends its node run
+    with the failure.
 
 ### SELinux
 

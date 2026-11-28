@@ -90,6 +90,9 @@ COMMAND_HANDOFF_OUTPUT_LINE_LIMIT = 100
 # The parts of the stderr line of catatonit, the init process of a container.
 CATATONIT_LINE_PREFIX = "ERROR (catatonit:"
 CATATONIT_EXEC_FAILURE_MARKER = "failed to exec pid1: "
+# The exit codes of podman on its own errors, and the prefix of its stderr line.
+PODMAN_ERROR_EXIT_CODES = (125, 126, 127)
+PODMAN_ERROR_LINE_PREFIX = "Error: "
 SPENT_AMOUNT_KEYS = ("spent_time", "spent_cost")
 
 # Secondary text style.
@@ -1594,14 +1597,22 @@ def _read_node_run_output_text(output_path: Path) -> str:
     return output_path.read_bytes().decode("utf-8", errors="replace")
 
 
-def _read_catatonit_exec_failure_reason(run_record: Path, node_run_name: str) -> str | None:
-    """Return the reason of a catatonit exec failure on the first stderr line, else None."""
+def _read_container_start_failure_reason(
+    run_record: Path, node_run_name: str, exit_code: int
+) -> str | None:
+    """Return the reason that catatonit or podman gives on the first stderr line, else None.
+
+    catatonit gives it with exit code 1 when it cannot start the command. podman gives it with a
+    PODMAN_ERROR_EXIT_CODES code on its own error.
+    """
     stderr_path = build_run_record_file_path(run_record, node_run_name, "stderr")
     first_line = _read_node_run_output_text(stderr_path).partition("\n")[0]
-    if not first_line.startswith(CATATONIT_LINE_PREFIX):
-        return None
-    _, marker, reason = first_line.partition(CATATONIT_EXEC_FAILURE_MARKER)
-    return reason if marker else None
+    if exit_code == 1 and first_line.startswith(CATATONIT_LINE_PREFIX):
+        _, marker, reason = first_line.partition(CATATONIT_EXEC_FAILURE_MARKER)
+        return reason if marker else None
+    if exit_code in PODMAN_ERROR_EXIT_CODES and first_line.startswith(PODMAN_ERROR_LINE_PREFIX):
+        return first_line.removeprefix(PODMAN_ERROR_LINE_PREFIX)
+    return None
 
 
 def _format_command_handoff(
@@ -1641,7 +1652,8 @@ def _run_command(
     A script node spawns its resolved script file, and the shebang of the file selects the
     interpreter. With sandboxing "podman", the command runs in a container. A container spawn that
     exits with code 1 and whose stderr file starts with the catatonit line raises the spawn failure
-    with the text after `failed to exec pid1: `.
+    with the text after `failed to exec pid1: `. A container spawn that exits with a code from 125
+    to 127 and whose stderr file starts with `Error: ` raises it with the text after `Error: `.
 
     A node that reads slots finds them in the files of WORKGRAPH_STORE, and a node with an incoming
     handoff finds it in the file WORKGRAPH_HANDOFF names. A node run that starts while the run state
@@ -1681,8 +1693,10 @@ def _run_command(
         process = _spawn(run_context, node_run_name, command, spent_time, env)
     if process.returncode == 0:
         return NodeRunResult("pass", None, 0.0)
-    if in_container and process.returncode == 1:
-        reason = _read_catatonit_exec_failure_reason(run_context.run_record, node_run_name)
+    if in_container:
+        reason = _read_container_start_failure_reason(
+            run_context.run_record, node_run_name, process.returncode
+        )
         if reason is not None:
             raise _build_spawn_failure(node_run_name, reason)
     return NodeRunResult(
