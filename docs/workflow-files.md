@@ -342,8 +342,11 @@ blocks, the handoff, then the instruction block.
 - Amp refuses to continue an archived agent session. Amp writes the refusal to
   stderr, writes no stream output, and exits 1, so the node run falls back to a
   fresh spawn that passes the agent prompt and starts a new agent session.
-- Amp exits 0 after an error `result` line, so that line is a node failure and
-  causes no fallback.
+- Amp exits 1 after an error `result` line. A resumed Amp spawn that ends on
+  such a line therefore falls back to a fresh spawn, as any resumed spawn that
+  exits non-zero does. The Amp error is the `error` field of that line, in the
+  stdout file of the spawn. The stdout file is `<node run>.stdout`. For the
+  resumed spawn of a node run that fell back, it is `<node run>.resume.stdout`.
 - Only a non-zero exit of a resumed spawn causes a fallback. A first entry
   that exits non-zero, a spawn failure, a hard time limit, and a fresh spawn
   that fails after a fallback are node failures.
