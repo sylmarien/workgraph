@@ -2,6 +2,27 @@
 
 <!-- version list -->
 
+## v5.0.0 (2026-11-30)
+
+### Bug Fixes
+
+- Pass the agent prompt on every Codex resume
+  ([`da7527c`](https://github.com/sylmarien/workgraph/commit/da7527cabc43107f41e7db8d54777221b979a2c9))
+
+- Run the gate job of ci.yml before a release
+  ([`8ca9705`](https://github.com/sylmarien/workgraph/commit/8ca97059adb0b5468b75f0f7d37ad90119942967))
+
+### Features
+
+- Relay direct TCP connections of a node run with hosts
+  ([`abfc462`](https://github.com/sylmarien/workgraph/commit/abfc462e3830f392e7a0c89251ca250796255c77))
+
+### Breaking Changes
+
+- A node run with hosts now needs `ip` on PATH, and it ends with a spawn failure when a host entry
+  port equals one of its loopback ports or the proxy port.
+
+
 ## v4.1.0 (2026-11-28)
 
 ### Bug Fixes
