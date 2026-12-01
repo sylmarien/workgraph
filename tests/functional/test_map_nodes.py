@@ -299,7 +299,7 @@ def test_a_fanned_out_spawn_that_ends_on_its_own_during_the_cancellation_keeps_i
         },
     )
     # Without the kill, each spawn ends with return code 0 while the refusal is set, so it keeps its end event.
-    monkeypatch.setattr(run, "cancel_spawn", lambda process: None)
+    monkeypatch.setattr(run, "_cancel_spawn", lambda process: None)
     send_signal_when_every_file_exists(
         [project / "slow.ready", project / "slower.ready"], signal.SIGINT
     )

@@ -11,6 +11,8 @@ import pytest
 
 from tests.helpers import (
     PLANNER_DEFINITION,
+    RUN_STATE_DIR,
+    STATE_FILE,
     AtLeastSeconds,
     build_outcome_response,
     list_run_records,
@@ -27,8 +29,6 @@ from tests.helpers import (
 )
 from workgraph.cli import main
 from workgraph.run import (
-    RUN_STATE_DIR,
-    STATE_FILE,
     is_in_progress,
 )
 

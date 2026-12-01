@@ -14,6 +14,7 @@ from tests.helpers import (
     FALLBACK_RESPONSES,
     FIXTURES_DIR,
     PLANNER_DEFINITION,
+    RUN_STATE_DIR,
     add_origin,
     build_codex_response,
     build_outcome_response,
@@ -42,7 +43,6 @@ from tests.helpers import (
     write_workflow,
 )
 from workgraph.cli import main
-from workgraph.run import RUN_STATE_DIR
 
 INTERRUPTING_COMMAND = "sh -c 'kill -INT $PPID; sleep 10'"
 AGENT_START_FIELDS = {"kind": "agent", "harness": "claude"}

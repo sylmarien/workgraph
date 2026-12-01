@@ -17,6 +17,7 @@ import pytest
 
 from tests.helpers import (
     AGENT_CONTAINER_ACCESS,
+    RUN_STATE_DIR,
     AtLeastSeconds,
     find_flag_value,
     find_logged_hooks_directory,
@@ -34,7 +35,6 @@ from tests.helpers import (
     write_workflow,
 )
 from workgraph.cli import main
-from workgraph.run import RUN_STATE_DIR
 
 pytestmark = pytest.mark.usefixtures("podman_image_store")
 

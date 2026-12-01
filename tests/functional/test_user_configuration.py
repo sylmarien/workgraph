@@ -9,6 +9,8 @@ import pytest
 
 from tests.helpers import (
     FIXTURES_DIR,
+    LOCK_FILE,
+    RUN_STATE_DIR,
     build_claude_session_event,
     build_codex_response,
     build_outcome_response,
@@ -29,7 +31,6 @@ from tests.helpers import (
     write_workflow,
 )
 from workgraph.cli import main
-from workgraph.run import LOCK_FILE, RUN_STATE_DIR
 
 FIRST_HARNESS_ARGUMENTS = {"claude": "-p", "codex": "exec", "pi": "--mode"}
 DONE_RESPONSES = {

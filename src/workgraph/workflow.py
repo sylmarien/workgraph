@@ -21,21 +21,21 @@ from workgraph.validation import (
 END = "END"
 LIMIT = "LIMIT"
 ESCALATE = "ESCALATE"
-RESERVED_NAMES = frozenset({END, LIMIT, ESCALATE})
-AGENT_SETTINGS = ("harness", "model", "effort")
-HARNESS_SETTINGS = {
+_RESERVED_NAMES = frozenset({END, LIMIT, ESCALATE})
+_AGENT_SETTINGS = ("harness", "model", "effort")
+_HARNESS_SETTINGS = {
     "allowed_tools": ("claude", "copilot"),
     "sandbox": ("codex",),
     "web_search": ("codex",),
     "trust": ("codex",),
     "tools": ("pi", "copilot"),
 }
-NODE_KINDS = ("agent", "command", "script", "map", "gate")
-TIME_KEYS = ("time_soft", "time_hard")
-BUDGET_KEYS = (*TIME_KEYS, "cost")
-DURATION_PATTERN = re.compile(r"(\d+(?:\.\d+)?)([smhd]?)")
-DURATION_UNITS = {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}
-SETTING_SHAPES = {
+_NODE_KINDS = ("agent", "command", "script", "map", "gate")
+_TIME_KEYS = ("time_soft", "time_hard")
+_BUDGET_KEYS = (*_TIME_KEYS, "cost")
+_DURATION_PATTERN = re.compile(r"(\d+(?:\.\d+)?)([smhd]?)")
+_DURATION_UNITS = {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}
+_SETTING_SHAPES = {
     "harness": "a string",
     "model": "a string",
     "effort": "a string",
@@ -46,14 +46,14 @@ SETTING_SHAPES = {
     "trust": "a boolean",
     "access": ACCESS_SHAPE,
 }
-TOP_LEVEL_SHAPES = {
+_TOP_LEVEL_SHAPES = {
     "description": "a string",
     "start": "a non-empty string",
     "defaults": "a table",
     "nodes": "a table",
     "budget": "any value",  # _validate_budget checks it
 }
-NODE_SHAPES = {
+_NODE_SHAPES = {
     "agent": "a non-empty string",
     "command": "a non-empty string",
     "script": "a non-empty string",
@@ -65,16 +65,16 @@ NODE_SHAPES = {
     "transitions": "a table",
     "limits": "a table",
     "resolve": "a string",
-    **SETTING_SHAPES,
+    **_SETTING_SHAPES,
 }
-LIMITS_SHAPES = {"visits": "an integer of at least 1", "reset": "a string"}
+_LIMITS_SHAPES = {"visits": "an integer of at least 1", "reset": "a string"}
 
 
 class WorkflowError(Exception):
     """A workflow failed to load or validate."""
 
 
-class AgentSettings(TypedDict, total=False):
+class _AgentSettings(TypedDict, total=False):
     """The agent settings, the harness settings, and the access of [defaults] or of a node."""
 
     harness: str
@@ -88,14 +88,14 @@ class AgentSettings(TypedDict, total=False):
     access: list[str]
 
 
-class NodeLimits(TypedDict, total=False):
+class _NodeLimits(TypedDict, total=False):
     """The limits table of a node."""
 
     visits: int
     reset: str
 
 
-class Budget(TypedDict, total=False):
+class _Budget(TypedDict, total=False):
     """The time limits in seconds and the cost limit in USD."""
 
     time_soft: float
@@ -103,7 +103,7 @@ class Budget(TypedDict, total=False):
     cost: float
 
 
-class NodeDefinition(AgentSettings, total=False):
+class NodeDefinition(_AgentSettings, total=False):
     """A node as load_workflow returns it: every node holds transitions and limits."""
 
     agent: str
@@ -117,7 +117,7 @@ class NodeDefinition(AgentSettings, total=False):
     read: list[str]
     resolve: str
     transitions: Required[dict[str, str]]
-    limits: Required[NodeLimits]
+    limits: Required[_NodeLimits]
 
 
 class WorkflowDefinition(TypedDict):
@@ -125,9 +125,9 @@ class WorkflowDefinition(TypedDict):
 
     description: NotRequired[str]
     start: str
-    defaults: AgentSettings
+    defaults: _AgentSettings
     nodes: dict[str, NodeDefinition]
-    budget: Budget
+    budget: _Budget
     path: str
 
 
@@ -159,8 +159,8 @@ def parse_duration(duration: object) -> float:
     """
     if isinstance(duration, int | float) and not isinstance(duration, bool):
         seconds = _convert_to_float_or_infinity(duration)
-    elif isinstance(duration, str) and (match := DURATION_PATTERN.fullmatch(duration)):
-        seconds = float(match[1]) * DURATION_UNITS[match[2]]
+    elif isinstance(duration, str) and (match := _DURATION_PATTERN.fullmatch(duration)):
+        seconds = float(match[1]) * _DURATION_UNITS[match[2]]
     else:
         raise ValueError(
             f"invalid duration {duration!r}: expected seconds or a number with unit s, m, h, or d"
@@ -200,19 +200,19 @@ def _convert_to_float_or_infinity(number: float) -> float:
 
 
 def resolve_agent_settings(
-    node_definition: NodeDefinition, defaults: AgentSettings
+    node_definition: NodeDefinition, defaults: _AgentSettings
 ) -> dict[str, Any]:
     """Return the agent settings of a node: its own value, else the default."""
-    settings = {key: node_definition.get(key, defaults.get(key)) for key in AGENT_SETTINGS}
+    settings = {key: node_definition.get(key, defaults.get(key)) for key in _AGENT_SETTINGS}
     settings.update(
         (key, node_definition.get(key, defaults.get(key)))
-        for key, owners in HARNESS_SETTINGS.items()
+        for key, owners in _HARNESS_SETTINGS.items()
         if settings["harness"] in owners and (key in node_definition or key in defaults)
     )
     return settings
 
 
-def resolve_access(node_definition: NodeDefinition, defaults: AgentSettings) -> list[str]:
+def resolve_access(node_definition: NodeDefinition, defaults: _AgentSettings) -> list[str]:
     """Return the access names of a node: its own list, else the default, each name once."""
     return list(dict.fromkeys(node_definition.get("access", defaults.get("access", []))))
 
@@ -261,7 +261,7 @@ def find_agent_definition_file(agent_name: str, target_directory: Path) -> Path 
     return _find_definition_file(f"agents/{agent_name}.md", target_directory)
 
 
-def find_script_file(script_name: str, target_directory: Path) -> Path | None:
+def _find_script_file(script_name: str, target_directory: Path) -> Path | None:
     """Return the first scripts/<script_name> file in the levels, or None."""
     return _find_definition_file(f"scripts/{script_name}", target_directory)
 
@@ -275,7 +275,7 @@ def describe_missing_agent_definition(node_name: str, agent_name: str) -> str:
 
 
 @dataclass(frozen=True)
-class ListedWorkflow:
+class _ListedWorkflow:
     """A resolvable workflow: its name, the label and path of the file `run` uses, and its description or load error."""
 
     name: str
@@ -285,7 +285,7 @@ class ListedWorkflow:
     error: str | None
 
 
-def list_workflows(target_directory: Path) -> list[ListedWorkflow]:
+def list_workflows(target_directory: Path) -> list[_ListedWorkflow]:
     """Return every workflow name `run` resolves, sorted, each loaded from the file `run` uses."""
     files_by_name: dict[str, tuple[str, Path]] = {}
     for label, level_directory in list_levels(target_directory):
@@ -298,9 +298,9 @@ def list_workflows(target_directory: Path) -> list[ListedWorkflow]:
         try:
             description = load_workflow(name, target_directory).get("description")
         except WorkflowError as error:
-            listed_workflows.append(ListedWorkflow(name, label, path, None, str(error)))
+            listed_workflows.append(_ListedWorkflow(name, label, path, None, str(error)))
         else:
-            listed_workflows.append(ListedWorkflow(name, label, path, description, None))
+            listed_workflows.append(_ListedWorkflow(name, label, path, description, None))
     return listed_workflows
 
 
@@ -318,7 +318,7 @@ def _find_workflow_file(workflow_name: str, target_directory: Path) -> Path:
 def _validate_shapes(workflow_name: str, workflow: dict[str, Any]) -> None:
     """Check the key set and the shapes of every table, and replace the budget with its limits."""
     prefix = f"{workflow_name}: "
-    validate_table(prefix, workflow, TOP_LEVEL_SHAPES, error_type=WorkflowError)
+    validate_table(prefix, workflow, _TOP_LEVEL_SHAPES, error_type=WorkflowError)
     nodes = workflow.get("nodes", {})
     validate_table(
         prefix, nodes, dict.fromkeys(nodes, "a table"), "nodes.", error_type=WorkflowError
@@ -326,18 +326,18 @@ def _validate_shapes(workflow_name: str, workflow: dict[str, Any]) -> None:
     validate_table(
         f"{prefix}[defaults]: ",
         workflow.get("defaults", {}),
-        SETTING_SHAPES,
+        _SETTING_SHAPES,
         error_type=WorkflowError,
     )
     if "budget" in workflow:
         workflow["budget"] = _validate_budget(workflow_name, workflow["budget"])
     for node_name, node_definition in nodes.items():
         node_prefix = f"{prefix}node '{node_name}': "
-        validate_table(node_prefix, node_definition, NODE_SHAPES, error_type=WorkflowError)
+        validate_table(node_prefix, node_definition, _NODE_SHAPES, error_type=WorkflowError)
         validate_table(
             node_prefix,
             node_definition.get("limits", {}),
-            LIMITS_SHAPES,
+            _LIMITS_SHAPES,
             "limits.",
             error_type=WorkflowError,
         )
@@ -375,7 +375,7 @@ def _resolve_script_paths(
         script_name = node_definition.get("script")
         if script_name is None:
             continue
-        script_file = find_script_file(script_name, target_directory)
+        script_file = _find_script_file(script_name, target_directory)
         if script_file is None:
             raise WorkflowError(
                 f"{workflow_name}: node '{node_name}': 'script': script '{script_name}' not found"
@@ -436,7 +436,7 @@ def _validate_budget(workflow_name: str, budget: dict[str, Any]) -> dict[str, fl
         raise WorkflowError(f"{workflow_name}: [budget] must be a table")
     limits: dict[str, float] = {}
     for key, value in budget.items():
-        if key not in BUDGET_KEYS:
+        if key not in _BUDGET_KEYS:
             raise WorkflowError(f"{workflow_name}: [budget]: unknown key '{key}'")
         try:
             limits[key] = parse_cost(value) if key == "cost" else parse_duration(value)
@@ -472,15 +472,15 @@ def _collect_fanned_out(workflow_name: str, nodes: dict[str, NodeDefinition]) ->
 
 
 def find_node_kind(node_definition: NodeDefinition) -> str:
-    """Return the first entry of NODE_KINDS that the node definition declares; a script node is a command node."""
+    """Return the first entry of _NODE_KINDS that the node definition declares; a script node is a command node."""
     if "script" in node_definition:
         return "command"
-    return next(kind for kind in NODE_KINDS if kind in node_definition)
+    return next(kind for kind in _NODE_KINDS if kind in node_definition)
 
 
 def _validate_node_name(node_name: str, fail: Callable[[str], NoReturn]) -> None:
     """Fail when the node name is reserved or ends with '#'."""
-    if node_name in RESERVED_NAMES:
+    if node_name in _RESERVED_NAMES:
         fail(f"'{node_name}' is reserved and cannot name a node")
     if node_name.endswith("#"):
         fail("a node name cannot end with '#'")
@@ -499,7 +499,7 @@ def _validate_non_agent_node(
         fail(f"a {kind} node cannot declare 'read'")
     if kind in ("map", "gate") and "access" in node_definition:
         fail(f"a {kind} node cannot declare 'access'")
-    for setting in (*AGENT_SETTINGS, *HARNESS_SETTINGS):
+    for setting in (*_AGENT_SETTINGS, *_HARNESS_SETTINGS):
         if setting in node_definition:
             fail(f"a {kind} node cannot declare '{setting}'")
     if kind == "map" and node_definition.get("resolve") not in ("any", "all"):
@@ -511,7 +511,7 @@ def _validate_non_agent_node(
 
 def _validate_agent_node(
     node_definition: NodeDefinition,
-    defaults: AgentSettings,
+    defaults: _AgentSettings,
     fail: Callable[[str], NoReturn],
 ) -> list[str]:
     """Check an agent node and return its outcomes."""
@@ -519,17 +519,17 @@ def _validate_agent_node(
     if not outcomes:
         fail("an agent node must declare a non-empty 'outcomes' list")
     for outcome in outcomes:
-        if outcome in RESERVED_NAMES:
+        if outcome in _RESERVED_NAMES:
             fail(f"'{outcome}' is reserved and cannot name an outcome")
     settings = resolve_agent_settings(node_definition, defaults)
-    for setting in AGENT_SETTINGS:
+    for setting in _AGENT_SETTINGS:
         if settings[setting] is None:
             fail(f"'{setting}' is set neither on the node nor in [defaults]")
     harness = settings["harness"]
     if harness not in HARNESS_NAMES:
         accepted = ", ".join(repr(name) for name in HARNESS_NAMES)
         fail(f"harness '{harness}' is not supported; accepted: {accepted}")
-    for setting, owners in HARNESS_SETTINGS.items():
+    for setting, owners in _HARNESS_SETTINGS.items():
         if setting in node_definition and harness not in owners:
             belonging = " or ".join(f"'{owner}'" for owner in owners)
             fail(f"'{setting}' belongs to harness {belonging}, but the node uses '{harness}'")
@@ -595,7 +595,7 @@ def _validate_reset_and_transitions(
 def _validate_node(
     workflow_name: str,
     nodes: dict[str, NodeDefinition],
-    defaults: AgentSettings,
+    defaults: _AgentSettings,
     fanned_out_by: dict[str, str],
     node_name: str,
     node_definition: NodeDefinition,
@@ -606,7 +606,7 @@ def _validate_node(
     _validate_node_name(node_name, fail)
     if "command" in node_definition and "script" in node_definition:
         fail("'script': a node cannot declare both 'command' and 'script'")
-    if sum(kind in node_definition for kind in NODE_KINDS) != 1:
+    if sum(kind in node_definition for kind in _NODE_KINDS) != 1:
         fail("declare exactly one of 'agent', 'command', 'script', 'map', or 'gate'")
     if "agent" not in node_definition:
         outcomes = _validate_non_agent_node(node_definition, fail)

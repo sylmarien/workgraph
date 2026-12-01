@@ -82,25 +82,25 @@ from workgraph.workflow import (
     resolve_agent_settings,
 )
 
-RUN_STATE_DIR = Path(".workgraph") / "run-state"
-STATE_FILE = RUN_STATE_DIR / "state.json"
+_RUN_STATE_DIR = Path(".workgraph") / "run-state"
+_STATE_FILE = _RUN_STATE_DIR / "state.json"
 JOURNAL_FILE_NAME = "journal.jsonl"
-WORKFLOW_FILE_NAME = "workflow.toml"
-DEFAULT_REPOSITORY_FOLDER = "default"
+_WORKFLOW_FILE_NAME = "workflow.toml"
+_DEFAULT_REPOSITORY_FOLDER = "default"
 RUN_ID_TIME_FORMAT = "%Y%m%dT%H%M%SZ"
 RUN_ID_PATTERN = re.compile(r"(\d{8}T\d{6}Z)-.+-[0-9a-f]{4}")
-LOCK_FILE = Path(".workgraph") / "run.lock"
-LOCK_RETRY_TIMEOUT_SECONDS = 1.0
-LOCK_RETRY_INTERVAL_SECONDS = 0.05
-HARD_LIMIT_SIGINT_WAIT_SECONDS = 5.0
-COMMAND_HANDOFF_OUTPUT_LINE_LIMIT = 100
+_LOCK_FILE = Path(".workgraph") / "run.lock"
+_LOCK_RETRY_TIMEOUT_SECONDS = 1.0
+_LOCK_RETRY_INTERVAL_SECONDS = 0.05
+_HARD_LIMIT_SIGINT_WAIT_SECONDS = 5.0
+_COMMAND_HANDOFF_OUTPUT_LINE_LIMIT = 100
 # The parts of the stderr line of catatonit, the init process of a container.
-CATATONIT_LINE_PREFIX = "ERROR (catatonit:"
-CATATONIT_EXEC_FAILURE_MARKER = "failed to exec pid1: "
+_CATATONIT_LINE_PREFIX = "ERROR (catatonit:"
+_CATATONIT_EXEC_FAILURE_MARKER = "failed to exec pid1: "
 # The exit codes of podman on its own errors, and the prefix of its stderr line.
-PODMAN_ERROR_EXIT_CODES = (125, 126, 127)
-PODMAN_ERROR_LINE_PREFIX = "Error: "
-SPENT_AMOUNT_KEYS = ("spent_time", "spent_cost")
+_PODMAN_ERROR_EXIT_CODES = (125, 126, 127)
+_PODMAN_ERROR_LINE_PREFIX = "Error: "
+_SPENT_AMOUNT_KEYS = ("spent_time", "spent_cost")
 
 # Secondary text style.
 GREY = "grey66"
@@ -109,19 +109,19 @@ _JOURNAL_LOCK = threading.Lock()
 _STATE_LOCK = threading.Lock()
 
 
-class SpawnContainer(NamedTuple):
+class _SpawnContainer(NamedTuple):
     """The container of a podman spawn and the environment of its podman process."""
 
     name: str
     env: dict[str, str] | None
 
 
-_SPAWNS_IN_PROGRESS: dict[subprocess.Popen[bytes], SpawnContainer | None] = {}
+_SPAWNS_IN_PROGRESS: dict[subprocess.Popen[bytes], _SpawnContainer | None] = {}
 _SPAWNS_IN_PROGRESS_LOCK = threading.Lock()
 _SPAWNS_REFUSED = threading.Event()
 
 
-class EscalationStop(NamedTuple):
+class _EscalationStop(NamedTuple):
     """The node an escalation names and its stop message."""
 
     node_name: str
@@ -129,7 +129,7 @@ class EscalationStop(NamedTuple):
 
 
 @dataclass(frozen=True)
-class NodeRunResult:
+class _NodeRunResult:
     """What a node run produced: its outcome, its handoff, its USD cost, and its agent session.
 
     Only an agent node run has a session. A fanned-out node run whose outcome routes to ESCALATE
@@ -141,11 +141,11 @@ class NodeRunResult:
     handoff: str | None
     cost: float
     session: str | None = None
-    escalation: EscalationStop | None = None
+    escalation: _EscalationStop | None = None
 
 
 @dataclass(frozen=True)
-class RunContext:
+class _RunContext:
     """The workflow, the run state, the target directory, the run record, the hard limit, and the configuration."""
 
     workflow: WorkflowDefinition
@@ -198,7 +198,7 @@ def run_workflow(
     """Run the workflow from its start node until END or a stop.
 
     Reads the configuration files of the target, invocation, and home levels, then takes the
-    lock on LOCK_FILE in directory and holds it for the whole run;
+    lock on _LOCK_FILE in directory and holds it for the whole run;
     one run per directory. Inside the lock, a run wipes the run state directory when the
     previous run reached END or has no state file, or when discard_stopped_run is true.
     Otherwise run_workflow raises StoppedRunExists and keeps the run state directory; a
@@ -210,7 +210,7 @@ def run_workflow(
     before the wipe. A failed build of a prepared mount raises SandboxingError after the wipe,
     before the run event.
     Writes the run record, which holds the journal, the copy of the workflow file, and one
-    output file per stream per node run. Writes STATE_FILE, which names the run record, before
+    output file per stream per node run. Writes _STATE_FILE, which names the run record, before
     the first node run and after each node run.
     Prints one progress line per node run and ends on the stop line.
     """
@@ -238,11 +238,11 @@ def run_workflow(
         run_record = _create_run_record(
             workflow_name,
             workflow,
-            repository_name or DEFAULT_REPOSITORY_FOLDER,
+            repository_name or _DEFAULT_REPOSITORY_FOLDER,
             user_configuration.run_records_directory,
         )
         _wipe_run_state_directory(directory)
-        (directory / RUN_STATE_DIR).mkdir()
+        (directory / _RUN_STATE_DIR).mkdir()
         build_prepared_mounts(user_configuration.mounts)
         _append_journal_event(
             run_record,
@@ -254,7 +254,7 @@ def run_workflow(
             **({} if repository_name is None else {"repository": repository_name}),
         )
         state["run_record"] = str(run_record)
-        save_state(state, directory)
+        _save_state(state, directory)
         _append_sandboxing_events(run_record, skipped_mounts, skipped_variables, removed_containers)
         _run_nodes(
             workflow,
@@ -294,12 +294,12 @@ def _create_run_record(
 
 
 def _copy_workflow_file(workflow: WorkflowDefinition, run_record: Path) -> None:
-    """Copy the workflow file to WORKFLOW_FILE_NAME in the run record, replacing any copy."""
-    shutil.copyfile(workflow["path"], run_record / WORKFLOW_FILE_NAME)
+    """Copy the workflow file to _WORKFLOW_FILE_NAME in the run record, replacing any copy."""
+    shutil.copyfile(workflow["path"], run_record / _WORKFLOW_FILE_NAME)
 
 
 def _wipe_run_state_directory(directory: Path) -> None:
-    """Remove RUN_STATE_DIR in directory, also a directory that lacks the owner write bit."""
+    """Remove _RUN_STATE_DIR in directory, also a directory that lacks the owner write bit."""
 
     def retry_with_writable_parent(
         failed_function: Callable[[str], object], failed_path: str, error: BaseException
@@ -309,7 +309,7 @@ def _wipe_run_state_directory(directory: Path) -> None:
             parent.chmod(parent.stat().st_mode | stat.S_IWUSR)
             failed_function(failed_path)
 
-    shutil.rmtree(directory / RUN_STATE_DIR, onexc=retry_with_writable_parent)
+    shutil.rmtree(directory / _RUN_STATE_DIR, onexc=retry_with_writable_parent)
 
 
 def _load_user_configuration_for_run(directory: Path) -> UserConfiguration:
@@ -340,7 +340,7 @@ def _check_start_when_sandboxed(
         workflow,
         user_configuration,
         os.path.realpath(directory),
-        os.path.abspath(directory / RUN_STATE_DIR),
+        os.path.abspath(directory / _RUN_STATE_DIR),
     )
     return (
         replace(
@@ -396,12 +396,12 @@ def _append_sandboxing_events(
 
 
 def read_state(directory: Path) -> dict[str, Any] | None:
-    """Read the run state from STATE_FILE in directory; None when there is no state file.
+    """Read the run state from _STATE_FILE in directory; None when there is no state file.
 
     read_state raises RecordError when the file is not a JSON object with string workflow, node,
     and run_record.
     """
-    path = directory / STATE_FILE
+    path = directory / _STATE_FILE
     try:
         state = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -426,15 +426,15 @@ def get_run_record(state: dict[str, Any]) -> Path:
     return Path(state["run_record"])
 
 
-def load_state(directory: Path) -> dict[str, Any]:
+def _load_state(directory: Path) -> dict[str, Any]:
     """Read the state of a resumable run.
 
-    load_state raises NothingToResume when no state file exists or the run reached END.
-    load_state raises RecordError for a malformed state file.
+    _load_state raises NothingToResume when no state file exists or the run reached END.
+    _load_state raises RecordError for a malformed state file.
     """
     state = read_state(directory)
     if state is None:
-        raise NothingToResume(f"no run state at {directory / STATE_FILE}; nothing to resume")
+        raise NothingToResume(f"no run state at {directory / _STATE_FILE}; nothing to resume")
     if state["node"] == END:
         raise NothingToResume("the run reached END; nothing to resume")
     return state
@@ -547,7 +547,7 @@ def resume_run(
     """Resume the stopped run from its saved state.
 
     The resume reads the configuration files of the target, invocation, and home levels, then
-    takes the lock on LOCK_FILE before it reads the state, so it acts on the state the last
+    takes the lock on _LOCK_FILE before it reads the state, so it acts on the state the last
     run or resume left. After a failure, an escalation, a budget
     stop, or an interrupt, the run enters the stopped node with the undelivered
     handoff. After a park, the run follows the gate's
@@ -573,7 +573,7 @@ def resume_run(
     """
     user_configuration = _load_user_configuration_for_run(directory)
     with _lock(directory):
-        state = load_state(directory)
+        state = _load_state(directory)
         run_record = get_run_record(state)
         if not run_record.is_dir():
             raise NothingToResume(f"no run record at {run_record}; nothing to resume")
@@ -699,7 +699,7 @@ def _check_instruction(
 def is_in_progress(directory: Path) -> bool:
     """Return whether a run holds the lock in the directory."""
     try:
-        with (directory / LOCK_FILE).open() as lock_file:
+        with (directory / _LOCK_FILE).open() as lock_file:
             fcntl.flock(lock_file, fcntl.LOCK_SH | fcntl.LOCK_NB)
     except FileNotFoundError:
         return False
@@ -710,10 +710,10 @@ def is_in_progress(directory: Path) -> bool:
 
 @contextmanager
 def _lock(directory: Path) -> Iterator[None]:
-    """Hold the exclusive lock on LOCK_FILE. The kernel releases the lock when the process dies."""
-    (directory / LOCK_FILE).parent.mkdir(exist_ok=True)
-    deadline = time.monotonic() + LOCK_RETRY_TIMEOUT_SECONDS
-    with (directory / LOCK_FILE).open("a") as lock_file:
+    """Hold the exclusive lock on _LOCK_FILE. The kernel releases the lock when the process dies."""
+    (directory / _LOCK_FILE).parent.mkdir(exist_ok=True)
+    deadline = time.monotonic() + _LOCK_RETRY_TIMEOUT_SECONDS
+    with (directory / _LOCK_FILE).open("a") as lock_file:
         while True:
             try:
                 fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -722,7 +722,7 @@ def _lock(directory: Path) -> Iterator[None]:
                 # A lock sample holds the lock for an instant.
                 if time.monotonic() >= deadline:
                     raise RunInProgress(f"a run is already in progress in {directory}") from None
-                time.sleep(LOCK_RETRY_INTERVAL_SECONDS)
+                time.sleep(_LOCK_RETRY_INTERVAL_SECONDS)
         yield
 
 
@@ -745,7 +745,7 @@ def _run_nodes(
     state.setdefault("spent_cost", 0.0)
     state.setdefault("node_runs", {})
     diverted_nodes: set[str] = set()
-    run_context = RunContext(
+    run_context = _RunContext(
         workflow,
         state,
         directory,
@@ -792,7 +792,7 @@ def _run_nodes(
 
 
 def _park_at_gate(
-    run_context: RunContext,
+    run_context: _RunContext,
     node_name: str,
     handoff: tuple[str, str] | None,
     question: str,
@@ -811,7 +811,7 @@ def _park_at_gate(
 
 
 def _escalate_run(
-    run_context: RunContext,
+    run_context: _RunContext,
     node_name: str,
     handoff: tuple[str, str] | None,
     message: str,
@@ -831,7 +831,7 @@ def _escalate_run(
 
 
 def _stop_run_on_budget(
-    run_context: RunContext,
+    run_context: _RunContext,
     node_name: str,
     handoff: tuple[str, str] | None,
     message: str,
@@ -843,7 +843,7 @@ def _stop_run_on_budget(
 
 
 def _divert_at_visit_limit(
-    run_context: RunContext,
+    run_context: _RunContext,
     node_name: str,
     node_definition: NodeDefinition,
     handoff: tuple[str, str] | None,
@@ -880,7 +880,7 @@ def _divert_at_visit_limit(
 
 
 def _check_budget_limits(
-    run_context: RunContext,
+    run_context: _RunContext,
     node_name: str,
     handoff: tuple[str, str] | None,
     time_limits: dict[str, float],
@@ -905,11 +905,11 @@ def _check_budget_limits(
 
 
 def _run_node_and_add_spent_amounts(
-    run_context: RunContext,
+    run_context: _RunContext,
     node_name: str,
     node_definition: NodeDefinition,
     handoff: tuple[str, str] | None,
-) -> tuple[str, NodeRunResult]:
+) -> tuple[str, _NodeRunResult]:
     """Run the node, add its time and cost to the spent amounts, and return its node run name and result."""
     spent_time = run_context.state["spent_time"]
     # _take_session runs before _name_next_node_run saves the state, so the saved state holds
@@ -965,12 +965,12 @@ def _run_node_and_add_spent_amounts(
 
 
 def _end_node_run_and_find_target(
-    run_context: RunContext,
+    run_context: _RunContext,
     node_name: str,
     node_run_name: str,
     node_definition: NodeDefinition,
     handoff: tuple[str, str] | None,
-    result: NodeRunResult,
+    result: _NodeRunResult,
 ) -> str:
     """End the node run and return the node the run enters next; an escalation stops the run."""
     escalation = result.escalation
@@ -991,7 +991,7 @@ def _end_node_run_and_find_target(
         )
         if target != ESCALATE:
             return target
-        escalation = EscalationStop(
+        escalation = _EscalationStop(
             node_name,
             _compose_stop_message(node_name, result.outcome, result.handoff),
         )
@@ -1019,7 +1019,7 @@ def _choose_next_handoff(
     node_name: str,
     node_definition: NodeDefinition,
     handoff: tuple[str, str] | None,
-    result: NodeRunResult,
+    result: _NodeRunResult,
     target: str,
 ) -> tuple[str, str] | None:
     """Return the handoff the next node receives."""
@@ -1042,7 +1042,7 @@ def _compose_stop_message(node_name: str, outcome: str, handoff: str | None) -> 
 
 
 def _stop_run(
-    run_context: RunContext,
+    run_context: _RunContext,
     node_name: str,
     handoff: tuple[str, str] | None,
     stop_reason: str,
@@ -1079,7 +1079,7 @@ def _stop_run(
         "stop",
         reason=stop_reason,
         node=reported_node,
-        **{key: run_context.state[key] for key in SPENT_AMOUNT_KEYS},
+        **{key: run_context.state[key] for key in _SPENT_AMOUNT_KEYS},
         **({} if message is None else {"message": message}),
         **({} if question is None else {"question": question}),
     )
@@ -1107,7 +1107,7 @@ def _append_journal_event(run_record: Path, event_kind: str, **fields: Any) -> N
         journal_file.write(line)
 
 
-def _name_next_node_run(run_context: RunContext, node_name: str) -> str:
+def _name_next_node_run(run_context: _RunContext, node_name: str) -> str:
     """Count one more node run of the node and name it: <node>#<n>, n from 1 and never reset.
 
     The state is saved before the name is used, so a resume after an interruption
@@ -1115,7 +1115,7 @@ def _name_next_node_run(run_context: RunContext, node_name: str) -> str:
     """
     node_run_counts = run_context.state["node_runs"]
     node_run_counts[node_name] = node_run_counts.get(node_name, 0) + 1
-    save_state(run_context.state, run_context.directory)
+    _save_state(run_context.state, run_context.directory)
     return f"{node_name}#{node_run_counts[node_name]}"
 
 
@@ -1129,13 +1129,13 @@ def build_run_record_file_path(run_record: Path, node_run_name: str, suffix: str
     return run_record / f"{node_run_name}.{suffix}"
 
 
-def build_run_state_file_path(directory: Path, node_run_name: str, suffix: str) -> Path:
+def _build_run_state_file_path(directory: Path, node_run_name: str, suffix: str) -> Path:
     """Return the path of a node run file of the run state directory: `<node run>.<suffix>`."""
-    return directory / RUN_STATE_DIR / f"{node_run_name}.{suffix}"
+    return directory / _RUN_STATE_DIR / f"{node_run_name}.{suffix}"
 
 
 def _take_session(
-    run_context: RunContext, node_name: str, node_definition: NodeDefinition
+    run_context: _RunContext, node_name: str, node_definition: NodeDefinition
 ) -> str | None:
     """Pop and return the stored agent session of the node, else the one a cut node run left."""
     stored_session = cast(str | None, run_context.state.get("sessions", {}).pop(node_name, None))
@@ -1145,7 +1145,7 @@ def _take_session(
 
 
 def _read_cut_session(
-    run_context: RunContext, node_name: str, node_definition: NodeDefinition
+    run_context: _RunContext, node_name: str, node_definition: NodeDefinition
 ) -> str | None:
     """Return the session of the node's latest node run when it has no `end` event.
 
@@ -1167,7 +1167,7 @@ def _read_cut_session(
     if "end" in event_kinds:
         return None
     try:
-        stdout_lines = read_stdout_lines(run_context.run_record, node_run_name)
+        stdout_lines = _read_stdout_lines(run_context.run_record, node_run_name)
     except (OSError, UnicodeDecodeError):
         stdout_lines = []
     harness = find_harness(
@@ -1188,7 +1188,7 @@ def _read_cut_session(
 
 
 def _store_interrupted_session(
-    run_context: RunContext,
+    run_context: _RunContext,
     node_run_name: str,
     node_definition: NodeDefinition,
     resumed_session: str | None,
@@ -1207,7 +1207,7 @@ def _store_interrupted_session(
     run_context.state.setdefault("sessions", {})[node_name] = session
     if session != resumed_session:
         _store_session_cost(run_context.state, node_name, 0.0)
-    save_state(run_context.state, run_context.directory)
+    _save_state(run_context.state, run_context.directory)
 
 
 def _collect_delivered_slots(
@@ -1218,7 +1218,7 @@ def _collect_delivered_slots(
 
 
 def _start_node_run(
-    run_context: RunContext,
+    run_context: _RunContext,
     node_run_name: str,
     node_definition: NodeDefinition,
     handoff: tuple[str, str] | None,
@@ -1266,7 +1266,7 @@ def _build_head_field(directory: Path, node_definition: NodeDefinition) -> dict[
 
 
 def _end_node_run(
-    run_context: RunContext,
+    run_context: _RunContext,
     node_run_name: str,
     node_definition: NodeDefinition,
     progress_word: str,
@@ -1294,9 +1294,9 @@ def _end_node_run(
                 run_context.state.setdefault("sessions", {})[node_name] = session
             if writes_slot:
                 run_context.state.setdefault("store", {})[node_definition["store"]] = handoff
-            save_state(run_context.state, run_context.directory)
+            _save_state(run_context.state, run_context.directory)
     spent_amounts = (
-        {} if map_name is not None else {key: run_context.state[key] for key in SPENT_AMOUNT_KEYS}
+        {} if map_name is not None else {key: run_context.state[key] for key in _SPENT_AMOUNT_KEYS}
     )
     _record_event(
         run_context.run_record,
@@ -1340,7 +1340,7 @@ def _kill_descendant_pidfds(descendant_pidfds: list[int]) -> None:
         os.close(descendant_pidfd)
 
 
-def cancel_spawn(process: subprocess.Popen[bytes]) -> None:
+def _cancel_spawn(process: subprocess.Popen[bytes]) -> None:
     """Kill the process group and every descendant of the spawn, reap it, then remove its container.
 
     A gone process is no error.
@@ -1372,19 +1372,19 @@ def _cancel_spawn_at_hard_limit(process: subprocess.Popen[bytes]) -> None:
         with suppress(ProcessLookupError):
             os.killpg(process.pid, signal.SIGINT)
         with suppress(subprocess.TimeoutExpired):
-            process.wait(timeout=HARD_LIMIT_SIGINT_WAIT_SECONDS)
+            process.wait(timeout=_HARD_LIMIT_SIGINT_WAIT_SECONDS)
     finally:
-        cancel_spawn(process)
+        _cancel_spawn(process)
         _kill_descendant_pidfds(descendant_pidfds)
 
 
-def cancel_spawns_in_progress() -> None:
+def _cancel_spawns_in_progress() -> None:
     """Cancel every spawn in progress, then make _spawn refuse new ones until the fan-out ends."""
     with _SPAWNS_IN_PROGRESS_LOCK:
         _SPAWNS_REFUSED.set()
         spawns_in_progress = list(_SPAWNS_IN_PROGRESS)
     for process in spawns_in_progress:
-        cancel_spawn(process)
+        _cancel_spawn(process)
 
 
 def _build_spawn_failure(node_run_name: str, error: Exception | str) -> NodeFailure:
@@ -1401,7 +1401,7 @@ def _split_command(node_run_name: str, command: str | list[str]) -> list[str]:
 
 
 def _start_spawn(
-    run_context: RunContext,
+    run_context: _RunContext,
     node_run_name: str,
     command: str | list[str],
     env: dict[str, str] | None,
@@ -1426,7 +1426,7 @@ def _start_spawn(
             prompt_path.open("rb")
             if prompt is not None
             else nullcontext(subprocess.DEVNULL) as stdin,
-            # The lock spans the check, the start, and the add: cancel_spawns_in_progress sees the
+            # The lock spans the check, the start, and the add: _cancel_spawns_in_progress sees the
             # spawn or _spawn refuses it.
             _SPAWNS_IN_PROGRESS_LOCK,
         ):
@@ -1443,7 +1443,7 @@ def _start_spawn(
                 pass_fds=pass_fds,
             )
             _SPAWNS_IN_PROGRESS[process] = (
-                None if container_name is None else SpawnContainer(container_name, env)
+                None if container_name is None else _SpawnContainer(container_name, env)
             )
     except (OSError, ValueError, IndexError) as error:
         raise _build_spawn_failure(node_run_name, error) from error
@@ -1454,7 +1454,7 @@ def _start_spawn(
 
 
 def _spawn(
-    run_context: RunContext,
+    run_context: _RunContext,
     node_run_name: str,
     command: str | list[str],
     spent_time: float,
@@ -1471,10 +1471,10 @@ def _spawn(
     A spawn of podman run receives the name of its container, which a cancellation removes with
     podman in env.
     When the spent time reaches the hard limit, _spawn sends SIGINT to the process group of the
-    spawn, waits up to HARD_LIMIT_SIGINT_WAIT_SECONDS for the spawn to exit, and cancels it.
+    spawn, waits up to _HARD_LIMIT_SIGINT_WAIT_SECONDS for the spawn to exit, and cancels it.
     An interrupt during the spawn or during this wait cancels the spawn at once, and _spawn raises
     KeyboardInterrupt. _spawn also raises KeyboardInterrupt for a spawn that
-    cancel_spawns_in_progress cancelled or refused.
+    _cancel_spawns_in_progress cancelled or refused.
     """
     hard_time_limit = run_context.hard_time_limit
     timeout = None if hard_time_limit is None else hard_time_limit - spent_time
@@ -1491,7 +1491,7 @@ def _spawn(
             f"node '{parse_node_name(node_run_name)}': hard time limit of {hard_time_limit:g} s reached"
         ) from None
     except KeyboardInterrupt:
-        cancel_spawn(process)
+        _cancel_spawn(process)
         raise
     finally:
         with _SPAWNS_IN_PROGRESS_LOCK:
@@ -1503,7 +1503,7 @@ def _spawn(
 
 
 def _spawn_in_container(
-    run_context: RunContext,
+    run_context: _RunContext,
     node_run_name: str,
     node_definition: NodeDefinition,
     command: str | list[str],
@@ -1525,7 +1525,7 @@ def _spawn_in_container(
     """
     command_argv = _split_command(node_run_name, command)
     target_directory = os.path.realpath(run_context.directory)
-    home_directory = build_run_state_file_path(
+    home_directory = _build_run_state_file_path(
         run_context.directory, node_run_name, "home"
     ).absolute()
     access = resolve_access(node_definition, run_context.workflow["defaults"])
@@ -1663,15 +1663,15 @@ def _read_container_start_failure_reason(
     """Return the reason that catatonit or podman gives on the first stderr line, else None.
 
     catatonit gives it with exit code 1 when it cannot start the command. podman gives it with a
-    PODMAN_ERROR_EXIT_CODES code on its own error.
+    _PODMAN_ERROR_EXIT_CODES code on its own error.
     """
     stderr_path = build_run_record_file_path(run_record, node_run_name, "stderr")
     first_line = _read_node_run_output_text(stderr_path).partition("\n")[0]
-    if exit_code == 1 and first_line.startswith(CATATONIT_LINE_PREFIX):
-        _, marker, reason = first_line.partition(CATATONIT_EXEC_FAILURE_MARKER)
+    if exit_code == 1 and first_line.startswith(_CATATONIT_LINE_PREFIX):
+        _, marker, reason = first_line.partition(_CATATONIT_EXEC_FAILURE_MARKER)
         return reason if marker else None
-    if exit_code in PODMAN_ERROR_EXIT_CODES and first_line.startswith(PODMAN_ERROR_LINE_PREFIX):
-        return first_line.removeprefix(PODMAN_ERROR_LINE_PREFIX)
+    if exit_code in _PODMAN_ERROR_EXIT_CODES and first_line.startswith(_PODMAN_ERROR_LINE_PREFIX):
+        return first_line.removeprefix(_PODMAN_ERROR_LINE_PREFIX)
     return None
 
 
@@ -1688,25 +1688,25 @@ def _format_command_handoff(
     for stream, path in output_paths.items():
         lines = split_at_newlines(_read_node_run_output_text(path))
         if lines:
-            sections.append("\n".join([f"{stream}:", *lines[-COMMAND_HANDOFF_OUTPUT_LINE_LIMIT:]]))
+            sections.append("\n".join([f"{stream}:", *lines[-_COMMAND_HANDOFF_OUTPUT_LINE_LIMIT:]]))
     return "\n\n".join(sections)
 
 
 def _write_node_run_text_file(directory: Path, node_run_name: str, suffix: str, text: str) -> str:
     """Write the text in UTF-8 to the run state file with the suffix and return its absolute path."""
-    file_path = build_run_state_file_path(directory, node_run_name, suffix).absolute()
+    file_path = _build_run_state_file_path(directory, node_run_name, suffix).absolute()
     file_path.write_text(text, encoding="utf-8")
     return str(file_path)
 
 
 def _run_command(
-    run_context: RunContext,
+    run_context: _RunContext,
     node_run_name: str,
     node_definition: NodeDefinition,
     handoff: tuple[str, str] | None,
     delivered_slots: dict[str, str],
     spent_time: float,
-) -> NodeRunResult:
+) -> _NodeRunResult:
     """Run the command. A node run that ends with `fail` reports a handoff. A command node reports no cost.
 
     A script node spawns its resolved script file, and the shebang of the file selects the
@@ -1722,7 +1722,7 @@ def _run_command(
     """
     env = _read_environment_without_node_run_file_variables()
     if "read" in node_definition:
-        store_directory = build_run_state_file_path(
+        store_directory = _build_run_state_file_path(
             run_context.directory, node_run_name, "store"
         ).absolute()
         store_directory.mkdir()
@@ -1752,14 +1752,14 @@ def _run_command(
     else:
         process = _spawn(run_context, node_run_name, command, spent_time, env)
     if process.returncode == 0:
-        return NodeRunResult("pass", None, 0.0)
+        return _NodeRunResult("pass", None, 0.0)
     if in_container:
         reason = _read_container_start_failure_reason(
             run_context.run_record, node_run_name, process.returncode
         )
         if reason is not None:
             raise _build_spawn_failure(node_run_name, reason)
-    return NodeRunResult(
+    return _NodeRunResult(
         "fail",
         _format_command_handoff(node_run_name, command, process.returncode, run_context.run_record),
         0.0,
@@ -1767,14 +1767,14 @@ def _run_command(
 
 
 def _run_node_by_kind(
-    run_context: RunContext,
+    run_context: _RunContext,
     node_run_name: str,
     node_definition: NodeDefinition,
     handoff: tuple[str, str] | None,
     delivered_slots: dict[str, str],
     resumed_session: str | None,
     spent_time: float,
-) -> NodeRunResult:
+) -> _NodeRunResult:
     """Run the node as an agent node, a map node, or a command node."""
     if "agent" in node_definition:
         return _run_agent(
@@ -1799,7 +1799,7 @@ def _run_node_by_kind(
 
 
 def _run_fanned_out_node(
-    run_context: RunContext,
+    run_context: _RunContext,
     fanned_out_node: str,
     fanned_out_run_name: str,
     resumed_session: str | None,
@@ -1807,7 +1807,7 @@ def _run_fanned_out_node(
     map_name: str,
     handoff: tuple[str, str] | None,
     spent_time: float,
-) -> tuple[NodeRunResult, str]:
+) -> tuple[_NodeRunResult, str]:
     """Run one fanned-out node and return its node run result and its handoff block."""
     fanned_out_definition = run_context.workflow["nodes"][fanned_out_node]
     _start_node_run(
@@ -1835,7 +1835,7 @@ def _run_fanned_out_node(
         block_body = result.handoff
     except NodeFailure as error:
         # A fanned-out node's failure counts as not passing and never escalates; the run continues.
-        result = NodeRunResult("fail", None, error.cost, error.session)
+        result = _NodeRunResult("fail", None, error.cost, error.session)
         end_fields = {"failure": str(error)}
         target = None
         block_header = f"{fanned_out_node}: failure"
@@ -1855,12 +1855,12 @@ def _run_fanned_out_node(
     handoff_block = block_header if block_body is None else f"{block_header}\n{block_body}"
     if target == ESCALATE:
         stop_message = _compose_stop_message(fanned_out_node, result.outcome, result.handoff)
-        result = replace(result, escalation=EscalationStop(fanned_out_node, stop_message))
+        result = replace(result, escalation=_EscalationStop(fanned_out_node, stop_message))
     return result, handoff_block
 
 
 def _run_fan_out(
-    run_context: RunContext,
+    run_context: _RunContext,
     map_name: str,
     handoff: tuple[str, str] | None,
     spent_time: float,
@@ -1868,7 +1868,7 @@ def _run_fan_out(
     fanned_out_runs: list[str],
     fanned_out_sessions: list[str | None],
     fanned_out_delivered_slots: list[dict[str, str]],
-) -> tuple[tuple[NodeRunResult, ...], tuple[str, ...]]:
+) -> tuple[tuple[_NodeRunResult, ...], tuple[str, ...]]:
     """Run the fanned-out nodes in parallel and return their node run results and handoff blocks."""
     try:
         with ThreadPoolExecutor(max_workers=len(fanned_out_nodes)) as pool:
@@ -1895,7 +1895,7 @@ def _run_fan_out(
                 )
             except KeyboardInterrupt:
                 # Leaving the executor waits for the workers: cancel their spawns first.
-                cancel_spawns_in_progress()
+                _cancel_spawns_in_progress()
                 raise
     finally:
         _SPAWNS_REFUSED.clear()
@@ -1903,12 +1903,12 @@ def _run_fan_out(
 
 
 def _run_map(
-    run_context: RunContext,
+    run_context: _RunContext,
     node_run_name: str,
     node_definition: NodeDefinition,
     handoff: tuple[str, str] | None,
     spent_time: float,
-) -> NodeRunResult:
+) -> _NodeRunResult:
     map_name = parse_node_name(node_run_name)
     nodes = run_context.workflow["nodes"]
     fanned_out_nodes = node_definition["map"]
@@ -1934,7 +1934,7 @@ def _run_map(
         fanned_out_delivered_slots,
     )
     resolve = all if node_definition["resolve"] == "all" else any
-    return NodeRunResult(
+    return _NodeRunResult(
         "pass" if resolve(result.outcome == "pass" for result in fanned_out_results) else "fail",
         "\n\n".join(handoff_blocks),
         sum(result.cost for result in fanned_out_results),
@@ -1971,18 +1971,18 @@ def _build_agent_message(
     return "\n\n".join([*leading_blocks, *instruction_blocks])
 
 
-def read_stdout_lines(run_record: Path, node_run_name: str) -> list[str]:
+def _read_stdout_lines(run_record: Path, node_run_name: str) -> list[str]:
     """Read the lines a node run wrote to its stdout file in the run record, split at newlines only."""
     stdout_path = build_run_record_file_path(run_record, node_run_name, "stdout")
     return split_at_newlines(stdout_path.read_text(encoding="utf-8"))
 
 
 def _read_node_run_session(
-    run_context: RunContext, harness: Harness, node_run_name: str, resumed_session: str | None
+    run_context: _RunContext, harness: Harness, node_run_name: str, resumed_session: str | None
 ) -> str | None:
     """Return the agent session the node run's stdout names, else the one the node run resumed."""
     return (
-        harness.read_session(read_stdout_lines(run_context.run_record, node_run_name))
+        harness.read_session(_read_stdout_lines(run_context.run_record, node_run_name))
         or resumed_session
     )
 
@@ -2004,13 +2004,13 @@ def _read_output_cost(
 ) -> float:
     """Return what the spawn spent, whether or not its output holds a result."""
     try:
-        return harness.read_result(invocation, read_stdout_lines(run_record, node_run_name))[1]
+        return harness.read_result(invocation, _read_stdout_lines(run_record, node_run_name))[1]
     except NodeFailure as read_failure:
         return read_failure.cost
 
 
 def _read_usage_cost(
-    run_context: RunContext,
+    run_context: _RunContext,
     harness: Harness,
     invocation: AgentInvocation,
     harness_command: list[str],
@@ -2022,7 +2022,7 @@ def _read_usage_cost(
 
     The window covers whole seconds, and its end is exclusive.
     """
-    session = harness.read_session(read_stdout_lines(run_context.run_record, node_run_name))
+    session = harness.read_session(_read_stdout_lines(run_context.run_record, node_run_name))
     if session is None:
         return 0.0
     window_start = spawn_started.replace(microsecond=0)
@@ -2039,7 +2039,7 @@ def _read_usage_cost(
 
 
 def _read_spawn_cost(
-    run_context: RunContext,
+    run_context: _RunContext,
     harness: Harness,
     invocation: AgentInvocation,
     harness_command: list[str],
@@ -2127,7 +2127,7 @@ def _store_spawn_session_cost(
 
 
 def _add_cost_and_session_to_failure(
-    run_context: RunContext,
+    run_context: _RunContext,
     error: NodeFailure,
     harness: Harness,
     invocation: AgentInvocation,
@@ -2153,7 +2153,7 @@ def _read_harness_read_only_paths(invocation: AgentInvocation, harness_name: str
 
 
 def _spawn_agent(
-    run_context: RunContext,
+    run_context: _RunContext,
     harness_name: str,
     invocation: AgentInvocation,
     node_run_name: str,
@@ -2188,7 +2188,7 @@ def _spawn_agent(
 
 
 def _spawn_agent_and_add_cost_to_failure(
-    run_context: RunContext,
+    run_context: _RunContext,
     harness_name: str,
     harness: Harness,
     invocation: AgentInvocation,
@@ -2238,16 +2238,16 @@ def _build_fallback_invocation(
 
 
 def _read_outcome_and_handoff(
-    run_context: RunContext,
+    run_context: _RunContext,
     harness: Harness,
     invocation: AgentInvocation,
     node_definition: NodeDefinition,
     node_run_name: str,
     resumed_cost: float,
     spawn_usage_cost: float,
-) -> NodeRunResult:
+) -> _NodeRunResult:
     """Return the outcome, the handoff, the cost, and the agent session of a finished spawn."""
-    stdout_lines = read_stdout_lines(run_context.run_record, node_run_name)
+    stdout_lines = _read_stdout_lines(run_context.run_record, node_run_name)
     try:
         structured_output, cost = harness.read_result(invocation, stdout_lines)
     except NodeFailure as error:
@@ -2266,7 +2266,7 @@ def _read_outcome_and_handoff(
             cost,
         )
     handoff_text = structured_output.get("handoff")
-    return NodeRunResult(
+    return _NodeRunResult(
         structured_output["outcome"],
         str(handoff_text) if handoff_text is not None else None,
         cost + resumed_cost,
@@ -2275,14 +2275,14 @@ def _read_outcome_and_handoff(
 
 
 def _run_agent(
-    run_context: RunContext,
+    run_context: _RunContext,
     node_run_name: str,
     node_definition: NodeDefinition,
     delivered_slots: dict[str, str],
     handoff: tuple[str, str] | None,
     spent_time: float,
     resumed_session: str | None,
-) -> NodeRunResult:
+) -> _NodeRunResult:
     """Run the agent and return what the node run produced.
 
     The harness reads the result from the JSONL events the agent writes to stdout. A resumed
@@ -2305,8 +2305,8 @@ def _run_agent(
         handoff,
         run_context.state,
         resumed_session,
-        build_run_state_file_path(run_context.directory, node_run_name, "schema.json").absolute(),
-        build_run_state_file_path(run_context.directory, node_run_name, "agent").absolute(),
+        _build_run_state_file_path(run_context.directory, node_run_name, "schema.json").absolute(),
+        _build_run_state_file_path(run_context.directory, node_run_name, "agent").absolute(),
         read_run_git_directory(run_context.directory),
         read_working_tree_git_directory(run_context.directory),
         find_home_mount_source(
@@ -2422,7 +2422,7 @@ def _parse_agent_definition(definition_text: str) -> dict[str, str]:
 
 
 def _write_state(
-    run_context: RunContext,
+    run_context: _RunContext,
     node_name: str,
     handoff: tuple[str, str] | None,
     stop_reason: str | None = None,
@@ -2434,19 +2434,19 @@ def _write_state(
         stopped=stop_reason,
         reason=error_message,
     )
-    save_state(run_context.state, run_context.directory)
+    _save_state(run_context.state, run_context.directory)
 
 
-def save_state(state: dict[str, Any], directory: Path) -> None:
-    """Replace STATE_FILE with the state; None-valued keys are dropped.
+def _save_state(state: dict[str, Any], directory: Path) -> None:
+    """Replace _STATE_FILE with the state; None-valued keys are dropped.
 
     A reader sees the previous or the next complete state.
     """
     written_text = json.dumps({key: value for key, value in state.items() if value is not None})
     with tempfile.NamedTemporaryFile(
-        "w", dir=directory / RUN_STATE_DIR, delete_on_close=False
+        "w", dir=directory / _RUN_STATE_DIR, delete_on_close=False
     ) as temporary_file:
         temporary_file.write(written_text)
         temporary_file.close()
         # NamedTemporaryFile ignores the missing file when it deletes on exit.
-        os.replace(temporary_file.name, directory / STATE_FILE)
+        os.replace(temporary_file.name, directory / _STATE_FILE)

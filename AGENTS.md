@@ -65,6 +65,8 @@ The longer a name lives, the more specific and explicit it is. A shorter name is
 
 A function name includes a verb, because a function does something. `get_lines()` reads or computes lines and returns them. An accessory function that only returns a stored member is a rare exception: `lines()` communicates that it hands back the member as-is, without doing work to get it.
 
+A module-level name of `src/workgraph/` is a function, a class, or a constant that a module defines at its top level. A module-level name is public only when another module of the package uses it. Every other module-level name starts with an underscore. A use in `tests/` does not make a name public. A module imports no private name of another module. A name that two modules need is public. `docs/adr/0005-public-names.md` lists the names that stay public without such a use.
+
 ## Testing
 
 - `uv run pytest tests/unit` runs the unit tests.

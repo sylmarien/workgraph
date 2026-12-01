@@ -32,8 +32,8 @@ from workgraph.workflow import (
 )
 
 NODE_RUN_FILE_VARIABLES = ("WORKGRAPH_STORE", "WORKGRAPH_HANDOFF", "WORKGRAPH_INSTRUCTION")
-MAX_ENV_FILE_LINE_BYTES = 65535
-NETWORK_HOOK_PATH = Path(__file__).with_name("network_hook.py")
+_MAX_ENV_FILE_LINE_BYTES = 65535
+_NETWORK_HOOK_PATH = Path(__file__).with_name("network_hook.py")
 
 
 class SandboxingError(Exception):
@@ -41,7 +41,7 @@ class SandboxingError(Exception):
 
 
 @dataclass(frozen=True)
-class ContainerMount:
+class _ContainerMount:
     """A mount of the container: a bind mount of the source, or an empty tmpfs when the source is None."""
 
     source: str | None
@@ -49,7 +49,7 @@ class ContainerMount:
     read_only: bool
 
 
-class PreparedEntry(NamedTuple):
+class _PreparedEntry(NamedTuple):
     """An entry of a prepared mount: its path relative to the source, and its copy."""
 
     path: str
@@ -65,7 +65,7 @@ class PreparedDirectory:
     """
 
     path: str
-    entries: tuple[PreparedEntry, ...]
+    entries: tuple[_PreparedEntry, ...]
     created_directories: tuple[str, ...]
 
     def has_file_source(self) -> bool:
@@ -79,7 +79,7 @@ class PreparedDirectory:
         )
 
 
-class RunGitSource(NamedTuple):
+class _RunGitSource(NamedTuple):
     """The path that "@tree" or "@git" resolves to, or the description of its missing source."""
 
     path: str | None
@@ -101,7 +101,7 @@ class LeftoverContainer(NamedTuple):
     node_run: str | None
 
 
-class StartCheckResult(NamedTuple):
+class _StartCheckResult(NamedTuple):
     """The mounts, the harness commands, and the variable entries of the start check.
 
     The mounts are keyed by catalog name. The skipped mounts are the optional mounts with a
@@ -193,7 +193,7 @@ def run_start_check(
     user_configuration: UserConfiguration,
     target_directory: str,
     run_state_directory: str,
-) -> StartCheckResult:
+) -> _StartCheckResult:
     """Raise SandboxingError unless the podman image exists and the access of every node can mount.
 
     It returns the resolved mounts, the skipped mounts, the resolved harness commands, the resolved
@@ -202,18 +202,18 @@ def run_start_check(
     image = cast(str, user_configuration.podman_image)
     if _run_podman_quietly("image", "exists", image) != 0:
         raise SandboxingError(f"image {image} is not present; pull it with podman pull {image}")
-    return check_node_access(
+    return _check_node_access(
         workflow_name, workflow, user_configuration, target_directory, run_state_directory
     )
 
 
-def check_node_access(
+def _check_node_access(
     workflow_name: str,
     workflow: WorkflowDefinition,
     user_configuration: UserConfiguration,
     target_directory: str,
     run_state_directory: str,
-) -> StartCheckResult:
+) -> _StartCheckResult:
     """Raise SandboxingError unless the access of every agent node, command node, and script node can mount.
 
     It expands the groups of each access, visits the nodes in file order and the names of each
@@ -266,7 +266,7 @@ def check_node_access(
                 mount = user_configuration.mounts.get(access_name)
                 if mount is not None and access_name not in node_mounts:
                     skipped_mounts.setdefault(access_name, mount)
-    return StartCheckResult(
+    return _StartCheckResult(
         resolved_mounts,
         skipped_mounts,
         resolved_harness_commands,
@@ -285,7 +285,7 @@ def _check_node_variables(
     """Raise SandboxingError for a variable that two variable entries of an access set, and for a missing host variable.
 
     It also raises it for a resolved value that holds a line break, and for a variable line
-    `<variable>=<value>` longer than MAX_ENV_FILE_LINE_BYTES bytes, which are the two tests of rule 3
+    `<variable>=<value>` longer than _MAX_ENV_FILE_LINE_BYTES bytes, which are the two tests of rule 3
     of the variable rules.
     It keeps each variable entry of the access in resolved_variables, with each host variable
     replaced by its value. An optional entry skips a missing host variable, and the check appends
@@ -319,10 +319,10 @@ def _check_node_variables(
                 raise SandboxingError(
                     f"{message_prefix}variable {variable} of '{access_name}' holds a line break"
                 )
-            if len(os.fsencode(f"{variable}={resolved_value}")) > MAX_ENV_FILE_LINE_BYTES:
+            if len(os.fsencode(f"{variable}={resolved_value}")) > _MAX_ENV_FILE_LINE_BYTES:
                 raise SandboxingError(
                     f"{message_prefix}variable {variable} of '{access_name}' "
-                    f"is longer than {MAX_ENV_FILE_LINE_BYTES} bytes"
+                    f"is longer than {_MAX_ENV_FILE_LINE_BYTES} bytes"
                 )
             resolved_values[variable] = resolved_value
         resolved_variables[access_name] = ResolvedVariableEntry(resolved_values)
@@ -378,7 +378,7 @@ def _expand_groups(access_names: list[str], groups: dict[str, list[str]]) -> lis
     return list(dict.fromkeys(expanded_names))
 
 
-def _resolve_run_git_sources(target_directory: str) -> dict[str, RunGitSource]:
+def _resolve_run_git_sources(target_directory: str) -> dict[str, _RunGitSource]:
     """Map "@tree" to the run working tree and "@git" to the run git directory."""
     directory = Path(target_directory)
     run_git_paths = {
@@ -386,9 +386,11 @@ def _resolve_run_git_sources(target_directory: str) -> dict[str, RunGitSource]:
         "@git": read_run_git_directory(directory),
     }
     return {
-        source: RunGitSource(None, f"source {source}: {target_directory} is in no git working tree")
+        source: _RunGitSource(
+            None, f"source {source}: {target_directory} is in no git working tree"
+        )
         if run_git_path is None
-        else RunGitSource(os.path.normpath(run_git_path), None)
+        else _RunGitSource(os.path.normpath(run_git_path), None)
         for source, run_git_path in run_git_paths.items()
     }
 
@@ -397,7 +399,7 @@ def _check_node_mounts(
     message_prefix: str,
     access_names: list[str],
     user_configuration: UserConfiguration,
-    run_git_sources: dict[str, RunGitSource],
+    run_git_sources: dict[str, _RunGitSource],
     script_node_paths: set[str],
     run_state_directory: str,
 ) -> dict[str, Mount]:
@@ -510,7 +512,7 @@ def _get_prepared_directory(mount: Mount, prepared_directory_path: str) -> Prepa
     """
     mount_copy = bool(mount.copy)
     if not os.path.isdir(mount.source):
-        return PreparedDirectory(prepared_directory_path, (PreparedEntry(".", mount_copy),), ())
+        return PreparedDirectory(prepared_directory_path, (_PreparedEntry(".", mount_copy),), ())
     matches_and_copies = [
         (_match_patterns(mount.source, [pattern]), copy)
         for pattern, copy in _list_include_items(mount)
@@ -560,7 +562,7 @@ def _get_prepared_directory(mount: Mount, prepared_directory_path: str) -> Prepa
     )
     return PreparedDirectory(
         prepared_directory_path,
-        tuple(PreparedEntry(path, copy) for path, copy in sorted(entry_copies.items())),
+        tuple(_PreparedEntry(path, copy) for path, copy in sorted(entry_copies.items())),
         tuple(sorted(created_directories)),
     )
 
@@ -797,7 +799,7 @@ def list_container_mounts(
     harness_read_only_paths: list[str],
     target_directory: str,
     home_directory: Path,
-) -> list[ContainerMount]:
+) -> list[_ContainerMount]:
     """Return the mounts of the access, the home directory, the read-only paths, then the empty tmpfs.
 
     It expands the groups of the access and mounts the expanded names in order. A prepared mount
@@ -821,7 +823,7 @@ def list_container_mounts(
     home_container_mounts = (
         []
         if normalized_host_home_path in access_destinations
-        else [ContainerMount(str(home_directory), host_home_path, False)]
+        else [_ContainerMount(str(home_directory), host_home_path, False)]
     )
     read_only_paths = [env[name] for name in _list_node_run_file_variables(env)]
     if script_path is not None:
@@ -834,19 +836,19 @@ def list_container_mounts(
     tmpfs_container_mounts = (
         []
         if target_directory_is_host_home_path or target_directory_is_mounted
-        else [ContainerMount(None, target_directory, False)]
+        else [_ContainerMount(None, target_directory, False)]
     )
     return [
         *access_container_mounts,
         *home_container_mounts,
-        *(ContainerMount(path, path, True) for path in read_only_paths),
+        *(_ContainerMount(path, path, True) for path in read_only_paths),
         *tmpfs_container_mounts,
     ]
 
 
 def _list_mount_container_mounts(
     mount: Mount, access_destinations: list[str]
-) -> list[ContainerMount]:
+) -> list[_ContainerMount]:
     """Return the container mounts of a mount: itself, or the prepared directory then the bound entries.
 
     A bound file source is the single entry "." and mounts as a bound mount. It leaves out a bound
@@ -856,11 +858,11 @@ def _list_mount_container_mounts(
     if prepared_directory is None or (
         prepared_directory.has_file_source() and not prepared_directory.entries[0].copy
     ):
-        return [ContainerMount(mount.source, mount.destination, mount.read_only)]
+        return [_ContainerMount(mount.source, mount.destination, mount.read_only)]
     return [
-        ContainerMount(prepared_directory.path, mount.destination, mount.read_only),
+        _ContainerMount(prepared_directory.path, mount.destination, mount.read_only),
         *(
-            ContainerMount(os.path.join(mount.source, entry), entry_destination, mount.read_only)
+            _ContainerMount(os.path.join(mount.source, entry), entry_destination, mount.read_only)
             for entry, copy in prepared_directory.entries
             if not copy
             and (entry_destination := os.path.join(mount.destination, entry))
@@ -869,7 +871,7 @@ def _list_mount_container_mounts(
     ]
 
 
-def create_home_directory(home_directory: Path, container_mounts: list[ContainerMount]) -> None:
+def create_home_directory(home_directory: Path, container_mounts: list[_ContainerMount]) -> None:
     """Create the home directory when a mount has it as source, and in it the mount points under the host home path."""
     home_source = str(home_directory)
     if not any(container_mount.source == home_source for container_mount in container_mounts):
@@ -892,7 +894,7 @@ def build_podman_argv(
     node_run_name: str,
     user_configuration: UserConfiguration,
     target_directory: str,
-    container_mounts: list[ContainerMount],
+    container_mounts: list[_ContainerMount],
     env: dict[str, str],
     home_variables: dict[str, str],
     command_argv: list[str],
@@ -1003,7 +1005,7 @@ def write_network_hook_file(
     hook_argv = [
         sys.executable,
         "-I",
-        str(NETWORK_HOOK_PATH),
+        str(_NETWORK_HOOK_PATH),
         str(descriptor_socket_path),
         ip_path,
         *(str(port) for port in list_pinned_ports(pinned_pairs)),
@@ -1026,7 +1028,7 @@ def _quote_mount_field(field: str) -> str:
     return field
 
 
-def _format_mount_option(container_mount: ContainerMount) -> str:
+def _format_mount_option(container_mount: _ContainerMount) -> str:
     destination = f"destination={container_mount.destination}"
     if container_mount.source is None:
         fields = ["type=tmpfs", destination, "U=true"]

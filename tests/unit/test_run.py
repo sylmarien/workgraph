@@ -14,26 +14,24 @@ from typing import Any
 
 import pytest
 
-from tests.helpers import find_run_record, write_workflow
+from tests.helpers import RUN_STATE_DIR, STATE_FILE, find_run_record, write_workflow
 from workgraph.harness.harness import iter_jsonl_events
 from workgraph.run import (
-    RUN_STATE_DIR,
-    STATE_FILE,
     RecordError,
-    cancel_spawn,
-    cancel_spawns_in_progress,
+    _cancel_spawn,
+    _cancel_spawns_in_progress,
+    _read_stdout_lines,
+    _save_state,
     compute_cost_limit,
     compute_time_limits,
     read_journal,
     read_state,
-    read_stdout_lines,
     run_workflow,
-    save_state,
 )
-from workgraph.workflow import Budget, WorkflowDefinition, load_workflow
+from workgraph.workflow import WorkflowDefinition, _Budget, load_workflow
 
 
-def build_budgeted_workflow(budget: Budget) -> WorkflowDefinition:
+def build_budgeted_workflow(budget: _Budget) -> WorkflowDefinition:
     """Build a workflow that holds a start node name, no nodes, and the budget."""
     return {"start": "check", "defaults": {}, "nodes": {}, "budget": budget, "path": "/check.toml"}
 
@@ -82,7 +80,7 @@ SECOND_STATE = {"workflow": "loop", "node": "fix", "run_record": "/records/defau
 
 def save_first_state(directory: Path) -> None:
     (directory / RUN_STATE_DIR).mkdir(parents=True)
-    save_state(FIRST_STATE, directory)
+    _save_state(FIRST_STATE, directory)
 
 
 def list_run_directory(directory: Path) -> list[str]:
@@ -102,7 +100,7 @@ def test_save_state_shows_a_reader_the_previous_state_until_it_replaces_it(
 
     monkeypatch.setattr(os, "replace", read_then_replace)
 
-    save_state(SECOND_STATE, tmp_path)
+    _save_state(SECOND_STATE, tmp_path)
 
     assert states_read_during_replace == [FIRST_STATE]
     assert read_state(tmp_path) == SECOND_STATE
@@ -119,7 +117,7 @@ def test_save_state_keeps_the_previous_state_and_leaves_no_temporary_file_when_t
     monkeypatch.setattr(os, "replace", fail_to_replace)
 
     with pytest.raises(OSError, match="disk failure"):
-        save_state(SECOND_STATE, tmp_path)
+        _save_state(SECOND_STATE, tmp_path)
 
     assert read_state(tmp_path) == FIRST_STATE
     assert list_run_directory(tmp_path) == ["state.json"]
@@ -136,12 +134,12 @@ def test_nested_saves_keep_the_outer_state_and_leave_no_temporary_file(
     def save_then_replace(source: str, destination: Path) -> None:
         replaced_sources.append(source)
         if len(replaced_sources) == 1:
-            save_state(third_state, tmp_path)
+            _save_state(third_state, tmp_path)
         original_replace(source, destination)
 
     monkeypatch.setattr(os, "replace", save_then_replace)
 
-    save_state(SECOND_STATE, tmp_path)
+    _save_state(SECOND_STATE, tmp_path)
 
     assert read_state(tmp_path) == SECOND_STATE
     assert list_run_directory(tmp_path) == ["state.json"]
@@ -209,7 +207,7 @@ def test_read_stdout_lines_keeps_an_event_with_unicode_line_separators_in_one_li
     event_line = json.dumps(event, ensure_ascii=False)
     (tmp_path / "plan#1.stdout").write_text(event_line + "\n", encoding="utf-8")
 
-    stdout_lines = read_stdout_lines(tmp_path, "plan#1")
+    stdout_lines = _read_stdout_lines(tmp_path, "plan#1")
 
     assert stdout_lines == [event_line]
     assert list(iter_jsonl_events(stdout_lines)) == [event]
@@ -225,14 +223,14 @@ def test_read_stdout_lines_returns_no_empty_last_line(
 ) -> None:
     (tmp_path / "plan#1.stdout").write_text(stdout_text, encoding="utf-8")
 
-    assert read_stdout_lines(tmp_path, "plan#1") == stdout_lines
+    assert _read_stdout_lines(tmp_path, "plan#1") == stdout_lines
 
 
 def test_cancel_spawn_accepts_a_spawn_whose_group_is_gone() -> None:
     process = subprocess.Popen(["true"], start_new_session=True)
     process.wait()
 
-    cancel_spawn(process)
+    _cancel_spawn(process)
 
     assert process.returncode == 0
 
@@ -274,7 +272,7 @@ def test_cancel_spawn_ends_a_descendant_that_runs_in_a_new_session() -> None:
         assert process.stdout is not None
         child_pidfd = os.pidfd_open(int(process.stdout.readline()))
         try:
-            cancel_spawn(process)
+            _cancel_spawn(process)
 
             select.select([child_pidfd], [], [])
 
@@ -300,7 +298,7 @@ def test_cancel_spawn_of_a_reaped_spawn_opens_no_pidfd_and_keeps_its_return_code
 
         monkeypatch.setattr(os, "pidfd_open", record_then_open_pidfd)
 
-        cancel_spawn(process)
+        _cancel_spawn(process)
 
         assert opened_pids == []
         assert process.returncode == 0
@@ -315,7 +313,7 @@ def test_cancel_spawn_skips_a_descendant_that_exits_before_its_pidfd_opens(
     with start_shell_with_a_sleeping_child() as process:
         monkeypatch.setattr(os, "pidfd_open", open_pidfd_of_an_exited_process)
 
-        cancel_spawn(process)
+        _cancel_spawn(process)
 
         assert process.returncode == -signal.SIGKILL
 
@@ -338,7 +336,7 @@ def test_cancel_spawn_accepts_a_descendant_that_exits_before_its_kill(
         monkeypatch.setattr(os, "pidfd_open", open_then_record_pidfd)
         monkeypatch.setattr(signal, "pidfd_send_signal", send_signal_to_an_exited_process)
         try:
-            cancel_spawn(process)
+            _cancel_spawn(process)
 
             assert opened_pidfds
             for pidfd in opened_pidfds:
@@ -368,7 +366,7 @@ def test_cancel_spawn_skips_a_process_that_exits_during_the_collection(
     with start_shell_with_a_sleeping_child() as process:
         monkeypatch.setattr(os, "listdir", list_proc_with_an_exited_process)
 
-        cancel_spawn(process)
+        _cancel_spawn(process)
 
         assert process.returncode == -signal.SIGKILL
 
@@ -383,7 +381,7 @@ def test_cancel_spawn_kills_and_reaps_the_spawn_when_the_collection_fails(
         monkeypatch.setattr(os, "pidfd_open", refuse_to_open_pidfd)
 
         with pytest.raises(PermissionError, match="pidfd refused"):
-            cancel_spawn(process)
+            _cancel_spawn(process)
 
         assert process.returncode == -signal.SIGKILL
 
@@ -398,7 +396,7 @@ def test_a_fan_out_refuses_its_spawns_after_the_spawns_in_progress_are_cancelled
     tmp_path: Path,
 ) -> None:
     fan_out_workflow = write_fan_out_workflow(tmp_path)
-    cancel_spawns_in_progress()
+    _cancel_spawns_in_progress()
 
     with pytest.raises(KeyboardInterrupt):
         run_workflow("fan", fan_out_workflow, "input", tmp_path)
@@ -411,7 +409,7 @@ def test_a_fan_out_refuses_its_spawns_after_the_spawns_in_progress_are_cancelled
 
 def test_the_refusal_of_spawns_ends_with_the_fan_out(tmp_path: Path) -> None:
     fan_out_workflow = write_fan_out_workflow(tmp_path)
-    cancel_spawns_in_progress()
+    _cancel_spawns_in_progress()
     with pytest.raises(KeyboardInterrupt):
         run_workflow("fan", fan_out_workflow, "input", tmp_path)
 

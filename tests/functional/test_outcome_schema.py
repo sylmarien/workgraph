@@ -10,6 +10,7 @@ import pytest
 
 from tests.helpers import (
     PLANNER_DEFINITION,
+    RUN_STATE_DIR,
     build_amp_response,
     build_codex_response,
     build_copilot_response,
@@ -25,7 +26,7 @@ from tests.helpers import (
 )
 from workgraph.cli import main
 from workgraph.harness.harness import OUTCOME_INSTRUCTION
-from workgraph.run import RUN_STATE_DIR, is_in_progress
+from workgraph.run import is_in_progress
 
 OUTCOMES = ["done", "again"]
 # The response of each harness, built from the outcome the agent reports.

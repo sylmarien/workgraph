@@ -26,12 +26,12 @@ from workgraph.run import (
 )
 
 # No node run name ends with '#'.
-WORKGRAPH_ORIGIN = "workgraph#"
+_WORKGRAPH_ORIGIN = "workgraph#"
 DECISION_STYLE = {"accept": "green", "reject": "red"}
 # Seconds between two polls of the run record under follow.
 POLL_INTERVAL = 0.5
 # The bound in seconds of the start wait, from the command's first read of the run record.
-RUN_START_WAIT_SECONDS: float = 10.0
+_RUN_START_WAIT_SECONDS: float = 10.0
 
 Event = dict[str, Any]
 # A str prints verbatim; a Text renders through rich.
@@ -42,7 +42,7 @@ class StderrLine(str):
     """A line that prints verbatim on stderr: the followed node run's stderr."""
 
 
-class NotYetRecorded(RecordError):
+class _NotYetRecorded(RecordError):
     """The run record does not yet hold the run or the node run; the start wait reads it again."""
 
 
@@ -65,7 +65,7 @@ class _LineReader:
         return [line.decode(errors="replace") for line in lines]
 
 
-class _RunRecord:
+class RunRecord:
     """The journal events of the run record that the state names, read so far, indexed by node run.
 
     The record refuses a journal whose run event has no start: a record of an older format.
@@ -74,7 +74,7 @@ class _RunRecord:
 
     def __init__(self, directory: Path) -> None:
         self.directory = directory
-        no_run_error = NotYetRecorded(f"no run in {directory}")
+        no_run_error = _NotYetRecorded(f"no run in {directory}")
         state = read_state(directory)
         if state is None:
             raise no_run_error
@@ -186,27 +186,27 @@ class _RunRecord:
 
 
 def _wait_until_recorded[Recorded](read_recorded: Callable[[], Recorded]) -> Recorded:
-    """Return read_recorded's result; on NotYetRecorded, read again until the start wait ends."""
-    deadline = time.monotonic() + RUN_START_WAIT_SECONDS
+    """Return read_recorded's result; on _NotYetRecorded, read again until the start wait ends."""
+    deadline = time.monotonic() + _RUN_START_WAIT_SECONDS
     while True:
         try:
             return read_recorded()
-        except NotYetRecorded:
+        except _NotYetRecorded:
             if time.monotonic() >= deadline:
                 raise
             time.sleep(POLL_INTERVAL)
 
 
-def _wait_for_run_record(directory: Path) -> _RunRecord:
+def wait_for_run_record(directory: Path) -> RunRecord:
     """Read the run record of a run that may still be starting."""
-    return _wait_until_recorded(lambda: _RunRecord(directory))
+    return _wait_until_recorded(lambda: RunRecord(directory))
 
 
-def _wait_for_node_run(directory: Path, node_run_identifier: str) -> tuple[_RunRecord, str]:
+def _wait_for_node_run(directory: Path, node_run_identifier: str) -> tuple[RunRecord, str]:
     """Return the run record and the node run the identifier names, once the run records them."""
 
-    def read_node_run() -> tuple[_RunRecord, str]:
-        record = _RunRecord(directory)
+    def read_node_run() -> tuple[RunRecord, str]:
+        record = RunRecord(directory)
         return record, _resolve_node_run(node_run_identifier, record.start_events)
 
     return _wait_until_recorded(read_node_run)
@@ -256,7 +256,7 @@ def follow_node(directory: Path, node_run_identifier: str, raw: bool) -> Iterato
 
 
 def _follow_node_run_output(
-    record: _RunRecord,
+    record: RunRecord,
     node_run_name: str,
     output_readers: tuple[_LineReader, _LineReader] | None,
     raw: bool,
@@ -294,7 +294,7 @@ def _render_new_output(
         yield StderrLine("\n".join(stderr_lines) + "\n")
 
 
-def _render_node_run(record: _RunRecord, node_run_name: str, raw: bool) -> list[Line]:
+def _render_node_run(record: RunRecord, node_run_name: str, raw: bool) -> list[Line]:
     start_event, now = record.start_events[node_run_name], record.now
     stdout_body: Sequence[Line]
     stderr_body: Sequence[Line]
@@ -316,7 +316,7 @@ def _render_node_run(record: _RunRecord, node_run_name: str, raw: bool) -> list[
     ]
 
 
-def _render_header(record: _RunRecord, node_run_name: str) -> list[Text]:
+def _render_header(record: RunRecord, node_run_name: str) -> list[Text]:
     """Render the node run name, its start time, and the node run it resumed the session of."""
     start_event = record.start_events[node_run_name]
     resumed_suffix = format_resumed_suffix(record, node_run_name)
@@ -326,13 +326,13 @@ def _render_header(record: _RunRecord, node_run_name: str) -> list[Text]:
     ]
 
 
-def format_resumed_suffix(record: _RunRecord, node_run_name: str) -> str:
+def format_resumed_suffix(record: RunRecord, node_run_name: str) -> str:
     """Return `  resumed <predecessor>`; empty when the node run resumed no session."""
     predecessor_name = record.find_predecessor_name(node_run_name)
     return f"  resumed {predecessor_name}" if predecessor_name else ""
 
 
-def _render_status(record: _RunRecord, node_run_name: str, now: datetime | None) -> list[Text]:
+def _render_status(record: RunRecord, node_run_name: str, now: datetime | None) -> list[Text]:
     """Render the fallback, the end time, duration, cost, and session.
 
     Without an end: `running…`, or `interrupted` for a cut node run and in a run that holds no lock.
@@ -369,7 +369,7 @@ def _render_status(record: _RunRecord, node_run_name: str, now: datetime | None)
 
 
 def _render_stream_body(
-    record: _RunRecord, node_run_name: str, stream: str, transcript_harness: Harness | None
+    record: RunRecord, node_run_name: str, stream: str, transcript_harness: Harness | None
 ) -> Sequence[Line]:
     """Return one stream of a node run whole; after a fallback, both spawns around the marker.
 
@@ -392,7 +392,7 @@ def _render_stream_body(
     ]
 
 
-def _render_permission_denials(record: _RunRecord, node_run_name: str) -> list[Line]:
+def _render_permission_denials(record: RunRecord, node_run_name: str) -> list[Line]:
     """Render the permission denials of a Claude agent node run, resumed spawn first."""
     start_event = record.start_events[node_run_name]
     if start_event["kind"] != "agent" or start_event["harness"] != "claude":
@@ -405,7 +405,7 @@ def _render_permission_denials(record: _RunRecord, node_run_name: str) -> list[L
     return _render_section("permission denials", denial_rows)
 
 
-def _render_footer(record: _RunRecord, node_run_name: str, now: datetime | None) -> list[Line]:
+def _render_footer(record: RunRecord, node_run_name: str, now: datetime | None) -> list[Line]:
     """Render the permission denials, outcome, and handoff sections."""
     end_event = record.end_events.get(node_run_name)
     return [
@@ -426,7 +426,7 @@ def show_journal(directory: Path, with_nodes: bool, raw: bool) -> list[Text]:
     if not renderer.record.stop_event:
         last_line = _render_last_line(renderer.record)
         lines.append(
-            _render_origin(WORKGRAPH_ORIGIN).append_text(last_line) if with_nodes else last_line
+            _render_origin(_WORKGRAPH_ORIGIN).append_text(last_line) if with_nodes else last_line
         )
     return lines
 
@@ -452,7 +452,7 @@ class _JournalRenderer:
     """Render the journal: one line per event, with the node run output under --with-nodes."""
 
     def __init__(self, directory: Path, with_nodes: bool, raw: bool) -> None:
-        self.record = _wait_for_run_record(directory)
+        self.record = wait_for_run_record(directory)
         self.with_nodes = with_nodes
         self.raw = raw
         self.rendered_event_count = 0
@@ -488,7 +488,7 @@ class _JournalRenderer:
                         node_run_name, self.output_readers[node_run_name], include_partial=True
                     )
                     del self.output_readers[node_run_name]
-            yield _render_origin(WORKGRAPH_ORIGIN).append_text(self._render_row(event))
+            yield _render_origin(_WORKGRAPH_ORIGIN).append_text(self._render_row(event))
             if event["event"] == "start" and event["kind"] != "map":
                 self.output_readers[event["node"]] = _open_outputs(
                     self.record,
@@ -570,7 +570,7 @@ class _JournalRenderer:
         return Text().append(_format_time_column(event["time"]), GREY).append_text(event_text)
 
 
-def _render_end_row_text(record: _RunRecord, event: Event) -> Text:
+def _render_end_row_text(record: RunRecord, event: Event) -> Text:
     """Render an end event: outcome, duration, the cost of an agent node run, and the head range."""
     event_text = Text(f"{_format_display_name(event)}: ").append_text(
         _render_end_text(record, event["node"])
@@ -604,7 +604,7 @@ def _render_resume_row_text(event: Event, stopped_at_node: str) -> Text:
 
 
 def _open_outputs(
-    record: _RunRecord, node_run_name: str, resumed_spawn: bool = False
+    record: RunRecord, node_run_name: str, resumed_spawn: bool = False
 ) -> tuple[_LineReader, _LineReader]:
     """Return the readers of a node run's stdout and stderr, or of its resumed spawn's."""
     return (
@@ -614,7 +614,7 @@ def _open_outputs(
 
 
 def _open_output(
-    record: _RunRecord, node_run_name: str, stream: str, resumed_spawn: bool = False
+    record: RunRecord, node_run_name: str, stream: str, resumed_spawn: bool = False
 ) -> _LineReader:
     """Return the reader of one node run output file; a missing file is an error."""
     output_path = build_run_record_file_path(
@@ -631,7 +631,7 @@ def _format_time_column(journal_time: str) -> str:
     return f"{_format_local_time(journal_time)}  "
 
 
-def _render_last_line(record: _RunRecord) -> Text:
+def _render_last_line(record: RunRecord) -> Text:
     """Render the untimestamped last line of a run without a stop: running, or interrupted."""
     run_state = record.read_run_state()
     last_line = (
@@ -651,16 +651,16 @@ def _resolve_node_run(node_run_identifier: str, start_events: dict[str, Event]) 
 
     The identifier is either a node run name `<node>#<n>`, which must be in the record,
     or a node name `<node>`, which names the last node run of that node.
-    Raise NotYetRecorded when the record holds no such node run.
+    Raise _NotYetRecorded when the record holds no such node run.
     """
     if node_run_identifier in start_events:
         return node_run_identifier
     _, separator, node_run_count = node_run_identifier.rpartition("#")
     if separator and node_run_count.isdigit():
-        raise NotYetRecorded(f"no node run '{node_run_identifier}'")
+        raise _NotYetRecorded(f"no node run '{node_run_identifier}'")
     node_runs = [name for name in start_events if parse_node_name(name) == node_run_identifier]
     if not node_runs:
-        raise NotYetRecorded(f"no node run of '{node_run_identifier}'")
+        raise _NotYetRecorded(f"no node run of '{node_run_identifier}'")
     return node_runs[-1]
 
 
@@ -717,7 +717,7 @@ def _render_output_lines(
     return ["\n".join(lines) + "\n"] if lines else []
 
 
-def _render_outcome(record: _RunRecord, node_run_name: str, now: datetime | None) -> list[Line]:
+def _render_outcome(record: RunRecord, node_run_name: str, now: datetime | None) -> list[Line]:
     """Render the end text; a map node run lists its fanned-out node runs."""
     outcome_lines: list[Line] = [_render_outcome_text(record, node_run_name, now)]
     if record.start_events[node_run_name]["kind"] == "map":
@@ -745,7 +745,7 @@ def _render_outcome(record: _RunRecord, node_run_name: str, now: datetime | None
     return outcome_lines
 
 
-def _render_outcome_text(record: _RunRecord, node_run_name: str, now: datetime | None) -> Text:
+def _render_outcome_text(record: RunRecord, node_run_name: str, now: datetime | None) -> Text:
     """Render the end text.
 
     Without an end: `running <running time>…`, or `interrupted` for a cut node run and without a lock.
@@ -760,7 +760,7 @@ def _render_outcome_text(record: _RunRecord, node_run_name: str, now: datetime |
     )
 
 
-def _format_interrupted_text(record: _RunRecord, node_run_name: str) -> str:
+def _format_interrupted_text(record: RunRecord, node_run_name: str) -> str:
     """Return `interrupted  <duration>` for a node run a stop cut, else `interrupted`."""
     cutting_event = record.cutting_events.get(node_run_name)
     if cutting_event is None or cutting_event["event"] != "stop":
@@ -777,7 +777,7 @@ def _render_fallback_text(fallback_event: Event, with_error: bool, prefix: str =
     return fallback_text
 
 
-def _render_end_text(record: _RunRecord, node_run_name: str) -> Text:
+def _render_end_text(record: RunRecord, node_run_name: str) -> Text:
     """Render the outcome and target. Color only coded outcomes: pass, fail, and failure."""
     end_event = record.end_events[node_run_name]
     if "failure" in end_event:

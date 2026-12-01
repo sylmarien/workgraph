@@ -9,6 +9,7 @@ import pytest
 
 from tests.helpers import (
     FIXTURES_DIR,
+    RUN_STATE_DIR,
     build_outcome_response,
     find_event,
     find_run_record,
@@ -19,7 +20,6 @@ from tests.helpers import (
     write_workflow,
 )
 from workgraph.cli import main
-from workgraph.run import RUN_STATE_DIR
 
 RECORD_SCRIPT_TEXT = (FIXTURES_DIR / "scripts" / "record_script_run.py").read_text()
 

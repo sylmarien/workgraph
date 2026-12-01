@@ -1,4 +1,4 @@
-"""Tests for the start check of a podman run, called through `check_node_access` without a run."""
+"""Tests for the start check of a podman run, called through `_check_node_access` without a run."""
 
 import importlib.util
 import json
@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from tests.helpers import (
+    RUN_STATE_DIR,
     add_linked_worktree,
     commit_index,
     init_repository,
@@ -20,16 +21,15 @@ from tests.helpers import (
     write_user_configuration,
     write_workflow,
 )
-from workgraph.run import RUN_STATE_DIR
 from workgraph.sandboxing.sandboxing import (
-    ContainerMount,
     PreparedDirectory,
-    PreparedEntry,
     SandboxingError,
     SkippedVariable,
+    _check_node_access,
+    _ContainerMount,
+    _PreparedEntry,
     build_podman_argv,
     build_prepared_mounts,
-    check_node_access,
     create_env_file,
     is_proc_unmasked,
     list_container_mounts,
@@ -40,13 +40,13 @@ from workgraph.sandboxing.sandboxing import (
     write_network_hook_file,
 )
 from workgraph.user_configuration import (
-    ContainerSetting,
-    HostVariable,
     Mount,
     NetworkRule,
     ResolvedVariableEntry,
     UserConfiguration,
     VariableEntry,
+    _ContainerSetting,
+    _HostVariable,
     load_user_configuration,
 )
 from workgraph.workflow import WorkflowDefinition, load_workflow
@@ -90,7 +90,7 @@ def test_a_symbolic_link_to_a_missing_target_is_a_missing_source(
     workflow = write_then_load_workflow(project, "command_with_access", CACHE_ACCESS)
     user_configuration = build_user_configuration({"cache": build_mount(dangling_link)})
     with pytest.raises(SandboxingError) as error:
-        check_node_access(
+        _check_node_access(
             WORKFLOW_NAME,
             workflow,
             user_configuration,
@@ -133,7 +133,7 @@ def test_destinations_with_one_normalized_path_clash_and_the_message_names_the_f
         project, "command_with_access", {"nodes.check.access": ["beta", "alpha"]}
     )
     with pytest.raises(SandboxingError) as error:
-        check_node_access(
+        _check_node_access(
             WORKFLOW_NAME,
             workflow,
             user_configuration,
@@ -163,7 +163,7 @@ def test_a_destination_at_or_inside_the_run_state_directory_is_provided_by_workg
     )
     workflow = write_then_load_workflow(project, "command_with_access", CACHE_ACCESS)
     with pytest.raises(SandboxingError) as error:
-        check_node_access(
+        _check_node_access(
             WORKFLOW_NAME,
             workflow,
             user_configuration,
@@ -188,7 +188,7 @@ def test_the_script_path_is_provided_by_workgraph_for_a_script_node(
     )
     workflow = write_then_load_workflow(project, "script_with_access")
     with pytest.raises(SandboxingError) as error:
-        check_node_access(
+        _check_node_access(
             WORKFLOW_NAME,
             workflow,
             user_configuration,
@@ -217,7 +217,7 @@ def test_the_interpreter_paths_pass_for_a_command_node_and_a_script_node(
         {"cache": build_mount(cache_source, destination=interpreter_path)}
     )
     workflow = write_then_load_workflow(project, workflow_file, CACHE_ACCESS)
-    start_check_mounts = check_node_access(
+    start_check_mounts = _check_node_access(
         WORKFLOW_NAME,
         workflow,
         user_configuration,
@@ -245,7 +245,7 @@ def test_the_home_path_and_the_target_directory_pass(
         {"cache": build_mount(cache_source, destination=destination)}
     )
     workflow = write_then_load_workflow(project, "command_with_access", CACHE_ACCESS)
-    start_check_mounts = check_node_access(
+    start_check_mounts = _check_node_access(
         WORKFLOW_NAME,
         workflow,
         user_configuration,
@@ -265,7 +265,7 @@ def test_a_name_listed_twice_counts_once(project: Path, tmp_path: Path) -> None:
     workflow = write_then_load_workflow(
         project, "command_with_access", {"nodes.check.access": ["cache", "cache"]}
     )
-    start_check_mounts = check_node_access(
+    start_check_mounts = _check_node_access(
         WORKFLOW_NAME,
         workflow,
         user_configuration,
@@ -304,7 +304,7 @@ def test_groups_expand_in_place_and_a_name_reached_twice_counts_once(
         {"nodes.check.access": ["pair", "one", "spares", "pair"]},
     )
 
-    start_check_mounts = check_node_access(
+    start_check_mounts = _check_node_access(
         WORKFLOW_NAME,
         workflow,
         user_configuration,
@@ -331,7 +331,7 @@ def test_a_network_rule_of_the_access_passes_the_start_check_and_is_neither_kept
         project, "command_with_access", {"nodes.check.access": ["web", "cache"]}
     )
 
-    start_check_mounts = check_node_access(
+    start_check_mounts = _check_node_access(
         WORKFLOW_NAME,
         workflow,
         user_configuration,
@@ -353,7 +353,7 @@ def test_a_variable_entry_of_the_access_passes_the_access_name_rule_and_resolves
         {
             "WG_LITERAL": "literal value",
             "WG_EMPTY": "",
-            "WG_RENAMED": HostVariable("WG_HOST_SOURCE"),
+            "WG_RENAMED": _HostVariable("WG_HOST_SOURCE"),
         }
     )
     user_configuration = build_user_configuration({}, variables={"token": entry})
@@ -361,7 +361,7 @@ def test_a_variable_entry_of_the_access_passes_the_access_name_rule_and_resolves
         project, "command_with_access", {"nodes.check.access": ["token"]}
     )
 
-    start_check_result = check_node_access(
+    start_check_result = _check_node_access(
         WORKFLOW_NAME,
         workflow,
         user_configuration,
@@ -393,7 +393,7 @@ def test_a_variable_set_by_two_entries_fails_and_names_the_first_entry_first(
             {},
             variables={
                 "zeta": VariableEntry(
-                    {"WG_ONLY_ZETA": "zeta value", "WG_SHARED": HostVariable("WG_HOST_SOURCE")}
+                    {"WG_ONLY_ZETA": "zeta value", "WG_SHARED": _HostVariable("WG_HOST_SOURCE")}
                 ),
                 "alpha": VariableEntry({"WG_SHARED": "alpha value", "WG_ONLY_ALPHA": "alpha"}),
             },
@@ -405,7 +405,7 @@ def test_a_variable_set_by_two_entries_fails_and_names_the_first_entry_first(
     )
 
     with pytest.raises(SandboxingError) as error:
-        check_node_access(
+        _check_node_access(
             WORKFLOW_NAME,
             workflow,
             user_configuration,
@@ -425,7 +425,7 @@ def test_the_duplicate_rule_compares_a_variable_that_an_optional_entry_skips(
     user_configuration = build_user_configuration(
         {},
         variables={
-            "zeta": VariableEntry({"WG_SHARED": HostVariable("WG_MISSING")}, optional=True),
+            "zeta": VariableEntry({"WG_SHARED": _HostVariable("WG_MISSING")}, optional=True),
             "alpha": VariableEntry({"WG_SHARED": "alpha value"}),
         },
     )
@@ -434,7 +434,7 @@ def test_the_duplicate_rule_compares_a_variable_that_an_optional_entry_skips(
     )
 
     with pytest.raises(SandboxingError) as error:
-        check_node_access(
+        _check_node_access(
             WORKFLOW_NAME,
             workflow,
             user_configuration,
@@ -452,7 +452,7 @@ def test_an_entry_reached_twice_through_groups_counts_once(
 ) -> None:
     monkeypatch.setenv("WG_HOST_SOURCE", "host value")
     entry = VariableEntry(
-        {"WG_LITERAL": "literal value", "WG_RENAMED": HostVariable("WG_HOST_SOURCE")}
+        {"WG_LITERAL": "literal value", "WG_RENAMED": _HostVariable("WG_HOST_SOURCE")}
     )
     user_configuration = replace(
         build_user_configuration({}, variables={"token": entry}),
@@ -462,7 +462,7 @@ def test_an_entry_reached_twice_through_groups_counts_once(
         project, "command_with_access", {"nodes.check.access": ["left", "right"]}
     )
 
-    start_check_result = check_node_access(
+    start_check_result = _check_node_access(
         WORKFLOW_NAME,
         workflow,
         user_configuration,
@@ -484,8 +484,8 @@ def test_a_missing_host_variable_of_a_non_optional_entry_fails_the_access_check(
     entry = VariableEntry(
         {
             "WG_LITERAL": "literal value",
-            "WG_ABSENT": HostVariable("WG_MISSING"),
-            "WG_RENAMED": HostVariable("WG_HOST_SOURCE"),
+            "WG_ABSENT": _HostVariable("WG_MISSING"),
+            "WG_RENAMED": _HostVariable("WG_HOST_SOURCE"),
         }
     )
     user_configuration = build_user_configuration({}, variables={"token": entry})
@@ -494,7 +494,7 @@ def test_a_missing_host_variable_of_a_non_optional_entry_fails_the_access_check(
     )
 
     with pytest.raises(SandboxingError) as error:
-        check_node_access(
+        _check_node_access(
             WORKFLOW_NAME,
             workflow,
             user_configuration,
@@ -515,8 +515,8 @@ def test_an_optional_entry_skips_a_missing_host_variable_once_across_nodes_and_k
     entry = VariableEntry(
         {
             "WG_LITERAL": "literal value",
-            "WG_ABSENT": HostVariable("WG_MISSING"),
-            "WG_RENAMED": HostVariable("WG_HOST_SOURCE"),
+            "WG_ABSENT": _HostVariable("WG_MISSING"),
+            "WG_RENAMED": _HostVariable("WG_HOST_SOURCE"),
         },
         optional=True,
     )
@@ -525,7 +525,7 @@ def test_an_optional_entry_skips_a_missing_host_variable_once_across_nodes_and_k
         project, "chain", {"nodes.first.access": ["token"], "nodes.second.access": ["token"]}
     )
 
-    start_check_result = check_node_access(
+    start_check_result = _check_node_access(
         WORKFLOW_NAME,
         workflow,
         user_configuration,
@@ -547,7 +547,7 @@ def test_a_host_variable_set_to_the_empty_string_counts_as_set(
 ) -> None:
     monkeypatch.setenv("WG_EMPTY_HOST", "")
     entry = VariableEntry(
-        {"WG_EMPTY_RENAMED": HostVariable("WG_EMPTY_HOST"), "WG_LITERAL": "literal value"},
+        {"WG_EMPTY_RENAMED": _HostVariable("WG_EMPTY_HOST"), "WG_LITERAL": "literal value"},
         optional=True,
     )
     user_configuration = build_user_configuration({}, variables={"token": entry})
@@ -555,7 +555,7 @@ def test_a_host_variable_set_to_the_empty_string_counts_as_set(
         project, "command_with_access", {"nodes.check.access": ["token"]}
     )
 
-    start_check_result = check_node_access(
+    start_check_result = _check_node_access(
         WORKFLOW_NAME,
         workflow,
         user_configuration,
@@ -611,12 +611,12 @@ def test_the_variable_rules_run_after_the_mount_point_rule_and_the_harness_rules
             "outer": build_mount(outer_source, str(outer_destination)),
             "inner": build_mount(inner_source, str(outer_destination / "missing")),
         },
-        variables={"token": VariableEntry({"WG_ABSENT": HostVariable("WG_MISSING")})},
+        variables={"token": VariableEntry({"WG_ABSENT": _HostVariable("WG_MISSING")})},
     )
     workflow = write_then_load_workflow(project, workflow_file, {access_key: access})
 
     with pytest.raises(SandboxingError) as error:
-        check_node_access(
+        _check_node_access(
             WORKFLOW_NAME,
             workflow,
             user_configuration,
@@ -629,11 +629,11 @@ def test_the_variable_rules_run_after_the_mount_point_rule_and_the_harness_rules
 
 @pytest.mark.parametrize(
     "variable_value",
-    ["line1\nWG_HOST_SECRET", "a\rb", HostVariable("WG_HOST_SOURCE")],
+    ["line1\nWG_HOST_SECRET", "a\rb", _HostVariable("WG_HOST_SOURCE")],
     ids=["newline-literal", "carriage-return-literal", "newline-host-variable"],
 )
 def test_a_variable_value_with_a_line_break_fails_the_access_check(
-    project: Path, monkeypatch: pytest.MonkeyPatch, variable_value: str | HostVariable
+    project: Path, monkeypatch: pytest.MonkeyPatch, variable_value: str | _HostVariable
 ) -> None:
     monkeypatch.setenv("WG_HOST_SOURCE", "a\nb")
     user_configuration = build_user_configuration(
@@ -644,7 +644,7 @@ def test_a_variable_value_with_a_line_break_fails_the_access_check(
     )
 
     with pytest.raises(SandboxingError) as error:
-        check_node_access(
+        _check_node_access(
             WORKFLOW_NAME,
             workflow,
             user_configuration,
@@ -665,7 +665,7 @@ def test_a_variable_line_of_65535_bytes_passes_the_access_check(project: Path) -
         project, "command_with_access", {"nodes.check.access": ["probe"]}
     )
 
-    start_check_result = check_node_access(
+    start_check_result = _check_node_access(
         WORKFLOW_NAME,
         workflow,
         user_configuration,
@@ -690,7 +690,7 @@ def test_a_variable_line_of_65536_bytes_fails_the_access_check(project: Path) ->
     )
 
     with pytest.raises(SandboxingError) as error:
-        check_node_access(
+        _check_node_access(
             WORKFLOW_NAME,
             workflow,
             user_configuration,
@@ -712,7 +712,7 @@ def test_the_length_rule_counts_the_utf8_bytes_of_the_variable_line(project: Pat
     )
 
     with pytest.raises(SandboxingError) as error:
-        check_node_access(
+        _check_node_access(
             WORKFLOW_NAME,
             workflow,
             user_configuration,
@@ -736,7 +736,7 @@ def test_a_value_with_a_line_break_and_a_long_line_fails_with_the_line_break_mes
     )
 
     with pytest.raises(SandboxingError) as error:
-        check_node_access(
+        _check_node_access(
             WORKFLOW_NAME,
             workflow,
             user_configuration,
@@ -754,14 +754,14 @@ def test_a_skipped_variable_of_an_optional_entry_passes_rule_3(
 ) -> None:
     monkeypatch.delenv("WG_MISSING", raising=False)
     entry = VariableEntry(
-        {"WG_KEPT": "kept value", "WG_SKIPPED": HostVariable("WG_MISSING")}, optional=True
+        {"WG_KEPT": "kept value", "WG_SKIPPED": _HostVariable("WG_MISSING")}, optional=True
     )
     user_configuration = build_user_configuration({}, variables={"probe": entry})
     workflow = write_then_load_workflow(
         project, "command_with_access", {"nodes.check.access": ["probe"]}
     )
 
-    start_check_result = check_node_access(
+    start_check_result = _check_node_access(
         WORKFLOW_NAME,
         workflow,
         user_configuration,
@@ -850,7 +850,7 @@ def test_is_proc_unmasked_holds_when_a_container_setting_of_the_expanded_access_
 ) -> None:
     user_configuration = replace(
         build_user_configuration({"cache": build_mount(Path("/srv/cache"))}),
-        containers={"nested": ContainerSetting(True), "masked": ContainerSetting(False)},
+        containers={"nested": _ContainerSetting(True), "masked": _ContainerSetting(False)},
         groups={"podman": ["cache", "nested"]},
     )
 
@@ -904,19 +904,19 @@ def test_build_podman_argv_passes_the_security_options_before_the_network(
     ("container_mount", "expected_mount_option"),
     [
         (
-            ContainerMount("/home/user/a,b", "/probe", read_only=True),
+            _ContainerMount("/home/user/a,b", "/probe", read_only=True),
             'type=bind,"source=/home/user/a,b",destination=/probe,ro=true',
         ),
         (
-            ContainerMount("/data", '/pro"be', read_only=False),
+            _ContainerMount("/data", '/pro"be', read_only=False),
             'type=bind,source=/data,"destination=/pro""be"',
         ),
         (
-            ContainerMount('/home/user/q"uo,te', '/pro,be"x', read_only=False),
+            _ContainerMount('/home/user/q"uo,te', '/pro,be"x', read_only=False),
             'type=bind,"source=/home/user/q""uo,te","destination=/pro,be""x"',
         ),
         (
-            ContainerMount(None, "/work,dir", read_only=False),
+            _ContainerMount(None, "/work,dir", read_only=False),
             'type=tmpfs,"destination=/work,dir",U=true',
         ),
     ],
@@ -928,7 +928,7 @@ def test_build_podman_argv_passes_the_security_options_before_the_network(
     ],
 )
 def test_build_podman_argv_quotes_a_mount_field_that_holds_a_comma_or_a_double_quote(
-    container_mount: ContainerMount, expected_mount_option: str
+    container_mount: _ContainerMount, expected_mount_option: str
 ) -> None:
     argv = build_podman_argv(
         "container",
@@ -1007,7 +1007,7 @@ def test_the_first_node_in_file_order_fails_and_a_fanned_out_node_is_checked(
     )
     workflow = write_then_load_workflow(project, workflow_file_name, overrides)
     with pytest.raises(SandboxingError) as error:
-        check_node_access(
+        _check_node_access(
             WORKFLOW_NAME,
             workflow,
             user_configuration,
@@ -1026,7 +1026,7 @@ def test_a_node_without_access_takes_the_defaults_access(project: Path, tmp_path
     user_configuration = build_user_configuration({"cache": build_mount(missing_source)})
     workflow = write_then_load_workflow(project, "defaults_access", {"nodes.check.access": None})
     with pytest.raises(SandboxingError) as error:
-        check_node_access(
+        _check_node_access(
             WORKFLOW_NAME,
             workflow,
             user_configuration,
@@ -1044,7 +1044,7 @@ def test_a_node_with_an_empty_access_does_not_take_the_defaults_access(
     missing_source = tmp_path / "cache-missing-source"
     user_configuration = build_user_configuration({"cache": build_mount(missing_source)})
     workflow = write_then_load_workflow(project, "defaults_access")
-    start_check_mounts = check_node_access(
+    start_check_mounts = _check_node_access(
         WORKFLOW_NAME,
         workflow,
         user_configuration,
@@ -1077,7 +1077,7 @@ def test_the_run_git_sources_resolve_to_the_run_working_tree_and_the_run_git_dir
         project, "command_with_access", {"nodes.check.access": ["tree", "git"]}
     )
 
-    start_check_mounts = check_node_access(
+    start_check_mounts = _check_node_access(
         WORKFLOW_NAME,
         workflow,
         user_configuration,
@@ -1134,7 +1134,7 @@ def test_a_run_git_source_outside_a_git_working_tree_or_without_git_is_missing(
     target_directory = set_up(tmp_path, monkeypatch)
 
     with pytest.raises(SandboxingError) as error:
-        check_node_access(
+        _check_node_access(
             WORKFLOW_NAME,
             workflow,
             user_configuration,
@@ -1173,7 +1173,7 @@ def test_optional_mounts_with_a_missing_source_are_skipped_once_in_the_order_the
         },
     )
 
-    start_check_mounts = check_node_access(
+    start_check_mounts = _check_node_access(
         WORKFLOW_NAME,
         workflow,
         user_configuration,
@@ -1199,7 +1199,7 @@ def test_a_skipped_mount_is_ignored_by_the_same_destination_rule(
         project, "command_with_access", {"nodes.check.access": ["optional", "data"]}
     )
 
-    start_check_mounts = check_node_access(
+    start_check_mounts = _check_node_access(
         WORKFLOW_NAME,
         workflow,
         user_configuration,
@@ -1244,7 +1244,7 @@ def test_a_missing_mount_point_names_the_first_containing_mount_in_access_order(
     }
 
     with pytest.raises(SandboxingError) as error:
-        check_node_access(
+        _check_node_access(
             WORKFLOW_NAME,
             workflow,
             user_configuration,
@@ -1271,7 +1271,7 @@ def test_the_mount_point_rule_ignores_a_skipped_mount(project: Path, tmp_path: P
         project, "command_with_access", {"nodes.check.access": ["inner", "outer"]}
     )
 
-    start_check_mounts = check_node_access(
+    start_check_mounts = _check_node_access(
         WORKFLOW_NAME,
         workflow,
         user_configuration,
@@ -1299,7 +1299,7 @@ def test_the_mount_point_rule_follows_no_symbolic_link(project: Path, tmp_path: 
         project, "command_with_access", {"nodes.check.access": ["outer", "inner"]}
     )
 
-    start_check_mounts = check_node_access(
+    start_check_mounts = _check_node_access(
         WORKFLOW_NAME,
         workflow,
         user_configuration,
@@ -1325,7 +1325,7 @@ def test_a_prepared_mount_without_include_includes_every_child_of_the_source_and
         project, "command_with_access", {"nodes.check.access": ["data"]}
     )
 
-    start_check_mounts = check_node_access(
+    start_check_mounts = _check_node_access(
         WORKFLOW_NAME,
         workflow,
         user_configuration,
@@ -1361,7 +1361,7 @@ def test_an_excluded_path_expands_each_directory_that_holds_it(
         project, "command_with_access", {"nodes.check.access": ["data"]}
     )
 
-    start_check_mounts = check_node_access(
+    start_check_mounts = _check_node_access(
         WORKFLOW_NAME,
         workflow,
         user_configuration,
@@ -1391,7 +1391,7 @@ def test_exclude_wins_over_include_for_a_path_that_both_list(project: Path, tmp_
         project, "command_with_access", {"nodes.check.access": ["data"]}
     )
 
-    start_check_mounts = check_node_access(
+    start_check_mounts = _check_node_access(
         WORKFLOW_NAME,
         workflow,
         user_configuration,
@@ -1428,7 +1428,7 @@ def test_the_last_matching_include_item_decides_the_copy_and_an_unmatched_child_
         project, "command_with_access", {"nodes.check.access": ["data"]}
     )
 
-    start_check_mounts = check_node_access(
+    start_check_mounts = _check_node_access(
         WORKFLOW_NAME,
         workflow,
         user_configuration,
@@ -1462,7 +1462,7 @@ def test_an_included_path_inside_another_included_path_belongs_to_the_outer_entr
         project, "command_with_access", {"nodes.check.access": ["data"]}
     )
 
-    start_check_mounts = check_node_access(
+    start_check_mounts = _check_node_access(
         WORKFLOW_NAME,
         workflow,
         user_configuration,
@@ -1493,7 +1493,7 @@ def test_a_nested_include_entry_creates_its_parent_directories(
         project, "command_with_access", {"nodes.check.access": ["data"]}
     )
 
-    start_check_mounts = check_node_access(
+    start_check_mounts = _check_node_access(
         WORKFLOW_NAME,
         workflow,
         user_configuration,
@@ -1562,7 +1562,7 @@ def test_a_symbolic_link_to_a_missing_target_is_absent_from_the_prepared_directo
         project, "command_with_access", {"nodes.check.access": ["data"]}
     )
 
-    start_check_mounts = check_node_access(
+    start_check_mounts = _check_node_access(
         WORKFLOW_NAME,
         workflow,
         user_configuration,
@@ -1589,7 +1589,7 @@ def test_a_file_source_with_copy_has_one_entry(project: Path, tmp_path: Path, co
         project, "command_with_access", {"nodes.check.access": ["data"]}
     )
 
-    start_check_mounts = check_node_access(
+    start_check_mounts = _check_node_access(
         WORKFLOW_NAME,
         workflow,
         user_configuration,
@@ -1626,7 +1626,7 @@ def test_include_or_exclude_on_a_file_source_fails(
     )
 
     with pytest.raises(SandboxingError) as error:
-        check_node_access(
+        _check_node_access(
             WORKFLOW_NAME,
             workflow,
             user_configuration,
@@ -1678,7 +1678,7 @@ def test_a_literal_include_entry_that_is_missing_fails_even_for_an_optional_moun
     )
 
     with pytest.raises(SandboxingError) as error:
-        check_node_access(
+        _check_node_access(
             WORKFLOW_NAME,
             workflow,
             user_configuration,
@@ -1720,7 +1720,7 @@ def test_the_prepared_mount_rules_run_after_the_source_rule_and_before_the_same_
     )
 
     with pytest.raises(SandboxingError) as error:
-        check_node_access(
+        _check_node_access(
             WORKFLOW_NAME,
             workflow,
             user_configuration,
@@ -1746,7 +1746,7 @@ def test_a_wildcard_include_and_an_exclude_that_match_nothing_pass(
         project, "command_with_access", {"nodes.check.access": ["data"]}
     )
 
-    start_check_mounts = check_node_access(
+    start_check_mounts = _check_node_access(
         WORKFLOW_NAME,
         workflow,
         user_configuration,
@@ -1786,7 +1786,7 @@ def test_a_mount_point_at_an_excluded_path_of_a_prepared_mount_fails(
     )
 
     with pytest.raises(SandboxingError) as error:
-        check_node_access(
+        _check_node_access(
             WORKFLOW_NAME,
             workflow,
             user_configuration,
@@ -1854,7 +1854,7 @@ def test_a_mount_point_that_the_prepared_directory_holds_passes(
         project, "command_with_access", {"nodes.check.access": ["outer", "inner"]}
     )
 
-    start_check_mounts = check_node_access(
+    start_check_mounts = _check_node_access(
         WORKFLOW_NAME,
         workflow,
         user_configuration,
@@ -1915,7 +1915,7 @@ def test_a_second_home_mount_of_one_harness_fails_after_the_four_rules_of_its_ac
     )
 
     if expected_message is None:
-        start_check_mounts = check_node_access(
+        start_check_mounts = _check_node_access(
             WORKFLOW_NAME,
             workflow,
             user_configuration,
@@ -1926,7 +1926,7 @@ def test_a_second_home_mount_of_one_harness_fails_after_the_four_rules_of_its_ac
         assert start_check_mounts.skipped_mounts == {"a": first_mount}
         return
     with pytest.raises(SandboxingError) as error:
-        check_node_access(
+        _check_node_access(
             WORKFLOW_NAME,
             workflow,
             user_configuration,
@@ -1976,7 +1976,7 @@ def test_an_agent_node_without_a_home_mount_of_its_harness_fails(
     workflow = write_then_load_workflow(project, "agents", {"defaults.access": ["listed"]})
 
     with pytest.raises(SandboxingError) as error:
-        check_node_access(
+        _check_node_access(
             WORKFLOW_NAME,
             workflow,
             user_configuration,
@@ -2041,7 +2041,7 @@ def test_a_harness_executable_that_resolves_to_no_executable_file_fails(
     workflow = write_then_load_workflow(project, "agents", {"defaults.access": ["claude-home"]})
 
     with pytest.raises(SandboxingError) as error:
-        check_node_access(
+        _check_node_access(
             WORKFLOW_NAME,
             workflow,
             user_configuration,
@@ -2082,7 +2082,7 @@ def test_a_relative_harness_executable_resolves_against_the_target_directory(
     other_directory.mkdir()
     monkeypatch.chdir(other_directory)
 
-    start_check_mounts = check_node_access(
+    start_check_mounts = _check_node_access(
         WORKFLOW_NAME,
         workflow,
         user_configuration,
@@ -2152,7 +2152,7 @@ def test_a_harness_executable_whose_real_path_is_in_no_mount_fails(
     )
 
     with pytest.raises(SandboxingError) as error:
-        check_node_access(
+        _check_node_access(
             WORKFLOW_NAME,
             workflow,
             user_configuration,
@@ -2201,7 +2201,7 @@ def test_an_agent_node_access_resolves_and_its_harness_command_starts_with_the_r
         {"nodes.plan.access": ["claude-home", "harness-bin"]},
     )
 
-    start_check_result = check_node_access(
+    start_check_result = _check_node_access(
         WORKFLOW_NAME,
         workflow,
         user_configuration,
@@ -2225,7 +2225,7 @@ def test_a_fanned_out_agent_node_is_checked_and_the_map_node_is_skipped(project:
     workflow = write_then_load_workflow(project, "fan_agents")
 
     with pytest.raises(SandboxingError) as error:
-        check_node_access(
+        _check_node_access(
             WORKFLOW_NAME,
             workflow,
             user_configuration,
@@ -2274,7 +2274,7 @@ def test_a_second_agent_node_of_one_harness_is_checked_against_its_own_mounts(
     )
 
     with pytest.raises(SandboxingError) as error:
-        check_node_access(
+        _check_node_access(
             WORKFLOW_NAME,
             workflow,
             user_configuration,
@@ -2461,10 +2461,10 @@ def test_list_container_mounts_puts_the_prepared_directory_then_its_bound_entrie
                 prepared_directory=PreparedDirectory(
                     path=str(prepared_directory),
                     entries=(
-                        PreparedEntry("a", False),
-                        PreparedEntry("b", True),
-                        PreparedEntry("c/d", False),
-                        PreparedEntry("e", False),
+                        _PreparedEntry("a", False),
+                        _PreparedEntry("b", True),
+                        _PreparedEntry("c/d", False),
+                        _PreparedEntry("e", False),
                     ),
                     created_directories=("c",),
                 ),
@@ -2761,7 +2761,7 @@ def test_list_container_mounts_mounts_a_file_source_as_its_copy_or_as_its_source
                 copy=copy,
                 prepared_directory=PreparedDirectory(
                     path=str(prepared_directory),
-                    entries=(PreparedEntry(".", copy),),
+                    entries=(_PreparedEntry(".", copy),),
                     created_directories=(),
                 ),
             )
@@ -2779,9 +2779,9 @@ def test_list_container_mounts_mounts_a_file_source_as_its_copy_or_as_its_source
     )
 
     assert container_mounts == [
-        ContainerMount(str(prepared_directory if copy else source), str(destination), True),
-        ContainerMount(str(home_directory), str(home), False),
-        ContainerMount(None, str(target_directory), False),
+        _ContainerMount(str(prepared_directory if copy else source), str(destination), True),
+        _ContainerMount(str(home_directory), str(home), False),
+        _ContainerMount(None, str(target_directory), False),
     ]
 
 
@@ -2805,11 +2805,11 @@ def test_list_container_mounts_mounts_the_script_file_read_only_and_no_interpret
     )
 
     assert container_mounts == [
-        ContainerMount(str(home_directory), str(home), False),
-        ContainerMount(str(handoff_path), str(handoff_path), True),
-        ContainerMount(str(script_path), str(script_path), True),
-        ContainerMount(str(harness_path), str(harness_path), True),
-        ContainerMount(None, str(target_directory), False),
+        _ContainerMount(str(home_directory), str(home), False),
+        _ContainerMount(str(handoff_path), str(handoff_path), True),
+        _ContainerMount(str(script_path), str(script_path), True),
+        _ContainerMount(str(harness_path), str(harness_path), True),
+        _ContainerMount(None, str(target_directory), False),
     ]
 
 
@@ -2837,11 +2837,11 @@ def test_build_prepared_mounts_creates_the_mount_points_the_created_directories_
         prepared_directory=PreparedDirectory(
             path=str(prepared),
             entries=(
-                PreparedEntry("bound-dir", False),
-                PreparedEntry("bound-file", False),
-                PreparedEntry("copied-dir", True),
-                PreparedEntry("created/leaf", False),
-                PreparedEntry("tool", True),
+                _PreparedEntry("bound-dir", False),
+                _PreparedEntry("bound-file", False),
+                _PreparedEntry("copied-dir", True),
+                _PreparedEntry("created/leaf", False),
+                _PreparedEntry("tool", True),
             ),
             created_directories=("created",),
         ),
@@ -2897,7 +2897,7 @@ def test_build_prepared_mounts_follows_symbolic_links_and_leaves_out_dangling_on
         copy=False,
         prepared_directory=PreparedDirectory(
             path=str(prepared),
-            entries=(PreparedEntry("tools", True),),
+            entries=(_PreparedEntry("tools", True),),
             created_directories=(),
         ),
     )
@@ -2936,10 +2936,10 @@ def test_build_prepared_mounts_keeps_each_existing_path_and_creates_each_missing
             prepared_directory=PreparedDirectory(
                 path=str(prepared),
                 entries=(
-                    PreparedEntry("bound-dir", False),
-                    PreparedEntry("bound-file", False),
-                    PreparedEntry("copied-dir", True),
-                    PreparedEntry("copied.txt", True),
+                    _PreparedEntry("bound-dir", False),
+                    _PreparedEntry("bound-file", False),
+                    _PreparedEntry("copied-dir", True),
+                    _PreparedEntry("copied.txt", True),
                 ),
                 created_directories=(),
             ),
@@ -2991,7 +2991,7 @@ def test_build_prepared_mounts_copies_a_file_source_and_builds_nothing_for_a_bou
         copy=copy,
         prepared_directory=PreparedDirectory(
             path=str(prepared),
-            entries=(PreparedEntry(".", copy),),
+            entries=(_PreparedEntry(".", copy),),
             created_directories=(),
         ),
     )
@@ -3025,7 +3025,7 @@ def test_build_prepared_mounts_keeps_the_copy_of_a_file_source_at_a_second_build
             copy=True,
             prepared_directory=PreparedDirectory(
                 path=str(prepared),
-                entries=(PreparedEntry(".", True),),
+                entries=(_PreparedEntry(".", True),),
                 created_directories=(),
             ),
         )
@@ -3065,7 +3065,7 @@ def test_build_prepared_mounts_raises_the_build_message_on_the_first_failure(
         copy=False,
         prepared_directory=PreparedDirectory(
             path=str(prepared),
-            entries=(PreparedEntry(entry, True),),
+            entries=(_PreparedEntry(entry, True),),
             created_directories=(),
         ),
     )

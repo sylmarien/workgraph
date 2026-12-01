@@ -25,9 +25,11 @@ from tests.helpers import (
     INTERRUPTED_EVENTS,
     INTERRUPTED_PR_RESUMED_EVENTS,
     LIMITED_EVENTS,
+    LOCK_FILE,
     PARKED_EVENTS,
     PLAN_2_ENDED_EVENTS,
     RESUMED_EVENTS,
+    STATE_FILE,
     UNMATCHED_SESSION_EVENTS,
     RunLockHolder,
     append_events,
@@ -40,7 +42,6 @@ from tests.helpers import (
     write_workflow,
 )
 from workgraph.cli import main
-from workgraph.run import LOCK_FILE, STATE_FILE
 from workgraph.view import graph, show
 
 GRAPH_ENDED_OUTPUT = """run: observed "issue #5" · spent 1h02m · $2.47 · END
@@ -196,11 +197,9 @@ def test_each_failure_row_reads_the_message_of_its_own_stop(
         assert f"  check#{index}: failure: {message}  " in journal_output
     assert main(["show-journal", "--graph"]) == 0
     failure_rows = [
-        line
-        for line in capsys.readouterr().out.splitlines()
-        if line.startswith(f"{graph.GLYPH_FAIL} failure: ")
+        line for line in capsys.readouterr().out.splitlines() if line.startswith("✗ failure: ")
     ]
-    assert failure_rows == [f"{graph.GLYPH_FAIL} failure: {message}" for message in messages]
+    assert failure_rows == [f"✗ failure: {message}" for message in messages]
 
 
 def test_an_escalation_ends_on_the_warn_row(
@@ -364,7 +363,7 @@ def split_frames(follow_output: str) -> list[str]:
 @pytest.fixture
 def one_poll_per_frame(monkeypatch: pytest.MonkeyPatch) -> None:
     """Make every redraw poll the journal, so one queued action advances one frame."""
-    monkeypatch.setattr(graph, "REDRAW_INTERVAL", show.POLL_INTERVAL)
+    monkeypatch.setattr(graph, "_REDRAW_INTERVAL", show.POLL_INTERVAL)
 
 
 def test_graph_follow_advances_the_current_row_and_ends_on_the_punctual_output(
@@ -400,7 +399,7 @@ def test_graph_follow_redraws_between_polls(
     monkeypatch: pytest.MonkeyPatch,
     hold_run_lock: RunLockHolder,
 ) -> None:
-    monkeypatch.setattr(graph, "REDRAW_INTERVAL", show.POLL_INTERVAL / 2)
+    monkeypatch.setattr(graph, "_REDRAW_INTERVAL", show.POLL_INTERVAL / 2)
     write_record(dev_project, AT_CHECKS_2_EVENTS, {"checks"})
     hold_run_lock(dev_project)
     queue_actions(

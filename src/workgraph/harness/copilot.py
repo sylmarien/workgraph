@@ -24,7 +24,7 @@ from workgraph.harness.harness import (
 HOME_VARIABLE = "COPILOT_HOME"
 DEFAULT_HOME = "~/.copilot"
 # The usage checkpoint counts nano AI units; 1 AI credit is 10^9 of them and 1 credit is 0.01 USD.
-NANO_AIU_PER_USD = 1e11
+_NANO_AIU_PER_USD = 1e11
 
 
 def _write_agent_file(invocation: AgentInvocation) -> None:
@@ -101,7 +101,7 @@ def _read_total_cost(events: list[dict[str, Any]]) -> float:
     if isinstance(total, bool) or not isinstance(total, int | float):
         return 0.0
     try:
-        return zero_invalid_cost(float(total) / NANO_AIU_PER_USD)
+        return zero_invalid_cost(float(total) / _NANO_AIU_PER_USD)
     except OverflowError:
         return 0.0
 

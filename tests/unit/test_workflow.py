@@ -16,12 +16,12 @@ from tests.helpers import (
 )
 from workgraph.harness.harness import HARNESS_NAMES
 from workgraph.workflow import (
-    AgentSettings,
-    ListedWorkflow,
     NodeDefinition,
     WorkflowError,
+    _AgentSettings,
+    _find_script_file,
+    _ListedWorkflow,
     find_node_kind,
-    find_script_file,
     list_levels,
     list_workflows,
     load_workflow,
@@ -285,7 +285,7 @@ def test_resolve_access_takes_the_node_value_over_the_defaults_and_lists_each_na
     node_definition = NodeDefinition(command="true", transitions={}, limits={})
     if node_access is not None:
         node_definition["access"] = node_access
-    defaults = AgentSettings()
+    defaults = _AgentSettings()
     if defaults_access is not None:
         defaults["access"] = defaults_access
     assert resolve_access(node_definition, defaults) == expected_access
@@ -398,16 +398,16 @@ def test_script_lookup_takes_the_strongest_level_that_holds_it(
         "invocation": project / ".workgraph" / "scripts" / "check.sh",
         "home": home / ".workgraph" / "scripts" / "check.sh",
     }[level_of_found_script]
-    assert find_script_file("check.sh", target_directory) == expected
+    assert _find_script_file("check.sh", target_directory) == expected
 
 
 def test_script_lookup_adds_no_extension(tmp_path: Path, project: Path) -> None:
     write_script(project, "check.py", "#!/usr/bin/env python3\n")
-    assert find_script_file("check", tmp_path / "target") is None
+    assert _find_script_file("check", tmp_path / "target") is None
 
 
 def test_script_lookup_finds_nothing_when_no_level_holds_it(tmp_path: Path, project: Path) -> None:
-    assert find_script_file("check.sh", tmp_path / "target") is None
+    assert _find_script_file("check.sh", tmp_path / "target") is None
 
 
 @pytest.mark.parametrize(
@@ -487,7 +487,7 @@ def test_list_workflows_describes_the_file_run_uses(project: Path, home: Path) -
     write_workflow(project, "described", {"description": "project"}, workflow_name="wg")
     write_workflow(home, "described", {"description": "home"}, workflow_name="wg")
     assert list_workflows(Path()) == [
-        ListedWorkflow("wg", "target", build_workflow_path(project, "wg"), "project", None)
+        _ListedWorkflow("wg", "target", build_workflow_path(project, "wg"), "project", None)
     ]
 
 
@@ -495,7 +495,7 @@ def test_list_workflows_without_description_has_neither_description_nor_error(
     project: Path, home: Path
 ) -> None:
     write_workflow(project, "minimal")
-    assert list_workflows(Path())[0] == ListedWorkflow(
+    assert list_workflows(Path())[0] == _ListedWorkflow(
         "minimal", "target", build_workflow_path(project, "minimal"), None, None
     )
 
@@ -511,7 +511,7 @@ def test_list_workflows_reports_invalid_toml(project: Path, home: Path) -> None:
 
 def test_list_workflows_reports_a_failed_validation_rule(project: Path, home: Path) -> None:
     write_workflow(project, "minimal", {"start": None})
-    assert list_workflows(Path())[0] == ListedWorkflow(
+    assert list_workflows(Path())[0] == _ListedWorkflow(
         "minimal",
         "target",
         build_workflow_path(project, "minimal"),

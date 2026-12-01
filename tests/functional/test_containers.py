@@ -24,6 +24,7 @@ from tests.helpers import (
     CONTAINER_NAME_SUBSTITUTION,
     FIXTURES_DIR,
     PODMAN_IMAGE,
+    RUN_STATE_DIR,
     add_linked_worktree,
     build_claude_session_event,
     build_codex_response,
@@ -58,7 +59,6 @@ from tests.helpers import (
     write_workflow,
 )
 from workgraph.cli import main
-from workgraph.run import RUN_STATE_DIR
 
 pytestmark = pytest.mark.usefixtures("podman_image_store")
 

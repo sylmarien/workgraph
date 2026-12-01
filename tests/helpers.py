@@ -16,9 +16,14 @@ import pytest
 import tomlkit
 
 from workgraph.harness.harness import AgentInvocation
-from workgraph.run import JOURNAL_FILE_NAME, RUN_STATE_DIR, STATE_FILE, get_run_record
+from workgraph.run import JOURNAL_FILE_NAME, get_run_record
 
 RunLockHolder = Callable[[Path], Callable[[], None]]
+
+# The run state directory, the state file, and the lock file, relative to the target directory.
+RUN_STATE_DIR = Path(".workgraph/run-state")
+STATE_FILE = Path(".workgraph/run-state/state.json")
+LOCK_FILE = Path(".workgraph/run.lock")
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
 REPOSITORY_DEFINITIONS_DIR = Path(__file__).parent.parent / ".workgraph"

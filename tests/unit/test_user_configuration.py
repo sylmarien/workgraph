@@ -6,12 +6,12 @@ import pytest
 
 from tests.helpers import write_user_configuration
 from workgraph.user_configuration import (
-    ContainerSetting,
-    HostVariable,
     Mount,
     NetworkRule,
     UserConfiguration,
     VariableEntry,
+    _ContainerSetting,
+    _HostVariable,
     load_user_configuration,
 )
 
@@ -304,7 +304,7 @@ def test_load_user_configuration_reads_a_container_setting_and_a_group_that_list
 
     user_configuration = load_user_configuration(project)
 
-    assert user_configuration.containers == {"nested": ContainerSetting(unmask_proc)}
+    assert user_configuration.containers == {"nested": _ContainerSetting(unmask_proc)}
     assert user_configuration.groups == {"podman": ["nested"]}
 
 
@@ -326,10 +326,10 @@ def test_load_user_configuration_reads_a_variable_entry_with_a_literal_an_empty_
             }
         },
     )
-    expected_variables: dict[str, str | HostVariable] = {
+    expected_variables: dict[str, str | _HostVariable] = {
         "WG_LITERAL": "literal value",
         "WG_EMPTY": "",
-        "WG_RENAMED": HostVariable("WG_HOST_SOURCE"),
+        "WG_RENAMED": _HostVariable("WG_HOST_SOURCE"),
     }
 
     variables = load_user_configuration(project).variables
@@ -471,7 +471,7 @@ def test_load_user_configuration_replaces_a_catalog_entry_of_the_same_name_as_a_
     assert user_configuration.variables == {
         "token": VariableEntry({"WG_TARGET": "target"}, optional=False)
     }
-    assert user_configuration.containers == {"nested": ContainerSetting(False)}
+    assert user_configuration.containers == {"nested": _ContainerSetting(False)}
     assert user_configuration.groups == {"base": ["target-notes"]}
 
 
