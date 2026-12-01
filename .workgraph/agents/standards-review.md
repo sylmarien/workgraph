@@ -138,6 +138,15 @@ documents the rule. Then it is a finding that cites the document.
 
 Check: no node checks it, because no mechanism judges structure.
 
+Check every module-level name of `src/workgraph/` that the change adds or makes
+public. A public name that no other module of the package uses is a finding
+that cites `docs/adr/0005-public-names.md`, unless that ADR keeps the name
+public. An import of a private name of another module is a finding that cites
+the same ADR.
+
+Check: no node checks it, because no tool of the project reads which module
+uses a name.
+
 Never review the implementation plan, the commits, or how the work was done.
 
 Check: no node checks it, because it happens inside the node run.

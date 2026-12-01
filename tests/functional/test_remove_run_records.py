@@ -6,6 +6,8 @@ from pathlib import Path
 import pytest
 
 from tests.helpers import (
+    LOCK_FILE,
+    STATE_FILE,
     RunLockHolder,
     build_default_run_records_directory,
     create_run_record,
@@ -15,7 +17,7 @@ from tests.helpers import (
     write_user_configuration,
 )
 from workgraph.cli import main
-from workgraph.run import JOURNAL_FILE_NAME, LOCK_FILE, STATE_FILE
+from workgraph.run import JOURNAL_FILE_NAME
 
 
 def write_run_event(run_record: Path, target_directory: Path) -> None:

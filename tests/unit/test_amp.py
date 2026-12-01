@@ -346,7 +346,7 @@ def write_usage_command(directory: Path, output: str) -> list[str]:
 @pytest.fixture(autouse=True)
 def no_settle_sleep(monkeypatch: pytest.MonkeyPatch) -> None:
     """Disable the wait between usage reads, so a test does not sleep."""
-    monkeypatch.setattr(amp, "USAGE_SETTLE_SECONDS", 0)
+    monkeypatch.setattr(amp, "_USAGE_SETTLE_SECONDS", 0)
 
 
 def write_sequenced_usage_command(directory: Path, outputs: list[str]) -> list[str]:
@@ -434,8 +434,8 @@ def test_a_usage_read_repeats_until_two_reads_agree(tmp_path: Path) -> None:
 
 
 def test_a_usage_that_keeps_changing_stops_after_the_last_allowed_read(tmp_path: Path) -> None:
-    outputs = [f"Cost: $0.0{read_index}" for read_index in range(1, amp.MAX_USAGE_READS + 1)]
+    outputs = [f"Cost: $0.0{read_index}" for read_index in range(1, 7)]
     command = write_sequenced_usage_command(tmp_path, outputs)
     cost = amp.read_usage_cost(build_invocation(), command, "T-1", WINDOW_START, WINDOW_END)
     assert cost == pytest.approx(0.06)
-    assert (tmp_path / "count.txt").read_text() == f"{amp.MAX_USAGE_READS}\n"
+    assert (tmp_path / "count.txt").read_text() == "6\n"

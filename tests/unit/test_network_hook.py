@@ -12,7 +12,9 @@ from pathlib import Path
 
 import pytest
 
-from workgraph.sandboxing.sandboxing import NETWORK_HOOK_PATH
+from workgraph import sandboxing
+
+NETWORK_HOOK_PATH = Path(sandboxing.__file__).with_name("network_hook.py")
 
 
 def write_fake_ip(directory: Path, shell_command: str) -> Path:

@@ -11,6 +11,7 @@ from tests.helpers import (
     CHECKS_2_CUT_EVENTS,
     ENDED_EVENTS,
     FAN_ESCALATION_EVENTS,
+    LOCK_FILE,
     PLAN_HANDOFF,
     PLAN_STDOUT,
     PLAN_TRANSCRIPT,
@@ -27,7 +28,6 @@ from tests.helpers import (
     write_workflow,
 )
 from workgraph.cli import main
-from workgraph.run import LOCK_FILE
 from workgraph.view import show
 
 CHECKS_HANDOFF = "test:\nGreen."
@@ -405,7 +405,7 @@ def test_missing_node_run_is_an_error(
     node_run_argument: str,
     message: str,
 ) -> None:
-    monkeypatch.setattr(show, "RUN_START_WAIT_SECONDS", 0)
+    monkeypatch.setattr(show, "_RUN_START_WAIT_SECONDS", 0)
     assert main(["show-node", node_run_argument]) == 1
     assert capsys.readouterr() == ("", message + "\n")
 
@@ -425,7 +425,7 @@ def test_a_missing_output_file_is_an_error(
 def test_no_run_is_an_error(
     project: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(show, "RUN_START_WAIT_SECONDS", 0)
+    monkeypatch.setattr(show, "_RUN_START_WAIT_SECONDS", 0)
     elsewhere = project / "elsewhere"
     elsewhere.mkdir()
     assert main(["--directory", str(elsewhere), "show-node", "plan"]) == 1

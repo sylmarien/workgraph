@@ -9,6 +9,7 @@ import pytest
 
 from tests.helpers import (
     PLANNER_DEFINITION,
+    RUN_STATE_DIR,
     build_amp_line,
     build_amp_response,
     build_codex_event,
@@ -37,7 +38,7 @@ from tests.helpers import (
 )
 from workgraph.cli import main
 from workgraph.harness.harness import OUTCOME_INSTRUCTION
-from workgraph.run import RUN_STATE_DIR, is_in_progress
+from workgraph.run import is_in_progress
 
 HARNESS_DONE_RESPONSES = [
     pytest.param("claude", build_outcome_response("done"), id="claude"),

@@ -12,7 +12,9 @@ import pytest
 from tests.helpers import (
     FALLBACK_RESPONSES,
     PLANNER_DEFINITION,
+    RUN_STATE_DIR,
     SHARED_CLAUDE_FLAGS,
+    STATE_FILE,
     add_linked_worktree,
     add_origin,
     build_amp_response,
@@ -51,12 +53,7 @@ from tests.helpers import (
 )
 from workgraph.cli import main
 from workgraph.harness.harness import OUTCOME_INSTRUCTION
-from workgraph.run import (
-    JOURNAL_FILE_NAME,
-    RUN_STATE_DIR,
-    STATE_FILE,
-    WORKFLOW_FILE_NAME,
-)
+from workgraph.run import JOURNAL_FILE_NAME
 
 
 def write_pair_project(project: Path) -> None:
@@ -1545,7 +1542,7 @@ def test_resume_replaces_the_copy_of_the_workflow_file(
     queue_responses(project, "INTERRUPT")
     assert main(["run", "agent_then_command", "issue #9"]) == 130
     run_record = find_run_record()
-    assert (run_record / WORKFLOW_FILE_NAME).read_bytes() == stopped_workflow_bytes
+    assert (run_record / "workflow.toml").read_bytes() == stopped_workflow_bytes
     write_workflow(project, "agent_then_command", {"nodes.snapshot.command": "echo resumed"})
     resumed_workflow_bytes = workflow_file.read_bytes()
     assert resumed_workflow_bytes != stopped_workflow_bytes
@@ -1557,7 +1554,7 @@ def test_resume_replaces_the_copy_of_the_workflow_file(
         "review: done\nsnapshot: pass\nEND · spent Ns\n",
         "",
     )
-    assert (run_record / WORKFLOW_FILE_NAME).read_bytes() == resumed_workflow_bytes
+    assert (run_record / "workflow.toml").read_bytes() == resumed_workflow_bytes
     assert (run_record / "snapshot#1.stdout").read_bytes() == b"resumed\n"
     assert list_run_records() == [run_record]
 
@@ -1570,7 +1567,7 @@ def test_a_refused_resume_keeps_the_copy_of_the_workflow_file(
     parked_workflow_bytes = workflow_file.read_bytes()
     assert main(["run", "gated", "issue #5"]) == 4
     run_record = find_run_record()
-    assert (run_record / WORKFLOW_FILE_NAME).read_bytes() == parked_workflow_bytes
+    assert (run_record / "workflow.toml").read_bytes() == parked_workflow_bytes
     parked_record_bytes = read_directory_bytes(run_record)
     parked_state_bytes = STATE_FILE.read_bytes()
     write_workflow(project, "gated", {"nodes.approve.gate": "Ship it now?"})
@@ -1584,7 +1581,7 @@ def test_a_refused_resume_keeps_the_copy_of_the_workflow_file(
         "the run is parked at gate 'approve'; pass --decision accept or reject\n",
     )
     assert read_directory_bytes(run_record) == parked_record_bytes
-    assert (run_record / WORKFLOW_FILE_NAME).read_bytes() == parked_workflow_bytes
+    assert (run_record / "workflow.toml").read_bytes() == parked_workflow_bytes
     assert STATE_FILE.read_bytes() == parked_state_bytes
 
 

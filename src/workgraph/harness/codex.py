@@ -23,12 +23,12 @@ from workgraph.harness.harness import (
 HOME_VARIABLE = "CODEX_HOME"
 DEFAULT_HOME = "~/.codex"
 # The search app of the ChatGPT account: `SEARCH_CONNECTOR` in codex-rs/codex-mcp/src/model_search.rs of Codex.
-SEARCH_CONNECTOR_ID = "connector_openai_search_service"
+_SEARCH_CONNECTOR_ID = "connector_openai_search_service"
 
 # USD per million tokens: uncached input, cached input, cache write, output.
 # A Pro model offers no cached input discount, so its cached rate is its input rate.
 # Source: https://developers.openai.com/api/docs/pricing, read 2026-11-20.
-MODEL_RATES: dict[str, tuple[float, float, float, float]] = {
+_MODEL_RATES: dict[str, tuple[float, float, float, float]] = {
     "gpt-6.2-sol": (2.00, 0.10, 2.50, 10.00),
     "gpt-6.2-astra": (8.00, 0.40, 10.00, 40.00),
     "gpt-6.1-sol": (2.00, 0.10, 2.50, 10.00),
@@ -126,7 +126,7 @@ def _build_web_search_argv(invocation: AgentInvocation) -> list[str]:
         web_search = "live" if web_search else "disabled"
     mode_argv = ["-c", f"web_search={_format_toml_value(web_search)}"]
     if web_search == "disabled":
-        return [*mode_argv, "-c", f"apps.{SEARCH_CONNECTOR_ID}.enabled=false"]
+        return [*mode_argv, "-c", f"apps.{_SEARCH_CONNECTOR_ID}.enabled=false"]
     return mode_argv
 
 
@@ -178,15 +178,15 @@ def _read_auth_mode(home_mount_source: Path | None) -> str:
         return "apikey"
 
 
-def estimate_cost_usd(model: str, usage: Any, home_mount_source: Path | None = None) -> float:
+def _estimate_cost_usd(model: str, usage: Any, home_mount_source: Path | None = None) -> float:
     """Estimate the USD cost of the usage at list API prices for the model.
 
     Cost is secondary to the run: an unknown model, unexpected usage, or a non-finite estimate
     yields 0, never a failure.
     """
-    if model not in MODEL_RATES or not isinstance(usage, dict):
+    if model not in _MODEL_RATES or not isinstance(usage, dict):
         return 0.0
-    input_rate, cached_rate, cache_write_rate, output_rate = MODEL_RATES[model]
+    input_rate, cached_rate, cache_write_rate, output_rate = _MODEL_RATES[model]
     if _read_auth_mode(home_mount_source) == "chatgpt":
         # A ChatGPT login pays nothing for cache writes.
         cache_write_rate = 0.0
@@ -240,7 +240,7 @@ def read_result(invocation: AgentInvocation, stdout_lines: Sequence[str]) -> tup
             usage = event.get("usage")
     cost = max(
         0.0,
-        estimate_cost_usd(invocation.model, usage, invocation.home_mount_source)
+        _estimate_cost_usd(invocation.model, usage, invocation.home_mount_source)
         - invocation.get_previous_cost(read_session(stdout_lines)),
     )
     if error_messages:

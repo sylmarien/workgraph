@@ -20,12 +20,15 @@ from tests.helpers import (
     INTERRUPTED_EVENTS,
     JOURNAL_ENDED_OUTPUT,
     LIMITED_EVENTS,
+    LOCK_FILE,
     PARKED_EVENTS,
     PLAN_1_STARTED_EVENTS,
     PLAN_2_ENDED_EVENTS,
     PLAN_STDOUT,
     PLAN_TRANSCRIPT,
     RESUMED_EVENTS,
+    RUN_STATE_DIR,
+    STATE_FILE,
     UNMATCHED_SESSION_EVENTS,
     RunLockHolder,
     build_assistant_event,
@@ -40,7 +43,6 @@ from tests.helpers import (
     write_workflow,
 )
 from workgraph.cli import main
-from workgraph.run import LOCK_FILE, RUN_STATE_DIR, STATE_FILE
 from workgraph.view import show
 
 
@@ -422,7 +424,7 @@ def test_no_run_is_an_error(
     state_names_a_run_record: bool,
     journal_text: str | None,
 ) -> None:
-    monkeypatch.setattr(show, "RUN_START_WAIT_SECONDS", 0)
+    monkeypatch.setattr(show, "_RUN_START_WAIT_SECONDS", 0)
     (project / RUN_STATE_DIR).mkdir(parents=True)
     if state_names_a_run_record:
         run_record = create_run_record()

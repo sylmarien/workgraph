@@ -38,18 +38,18 @@ from workgraph.workflow import list_levels
 if TYPE_CHECKING:
     from workgraph.sandboxing.sandboxing import PreparedDirectory
 
-CATALOG_TABLE_NAMES = ("mounts", "networks", "variables", "containers", "groups")
-TOP_LEVEL_KEYS = (
+_CATALOG_TABLE_NAMES = ("mounts", "networks", "variables", "containers", "groups")
+_TOP_LEVEL_KEYS = (
     "harnesses",
     "sandboxing",
     "podman",
     "run_records_directory",
-    *CATALOG_TABLE_NAMES,
+    *_CATALOG_TABLE_NAMES,
 )
-DEFAULT_RUN_RECORDS_DIRECTORY = "~/.workgraph/run-records"
-MergedTable = dict[str, tuple[int, Any]]
-PODMAN_SHAPES = {"image": "a non-empty string", "selinux": SELINUX_SHAPE}
-MOUNT_SHAPES = {
+_DEFAULT_RUN_RECORDS_DIRECTORY = "~/.workgraph/run-records"
+_MergedTable = dict[str, tuple[int, Any]]
+_PODMAN_SHAPES = {"image": "a non-empty string", "selinux": SELINUX_SHAPE}
+_MOUNT_SHAPES = {
     "source": MOUNT_SOURCE_SHAPE,
     "mode": MOUNT_MODE_SHAPE,
     "destination": MOUNT_PATH_SHAPE,
@@ -59,8 +59,8 @@ MOUNT_SHAPES = {
     "exclude": EXCLUDE_SHAPE,
     "copy": "a boolean",
 }
-VARIABLE_ENTRY_SHAPES = {"set": NON_EMPTY_TABLE_SHAPE, "optional": "a boolean"}
-RESERVED_VARIABLE_NAMES = (
+_VARIABLE_ENTRY_SHAPES = {"set": NON_EMPTY_TABLE_SHAPE, "optional": "a boolean"}
+_RESERVED_VARIABLE_NAMES = (
     "HOME",
     "CLAUDE_CONFIG_DIR",
     "CODEX_HOME",
@@ -112,7 +112,7 @@ class NetworkRule:
 
 
 @dataclass(frozen=True)
-class HostVariable:
+class _HostVariable:
     """The host variable that the source of a variable entry names."""
 
     name: str
@@ -122,7 +122,7 @@ class HostVariable:
 class VariableEntry:
     """A variable entry of the catalog: the variables to set, each a literal or a host variable."""
 
-    variables: dict[str, str | HostVariable]
+    variables: dict[str, str | _HostVariable]
     optional: bool = False
 
 
@@ -134,7 +134,7 @@ class ResolvedVariableEntry:
 
 
 @dataclass(frozen=True)
-class ContainerSetting:
+class _ContainerSetting:
     """A container setting of the catalog: an option of the podman run command of a node run."""
 
     unmask_proc: bool
@@ -154,12 +154,12 @@ class UserConfiguration:
     podman_selinux: str
     mounts: dict[str, Mount]
     run_records_directory: str = field(
-        default_factory=lambda: os.path.expanduser(DEFAULT_RUN_RECORDS_DIRECTORY)
+        default_factory=lambda: os.path.expanduser(_DEFAULT_RUN_RECORDS_DIRECTORY)
     )
     groups: dict[str, list[str]] = field(default_factory=dict)
     networks: dict[str, NetworkRule] = field(default_factory=dict)
     variables: dict[str, VariableEntry] = field(default_factory=dict)
-    containers: dict[str, ContainerSetting] = field(default_factory=dict)
+    containers: dict[str, _ContainerSetting] = field(default_factory=dict)
     resolved_variables: dict[str, ResolvedVariableEntry] = field(default_factory=dict)
 
 
@@ -185,7 +185,7 @@ def _validate_mount(message_prefix: str, name: str, configured_mount: dict[str, 
     validate_table(
         message_prefix,
         configured_mount,
-        MOUNT_SHAPES,
+        _MOUNT_SHAPES,
         f"mounts.{name}.",
         error_type=UserConfigurationError,
     )
@@ -242,7 +242,7 @@ def _check_catalog_name_is_not_in(
     configuration_paths: list[Path],
     name: str,
     level_index: int,
-    other_table: MergedTable,
+    other_table: _MergedTable,
     other_table_name: str,
     table_name: str,
 ) -> None:
@@ -301,7 +301,7 @@ def _convert_variable_entry(configured_entry: dict[str, Any]) -> VariableEntry:
     """Return the variable entry of a valid table."""
     return VariableEntry(
         variables={
-            variable: HostVariable(value["source"]) if isinstance(value, dict) else value
+            variable: _HostVariable(value["source"]) if isinstance(value, dict) else value
             for variable, value in configured_entry["set"].items()
         },
         optional=configured_entry.get("optional", False),
@@ -316,7 +316,7 @@ def _validate_variable_entry(message_prefix: str, name: str, configured_entry: A
     validate_table(
         message_prefix,
         configured_entry,
-        VARIABLE_ENTRY_SHAPES,
+        _VARIABLE_ENTRY_SHAPES,
         f"variables.{name}.",
         error_type=UserConfigurationError,
     )
@@ -328,7 +328,7 @@ def _validate_variable_entry(message_prefix: str, name: str, configured_entry: A
                 f"{message_prefix}variable name '{variable}' in 'variables.{name}.set'"
                 f" must be {VARIABLE_NAME_SHAPE}"
             )
-        if variable in RESERVED_VARIABLE_NAMES:
+        if variable in _RESERVED_VARIABLE_NAMES:
             raise UserConfigurationError(
                 f"{message_prefix}variable name '{variable}' in 'variables.{name}.set'"
                 " is reserved by workgraph"
@@ -342,9 +342,9 @@ def _validate_variable_entry(message_prefix: str, name: str, configured_entry: A
         )
 
 
-def _convert_container_setting(configured_setting: dict[str, Any]) -> ContainerSetting:
+def _convert_container_setting(configured_setting: dict[str, Any]) -> _ContainerSetting:
     """Return the container setting of a valid table."""
-    return ContainerSetting(configured_setting["unmask_proc"])
+    return _ContainerSetting(configured_setting["unmask_proc"])
 
 
 def _validate_container_setting(message_prefix: str, name: str, configured_setting: Any) -> None:
@@ -399,7 +399,7 @@ def _validate_groups(message_prefix: str, configured_groups: dict[str, Any]) -> 
 
 
 def _check_group_members(
-    configuration_path: Path, name: str, members: list[str], merged_tables: dict[str, MergedTable]
+    configuration_path: Path, name: str, members: list[str], merged_tables: dict[str, _MergedTable]
 ) -> None:
     """Raise UserConfigurationError when a group lists a name that no merged table defines."""
     for member in members:
@@ -411,13 +411,13 @@ def _check_group_members(
 
 
 def _check_merged_tables(
-    configuration_paths: list[Path], merged_tables: dict[str, MergedTable]
+    configuration_paths: list[Path], merged_tables: dict[str, _MergedTable]
 ) -> None:
     """Raise UserConfigurationError when two merged tables define a name or a group lists an undefined name.
 
     The check runs table by table, and a group's name space precedes its members.
     """
-    earlier_tables: dict[str, MergedTable] = {}
+    earlier_tables: dict[str, _MergedTable] = {}
     for table_name, table in merged_tables.items():
         for name, (level_index, entry) in table.items():
             for earlier_table_name, earlier_table in earlier_tables.items():
@@ -434,7 +434,7 @@ def _check_merged_tables(
         earlier_tables[table_name] = table
 
 
-def _check_group_cycle(configuration_paths: list[Path], merged_groups: MergedTable) -> None:
+def _check_group_cycle(configuration_paths: list[Path], merged_groups: _MergedTable) -> None:
     """Raise UserConfigurationError when the merged groups form a cycle.
 
     The message names the file of the first group of the cycle.
@@ -465,14 +465,14 @@ def _read_configuration_file(path: Path) -> dict[str, Any]:
     validate_table(
         message_prefix,
         configuration,
-        dict.fromkeys(TOP_LEVEL_KEYS, "any value"),
+        dict.fromkeys(_TOP_LEVEL_KEYS, "any value"),
         error_type=UserConfigurationError,
     )
     validate_table(
         message_prefix,
         configuration,
         {
-            **dict.fromkeys(TOP_LEVEL_KEYS, "a table"),
+            **dict.fromkeys(_TOP_LEVEL_KEYS, "a table"),
             "sandboxing": SANDBOXING_SHAPE,
             "run_records_directory": MOUNT_PATH_SHAPE,
         },
@@ -488,7 +488,7 @@ def _read_configuration_file(path: Path) -> dict[str, Any]:
     validate_table(
         message_prefix,
         configuration.get("podman", {}),
-        PODMAN_SHAPES,
+        _PODMAN_SHAPES,
         "podman.",
         error_type=UserConfigurationError,
     )
@@ -509,9 +509,9 @@ def _merge_keys(configurations: list[dict[str, Any]], table_name: str) -> ChainM
     return ChainMap(*(configuration.get(table_name, {}) for configuration in configurations))
 
 
-def _merge_tables(configurations: list[dict[str, Any]], table_name: str) -> MergedTable:
+def _merge_tables(configurations: list[dict[str, Any]], table_name: str) -> _MergedTable:
     """Return each entry of the table with the level index of its file, the strongest file first."""
-    merged: MergedTable = {}
+    merged: _MergedTable = {}
     for level_index, configuration in enumerate(configurations):
         for name, entry in configuration.get(table_name, {}).items():
             merged.setdefault(name, (level_index, entry))
@@ -519,7 +519,7 @@ def _merge_tables(configurations: list[dict[str, Any]], table_name: str) -> Merg
 
 
 def _convert_entries[Converted](
-    merged_table: MergedTable, convert_entry: Callable[[Any], Converted]
+    merged_table: _MergedTable, convert_entry: Callable[[Any], Converted]
 ) -> dict[str, Converted]:
     """Return the entries of the merged table, converted and without the level index."""
     return {name: convert_entry(entry) for name, (_level_index, entry) in merged_table.items()}
@@ -536,7 +536,7 @@ def load_user_configuration(target_directory: Path) -> UserConfiguration:
     ]
     configurations = [_read_configuration_file(path) for path in configuration_paths]
     merged_tables = {
-        table_name: _merge_tables(configurations, table_name) for table_name in CATALOG_TABLE_NAMES
+        table_name: _merge_tables(configurations, table_name) for table_name in _CATALOG_TABLE_NAMES
     }
     _check_merged_tables(configuration_paths, merged_tables)
     _check_group_cycle(configuration_paths, merged_tables["groups"])
@@ -568,7 +568,7 @@ def load_user_configuration(target_directory: Path) -> UserConfiguration:
         podman_selinux=configured_podman.get("selinux", "confined"),
         mounts=_convert_entries(merged_tables["mounts"], _convert_mount),
         run_records_directory=os.path.expanduser(
-            ChainMap(*configurations).get("run_records_directory", DEFAULT_RUN_RECORDS_DIRECTORY)
+            ChainMap(*configurations).get("run_records_directory", _DEFAULT_RUN_RECORDS_DIRECTORY)
         ),
         groups=_convert_entries(merged_tables["groups"], list),
         networks=_convert_entries(merged_tables["networks"], _convert_network_rule),

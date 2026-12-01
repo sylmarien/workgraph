@@ -8,12 +8,12 @@ from workgraph.harness.harness import HARNESS_NAMES
 
 NAME_LIST_SHAPE = "a non-empty list of distinct non-empty strings"
 HARNESS_COMMAND_SHAPE = "a non-empty string or a non-empty list of non-empty strings"
-ASCII_NAME_PATTERN = re.compile(r"[A-Za-z0-9_-]+")
-ASCII_NAME_CHARACTERS = "ASCII letters, digits, '_', and '-'"
-ASCII_NAME_SHAPE = f"a non-empty string of {ASCII_NAME_CHARACTERS}"
-SLOT_LIST_SHAPE = f"a non-empty list of distinct non-empty strings of {ASCII_NAME_CHARACTERS}"
-ACCESS_SHAPE = f"a list of non-empty strings of {ASCII_NAME_CHARACTERS}"
-GROUP_SHAPE = f"a non-empty list of non-empty strings of {ASCII_NAME_CHARACTERS}"
+_ASCII_NAME_PATTERN = re.compile(r"[A-Za-z0-9_-]+")
+_ASCII_NAME_CHARACTERS = "ASCII letters, digits, '_', and '-'"
+ASCII_NAME_SHAPE = f"a non-empty string of {_ASCII_NAME_CHARACTERS}"
+SLOT_LIST_SHAPE = f"a non-empty list of distinct non-empty strings of {_ASCII_NAME_CHARACTERS}"
+ACCESS_SHAPE = f"a list of non-empty strings of {_ASCII_NAME_CHARACTERS}"
+GROUP_SHAPE = f"a non-empty list of non-empty strings of {_ASCII_NAME_CHARACTERS}"
 SANDBOXING_SHAPE = '"podman" or "none"'
 SELINUX_SHAPE = '"confined" or "disabled"'
 MOUNT_MODE_SHAPE = '"ro" or "rw"'
@@ -25,14 +25,14 @@ EXCLUDE_SHAPE = "a non-empty list of relative globs with no empty, '.', or '..' 
 INCLUDE_SHAPE = (
     f"{EXCLUDE_SHAPE} and of {{ pattern, copy }} tables that hold such a glob and a boolean"
 )
-HOST_ENTRY_PATTERN = re.compile(r"(?P<host>[A-Za-z0-9.-]+)(?::(?P<port>[0-9]{1,5}))?")
+_HOST_ENTRY_PATTERN = re.compile(r"(?P<host>[A-Za-z0-9.-]+)(?::(?P<port>[0-9]{1,5}))?")
 HOSTS_SHAPE = (
     "a non-empty list of host or host:port strings,"
     " with host of ASCII letters, digits, '.', and '-', and port from 1 to 65535"
 )
 LOOPBACK_PORTS_SHAPE = "a non-empty list of integers from 1 to 65535"
 OPEN_SHAPE = "true"
-VARIABLE_NAME_PATTERN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_VARIABLE_NAME_PATTERN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 VARIABLE_NAME_SHAPE = (
     "a non-empty string of ASCII letters, digits, and '_' that does not start with a digit"
 )
@@ -58,12 +58,12 @@ def _is_harness_command(value: object) -> bool:
 
 def is_ascii_name(value: object) -> bool:
     """Return whether the value is a non-empty string of ASCII letters, digits, '_', and '-'."""
-    return isinstance(value, str) and ASCII_NAME_PATTERN.fullmatch(value) is not None
+    return isinstance(value, str) and _ASCII_NAME_PATTERN.fullmatch(value) is not None
 
 
 def is_variable_name(value: object) -> bool:
     """Return whether the value is a non-empty string of ASCII letters, digits, and '_' with no leading digit."""
-    return isinstance(value, str) and VARIABLE_NAME_PATTERN.fullmatch(value) is not None
+    return isinstance(value, str) and _VARIABLE_NAME_PATTERN.fullmatch(value) is not None
 
 
 def _is_variable_value(value: object) -> bool:
@@ -123,7 +123,7 @@ def _is_port_number(port: int) -> bool:
 
 def parse_host_entry(value: object) -> tuple[str, int] | None:
     """Return the lowercase host and the port of a host entry, 443 by default, or None if invalid."""
-    match = HOST_ENTRY_PATTERN.fullmatch(value) if isinstance(value, str) else None
+    match = _HOST_ENTRY_PATTERN.fullmatch(value) if isinstance(value, str) else None
     if match is None:
         return None
     port = int(match["port"] or 443)
@@ -146,7 +146,7 @@ def _is_loopback_port_list(value: object) -> bool:
     )
 
 
-SHAPE_CHECKS: dict[str, Callable[[object], bool]] = {
+_SHAPE_CHECKS: dict[str, Callable[[object], bool]] = {
     "a string": lambda value: isinstance(value, str),
     "a non-empty string": _is_non_empty_string,
     "a non-empty question": _is_non_empty_string,
@@ -189,5 +189,5 @@ def validate_table(
     for key, value in table.items():
         if key not in field_shapes:
             raise error_type(f"{message_prefix}unknown key '{path_prefix}{key}'")
-        if not SHAPE_CHECKS[field_shapes[key]](value):
+        if not _SHAPE_CHECKS[field_shapes[key]](value):
             raise error_type(f"{message_prefix}'{path_prefix}{key}' must be {field_shapes[key]}")

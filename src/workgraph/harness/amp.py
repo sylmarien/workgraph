@@ -25,15 +25,15 @@ from workgraph.harness.harness import (
 
 HOME_VARIABLE = None
 DEFAULT_HOME = "~/.local/share/amp"
-USAGE_TIMEOUT_SECONDS = 60
+_USAGE_TIMEOUT_SECONDS = 60
 # Amp records a request's usage a few seconds after the request, so the usage read repeats.
-USAGE_SETTLE_SECONDS = 5
-MAX_USAGE_READS = 6
-UNAVAILABLE_USAGE_TEXT = "Usage information is currently unavailable"
+_USAGE_SETTLE_SECONDS = 5
+_MAX_USAGE_READS = 6
+_UNAVAILABLE_USAGE_TEXT = "Usage information is currently unavailable"
 # The Amp credits the thread consumed in the window. Amp prints it as the first cost line.
-CREDIT_COST_PATTERN = re.compile(r"^Cost: \$(\d+(?:\.\d+)?)$", re.MULTILINE)
+_CREDIT_COST_PATTERN = re.compile(r"^Cost: \$(\d+(?:\.\d+)?)$", re.MULTILINE)
 # The list price of the inference that the personal provider keys served. Amp does not bill it.
-ESTIMATE_PATTERN = re.compile(r"estimated token list price of \$(\d+(?:\.\d+)?)")
+_ESTIMATE_PATTERN = re.compile(r"estimated token list price of \$(\d+(?:\.\d+)?)")
 
 
 @contextmanager
@@ -117,13 +117,13 @@ def read_usage_cost(
     if invocation.home_mount_source is not None:
         environment["XDG_DATA_HOME"] = str(invocation.home_mount_source.parent)
     previous_cost: float | None = None
-    for read_index in range(MAX_USAGE_READS):
+    for read_index in range(_MAX_USAGE_READS):
         cost = _read_usage_cost_once(command, session, window_start, window_end, environment)
         if cost is None or cost == previous_cost:
             return cost
         previous_cost = cost
-        if read_index + 1 < MAX_USAGE_READS:
-            time.sleep(USAGE_SETTLE_SECONDS)
+        if read_index + 1 < _MAX_USAGE_READS:
+            time.sleep(_USAGE_SETTLE_SECONDS)
     return previous_cost
 
 
@@ -151,15 +151,15 @@ def _read_usage_cost_once(
             arguments,
             capture_output=True,
             text=True,
-            timeout=USAGE_TIMEOUT_SECONDS,
+            timeout=_USAGE_TIMEOUT_SECONDS,
             check=False,
             env=environment,
         )
     except (OSError, subprocess.SubprocessError):
         return None
-    credits = CREDIT_COST_PATTERN.search(completed.stdout)
-    estimate = ESTIMATE_PATTERN.search(completed.stdout)
-    if UNAVAILABLE_USAGE_TEXT in completed.stdout or (credits is None and estimate is None):
+    credits = _CREDIT_COST_PATTERN.search(completed.stdout)
+    estimate = _ESTIMATE_PATTERN.search(completed.stdout)
+    if _UNAVAILABLE_USAGE_TEXT in completed.stdout or (credits is None and estimate is None):
         return None
     credit_cost = float(credits.group(1)) if credits is not None else 0.0
     estimate_cost = float(estimate.group(1)) if estimate is not None else 0.0

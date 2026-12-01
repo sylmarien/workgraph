@@ -6,6 +6,7 @@ import pytest
 
 from tests.helpers import (
     CONTAINER_NAME_SUBSTITUTION,
+    RUN_STATE_DIR,
     mask_durations,
     read_container_name,
     read_project_journal,
@@ -13,7 +14,6 @@ from tests.helpers import (
     write_workflow,
 )
 from workgraph.cli import main
-from workgraph.run import RUN_STATE_DIR
 
 WORKFLOW_NAME = "accessing"
 ACCESS_SHAPE_MESSAGE = (

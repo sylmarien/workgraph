@@ -21,9 +21,11 @@ from tests.helpers import (
     INTERRUPTED_PR_RESUMED_EVENTS,
     INTERRUPTED_STOP_EVENT,
     JOURNAL_ENDED_OUTPUT,
+    LOCK_FILE,
     PARKED_EVENTS,
     PLAN_2_ENDED_EVENTS,
     PLAN_TRANSCRIPT,
+    STATE_FILE,
     RunLockHolder,
     append_events,
     build_assistant_event,
@@ -40,8 +42,6 @@ from tests.helpers import (
 )
 from workgraph.cli import main
 from workgraph.run import (
-    LOCK_FILE,
-    STATE_FILE,
     is_in_progress,
 )
 from workgraph.view import show

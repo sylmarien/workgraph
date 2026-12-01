@@ -15,25 +15,25 @@ from workgraph.view import show
 from workgraph.view.show import (
     DECISION_STYLE,
     Event,
-    _RunRecord,
-    _wait_for_run_record,
+    RunRecord,
     format_resumed_suffix,
+    wait_for_run_record,
 )
 from workgraph.workflow import END
 
 # Seconds between two redraws under follow; the journal poll keeps show.POLL_INTERVAL.
-REDRAW_INTERVAL = 0.1
+_REDRAW_INTERVAL = 0.1
 # Seconds per sine fade of the current glyph, from #606060 to white and back.
-PULSE_PERIOD = 2.0
+_PULSE_PERIOD = 2.0
 
-GLYPH_CURRENT = "◆"
-GLYPH_PAST = "◇"
-GLYPH_RESUMED = "↻"
-GLYPH_PASS = "✓"
-GLYPH_FAIL = "✗"
-GLYPH_GATE = "⬡"
-GLYPH_LIMIT = "┆"
-GLYPH_WARN = "⚠"
+_GLYPH_CURRENT = "◆"
+_GLYPH_PAST = "◇"
+_GLYPH_RESUMED = "↻"
+_GLYPH_PASS = "✓"
+_GLYPH_FAIL = "✗"
+_GLYPH_GATE = "⬡"
+_GLYPH_LIMIT = "┆"
+_GLYPH_WARN = "⚠"
 
 
 @dataclass
@@ -63,7 +63,7 @@ class _NodeRun:
 
 
 # The chain in journal order: node runs, and the limit, stop, and resume events.
-ChainEntry = _NodeRun | Event
+_ChainEntry = _NodeRun | Event
 
 
 @dataclass
@@ -80,44 +80,44 @@ class _Row:
 
 def show_graph(directory: Path) -> list[Text]:
     """Render the run's path once: the header line, then the chain."""
-    return _render_graph(_wait_for_run_record(directory), pulse=None)
+    return _render_graph(wait_for_run_record(directory), pulse=None)
 
 
 def follow_graph(directory: Path, until_end: bool) -> Iterator[list[Text]]:
     """Yield one frame per redraw until the run stops; the last frame shows the final state.
 
     The current glyph fades with the frame count. The journal poll stays at show.POLL_INTERVAL,
-    one poll every POLL_INTERVAL / REDRAW_INTERVAL frames.
+    one poll every POLL_INTERVAL / _REDRAW_INTERVAL frames.
     """
-    record = _wait_for_run_record(directory)
+    record = wait_for_run_record(directory)
     frame_count = 0
     while True:
-        pulse = frame_count * REDRAW_INTERVAL % PULSE_PERIOD / PULSE_PERIOD
+        pulse = frame_count * _REDRAW_INTERVAL % _PULSE_PERIOD / _PULSE_PERIOD
         yield _render_graph(record, pulse)
         stop_event = record.stop_event
         if stop_event and (stop_event["reason"] == "end" or not until_end):
             return
         if not until_end:
             record.check_interrupted()
-        time.sleep(REDRAW_INTERVAL)
+        time.sleep(_REDRAW_INTERVAL)
         frame_count += 1
-        if frame_count % round(show.POLL_INTERVAL / REDRAW_INTERVAL) == 0:
+        if frame_count % round(show.POLL_INTERVAL / _REDRAW_INTERVAL) == 0:
             record.read_events()
 
 
-def _render_graph(record: _RunRecord, pulse: float | None) -> list[Text]:
+def _render_graph(record: RunRecord, pulse: float | None) -> list[Text]:
     chain = _build_chain(record)
     now = record.now
     return [_render_header(record, chain, now), Text(), *_render_chain(record, chain, now, pulse)]
 
 
-def _build_chain(record: _RunRecord) -> list[ChainEntry]:
+def _build_chain(record: RunRecord) -> list[_ChainEntry]:
     """Pair the start and end events into node runs, keeping the journal order.
 
     A fanned-out node run hangs off its map node run instead of the chain.
     A node run that the record's cutting events name is cut.
     """
-    chain: list[ChainEntry] = []
+    chain: list[_ChainEntry] = []
     runs_by_name: dict[str, _NodeRun] = {}
     last_run_of_node: dict[str, _NodeRun] = {}
     for event in record.events:
@@ -154,7 +154,7 @@ def _build_chain(record: _RunRecord) -> list[ChainEntry]:
     return chain
 
 
-def _render_header(record: _RunRecord, chain: list[ChainEntry], now: datetime | None) -> Text:
+def _render_header(record: RunRecord, chain: list[_ChainEntry], now: datetime | None) -> Text:
     """Render `run: <workflow> "<input>" · spent <t> · $<c> · <status>`; $<c> only when non-zero.
 
     The spent amounts are those of the last event that records them, plus the elapsed time of
@@ -177,7 +177,7 @@ def _render_header(record: _RunRecord, chain: list[ChainEntry], now: datetime | 
     return Text(head + " · ").append_text(_render_run_status(record, chain, now))
 
 
-def _render_run_status(record: _RunRecord, chain: list[ChainEntry], now: datetime | None) -> Text:
+def _render_run_status(record: RunRecord, chain: list[_ChainEntry], now: datetime | None) -> Text:
     last_entry = chain[-1] if chain else None
     if isinstance(last_entry, dict) and last_entry["event"] == "stop":
         node_name, stop_reason = last_entry["node"], last_entry["reason"]
@@ -222,7 +222,7 @@ def _format_node_run_duration(node_run: _NodeRun, now: datetime | None) -> str:
 
 
 def _render_chain(
-    record: _RunRecord, chain: list[ChainEntry], now: datetime | None, pulse: float | None
+    record: RunRecord, chain: list[_ChainEntry], now: datetime | None, pulse: float | None
 ) -> list[Text]:
     name_width = max(
         (len(entry.node_run_name) for entry in chain if isinstance(entry, _NodeRun)), default=0
@@ -232,7 +232,7 @@ def _render_chain(
         if isinstance(entry, _NodeRun):
             rows += _render_node_run(record, entry, now, pulse, name_width)
         elif entry["event"] == "limit":
-            rows.append(_Row(Text(f"{GLYPH_LIMIT} {entry['node']} → LIMIT", "yellow")))
+            rows.append(_Row(Text(f"{_GLYPH_LIMIT} {entry['node']} → LIMIT", "yellow")))
         elif entry["event"] == "stop":
             following_entry = chain[index + 1] if index + 1 < len(chain) else None
             rows.append(_render_stop(entry, following_entry, name_width))
@@ -242,7 +242,7 @@ def _render_chain(
 
 
 def _render_node_run(
-    record: _RunRecord,
+    record: RunRecord,
     node_run: _NodeRun,
     now: datetime | None,
     pulse: float | None,
@@ -265,7 +265,7 @@ def _render_node_run(
 
 
 def _render_fan_out(
-    record: _RunRecord, node_run: _NodeRun, now: datetime | None, pulse: float | None
+    record: RunRecord, node_run: _NodeRun, now: datetime | None, pulse: float | None
 ) -> list[Text]:
     fanned_out_runs = node_run.fanned_out_runs
     rows = []
@@ -284,7 +284,7 @@ def _render_fan_out(
 
 
 def _render_node_row(
-    record: _RunRecord,
+    record: RunRecord,
     node_run: _NodeRun,
     now: datetime | None,
     pulse: float | None,
@@ -292,16 +292,16 @@ def _render_node_row(
 ) -> Text:
     row = Text()
     # A fallback ends the resumed spawn, so the fresh spawn draws the regular glyphs.
-    resumed_glyph = GLYPH_RESUMED if node_run.resumed_session and not node_run.fell_back else None
+    resumed_glyph = _GLYPH_RESUMED if node_run.resumed_session and not node_run.fell_back else None
     if node_run.cut:
-        row.append(f"{resumed_glyph or GLYPH_PAST} {node_run.node_run_name.ljust(name_width)}")
+        row.append(f"{resumed_glyph or _GLYPH_PAST} {node_run.node_run_name.ljust(name_width)}")
         duration = _format_node_run_duration(node_run, now)
         if duration:
             row.append("  " + duration, GREY)
         return _append_resumed_suffix(record, row, node_run)
     if node_run.end_time is None:
         row.append(
-            resumed_glyph or GLYPH_CURRENT,
+            resumed_glyph or _GLYPH_CURRENT,
             "bold" if pulse is None else _pick_pulse_style(pulse),
         )
         row.append(
@@ -310,8 +310,8 @@ def _render_node_row(
         )
         return _append_resumed_suffix(record, row, node_run)
     style = _pick_outcome_style(node_run)
-    glyph = {"green": GLYPH_PASS, "red": GLYPH_FAIL, "bold yellow": GLYPH_WARN}.get(
-        style, resumed_glyph or GLYPH_PAST
+    glyph = {"green": _GLYPH_PASS, "red": _GLYPH_FAIL, "bold yellow": _GLYPH_WARN}.get(
+        style, resumed_glyph or _GLYPH_PAST
     )
     row.append(f"{glyph} {node_run.node_run_name.ljust(name_width)}", style)
     row.append("  " + _format_node_run_duration(node_run, now), GREY)
@@ -320,7 +320,7 @@ def _render_node_row(
     return _append_resumed_suffix(record, row, node_run)
 
 
-def _append_resumed_suffix(record: _RunRecord, row: Text, node_run: _NodeRun) -> Text:
+def _append_resumed_suffix(record: RunRecord, row: Text, node_run: _NodeRun) -> Text:
     """Append the node run the row resumed the session of, then its fallback."""
     row.append(format_resumed_suffix(record, node_run.node_run_name), GREY)
     if node_run.fell_back:
@@ -343,20 +343,20 @@ def _render_edge(label: str, style: str) -> Text:
     return Text().append("│ ", GREY).append(label, style)
 
 
-def _render_stop(event: Event, following_entry: ChainEntry | None, name_width: int) -> _Row:
+def _render_stop(event: Event, following_entry: _ChainEntry | None, name_width: int) -> _Row:
     stop_reason = event["reason"]
     if stop_reason == "gate":
         return _Row(_render_gate(event, following_entry, name_width))
     if stop_reason == "end":
         return _Row(Text(END, "green"))
     if stop_reason == "failure":
-        return _Row(Text(f"{GLYPH_FAIL} failure: {event['message']}", "red"), overruns=True)
+        return _Row(Text(f"{_GLYPH_FAIL} failure: {event['message']}", "red"), overruns=True)
     return _Row(
-        Text(f"{GLYPH_WARN} {stop_reason} at {event['node']}", "bold yellow"), overruns=True
+        Text(f"{_GLYPH_WARN} {stop_reason} at {event['node']}", "bold yellow"), overruns=True
     )
 
 
-def _render_gate(event: Event, following_entry: ChainEntry | None, name_width: int) -> Text:
+def _render_gate(event: Event, following_entry: _ChainEntry | None, name_width: int) -> Text:
     """Render the gate: its wait until the resume, or `parked <wait>` while it waits."""
     stop_time = datetime.fromisoformat(event["time"])
     if isinstance(following_entry, dict) and following_entry["event"] == "resume":
@@ -364,13 +364,13 @@ def _render_gate(event: Event, following_entry: ChainEntry | None, name_width: i
             datetime.fromisoformat(following_entry["time"]) - stop_time
         ).total_seconds()
         row = Text(
-            f"{GLYPH_GATE} {event['node'].ljust(name_width)}",
+            f"{_GLYPH_GATE} {event['node'].ljust(name_width)}",
             DECISION_STYLE[following_entry["decision"]],
         )
         return row.append(f"  {format_duration(waited_seconds)}", GREY)
     waited_seconds = (datetime.now(UTC) - stop_time).total_seconds()
     return Text(
-        f"{GLYPH_GATE} {event['node'].ljust(name_width)}  parked {format_duration(waited_seconds)}",
+        f"{_GLYPH_GATE} {event['node'].ljust(name_width)}  parked {format_duration(waited_seconds)}",
         "bold yellow",
     )
 

@@ -10,6 +10,7 @@ import pytest
 from tests.helpers import (
     ANY_SPENT_SECONDS,
     PLANNER_DEFINITION,
+    STATE_FILE,
     build_amp_line,
     build_amp_response,
     build_claude_session_event,
@@ -42,7 +43,6 @@ from tests.helpers import (
 )
 from workgraph.cli import main
 from workgraph.run import (
-    STATE_FILE,
     is_in_progress,
 )
 

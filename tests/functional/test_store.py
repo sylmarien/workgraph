@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from tests.helpers import (
+    RUN_STATE_DIR,
     build_outcome_response,
     find_event,
     find_flag_value,
@@ -17,7 +18,6 @@ from tests.helpers import (
     write_workflow,
 )
 from workgraph.cli import main
-from workgraph.run import RUN_STATE_DIR
 
 BRIEF_BLOCK = "Store brief:\nBrief."
 PLAN_BLOCK = "Store plan:\nPlan."

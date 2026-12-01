@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from workgraph.harness import codex
+from workgraph.harness.codex import _estimate_cost_usd
 
 
 @pytest.mark.parametrize(
@@ -21,9 +21,9 @@ def test_codex_cache_writes_are_priced_by_the_login(
         auth_file.parent.mkdir()
         auth_file.write_text(json.dumps({"auth_mode": auth_mode}))
     usage = {"input_tokens": 3_000, "cached_input_tokens": 1_000, "cache_write_input_tokens": 1_000}
-    assert codex.estimate_cost_usd(
-        "gpt-5.6-sol", {**usage, "output_tokens": 1_000}
-    ) == pytest.approx(cost)
+    assert _estimate_cost_usd("gpt-5.6-sol", {**usage, "output_tokens": 1_000}) == pytest.approx(
+        cost
+    )
 
 
 @pytest.mark.parametrize(
@@ -47,12 +47,12 @@ def test_codex_cache_writes_are_priced_by_the_login_in_the_home_mount_source(
         "cache_write_input_tokens": 1_000,
         "output_tokens": 1_000,
     }
-    assert codex.estimate_cost_usd("gpt-5.6-sol", usage, home_mount_source) == pytest.approx(cost)
+    assert _estimate_cost_usd("gpt-5.6-sol", usage, home_mount_source) == pytest.approx(cost)
 
 
 def test_codex_rates_cover_pro_cached_input() -> None:
     cached_only = {"input_tokens": 1_000_000, "cached_input_tokens": 1_000_000, "output_tokens": 0}
-    assert codex.estimate_cost_usd("gpt-5.5-pro", cached_only) == 30.0
+    assert _estimate_cost_usd("gpt-5.5-pro", cached_only) == 30.0
 
 
 @pytest.mark.parametrize(
@@ -71,19 +71,25 @@ def test_codex_gpt_6_models_have_rates(model: str, cost: float) -> None:
         "cache_write_input_tokens": 1_000_000,
         "output_tokens": 1_000_000,
     }
-    assert codex.estimate_cost_usd(model, usage) == pytest.approx(cost)
+    assert _estimate_cost_usd(model, usage) == pytest.approx(cost)
 
 
 @pytest.mark.parametrize(
-    ("alias", "model"),
+    ("alias", "cost"),
     [
-        ("gpt-5.6", "gpt-5.6-sol"),
-        ("gpt-daybreak-blue-latest", "gpt-5.6-sol"),
-        ("gpt-daybreak-red-latest", "gpt-5.6-cyber"),
+        ("gpt-5.6", 33.40),
+        ("gpt-daybreak-blue-latest", 33.40),
+        ("gpt-daybreak-red-latest", 116.875),
     ],
 )
-def test_codex_alias_costs_the_same_as_its_model(alias: str, model: str) -> None:
-    assert codex.MODEL_RATES[alias] == codex.MODEL_RATES[model]
+def test_codex_alias_costs_the_same_as_its_model(alias: str, cost: float) -> None:
+    usage = {
+        "input_tokens": 4_000_000,
+        "cached_input_tokens": 1_000_000,
+        "cache_write_input_tokens": 1_000_000,
+        "output_tokens": 1_000_000,
+    }
+    assert _estimate_cost_usd(alias, usage) == pytest.approx(cost)
 
 
 @pytest.mark.parametrize(
@@ -114,4 +120,4 @@ def test_codex_alias_costs_the_same_as_its_model(alias: str, model: str) -> None
     ],
 )
 def test_codex_cost_degrades_to_zero(model: str, usage: object) -> None:
-    assert codex.estimate_cost_usd(model, usage) == 0.0
+    assert _estimate_cost_usd(model, usage) == 0.0

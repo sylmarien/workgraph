@@ -21,7 +21,9 @@ from tests.helpers import (
     CATATONIT_EXEC_FAILURE_LINE,
     EMPTY_STATE_ERROR,
     FROZEN_NOW,
+    LOCK_FILE,
     PLANNER_DEFINITION,
+    STATE_FILE,
     AtLeastSeconds,
     RunLockHolder,
     build_codex_response,
@@ -48,8 +50,6 @@ from tests.helpers import (
 from workgraph import run
 from workgraph.cli import main
 from workgraph.run import (
-    LOCK_FILE,
-    STATE_FILE,
     is_in_progress,
 )
 
@@ -109,7 +109,7 @@ def test_a_second_run_in_the_same_directory_is_rejected(
     capsys.readouterr()
     record_bytes = read_run_state_and_run_records_bytes()
     hold_run_lock(project)
-    monkeypatch.setattr(run, "LOCK_RETRY_TIMEOUT_SECONDS", 0)
+    monkeypatch.setattr(run, "_LOCK_RETRY_TIMEOUT_SECONDS", 0)
     assert main(argv) == 1
     assert capsys.readouterr() == ("", "a run is already in progress in .\n")
     assert is_in_progress(project)
@@ -140,7 +140,7 @@ def test_a_resume_while_another_resume_runs_is_rejected(
     first_resume: Future[int],
 ) -> None:
     capsys.readouterr()
-    monkeypatch.setattr(run, "LOCK_RETRY_TIMEOUT_SECONDS", 0)
+    monkeypatch.setattr(run, "_LOCK_RETRY_TIMEOUT_SECONDS", 0)
     assert main(["resume", "--decision", "accept"]) == 1
     assert capsys.readouterr().err == "a run is already in progress in .\n"
     (project / "release").touch()
@@ -156,7 +156,7 @@ def test_a_resume_that_waits_for_the_lock_acts_on_the_state_the_other_resume_lef
     first_resume: Future[int],
 ) -> None:
     capsys.readouterr()
-    monkeypatch.setattr(run, "LOCK_RETRY_TIMEOUT_SECONDS", 10)
+    monkeypatch.setattr(run, "_LOCK_RETRY_TIMEOUT_SECONDS", 10)
     with ThreadPoolExecutor(max_workers=1) as executor:
         second_resume = executor.submit(main, ["resume", "--decision", "accept"])
         (project / "release").touch()
@@ -1175,7 +1175,7 @@ def test_the_lock_is_released_when_the_run_process_dies_while_its_node_process_r
         {"nodes.check.command": "sh -c 'echo $$ > node.pid; exec sleep 10'"},
         workflow_name="hang",
     )
-    monkeypatch.setattr(run, "LOCK_RETRY_TIMEOUT_SECONDS", 0)
+    monkeypatch.setattr(run, "_LOCK_RETRY_TIMEOUT_SECONDS", 0)
     node_pid_file = project / "node.pid"
     node_pid = None
     run_process = subprocess.Popen(

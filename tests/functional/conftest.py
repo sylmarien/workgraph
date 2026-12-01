@@ -15,6 +15,7 @@ import pytest
 from tests.helpers import (
     FIXTURES_DIR,
     GIT_PROJECT_GITIGNORE,
+    LOCK_FILE,
     RunLockHolder,
     commit_index,
     init_repository,
@@ -22,7 +23,6 @@ from tests.helpers import (
     stage_paths,
     write_workflow,
 )
-from workgraph.run import LOCK_FILE
 
 QueuedAction = Callable[[], None]
 
@@ -140,7 +140,7 @@ def fake_amp(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
     The usage reads settle without waiting, so a test does not sleep.
     """
-    monkeypatch.setattr("workgraph.harness.amp.USAGE_SETTLE_SECONDS", 0)
+    monkeypatch.setattr("workgraph.harness.amp._USAGE_SETTLE_SECONDS", 0)
     install_fake_executable(
         project, monkeypatch, FIXTURES_DIR / "harness" / "fake_harness.sh", "amp"
     )
