@@ -46,10 +46,10 @@ from tests.helpers import (
     remove_agent,
     run_on_pty,
     split_frames,
+    write_previous_run,
     write_record,
     write_run_event,
     write_state,
-    write_stopped_run,
     write_user_configuration,
     write_workflow,
     write_workflow_text,
@@ -106,7 +106,7 @@ def minimal_project(project: Path) -> Path:
 @pytest.fixture
 def stopped_project(minimal_project: Path) -> Path:
     """Write the state of a run of the minimal workflow that stopped at check on a failure."""
-    write_stopped_run(minimal_project, "minimal", "check", "failure")
+    write_previous_run(minimal_project, "minimal", "check", "failure")
     return minimal_project
 
 
@@ -114,7 +114,7 @@ def stopped_project(minimal_project: Path) -> Path:
 def parked_project(project: Path) -> Path:
     """Write the state of a run of the gated workflow that parked at approve."""
     write_workflow(project, "gated")
-    write_stopped_run(project, "gated", "approve", "gate")
+    write_previous_run(project, "gated", "approve", "gate")
     return project
 
 
@@ -600,7 +600,7 @@ def test_status_reports_the_stop_reason(
     expected_output: str,
 ) -> None:
     write_workflow(project, workflow_name)
-    write_stopped_run(project, workflow_name, node_name, stop_reason, **state_fields)
+    write_previous_run(project, workflow_name, node_name, stop_reason, **state_fields)
     assert main(["status"]) == 0
     captured = capsys.readouterr()
     assert captured.out == expected_output
@@ -611,7 +611,7 @@ def test_status_shows_the_review_material_of_a_parked_run(
     project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     write_workflow(project, "gated_agents")
-    write_stopped_run(
+    write_previous_run(
         project, "gated_agents", "approve", "gate", handoff=["plan", "Split the work in two."]
     )
     assert main(["status"]) == 0
@@ -680,7 +680,7 @@ def test_status_reports_an_interruption_when_the_journal_holds_no_stop_event(
 def test_status_reports_a_handled_interrupt_with_the_spent_time(
     minimal_project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    write_stopped_run(minimal_project, "minimal", "check", "interrupted", spent_time=1)
+    write_previous_run(minimal_project, "minimal", "check", "interrupted", spent_time=1)
     assert main(["status"]) == 0
     captured = capsys.readouterr()
     assert captured.out == "interrupted at check · spent 1s\nspent time: 1 s\n"
@@ -712,7 +712,7 @@ def test_status_reports_a_budget_stop_with_the_time_limits(
     project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     write_workflow(project, "soft_with_hard_limit")
-    write_stopped_run(
+    write_previous_run(
         project,
         "soft_with_hard_limit",
         "wait",
@@ -733,7 +733,7 @@ def test_status_reports_a_cost_stop_with_the_limits(
     project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     write_workflow(project, "cost_with_time_limit")
-    write_stopped_run(
+    write_previous_run(
         project,
         "cost_with_time_limit",
         "build",
@@ -771,7 +771,7 @@ def test_a_missing_agent_definition_refuses_status_on_a_stopped_run(
 ) -> None:
     write_workflow(project, "agents")
     remove_agent(project, "planner")
-    write_stopped_run(project, "agents", "plan", "failure")
+    write_previous_run(project, "agents", "plan", "failure")
     assert main(["status"]) == 1
     captured = capsys.readouterr()
     assert captured.out == ""
@@ -785,7 +785,7 @@ def test_status_honors_the_directory_flag(
     project: Path, target_directory: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     write_workflow(target_directory, "gated")
-    write_stopped_run(target_directory, "gated", "approve", "gate")
+    write_previous_run(target_directory, "gated", "approve", "gate")
     assert main(["--directory", str(target_directory), "status"]) == 0
     captured = capsys.readouterr()
     assert captured.out == (

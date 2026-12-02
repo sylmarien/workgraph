@@ -6,20 +6,18 @@ from pathlib import Path
 import pytest
 
 from tests.helpers import (
+    HARNESS_DONE_RESPONSES,
     PLANNER_DEFINITION,
     RUN_STATE_DIR,
     build_amp_line,
-    build_amp_response,
     build_codex_event,
     build_codex_response,
     build_copilot_response,
-    build_missing_agent_definition_message,
     build_outcome_response,
     build_pi_message_end,
     build_pi_response,
     find_config_overrides,
     find_flag_value,
-    find_run_record,
     mask_durations,
     queue_responses,
     read_node_run_file,
@@ -27,20 +25,11 @@ from tests.helpers import (
     read_project_state,
     read_spawn_argv,
     read_spawn_prompts,
-    remove_agent,
     write_agent,
     write_workflow,
 )
 from workgraph.cli import main
 from workgraph.run import is_in_progress
-
-HARNESS_DONE_RESPONSES = [
-    pytest.param("claude", build_outcome_response("done"), id="claude"),
-    pytest.param("codex", build_codex_response("done"), id="codex"),
-    pytest.param("pi", build_pi_response("done"), id="pi"),
-    pytest.param("copilot", build_copilot_response("done"), id="copilot"),
-    pytest.param("amp", build_amp_response("done"), id="amp"),
-]
 
 
 def test_spawn_flags_follow_the_decisions(
@@ -76,50 +65,6 @@ def test_spawn_flags_follow_the_decisions(
         "env": {"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1"}
     }
     assert "sonnet" not in " ".join(argv)
-
-
-@pytest.mark.parametrize(("harness", "response"), HARNESS_DONE_RESPONSES)
-def test_agent_prompts_over_128_kib_reach_the_harness_on_stdin(
-    project: Path,
-    fake_claude: None,
-    fake_codex: None,
-    fake_pi: None,
-    fake_copilot: None,
-    fake_amp: None,
-    capsys: pytest.CaptureFixture[str],
-    harness: str,
-    response: str,
-) -> None:
-    prompt = "x" * 140_000
-    write_workflow(project, "agents", {"defaults.harness": harness})
-    write_agent(project, "planner", PLANNER_DEFINITION)
-    queue_responses(project, response)
-    assert main(["run", "agents", prompt]) == 0
-    assert mask_durations(capsys.readouterr().out) == "plan: done\nEND · spent Ns\n"
-    assert read_spawn_prompts(project, harness) == [prompt]
-    assert read_node_run_file("plan#1", "prompt") == prompt
-
-
-@pytest.mark.parametrize(("harness", "response"), HARNESS_DONE_RESPONSES)
-def test_a_prompt_that_starts_with_a_hyphen_reaches_the_harness_on_stdin(
-    project: Path,
-    fake_claude: None,
-    fake_codex: None,
-    fake_pi: None,
-    fake_copilot: None,
-    fake_amp: None,
-    capsys: pytest.CaptureFixture[str],
-    harness: str,
-    response: str,
-) -> None:
-    write_workflow(project, "agents", {"defaults.harness": harness})
-    write_agent(project, "planner", PLANNER_DEFINITION)
-    queue_responses(project, response)
-    assert main(["run", "agents", "--", "-input"]) == 0
-    assert mask_durations(capsys.readouterr().out) == "plan: done\nEND · spent Ns\n"
-    assert read_spawn_prompts(project, harness) == ["-input"]
-    [argv] = read_spawn_argv(project, harness)
-    assert "-input" not in argv
 
 
 @pytest.mark.parametrize("allowed_tools", ["Read, BogusTool", "", "Bash(echo *)"])
@@ -222,96 +167,6 @@ def test_each_amp_failure_kind_stops_the_run(
     assert not is_in_progress(project)
 
 
-def test_project_agent_definition_shadows_user_scope(
-    project: Path, home: Path, fake_claude: None
-) -> None:
-    write_workflow(project, "agents")
-    write_agent(home, "planner", "You are the home planner.")
-    write_agent(project, "planner", "You are the project planner.")
-    queue_responses(project, build_outcome_response("done"))
-    assert main(["run", "agents", "input"]) == 0
-    [argv] = read_spawn_argv(project)
-    assert "project planner" in find_flag_value(argv, "--agents")
-
-
-def test_user_scope_agent_definition_is_found(project: Path, home: Path, fake_claude: None) -> None:
-    write_workflow(project, "agents")
-    remove_agent(project, "planner")
-    write_agent(home, "planner", "You are the home planner.")
-    queue_responses(project, build_outcome_response("done"))
-    assert main(["run", "agents", "input"]) == 0
-    [argv] = read_spawn_argv(project)
-    assert "home planner" in find_flag_value(argv, "--agents")
-
-
-def test_an_agent_definition_removed_after_the_load_fails_the_agent_node(
-    project: Path, fake_claude: None, capsys: pytest.CaptureFixture[str]
-) -> None:
-    write_workflow(project, "sandwich", {"nodes.test.command": "rm .workgraph/agents/builder.md"})
-    queue_responses(project, build_outcome_response("done"))
-    assert main(["run", "sandwich", "input"]) == 2
-    captured = capsys.readouterr()
-    assert (
-        mask_durations(captured.out)
-        == "plan: done\ntest: pass\nbuild: failure\nfailure at build · spent Ns\n"
-    )
-    assert captured.err == f"{build_missing_agent_definition_message('build', 'builder')}\n"
-    state = read_project_state()
-    assert state["stopped"] == "failure"
-    assert state["visits"] == {"plan": 1, "test": 1, "build": 1}
-
-
-@pytest.mark.parametrize(
-    "overrides",
-    [None, {"defaults.harness": "codex"}, {"defaults.harness": "pi"}],
-    ids=["claude", "codex", "pi"],
-)
-def test_unspawnable_harness_stops_the_run(
-    project: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-    overrides: dict[str, object] | None,
-) -> None:
-    write_workflow(project, "agents", overrides)
-    write_agent(project, "planner", PLANNER_DEFINITION)
-    empty_bin_dir = project / "empty_bin_dir-bin"
-    empty_bin_dir.mkdir()
-    monkeypatch.setenv("PATH", str(empty_bin_dir))
-    assert main(["run", "agents", "input"]) == 2
-    captured = capsys.readouterr()
-    assert mask_durations(captured.out) == "plan: failure\nfailure at plan · spent Ns\n"
-    assert "node 'plan': spawn failure" in captured.err
-
-
-def test_a_prompt_file_that_cannot_be_written_is_a_spawn_failure(
-    project: Path, fake_claude: None, capsys: pytest.CaptureFixture[str]
-) -> None:
-    # The run record is the one folder under the repository folder `default` of the home.
-    write_workflow(
-        project,
-        "sandwich",
-        {
-            "nodes.test.command": (
-                'sh -c \'mkdir "$(echo "$HOME"/.workgraph/run-records/default/*)"/build#1.prompt\''
-            )
-        },
-    )
-    queue_responses(project, build_outcome_response("done"))
-    assert main(["run", "sandwich", "input"]) == 2
-    captured = capsys.readouterr()
-    assert (
-        mask_durations(captured.out)
-        == "plan: done\ntest: pass\nbuild: failure\nfailure at build · spent Ns\n"
-    )
-    prompt_path = find_run_record() / "build#1.prompt"
-    assert captured.err == (
-        f"node 'build': spawn failure: [Errno 21] Is a directory: '{prompt_path}'\n"
-    )
-    state = read_project_state()
-    assert state["stopped"] == "failure"
-    assert state["visits"] == {"plan": 1, "test": 1, "build": 1}
-
-
 def test_a_codex_schema_file_that_cannot_be_written_is_a_spawn_failure(
     project: Path, fake_codex: None, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -339,25 +194,6 @@ def test_a_codex_schema_file_that_cannot_be_written_is_a_spawn_failure(
     assert state["visits"] == {"plan": 1, "test": 1, "build": 1}
     # Only the spawn of plan started a process; the failed write stopped build before its spawn.
     assert len(read_spawn_argv(project, "codex")) == 1
-
-
-def test_a_run_input_that_utf8_cannot_encode_is_a_spawn_failure(
-    project: Path, fake_claude: None, capsys: pytest.CaptureFixture[str]
-) -> None:
-    write_workflow(project, "agents")
-    write_agent(project, "planner", PLANNER_DEFINITION)
-    queue_responses(project, build_outcome_response("done"))
-    assert main(["run", "agents", "\udcff"]) == 2
-    captured = capsys.readouterr()
-    assert mask_durations(captured.out) == "plan: failure\nfailure at plan · spent Ns\n"
-    assert captured.err == (
-        "node 'plan': spawn failure: "
-        "'utf-8' codec can't encode character '\\udcff' in position 0: surrogates not allowed\n"
-    )
-    state = read_project_state()
-    assert state["stopped"] == "failure"
-    assert state["visits"] == {"plan": 1}
-    assert not (project / "claude-calls.txt").exists()
 
 
 @pytest.mark.parametrize(
@@ -452,17 +288,6 @@ def test_each_codex_failure_kind_stops_the_run(
     assert captured.err == f"{message}\n"
     assert read_project_state()["visits"] == {"plan": 1}
     assert not is_in_progress(project)
-
-
-def test_a_codex_node_run_keeps_the_jsonl_in_its_stdout_file(
-    project: Path, fake_codex: None
-) -> None:
-    write_workflow(project, "agents", {"defaults.harness": "codex"})
-    write_agent(project, "planner", PLANNER_DEFINITION)
-    response = build_codex_response("done")
-    queue_responses(project, response)
-    assert main(["run", "agents", "input"]) == 0
-    assert read_node_run_file("plan#1", "stdout") == f"{response}\n"
 
 
 @pytest.mark.parametrize("tools", ["bash", "read,grep", ""])

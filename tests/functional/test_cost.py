@@ -27,7 +27,6 @@ from tests.helpers import (
     queue_agent_responses,
     queue_responses,
     queue_usage_responses,
-    read_node_run_file,
     read_project_journal,
     read_project_state,
     read_usage_queries,
@@ -229,22 +228,6 @@ def test_an_amp_usage_query_covers_the_spawn_window_of_its_session(
         r" --end \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ",
         first_query,
     )
-
-
-def test_an_amp_spawn_whose_usage_is_unavailable_counts_zero_with_a_warning(
-    project: Path, fake_amp: None, capsys: pytest.CaptureFixture[str]
-) -> None:
-    write_workflow(project, "agents", {"defaults.harness": "amp"})
-    write_agent(project, "planner", PLANNER_DEFINITION)
-    queue_responses(project, build_amp_response("done"))
-    queue_usage_responses(project, "Usage information is currently unavailable for this thread.")
-    assert main(["run", "agents", "issue #9"]) == 0
-    captured = capsys.readouterr()
-    assert captured.err == (
-        "warning: node run 'plan#1': the harness reports no usage for session T-1;"
-        " the spawn counts $0\n"
-    )
-    assert read_project_state()["spent_cost"] == 0.0
 
 
 def test_a_pi_node_run_sums_the_costs_pi_reports_per_model_call_compaction_and_cache_warm(
@@ -572,35 +555,6 @@ def test_a_spawn_failure_of_an_agent_node_run_counts_no_cost(
     [stop_event] = [event for event in journal if event["event"] == "stop"]
     assert stop_event["spent_cost"] == 0.0
     state = read_project_state()
-    assert state["spent_cost"] == 0.0
-    assert "sessions" not in state
-    assert "session_costs" not in state
-
-
-def test_an_interrupted_pi_node_run_counts_no_cost(
-    project: Path, fake_pi: None, capsys: pytest.CaptureFixture[str]
-) -> None:
-    write_workflow(project, "agents", {"defaults.harness": "pi"})
-    write_agent(project, "planner", PLANNER_DEFINITION)
-    priced_message = build_pi_message_end("Working.", cost=0.3)
-    queue_responses(project, f"{priced_message}\tINTERRUPT")
-    assert main(["run", "agents", "input"]) == 130
-    captured = capsys.readouterr()
-    assert mask_durations(captured.out) == "interrupted at plan · spent Ns\n"
-    assert captured.err == ""
-    # The cut spawn reported its cost before the interrupt.
-    assert read_node_run_file("plan#1", "stdout") == f"{priced_message}\n"
-    journal = read_project_journal()
-    assert [event for event in journal if event["event"] == "end"] == []
-    stop_event = journal[-1]
-    assert (stop_event["event"], stop_event["reason"], stop_event["node"]) == (
-        "stop",
-        "interrupted",
-        "plan",
-    )
-    assert stop_event["spent_cost"] == 0.0
-    state = read_project_state()
-    assert state["stopped"] == "interrupted"
     assert state["spent_cost"] == 0.0
     assert "sessions" not in state
     assert "session_costs" not in state

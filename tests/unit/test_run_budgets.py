@@ -30,7 +30,7 @@ from tests.helpers import (
     wait_until_process_group_ends,
     write_agent,
     write_and_load_workflow,
-    write_stopped_run,
+    write_previous_run,
     write_workflow,
 )
 from workgraph.harness.harness import NodeFailure
@@ -187,7 +187,7 @@ def test_entries_after_the_grace_entry_are_counted(
     project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     write_workflow(project, "loop")
-    write_stopped_run(project, "loop", "check", "failure")
+    write_previous_run(project, "loop", "check", "failure")
     resume_run(project)
     assert mask_durations(capsys.readouterr().out) == ("check: fail\ncheck: pass\nEND · spent Ns\n")
     assert read_project_state()["visits"] == {"check": 2}
@@ -197,7 +197,7 @@ def test_resume_after_an_escalation_runs_one_grace_entry_and_keeps_the_spent_cos
     project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     write_workflow(project, "spin", {"nodes.spin.transitions.LIMIT": None})
-    write_stopped_run(
+    write_previous_run(
         project,
         "spin",
         "spin",
@@ -225,7 +225,7 @@ def test_resume_after_a_looping_limit_escalation_runs_one_grace_entry(
     project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     write_workflow(project, "spin", {"nodes.spin.transitions.LIMIT": "spin"})
-    write_stopped_run(project, "spin", "spin", "escalation", visits={"spin": 2})
+    write_previous_run(project, "spin", "spin", "escalation", visits={"spin": 2})
     with pytest.raises(Escalation) as error_info:
         resume_run(project)
     assert str(error_info.value) == (
@@ -281,7 +281,7 @@ def test_a_time_grant_resumes_a_budget_stopped_run_with_the_pending_handoff(
     project: Path, fake_claude: None, capsys: pytest.CaptureFixture[str]
 ) -> None:
     write_workflow(project, "soft_handoff")
-    write_stopped_run(
+    write_previous_run(
         project,
         "soft_handoff",
         "build",
@@ -335,7 +335,7 @@ def test_resume_at_or_past_a_time_limit_is_refused_without_a_grant(
     message: str,
 ) -> None:
     write_workflow(project, workflow_name)
-    write_stopped_run(project, workflow_name, "wait", stop_reason, spent_time=spent_time)
+    write_previous_run(project, workflow_name, "wait", stop_reason, spent_time=spent_time)
     entries_before = read_run_state_and_run_records_bytes()
     with pytest.raises(DecisionError) as error_info:
         resume_run(project)
@@ -349,7 +349,7 @@ def test_resume_with_a_grant_that_stays_under_the_spent_time_is_refused(
     project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     write_workflow(project, "soft")
-    write_stopped_run(project, "soft", "wait", "budget", spent_time=0.2)
+    write_previous_run(project, "soft", "wait", "budget", spent_time=0.2)
     entries_before = read_run_state_and_run_records_bytes()
     with pytest.raises(DecisionError) as error_info:
         resume_run(project, add_time=0.05)
@@ -364,7 +364,7 @@ def test_grant_without_a_declared_time_limit_refuses_the_resume(
     project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     write_workflow(project, "broken")
-    write_stopped_run(project, "broken", "check", "failure")
+    write_previous_run(project, "broken", "check", "failure")
     entries_before = read_run_state_and_run_records_bytes()
     with pytest.raises(DecisionError) as error_info:
         resume_run(project, add_time=300)
@@ -399,7 +399,7 @@ def test_resume_at_or_past_a_time_limit_runs_with_a_grant_as_a_grace_entry(
     stop_reason: str,
 ) -> None:
     write_workflow(project, workflow_name, overrides)
-    write_stopped_run(project, workflow_name, "wait", stop_reason, spent_time=0.5)
+    write_previous_run(project, workflow_name, "wait", stop_reason, spent_time=0.5)
     resume_run(project, add_time=1)
     assert mask_durations(capsys.readouterr().out) == "wait: pass\nEND · spent Ns\n"
     state = read_project_state()
@@ -414,7 +414,7 @@ def test_grants_accumulate_across_resumes(
     project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     write_workflow(project, "soft", SOFT_TO_END_OVERRIDES)
-    write_stopped_run(project, "soft", "wait", "budget", spent_time=0.5, added_time=0.3)
+    write_previous_run(project, "soft", "wait", "budget", spent_time=0.5, added_time=0.3)
     resume_run(project, add_time=0.3)
     assert mask_durations(capsys.readouterr().out) == "wait: pass\nEND · spent Ns\n"
     assert read_project_state()["added_time"] == pytest.approx(0.6)
@@ -426,7 +426,7 @@ def test_budget_stop_resume_with_a_grant_enters_the_node_as_a_grace_entry(
     project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     write_workflow(project, "soft")
-    write_stopped_run(project, "soft", "wait", "budget", spent_time=0.2)
+    write_previous_run(project, "soft", "wait", "budget", spent_time=0.2)
     with pytest.raises(BudgetStop) as error_info:
         resume_run(project, add_time=0.25)
     assert str(error_info.value) == "node 'wait': soft time limit of 0.35 s reached"
@@ -443,7 +443,7 @@ def test_resume_adds_to_the_stored_spent_time(
     project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     write_workflow(project, "minimal")
-    write_stopped_run(project, "minimal", "check", "failure", spent_time=3600)
+    write_previous_run(project, "minimal", "check", "failure", spent_time=3600)
     resume_run(project)
     assert mask_durations(capsys.readouterr().out) == "check: pass\nEND · spent 1h00m\n"
     spent_time = read_project_state()["spent_time"]
@@ -771,7 +771,7 @@ def test_cost_stop_resume_needs_a_sufficient_grant(
     project: Path, capsys: pytest.CaptureFixture[str], add_cost: float | None, message: str
 ) -> None:
     write_workflow(project, "cost")
-    write_stopped_run(project, "cost", "build", "budget", spent_cost=1.5)
+    write_previous_run(project, "cost", "build", "budget", spent_cost=1.5)
     entries_before = read_run_state_and_run_records_bytes()
     with pytest.raises(DecisionError) as error_info:
         resume_run(project, add_cost=add_cost)
@@ -785,7 +785,7 @@ def test_cost_grant_enters_the_node_as_a_grace_entry_and_accumulates(
     project: Path, fake_claude: None, capsys: pytest.CaptureFixture[str]
 ) -> None:
     write_workflow(project, "cost")
-    write_stopped_run(
+    write_previous_run(
         project,
         "cost",
         "build",
@@ -811,7 +811,7 @@ def test_cost_grant_without_a_declared_cost_limit_refuses_the_resume(
     project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     write_workflow(project, "broken")
-    write_stopped_run(project, "broken", "check", "failure")
+    write_previous_run(project, "broken", "check", "failure")
     entries_before = read_run_state_and_run_records_bytes()
     with pytest.raises(DecisionError) as error_info:
         resume_run(project, add_cost=5)

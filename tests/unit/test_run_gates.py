@@ -40,8 +40,8 @@ from tests.helpers import (
     sort_fan_out_lines,
     write_agent,
     write_executable,
+    write_previous_run,
     write_script,
-    write_stopped_run,
     write_workflow,
 )
 from workgraph.harness.harness import NodeFailure
@@ -89,7 +89,7 @@ STALE_AUDIT: dict[str, object] = {
 def write_check_park(directory: Path) -> None:
     """Write the run of the gated workflow parked at approve after one node run of check."""
     write_workflow(directory, "gated")
-    write_stopped_run(
+    write_previous_run(
         directory, "gated", "approve", "gate", visits={"check": 1}, node_runs={"check": 1}
     )
 
@@ -99,7 +99,7 @@ def write_plan_park(
 ) -> None:
     """Write the run of the gated_agents workflow parked at approve after one node run of plan."""
     write_workflow(directory, "gated_agents", overrides)
-    write_stopped_run(
+    write_previous_run(
         directory,
         "gated_agents",
         "approve",
@@ -179,7 +179,7 @@ def test_accept_enters_the_target_as_a_grace_entry(
     project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     write_workflow(project, "gated_loop")
-    write_stopped_run(project, "gated_loop", "approve", "gate", visits={"check": 1})
+    write_previous_run(project, "gated_loop", "approve", "gate", visits={"check": 1})
     with pytest.raises(Park):
         resume_run(project, decision="accept")
     captured = capsys.readouterr()
@@ -595,7 +595,7 @@ def test_resume_after_a_failure_delivers_the_undelivered_handoff(
     project: Path, fake_claude: None, capsys: pytest.CaptureFixture[str]
 ) -> None:
     write_workflow(project, "sandwich")
-    write_stopped_run(
+    write_previous_run(
         project,
         "sandwich",
         "build",
@@ -618,7 +618,7 @@ def test_resume_after_a_failure_completes_the_run(
     project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     write_workflow(project, "broken", {"nodes.check.command": "./fixit"})
-    write_stopped_run(
+    write_previous_run(
         project, "broken", "check", "failure", input="issue #5", node_runs={"check": 1}
     )
     write_executable(project / "fixit", "#!/bin/sh\nexit 0\n")
@@ -642,7 +642,7 @@ def test_resume_after_a_failure_completes_the_run(
 
 def test_resume_after_end_is_refused(project: Path, capsys: pytest.CaptureFixture[str]) -> None:
     write_workflow(project, "loop")
-    write_stopped_run(
+    write_previous_run(
         project,
         "loop",
         "check",
@@ -804,7 +804,7 @@ def test_a_command_on_the_host_that_writes_the_catatonit_line_and_exits_1_fails_
 
 def write_failed_broken_run(directory: Path) -> None:
     """Write the run of the broken workflow stopped at check by a failure."""
-    write_stopped_run(directory, "broken", "check", "failure")
+    write_previous_run(directory, "broken", "check", "failure")
 
 
 def run_broken(directory: Path, discard_stopped_run: bool = False) -> None:
@@ -853,7 +853,7 @@ def test_a_second_run_in_the_same_directory_is_rejected(
 def first_resume(project: Path) -> Iterator[Future[None]]:
     """Resume the run of two_gates parked at first on a worker thread, once its node holds the lock."""
     write_workflow(project, "two_gates")
-    write_stopped_run(project, "two_gates", "first", "gate", visits={})
+    write_previous_run(project, "two_gates", "first", "gate", visits={})
     with ThreadPoolExecutor(max_workers=1) as executor:
         resume_future = executor.submit(resume_run, project, decision="accept")
         try:
@@ -1050,7 +1050,7 @@ def test_directory_resume_reads_target_state_and_invocation_workflow(
     project: Path, target_directory: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     write_workflow(project, "broken", {"nodes.check.command": "./fixit"})
-    write_stopped_run(target_directory, "broken", "check", "failure")
+    write_previous_run(target_directory, "broken", "check", "failure")
     write_executable(target_directory / "fixit", "#!/bin/sh\nexit 0\n")
     resume_run(target_directory)
     captured = capsys.readouterr()
@@ -1213,7 +1213,7 @@ def test_resume_after_an_escalation_re_enters_the_node_as_a_grace_entry(
     project: Path, fake_claude: None, capsys: pytest.CaptureFixture[str]
 ) -> None:
     write_workflow(project, "store", STALE_BUILD)
-    write_stopped_run(
+    write_previous_run(
         project,
         "store",
         "build",
@@ -1436,7 +1436,7 @@ def test_resume_after_a_fan_out_escalation_delivers_the_store_the_siblings_wrote
     project: Path, fake_claude: None, capsys: pytest.CaptureFixture[str]
 ) -> None:
     write_workflow(project, "store_fan", STALE_AUDIT)
-    write_stopped_run(
+    write_previous_run(
         project,
         "store_fan",
         "review",
@@ -1472,7 +1472,7 @@ def test_resume_after_a_fan_out_escalation_re_enters_the_map_node(
     project: Path, fake_claude: None, capsys: pytest.CaptureFixture[str]
 ) -> None:
     write_workflow(project, "escalating_fan")
-    write_stopped_run(
+    write_previous_run(
         project,
         "escalating_fan",
         "checks",
