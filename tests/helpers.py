@@ -180,6 +180,9 @@ def write_user_configuration(
     return write_user_configuration_text(base_directory, configuration_document.as_string())
 
 
+VALID_MOUNT: dict[str, str] = {"source": "/srv/x", "mode": "ro"}
+
+
 PODMAN_IMAGE = "docker.io/library/debian:bookworm-slim"
 
 # The `/usr` mount gives the container its shell, and the tree mount holds a fake harness on PATH.
@@ -288,6 +291,13 @@ def send_signal_when_every_file_exists(ready_files: list[Path], signal_number: i
 def remove_agent(base_directory: Path, agent_name: str) -> None:
     """Delete an agent definition from .workgraph/agents under the base directory."""
     (base_directory / ".workgraph" / "agents" / f"{agent_name}.md").unlink()
+
+
+def map_levels_to_base_directories(
+    target_directory: Path, invocation_directory: Path, home: Path
+) -> dict[str, Path]:
+    """Map the level names target, invocation, and home to their base directories."""
+    return {"target": target_directory, "invocation": invocation_directory, "home": home}
 
 
 def build_missing_agent_definition_message(node_name: str, agent_name: str) -> str:

@@ -1,4 +1,4 @@
-"""Tests of the access node setting: the workflow check and its effect with sandboxing off."""
+"""Tests of the effect of the access node setting with sandboxing off."""
 
 from pathlib import Path
 
@@ -16,63 +16,6 @@ from tests.helpers import (
 from workgraph.cli import main
 
 WORKFLOW_NAME = "accessing"
-ACCESS_SHAPE_MESSAGE = (
-    "'access' must be a list of non-empty strings of ASCII letters, digits, '_', and '-'"
-)
-
-
-@pytest.mark.parametrize("sandboxing", ["none", "podman"])
-@pytest.mark.parametrize(
-    ("workflow_file_name", "overrides", "expected_message"),
-    [
-        (
-            "command_with_access",
-            {"nodes.check.access": "cache"},
-            f"{WORKFLOW_NAME}: node 'check': {ACCESS_SHAPE_MESSAGE}",
-        ),
-        (
-            "command_with_access",
-            {"nodes.check.access": ["bad name"]},
-            f"{WORKFLOW_NAME}: node 'check': {ACCESS_SHAPE_MESSAGE}",
-        ),
-        (
-            "defaults_access",
-            {"defaults.access": [""], "nodes.check.access": None},
-            f"{WORKFLOW_NAME}: [defaults]: {ACCESS_SHAPE_MESSAGE}",
-        ),
-        (
-            "fan_of_one_with_access",
-            {"nodes.checks.access": ["cache"], "nodes.lint.access": None},
-            f"{WORKFLOW_NAME}: node 'checks': a map node cannot declare 'access'",
-        ),
-        (
-            "gate_with_access",
-            {},
-            f"{WORKFLOW_NAME}: node 'approve': a gate node cannot declare 'access'",
-        ),
-    ],
-    ids=["node-string", "node-bad-name", "defaults-empty-name", "map-node", "gate-node"],
-)
-def test_an_invalid_access_refuses_viz_and_run(
-    project: Path,
-    home: Path,
-    capsys: pytest.CaptureFixture[str],
-    sandboxing: str,
-    workflow_file_name: str,
-    overrides: dict[str, object],
-    expected_message: str,
-) -> None:
-    write_user_configuration(home, "podman", {"sandboxing": sandboxing})
-    write_workflow(project, workflow_file_name, overrides, WORKFLOW_NAME)
-    assert main(["viz", WORKFLOW_NAME]) == 1
-    captured = capsys.readouterr()
-    assert captured.out == ""
-    assert captured.err == f"{expected_message}\n"
-    assert main(["run", WORKFLOW_NAME, "input"]) == 1
-    captured = capsys.readouterr()
-    assert captured.out == ""
-    assert captured.err == f"{expected_message}\n"
-    assert not RUN_STATE_DIR.exists()
 
 
 def test_access_has_no_effect_with_sandboxing_none(

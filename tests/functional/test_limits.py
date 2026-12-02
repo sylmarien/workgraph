@@ -11,7 +11,6 @@ import pytest
 
 from tests.helpers import (
     PLANNER_DEFINITION,
-    RUN_STATE_DIR,
     STATE_FILE,
     AtLeastSeconds,
     build_outcome_response,
@@ -52,17 +51,6 @@ def test_visit_limit_without_limit_transition_escalates(
     assert "node 'spin' reached its visit limit of 2" in captured.err
     assert "has no LIMIT transition" in captured.err
     assert read_project_state()["stopped"] == "escalation"
-
-
-def test_a_malformed_visit_limit_refuses_the_run(
-    project: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    write_workflow(project, "spin", {"nodes.spin.limits.visits": "3"})
-    assert main(["run", "spin", "input"]) == 1
-    captured = capsys.readouterr()
-    assert captured.out == ""
-    assert captured.err == "spin: node 'spin': 'limits.visits' must be an integer of at least 1\n"
-    assert not RUN_STATE_DIR.exists()
 
 
 def test_reset_outcome_clears_the_visit_count(

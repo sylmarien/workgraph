@@ -43,6 +43,7 @@ from tests.helpers import (
     mask_durations,
     read_directory_bytes,
     read_project_state,
+    read_run_state_and_run_records_bytes,
     remove_agent,
     run_on_pty,
     split_frames,
@@ -840,6 +841,9 @@ def test_run_of_an_unknown_workflow_exits_with_an_error(
         "workflow 'ghost' not found in a .workgraph/workflows directory of the target"
         " directory, the invocation directory, or the home directory\n"
     )
+    assert not RUN_STATE_DIR.exists()
+    assert not LOCK_FILE.exists()
+    assert list_run_records() == []
 
 
 def test_run_is_refused_while_a_run_is_in_progress(
@@ -974,6 +978,21 @@ def test_run_with_an_invalid_configuration_file_exits_with_an_error(
     captured = capsys.readouterr()
     assert captured.out == ""
     assert captured.err == f"{configuration_path}: unknown key 'editor'\n"
+    assert not RUN_STATE_DIR.exists()
+    assert not LOCK_FILE.exists()
+    assert list_run_records() == []
+
+
+def test_resume_with_an_invalid_configuration_file_keeps_the_run_state_and_the_run_records(
+    stopped_project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    configuration_path = write_user_configuration(stopped_project, "unknown_top_level_key")
+    entries_before_resume = read_run_state_and_run_records_bytes()
+    assert main(["resume"]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == f"{configuration_path}: unknown key 'editor'\n"
+    assert read_run_state_and_run_records_bytes() == entries_before_resume
 
 
 @pytest.mark.parametrize(
