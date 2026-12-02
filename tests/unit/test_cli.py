@@ -21,6 +21,7 @@ from tests.helpers import (
     JOURNAL_ENDED_OUTPUT,
     LOCK_FILE,
     PARKED_EVENTS,
+    PLAN_1_NODE_RUN_OUTPUT,
     PLAN_2_ENDED_EVENTS,
     PLAN_STDOUT,
     PLAN_TRANSCRIPT,
@@ -87,32 +88,6 @@ HELP_TEXT = (
 MINIMAL_MERMAID = (
     "flowchart TD\n    check([check])\n    check -->|pass| END\n    check -->|fail| END\n"
 )
-
-PLAN_1_NODE_RUN_OUTPUT = f"""plan#1
-started  2026-08-31T12:00:01+02:00
-ended    2026-08-31T12:00:31+02:00  30s
-cost     $0.42  spent $0.42
-session  plan-1
-
-── input ──
-issue #5
-
-── stdout ──
-{PLAN_TRANSCRIPT}
-── stderr ──
-(empty)
-
-── permission denials ──
-(none)
-
-── outcome ──
-done → checks
-
-── handoff ──
-Plan.
-Two steps.
-
-"""
 
 
 def build_workflow_file_path(base_directory: Path, workflow_name: str) -> str:
@@ -1255,6 +1230,31 @@ def test_a_closed_stdout_ends_the_follow_quietly(
     ):
         main(["show-node", "lint#2", "--follow"])
     assert excinfo.value.code == 1
+    assert capsys.readouterr() == ("", "")
+
+
+def test_ctrl_c_ends_the_follow_silently(
+    dev_project: Path,
+    capsys: pytest.CaptureFixture[str],
+    queue_actions: Callable[..., None],
+    hold_run_lock: RunLockHolder,
+) -> None:
+    write_record(dev_project, PLAN_2_ENDED_EVENTS, {"checks"})
+    hold_run_lock(dev_project)
+    queue_actions(lambda: os.kill(os.getpid(), signal.SIGINT))
+    assert main(["show-journal", "--follow"]) == 130
+    captured = capsys.readouterr()
+    assert captured.out == "".join(JOURNAL_ENDED_OUTPUT.splitlines(keepends=True)[:11])
+    assert captured.err == ""
+
+
+def test_ctrl_c_during_the_start_wait_exits_130(
+    dev_project: Path,
+    capsys: pytest.CaptureFixture[str],
+    queue_actions: Callable[..., None],
+) -> None:
+    queue_actions(lambda: os.kill(os.getpid(), signal.SIGINT))
+    assert main(["show-journal", "--follow"]) == 130
     assert capsys.readouterr() == ("", "")
 
 
