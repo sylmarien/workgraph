@@ -77,6 +77,12 @@ def sort_fan_out_lines(output: str, first: int, end: int) -> list[str]:
     return lines[:first] + sorted(lines[first:end]) + lines[end:]
 
 
+def read_masked_output(capture: pytest.CaptureFixture[str]) -> tuple[str, str]:
+    """Read the captured stdout with its durations masked, and the captured stderr."""
+    captured = capture.readouterr()
+    return mask_durations(captured.out), captured.err
+
+
 def install_script(script_path: Path, target_path: Path) -> None:
     """Copy the script to the target path as an executable."""
     target_path.parent.mkdir(parents=True, exist_ok=True)
@@ -702,6 +708,15 @@ def build_pi_response(outcome: str, handoff: str | None = None, cost: object = N
     return build_pi_message_end(json.dumps(structured_output), cost=cost)
 
 
+HARNESS_DONE_RESPONSES = [
+    pytest.param("claude", build_outcome_response("done"), id="claude"),
+    pytest.param("codex", build_codex_response("done"), id="codex"),
+    pytest.param("pi", build_pi_response("done"), id="pi"),
+    pytest.param("copilot", build_copilot_response("done"), id="copilot"),
+    pytest.param("amp", build_amp_response("done"), id="amp"),
+]
+
+
 def build_pi_tool_event(tool_name: str, **args: object) -> str:
     """Build a fake Pi tool_execution_start of the tool, carrying the args."""
     return json.dumps({"type": "tool_execution_start", "toolName": tool_name, "args": args})
@@ -854,6 +869,17 @@ def read_project_journal(directory: Path = Path()) -> list[dict[str, Any]]:
     return [json.loads(line) for line in journal_path.read_text().splitlines()]
 
 
+TIME_PATTERN = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+00:00")
+
+
+def read_journal_events(directory: Path = Path()) -> list[dict[str, object]]:
+    """Read the journal events of the directory; check and drop each time stamp."""
+    events = read_project_journal(directory)
+    for event in events:
+        assert TIME_PATTERN.fullmatch(str(event.pop("time")))
+    return events
+
+
 def read_node_run_file(node_run_name: str, suffix: str, directory: Path = Path()) -> str:
     """Read a node run file: a run state file from the run state directory, else from the run record."""
     file_directory = (
@@ -880,6 +906,27 @@ class AtLeastSeconds:
 
 
 ANY_SPENT_SECONDS = AtLeastSeconds(0)
+COMMAND_END_FIELDS = {
+    "handoff": None,
+    "map": None,
+    "cost": 0,
+    "spent_time": ANY_SPENT_SECONDS,
+    "spent_cost": 0,
+}
+
+
+def build_stop_event(
+    reason: str, node: str, spent_cost: float = 0, **fields: object
+) -> dict[str, object]:
+    """Build the stop event a run writes: the spent time is any number of seconds."""
+    return {
+        "event": "stop",
+        "reason": reason,
+        "node": node,
+        "spent_time": ANY_SPENT_SECONDS,
+        "spent_cost": spent_cost,
+        **fields,
+    }
 
 
 def set_up_cost_run(project: Path, *costs: float | None) -> None:
@@ -1150,15 +1197,25 @@ def write_state(project: Path, **state: Any) -> None:
     state_path.write_text(json.dumps({"workflow": "observed", **kept_state, **state}))
 
 
-def write_stopped_run(
-    directory: Path, workflow_name: str, node_name: str, stop_reason: str, **state_fields: Any
-) -> None:
-    """Write the run record and the state of a run that stopped at the node."""
-    events = [
-        build_event("run", 0, workflow=workflow_name, input="input", start=node_name),
-        build_event("stop", 1, reason=stop_reason, node=node_name, spent_time=0, spent_cost=0),
-    ]
-    write_record(directory, events, set())
+def write_previous_run(
+    directory: Path,
+    workflow_name: str,
+    node_name: str,
+    stop_reason: str | None = None,
+    **state_fields: Any,
+) -> Path:
+    """Write the run record and the state of an earlier run at the node, and return the run record.
+
+    The run stopped for the stop reason, or holds no stop without one.
+    """
+    events = [build_event("run", 0, workflow=workflow_name, input="input", start=node_name)]
+    stopped_field = {}
+    if stop_reason is not None:
+        events.append(
+            build_event("stop", 1, reason=stop_reason, node=node_name, spent_time=0, spent_cost=0)
+        )
+        stopped_field = {"stopped": stop_reason}
+    run_record = write_record(directory, events, set())
     write_state(
         directory,
         **{
@@ -1166,10 +1223,11 @@ def write_stopped_run(
             "input": "input",
             "node": node_name,
             "visits": {node_name: 1},
-            "stopped": stop_reason,
+            **stopped_field,
             **state_fields,
         },
     )
+    return run_record
 
 
 FAILED_EVENTS = read_journal_fixture("observed_failed")

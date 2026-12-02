@@ -13,6 +13,7 @@ from tests.helpers import (
     mask_durations,
     queue_agent_responses,
     queue_responses,
+    read_masked_output,
     read_node_run_file,
     read_project_journal,
     read_project_state,
@@ -35,12 +36,10 @@ def test_the_resume_event_carries_the_instruction_only_when_the_resume_has_one(
     assert main(["run", "broken", "input"]) == 2
     capsys.readouterr()
     assert main(["resume", "--instruction", "I"]) == 2
-    captured = capsys.readouterr()
-    assert (mask_durations(captured.out), captured.err) == (FAILED_CHECK_OUTPUT, FAILED_CHECK_ERROR)
+    assert read_masked_output(capsys) == (FAILED_CHECK_OUTPUT, FAILED_CHECK_ERROR)
     assert read_project_state()["instruction"] == "I"
     assert main(["resume"]) == 2
-    captured = capsys.readouterr()
-    assert (mask_durations(captured.out), captured.err) == (FAILED_CHECK_OUTPUT, FAILED_CHECK_ERROR)
+    assert read_masked_output(capsys) == (FAILED_CHECK_OUTPUT, FAILED_CHECK_ERROR)
     assert read_project_state()["instruction"] == "I"
     resume_with_instruction, resume_without_instruction = (
         event for event in read_project_journal() if event["event"] == "resume"
@@ -98,8 +97,7 @@ def test_accept_with_an_instruction_ends_the_prompt_of_the_target_with_the_instr
     capsys.readouterr()
     queue_responses(project, build_outcome_response("done"))
     assert main(["resume", "--decision", "accept", "--instruction", "Apply ruling R."]) == 0
-    captured = capsys.readouterr()
-    assert (mask_durations(captured.out), captured.err) == (
+    assert read_masked_output(capsys) == (
         "approve: accept\nbuild: done\nEND · spent Ns\n",
         "",
     )
@@ -119,8 +117,7 @@ def test_reject_with_an_instruction_ends_the_prompt_after_the_feedback_handoff(
     capsys.readouterr()
     queue_responses(project, build_outcome_response("done"))
     assert main(["resume", "--decision", "reject", "--feedback", "F", "--instruction", "I"]) == 4
-    captured = capsys.readouterr()
-    assert (mask_durations(captured.out), captured.err) == (
+    assert read_masked_output(capsys) == (
         "approve: reject\nplan: done\n"
         "approve: parked\nparked at approve: Ship the plan? · spent Ns\nNo review material.\n",
         "",
@@ -144,8 +141,7 @@ def test_a_resume_after_a_failure_ends_the_prompt_with_the_instruction(
     capsys.readouterr()
     queue_responses(project, build_outcome_response("done", session="plan-1"))
     assert main(["resume", "--instruction", "I"]) == 0
-    captured = capsys.readouterr()
-    assert (mask_durations(captured.out), captured.err) == ("plan: done\nEND · spent Ns\n", "")
+    assert read_masked_output(capsys) == ("plan: done\nEND · spent Ns\n", "")
     assert read_node_run_file("plan#2", "prompt") == (
         "The run re-entered plan with no handoff.\n\nInstruction from the human:\nI"
     )
@@ -168,15 +164,13 @@ def test_a_resume_after_an_escalation_ends_the_prompt_with_the_instruction(
         build_outcome_response("stale", session="plan-1"),
     )
     assert main(["run", "rework", "issue #9"]) == 3
-    captured = capsys.readouterr()
-    assert (mask_durations(captured.out), captured.err) == (
+    assert read_masked_output(capsys) == (
         "plan: rework\nplan: stale\nescalation at plan · spent Ns\n",
         "node 'plan': outcome 'stale' routes to ESCALATE\n",
     )
     queue_responses(project, build_outcome_response("done", session="plan-1"))
     assert main(["resume", "--instruction", "I"]) == 0
-    captured = capsys.readouterr()
-    assert (mask_durations(captured.out), captured.err) == ("plan: done\nEND · spent Ns\n", "")
+    assert read_masked_output(capsys) == ("plan: done\nEND · spent Ns\n", "")
     assert read_node_run_file("plan#3", "prompt") == (
         "Handoff from plan:\nAgain.\n\nInstruction from the human:\nI"
     )
@@ -192,15 +186,13 @@ def test_a_resume_after_an_interrupt_ends_the_prompt_with_the_instruction(
         "INTERRUPT",
     )
     assert main(["run", "rework", "issue #9"]) == 130
-    captured = capsys.readouterr()
-    assert (mask_durations(captured.out), captured.err) == (
+    assert read_masked_output(capsys) == (
         "plan: rework\ninterrupted at plan · spent Ns\n",
         "",
     )
     queue_responses(project, build_outcome_response("done", session="plan-1"))
     assert main(["resume", "--instruction", "I"]) == 0
-    captured = capsys.readouterr()
-    assert (mask_durations(captured.out), captured.err) == ("plan: done\nEND · spent Ns\n", "")
+    assert read_masked_output(capsys) == ("plan: done\nEND · spent Ns\n", "")
     assert read_node_run_file("plan#3", "prompt") == (
         "Handoff from plan:\nAgain.\n\nInstruction from the human:\nI"
     )
@@ -217,8 +209,7 @@ def test_a_resume_with_added_time_after_a_budget_stop_ends_the_prompt_with_the_i
     )
     queue_responses(project, build_outcome_response("done"))
     assert main(["resume", "--add-time", "1s", "--instruction", "I"]) == 0
-    captured = capsys.readouterr()
-    assert (mask_durations(captured.out), captured.err) == ("build: done\nEND · spent Ns\n", "")
+    assert read_masked_output(capsys) == ("build: done\nEND · spent Ns\n", "")
     assert read_node_run_file("build#1", "prompt") == (
         "issue #9\n\nHandoff from plan:\nSplit the work in two.\n\nInstruction from the human:\nI"
     )
@@ -233,8 +224,7 @@ def test_the_fallback_of_a_resumed_spawn_ends_its_prompt_with_the_instruction(
     capsys.readouterr()
     queue_responses(project, "EXIT1", build_outcome_response("done"))
     assert main(["resume", "--instruction", "I"]) == 0
-    captured = capsys.readouterr()
-    assert (mask_durations(captured.out), captured.err) == ("plan: done\nEND · spent Ns\n", "")
+    assert read_masked_output(capsys) == ("plan: done\nEND · spent Ns\n", "")
     assert read_spawn_prompts(project) == [
         "issue #9",
         "The run re-entered plan with no handoff.\n\nInstruction from the human:\nI",
@@ -253,8 +243,7 @@ def test_a_command_node_run_that_a_resume_enters_reads_the_instruction_from_its_
     capsys.readouterr()
     queue_responses(project, build_outcome_response("done"))
     assert main(["resume", "--decision", "accept", "--instruction", "I"]) == 0
-    captured = capsys.readouterr()
-    assert (mask_durations(captured.out), captured.err) == (
+    assert read_masked_output(capsys) == (
         "approve: accept\nreset: pass\ndesign: done\nsnapshot: pass\nEND · spent Ns\n",
         "",
     )
@@ -276,8 +265,7 @@ def test_a_command_node_runs_without_the_instruction_variable_when_the_run_state
         {"nodes.check.command": "sh -c 'test -z \"${WORKGRAPH_INSTRUCTION+set}\"'"},
     )
     assert main(["run", "minimal", "input"]) == 0
-    captured = capsys.readouterr()
-    assert (mask_durations(captured.out), captured.err) == ("check: pass\nEND · spent Ns\n", "")
+    assert read_masked_output(capsys) == ("check: pass\nEND · spent Ns\n", "")
     assert "check#1.instruction" not in read_run_state_and_run_records_bytes()
 
 
@@ -330,19 +318,16 @@ def test_a_failure_keeps_the_instruction_until_a_resume_replaces_it(
     capsys.readouterr()
     queue_responses(project, "EXIT1", failed_fresh_spawn)
     assert main(["resume", "--instruction", "I"]) == 2
-    captured = capsys.readouterr()
-    assert (mask_durations(captured.out), captured.err) == (failed_output, failed_error)
+    assert read_masked_output(capsys) == (failed_output, failed_error)
     assert read_project_state()["instruction"] == "I"
     queue_responses(project, "EXIT1", failed_fresh_spawn)
     assert main(["resume"]) == 2
-    captured = capsys.readouterr()
-    assert (mask_durations(captured.out), captured.err) == (failed_output, failed_error)
+    assert read_masked_output(capsys) == (failed_output, failed_error)
     assert read_project_state()["instruction"] == "I"
     assert read_node_run_file("plan#3", "prompt") == "issue #9\n\nInstruction from the human:\nI"
     queue_responses(project, build_outcome_response("done", session="plan-1"))
     assert main(["resume", "--instruction", "J"]) == 0
-    captured = capsys.readouterr()
-    assert (mask_durations(captured.out), captured.err) == ("plan: done\nEND · spent Ns\n", "")
+    assert read_masked_output(capsys) == ("plan: done\nEND · spent Ns\n", "")
     assert read_node_run_file("plan#4", "prompt") == (
         "The run re-entered plan with no handoff.\n\nInstruction from the human:\nJ"
     )
@@ -361,8 +346,7 @@ def test_a_command_node_run_that_ends_with_fail_drops_the_instruction(
     capsys.readouterr()
     queue_responses(project, build_outcome_response("done"))
     assert main(["resume", "--decision", "accept", "--instruction", "I"]) == 0
-    captured = capsys.readouterr()
-    assert (mask_durations(captured.out), captured.err) == (
+    assert read_masked_output(capsys) == (
         "approve: accept\nreset: fail\ndesign: done\nsnapshot: pass\nEND · spent Ns\n",
         "",
     )
@@ -384,8 +368,7 @@ def test_a_command_node_run_that_ends_with_pass_into_end_drops_the_instruction(
     assert main(["run", "gated_probe", "input"]) == 4
     capsys.readouterr()
     assert main(["resume", "--decision", "reject", "--feedback", "F", "--instruction", "I"]) == 0
-    captured = capsys.readouterr()
-    assert (mask_durations(captured.out), captured.err) == (
+    assert read_masked_output(capsys) == (
         "approve: reject\nprobe: pass\nEND · spent Ns\n",
         "",
     )

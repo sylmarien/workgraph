@@ -11,6 +11,7 @@ from tests.helpers import (
     find_flag_value,
     mask_durations,
     queue_agent_responses,
+    read_masked_output,
     read_node_run_file,
     read_project_state,
     read_spawn_argv,
@@ -248,8 +249,7 @@ def test_a_command_node_run_finds_its_store_handoff_and_instruction_files_in_the
         "design: done\nplan: done\nbuild: done\ninterrupted at check · spent Ns\n"
     )
     assert main(["--directory", "target", "resume", "--instruction", "I"]) == 0
-    captured = capsys.readouterr()
-    assert (mask_durations(captured.out), captured.err) == ("check: pass\nEND · spent Ns\n", "")
+    assert read_masked_output(capsys) == ("check: pass\nEND · spent Ns\n", "")
     printed_lines = read_node_run_file("check#2", "stdout", target).splitlines()
     printed_variables = dict(line.split("=", 1) for line in printed_lines)
     assert printed_variables == {

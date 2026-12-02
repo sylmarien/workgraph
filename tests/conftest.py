@@ -1,4 +1,8 @@
-"""Fixtures of both suites: environment, projects, clock, run locks, queued actions, podman, and fake executables."""
+"""Fixtures of both test suites.
+
+They set the environment, the projects, the clock, the run locks, the queued actions, podman,
+stdin, the fake executables, and git.
+"""
 
 import contextlib
 import fcntl
@@ -18,9 +22,13 @@ import pytest
 from tests.helpers import (
     FIXTURES_DIR,
     FROZEN_NOW,
+    GIT_PROJECT_GITIGNORE,
     LOCK_FILE,
     RunLockHolder,
+    commit_index,
+    init_repository,
     install_script,
+    stage_paths,
     write_workflow,
 )
 from workgraph import run, run_records
@@ -167,6 +175,24 @@ def dev_project(project: Path) -> Path:
     return project
 
 
+@pytest.fixture
+def stdin_holding_a_line(tmp_path: Path) -> Iterator[None]:
+    """Put a file holding one line on fd 0 of the test process and restore fd 0 at teardown.
+
+    A child process that inherits fd 0 reads the line.
+    """
+    line_path = tmp_path / "stdin-line.txt"
+    line_path.write_text("a line on stdin\n")
+    original_stdin = os.dup(0)
+    try:
+        with line_path.open("rb") as line_file:
+            os.dup2(line_file.fileno(), 0)
+        yield
+    finally:
+        os.dup2(original_stdin, 0)
+        os.close(original_stdin)
+
+
 def install_fake_executable(
     project: Path, monkeypatch: pytest.MonkeyPatch, script_path: Path, executable_name: str
 ) -> None:
@@ -237,3 +263,16 @@ def report_delivery(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     install_fake_executable(
         project, monkeypatch, FIXTURES_DIR / "scripts" / "report_delivery.sh", "report-delivery"
     )
+
+
+@pytest.fixture
+def git_project(project: Path, fake_claude: None, fake_codex: None, fake_uv: None) -> Path:
+    """Make the project a git repository, run by fake claude, codex, and uv.
+
+    The one commit holds the `.gitignore` that keeps the fake executables and their records.
+    """
+    init_repository(project)
+    (project / ".gitignore").write_text(GIT_PROJECT_GITIGNORE)
+    stage_paths(project, ".gitignore")
+    commit_index(project, "init")
+    return project

@@ -1,0 +1,22 @@
+start = "prepare"
+
+[nodes.prepare]
+command = "true"
+
+[nodes.prepare.transitions]
+pass = "checks"
+fail = "checks"
+
+[nodes.checks]
+map = ["lint", "typecheck"]
+resolve = "all"
+
+[nodes.checks.transitions]
+pass = "END"
+fail = "END"
+
+[nodes.lint]
+command = "true"
+
+[nodes.typecheck]
+command = "true"

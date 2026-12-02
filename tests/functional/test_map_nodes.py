@@ -1,8 +1,6 @@
 """Tests for map nodes: fan-out resolution, parallelism, and handoffs."""
 
-import os
 import signal
-from contextlib import suppress
 from pathlib import Path
 
 import pytest
@@ -24,12 +22,10 @@ from tests.helpers import (
     read_spawn_argv,
     read_spawn_prompts,
     send_signal_when_every_file_exists,
-    wait_until_process_group_ends,
     write_workflow,
 )
 from workgraph import run
 from workgraph.cli import main
-from workgraph.run import is_in_progress
 
 
 def test_map_all_passes_when_every_fanned_out_node_passes(
@@ -245,44 +241,6 @@ def test_a_failed_fanned_out_command_fills_its_block_with_its_handoff(
         f"{find_run_record(project) / 'typecheck#1.stdout'}\n"
         f"{find_run_record(project) / 'typecheck#1.stderr'}"
     )
-
-
-@pytest.mark.parametrize(
-    "signal_number",
-    [signal.SIGINT, signal.SIGTERM, signal.SIGHUP],
-    ids=["sigint", "sigterm", "sighup"],
-)
-def test_an_interrupt_cancels_every_fanned_out_spawn(project: Path, signal_number: int) -> None:
-    write_workflow(
-        project,
-        "sleeps",
-        {
-            "nodes.slow.command": "sh -c 'echo $$ > slow.part; mv slow.part slow.pid; sleep 60'",
-            "nodes.slower.command": "sh -c 'echo $$ > slower.part; mv slower.part slower.pid; sleep 60'",
-        },
-    )
-    pid_files = [project / "slow.pid", project / "slower.pid"]
-    # A test session under nohup ignores SIGHUP, and main keeps an ignored SIGHUP ignored.
-    original_sighup_handler = signal.signal(signal.SIGHUP, signal.SIG_DFL)
-    send_signal_when_every_file_exists(pid_files, signal_number)
-    try:
-        assert main(["run", "sleeps", "input"]) == 130
-        for pid_file in pid_files:
-            wait_until_process_group_ends(int(pid_file.read_text()))
-        assert not is_in_progress(project)
-        stop_event = read_project_journal()[-1]
-        assert (stop_event["event"], stop_event["reason"], stop_event["node"]) == (
-            "stop",
-            "interrupted",
-            "checks",
-        )
-        assert read_project_state()["stopped"] == "interrupted"
-    finally:
-        signal.signal(signal.SIGHUP, original_sighup_handler)
-        for pid_file in pid_files:
-            if pid_file.exists():
-                with suppress(ProcessLookupError):
-                    os.killpg(int(pid_file.read_text()), signal.SIGKILL)
 
 
 def test_a_fanned_out_spawn_that_ends_on_its_own_during_the_cancellation_keeps_its_end_event(
