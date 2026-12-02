@@ -9,11 +9,9 @@ import pytest
 
 from tests.helpers import (
     FIXTURES_DIR,
-    RUN_STATE_DIR,
     build_outcome_response,
     find_event,
     find_run_record,
-    list_run_records,
     mask_durations,
     queue_agent_responses,
     write_script,
@@ -62,122 +60,6 @@ def set_up_script_loop(
 def read_script_run(directory: Path) -> dict[str, Any]:
     """Return what the script recorded in the directory."""
     return json.loads((directory / "script-run.json").read_text())  # type: ignore[no-any-return]
-
-
-def test_a_node_with_a_command_and_a_script_refuses_the_run(
-    project: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    write_workflow(
-        project,
-        "minimal",
-        {
-            "nodes.check": {
-                "command": "true",
-                "script": "record.py",
-                "transitions": {"pass": "END", "fail": "END"},
-            }
-        },
-    )
-    assert main(["run", "minimal", "input"]) == 1
-    captured = capsys.readouterr()
-    assert captured.out == ""
-    assert captured.err == (
-        "minimal: node 'check': 'script': a node cannot declare both 'command' and 'script'\n"
-    )
-    assert not RUN_STATE_DIR.exists()
-
-
-@pytest.mark.parametrize(
-    ("workflow_name", "node_name", "overrides"),
-    [
-        pytest.param(
-            "minimal",
-            "check",
-            {
-                "nodes.check": {
-                    "script": "check",
-                    "transitions": {"pass": "END", "fail": "END"},
-                }
-            },
-            id="top-level-node",
-        ),
-        pytest.param("fan", "lint", {"nodes.lint": {"script": "check"}}, id="fanned-out-node"),
-    ],
-)
-def test_a_script_value_without_its_extension_refuses_the_run(
-    project: Path,
-    capsys: pytest.CaptureFixture[str],
-    workflow_name: str,
-    node_name: str,
-    overrides: dict[str, object],
-) -> None:
-    write_workflow(project, workflow_name, overrides)
-    write_script(project, "check.py", "#!/usr/bin/env python3\n")
-    assert main(["run", workflow_name, "input"]) == 1
-    captured = capsys.readouterr()
-    assert captured.out == ""
-    assert captured.err == (
-        f"{workflow_name}: node '{node_name}': 'script': script 'check' not found"
-        " in .workgraph/scripts of the target directory, the invocation directory,"
-        " or the home directory\n"
-    )
-    assert not RUN_STATE_DIR.exists()
-    assert list_run_records() == []
-
-
-@pytest.mark.parametrize(
-    ("script_name", "script_text"),
-    [
-        pytest.param("check.sh", "#!/bin/sh\n", id="shell-script"),
-        pytest.param("check.py", "#!/usr/bin/env python3\n", id="python-script"),
-    ],
-)
-def test_a_script_file_that_is_not_executable_refuses_the_run(
-    project: Path,
-    capsys: pytest.CaptureFixture[str],
-    script_name: str,
-    script_text: str,
-) -> None:
-    write_workflow(
-        project,
-        "minimal",
-        {"nodes.check": {"script": script_name, "transitions": {"pass": "END", "fail": "END"}}},
-    )
-    write_script(project, script_name, script_text)
-    script_file = project / ".workgraph" / "scripts" / script_name
-    script_file.chmod(0o644)
-    assert main(["run", "minimal", "input"]) == 1
-    captured = capsys.readouterr()
-    assert captured.out == ""
-    assert captured.err == (
-        f"minimal: node 'check': 'script': script file {script_file.absolute()} is not executable\n"
-    )
-    assert not RUN_STATE_DIR.exists()
-    assert list_run_records() == []
-
-
-def test_the_executable_check_reads_the_script_file_of_the_strongest_level(
-    project: Path, home: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    write_workflow(
-        project,
-        "minimal",
-        {"nodes.check": {"script": "check.sh", "transitions": {"pass": "END", "fail": "END"}}},
-    )
-    target_directory = project / "target"
-    write_script(target_directory, "check.sh", "#!/bin/sh\n")
-    target_script_file = target_directory / ".workgraph" / "scripts" / "check.sh"
-    target_script_file.chmod(0o644)
-    write_script(home, "check.sh", "#!/bin/sh\n")
-    assert main(["--directory", "target", "run", "minimal", "input"]) == 1
-    captured = capsys.readouterr()
-    assert captured.out == ""
-    assert captured.err == (
-        f"minimal: node 'check': 'script': script file {target_script_file.absolute()}"
-        " is not executable\n"
-    )
-    assert not RUN_STATE_DIR.exists()
-    assert list_run_records() == []
 
 
 def test_a_shell_script_runs_with_its_path_as_the_whole_argv_in_the_target_directory_with_no_stdin(

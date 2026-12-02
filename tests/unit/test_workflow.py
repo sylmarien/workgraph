@@ -1,6 +1,7 @@
 """Tests for workflow discovery, loading, and validation."""
 
 import math
+from dataclasses import astuple
 from pathlib import Path
 
 import pytest
@@ -9,18 +10,17 @@ import tomlkit
 from tests.helpers import (
     WORKFLOW_CONFIGS_DIR,
     build_missing_agent_definition_message,
+    map_levels_to_base_directories,
     remove_agent,
+    write_agent,
     write_script,
     write_workflow,
     write_workflow_text,
 )
-from workgraph.harness.harness import HARNESS_NAMES
 from workgraph.workflow import (
     NodeDefinition,
     WorkflowError,
-    _AgentSettings,
-    _find_script_file,
-    _ListedWorkflow,
+    find_agent_definition_file,
     find_node_kind,
     list_levels,
     list_workflows,
@@ -42,13 +42,15 @@ flowchart TD
     review -->|approved| END
     review -->|changes_requested| implement"""
 
+LEVELS_MESSAGE = "of the target directory, the invocation directory, or the home directory"
+
 
 def test_valid_workflow_renders_expected_mermaid(project: Path) -> None:
     write_workflow(project, "valid")
     assert render_mermaid(load_workflow("valid", Path())) == VALID_MERMAID
 
 
-@pytest.mark.parametrize("harness_name", HARNESS_NAMES)
+@pytest.mark.parametrize("harness_name", ["claude", "codex", "pi", "copilot", "amp"])
 def test_every_accepted_harness_loads(project: Path, harness_name: str) -> None:
     write_workflow(project, "valid", {"defaults.harness": harness_name})
     assert load_workflow("valid", Path())["defaults"]["harness"] == harness_name
@@ -75,26 +77,35 @@ def test_a_codex_trust_setting_loads_in_defaults_and_on_a_node(
 
 
 @pytest.mark.parametrize(
-    ("name", "setting", "owners", "harness", "other_settings"),
+    ("name", "setting", "owners", "harness", "other_settings", "node_overrides"),
     [
-        ("claude_settings", "allowed_tools", "'claude' or 'copilot'", "codex", ()),
-        ("claude_settings", "allowed_tools", "'claude' or 'copilot'", "pi", ()),
-        ("claude_settings", "allowed_tools", "'claude' or 'copilot'", "amp", ()),
-        ("codex_settings", "sandbox", "'codex'", "claude", ("web_search", "trust")),
-        ("codex_settings", "sandbox", "'codex'", "pi", ("web_search", "trust")),
-        ("codex_settings", "sandbox", "'codex'", "copilot", ("web_search", "trust")),
-        ("codex_settings", "sandbox", "'codex'", "amp", ("web_search", "trust")),
-        ("codex_settings", "web_search", "'codex'", "claude", ("sandbox", "trust")),
-        ("codex_settings", "web_search", "'codex'", "pi", ("sandbox", "trust")),
-        ("codex_settings", "web_search", "'codex'", "copilot", ("sandbox", "trust")),
-        ("codex_settings", "web_search", "'codex'", "amp", ("sandbox", "trust")),
-        ("codex_settings", "trust", "'codex'", "claude", ("sandbox", "web_search")),
-        ("codex_settings", "trust", "'codex'", "pi", ("sandbox", "web_search")),
-        ("codex_settings", "trust", "'codex'", "copilot", ("sandbox", "web_search")),
-        ("codex_settings", "trust", "'codex'", "amp", ("sandbox", "web_search")),
-        ("pi_settings", "tools", "'pi' or 'copilot'", "claude", ()),
-        ("pi_settings", "tools", "'pi' or 'copilot'", "codex", ()),
-        ("pi_settings", "tools", "'pi' or 'copilot'", "amp", ()),
+        ("claude_settings", "allowed_tools", "'claude' or 'copilot'", "codex", (), {}),
+        ("claude_settings", "allowed_tools", "'claude' or 'copilot'", "pi", (), {}),
+        ("claude_settings", "allowed_tools", "'claude' or 'copilot'", "amp", (), {}),
+        ("codex_settings", "sandbox", "'codex'", "claude", ("web_search", "trust"), {}),
+        ("codex_settings", "sandbox", "'codex'", "pi", ("web_search", "trust"), {}),
+        ("codex_settings", "sandbox", "'codex'", "copilot", ("web_search", "trust"), {}),
+        ("codex_settings", "sandbox", "'codex'", "amp", ("web_search", "trust"), {}),
+        ("codex_settings", "web_search", "'codex'", "claude", ("sandbox", "trust"), {}),
+        ("codex_settings", "web_search", "'codex'", "pi", ("sandbox", "trust"), {}),
+        ("codex_settings", "web_search", "'codex'", "copilot", ("sandbox", "trust"), {}),
+        ("codex_settings", "web_search", "'codex'", "amp", ("sandbox", "trust"), {}),
+        ("codex_settings", "trust", "'codex'", "claude", ("sandbox", "web_search"), {}),
+        ("codex_settings", "trust", "'codex'", "pi", ("sandbox", "web_search"), {}),
+        ("codex_settings", "trust", "'codex'", "copilot", ("sandbox", "web_search"), {}),
+        ("codex_settings", "trust", "'codex'", "amp", ("sandbox", "web_search"), {}),
+        ("pi_settings", "tools", "'pi' or 'copilot'", "claude", (), {}),
+        ("pi_settings", "tools", "'pi' or 'copilot'", "codex", (), {}),
+        ("pi_settings", "tools", "'pi' or 'copilot'", "amp", (), {}),
+        pytest.param(
+            "codex_settings",
+            "trust",
+            "'codex'",
+            "copilot",
+            ("sandbox", "web_search"),
+            {"nodes.plan.trust": True},
+            id="trust-true-on-copilot",
+        ),
     ],
 )
 @pytest.mark.parametrize("harness_on_node", [False, True])
@@ -105,9 +116,11 @@ def test_agent_rejects_another_harness_setting(
     owners: str,
     harness: str,
     other_settings: tuple[str, ...],
+    node_overrides: dict[str, object],
     harness_on_node: bool,
 ) -> None:
     overrides: dict[str, object] = {f"nodes.plan.{other}": None for other in other_settings}
+    overrides |= node_overrides
     if harness_on_node:
         overrides["nodes.plan.harness"] = harness
     else:
@@ -138,28 +151,6 @@ def test_a_copilot_node_takes_the_settings_of_copilot_and_its_owners(
     settings = resolve_agent_settings(workflow["nodes"]["plan"], workflow["defaults"])
     assert settings["harness"] == "copilot"
     assert settings[setting] == value
-
-
-@pytest.mark.parametrize("harness_on_node", [False, True])
-def test_a_copilot_node_that_declares_trust_true_fails_to_load(
-    project: Path, harness_on_node: bool
-) -> None:
-    overrides: dict[str, object] = {
-        "nodes.plan.sandbox": None,
-        "nodes.plan.web_search": None,
-        "nodes.plan.trust": True,
-    }
-    if harness_on_node:
-        overrides["nodes.plan.harness"] = "copilot"
-    else:
-        overrides |= {"defaults.harness": "copilot", "nodes.plan.harness": None}
-    write_workflow(project, "codex_settings", overrides)
-    with pytest.raises(WorkflowError) as error:
-        load_workflow("codex_settings", Path())
-    assert str(error.value) == (
-        "codex_settings: node 'plan': 'trust' belongs to harness 'codex', "
-        "but the node uses 'copilot'"
-    )
 
 
 def test_a_trust_default_reaches_no_copilot_node(project: Path) -> None:
@@ -285,18 +276,31 @@ def test_resolve_access_takes_the_node_value_over_the_defaults_and_lists_each_na
     node_definition = NodeDefinition(command="true", transitions={}, limits={})
     if node_access is not None:
         node_definition["access"] = node_access
-    defaults = _AgentSettings()
-    if defaults_access is not None:
-        defaults["access"] = defaults_access
-    assert resolve_access(node_definition, defaults) == expected_access
+    assert (
+        resolve_access(
+            node_definition, {} if defaults_access is None else {"access": defaults_access}
+        )
+        == expected_access
+    )
+
+
+START_DECLARED_SECOND_MERMAID = """\
+flowchart TD
+    second([second])
+    first -->|pass| END
+    first -->|fail| END
+    second -->|pass| END
+    second -->|fail| END"""
 
 
 def test_start_node_is_marked_even_when_declared_second(
     project: Path,
 ) -> None:
     write_workflow(project, "start_declared_second")
-    mermaid = render_mermaid(load_workflow("start_declared_second", Path()))
-    assert mermaid.splitlines()[1] == "    second([second])"
+    assert (
+        render_mermaid(load_workflow("start_declared_second", Path()))
+        == START_DECLARED_SECOND_MERMAID
+    )
 
 
 def test_list_levels_returns_the_target_the_invocation_and_the_home_level(
@@ -345,11 +349,6 @@ def test_project_workflow_shadows_global(project: Path, home: Path) -> None:
     assert load_workflow("minimal", Path())["start"] == "check"
 
 
-def test_global_workflow_loads_without_project_one(project: Path, home: Path) -> None:
-    write_workflow(home, "minimal")
-    assert load_workflow("minimal", Path())["start"] == "check"
-
-
 def test_a_script_node_loads_with_the_path_of_its_script(project: Path) -> None:
     write_script(project, "probe.sh", "#!/bin/sh\n")
     write_workflow(
@@ -390,24 +389,17 @@ def test_script_lookup_takes_the_strongest_level_that_holds_it(
     level_of_found_script: str,
 ) -> None:
     target_directory = tmp_path / "target"
-    base_directories = {"target": target_directory, "invocation": project, "home": home}
+    write_workflow(
+        project,
+        "minimal",
+        {"nodes.check": {"script": "check.sh", "transitions": PASS_AND_FAIL_TO_END}},
+    )
+    base_directories = map_levels_to_base_directories(target_directory, project, home)
     for level in levels_with_script:
         write_script(base_directories[level], "check.sh", "#!/bin/sh\n")
-    expected = {
-        "target": target_directory / ".workgraph" / "scripts" / "check.sh",
-        "invocation": project / ".workgraph" / "scripts" / "check.sh",
-        "home": home / ".workgraph" / "scripts" / "check.sh",
-    }[level_of_found_script]
-    assert _find_script_file("check.sh", target_directory) == expected
-
-
-def test_script_lookup_adds_no_extension(tmp_path: Path, project: Path) -> None:
-    write_script(project, "check.py", "#!/usr/bin/env python3\n")
-    assert _find_script_file("check", tmp_path / "target") is None
-
-
-def test_script_lookup_finds_nothing_when_no_level_holds_it(tmp_path: Path, project: Path) -> None:
-    assert _find_script_file("check.sh", tmp_path / "target") is None
+    expected = base_directories[level_of_found_script] / ".workgraph" / "scripts" / "check.sh"
+    node_definition = load_workflow("minimal", target_directory)["nodes"]["check"]
+    assert node_definition["script_path"] == str(expected)
 
 
 @pytest.mark.parametrize(
@@ -450,13 +442,19 @@ def test_workflow_is_not_searched_in_parent_directories(
     subdirectory = project / "src" / "deep"
     subdirectory.mkdir(parents=True)
     monkeypatch.chdir(subdirectory)
-    with pytest.raises(WorkflowError, match="workflow 'minimal' not found"):
+    with pytest.raises(WorkflowError) as error:
         load_workflow("minimal", Path())
+    assert str(error.value) == (
+        f"workflow 'minimal' not found in a .workgraph/workflows directory {LEVELS_MESSAGE}"
+    )
 
 
 def test_unknown_workflow_is_an_error(project: Path) -> None:
-    with pytest.raises(WorkflowError, match="workflow 'ghost' not found"):
+    with pytest.raises(WorkflowError) as error:
         load_workflow("ghost", Path())
+    assert str(error.value) == (
+        f"workflow 'ghost' not found in a .workgraph/workflows directory {LEVELS_MESSAGE}"
+    )
 
 
 def build_workflow_path(base_directory: Path, workflow_name: str) -> Path:
@@ -486,8 +484,8 @@ def test_list_workflows_names_the_target_and_home_labels(project: Path, home: Pa
 def test_list_workflows_describes_the_file_run_uses(project: Path, home: Path) -> None:
     write_workflow(project, "described", {"description": "project"}, workflow_name="wg")
     write_workflow(home, "described", {"description": "home"}, workflow_name="wg")
-    assert list_workflows(Path()) == [
-        _ListedWorkflow("wg", "target", build_workflow_path(project, "wg"), "project", None)
+    assert [astuple(listed_workflow) for listed_workflow in list_workflows(Path())] == [
+        ("wg", "target", build_workflow_path(project, "wg"), "project", None)
     ]
 
 
@@ -495,23 +493,31 @@ def test_list_workflows_without_description_has_neither_description_nor_error(
     project: Path, home: Path
 ) -> None:
     write_workflow(project, "minimal")
-    assert list_workflows(Path())[0] == _ListedWorkflow(
-        "minimal", "target", build_workflow_path(project, "minimal"), None, None
+    assert astuple(list_workflows(Path())[0]) == (
+        "minimal",
+        "target",
+        build_workflow_path(project, "minimal"),
+        None,
+        None,
     )
 
 
 def test_list_workflows_reports_invalid_toml(project: Path, home: Path) -> None:
     write_workflow_text(project, "build", "start = \n")
-    listed_workflow = list_workflows(Path())[0]
-    assert listed_workflow.name == "build"
-    assert listed_workflow.description is None
-    assert listed_workflow.error is not None
-    assert listed_workflow.error.startswith("build: invalid TOML:")
+    assert [astuple(listed_workflow) for listed_workflow in list_workflows(Path())] == [
+        (
+            "build",
+            "target",
+            build_workflow_path(project, "build"),
+            None,
+            "build: invalid TOML: Invalid value (at line 1, column 9)",
+        )
+    ]
 
 
 def test_list_workflows_reports_a_failed_validation_rule(project: Path, home: Path) -> None:
     write_workflow(project, "minimal", {"start": None})
-    assert list_workflows(Path())[0] == _ListedWorkflow(
+    assert astuple(list_workflows(Path())[0]) == (
         "minimal",
         "target",
         build_workflow_path(project, "minimal"),
@@ -547,21 +553,24 @@ def test_budget_limits_load_as_seconds(project: Path) -> None:
     assert load_workflow("budgeted", Path())["budget"] == {"time_soft": 1800.0, "time_hard": 2700.0}
 
 
+@pytest.mark.parametrize(
+    ("overrides", "expected_budget"),
+    [
+        pytest.param(
+            None, {"time_soft": 1800.0, "time_hard": 2700.0, "cost": 5.0}, id="with-time-limits"
+        ),
+        pytest.param(
+            {"budget.time_soft": None, "budget.time_hard": None, "budget.cost": 0.5},
+            {"cost": 0.5},
+            id="without-time-limits",
+        ),
+    ],
+)
 def test_cost_limit_loads_as_usd_with_or_without_time_limits(
-    project: Path,
+    project: Path, overrides: dict[str, object] | None, expected_budget: dict[str, float]
 ) -> None:
-    write_workflow(project, "budgeted")
-    assert load_workflow("budgeted", Path())["budget"] == {
-        "time_soft": 1800.0,
-        "time_hard": 2700.0,
-        "cost": 5.0,
-    }
-    write_workflow(
-        project,
-        "budgeted",
-        {"budget.time_soft": None, "budget.time_hard": None, "budget.cost": 0.5},
-    )
-    assert load_workflow("budgeted", Path())["budget"] == {"cost": 0.5}
+    write_workflow(project, "budgeted", overrides)
+    assert load_workflow("budgeted", Path())["budget"] == expected_budget
 
 
 def test_one_budget_limit_loads_alone(project: Path) -> None:
@@ -629,10 +638,15 @@ def test_parse_duration_rejects_other_input(value: object, reason: str) -> None:
     assert str(error.value) == f"invalid duration {value!r}: {reason}"
 
 
-@pytest.mark.parametrize("value", [float("nan"), -(10**400)], ids=["nan", "negative-overflow"])
-def test_parse_cost_rejects_a_number_that_is_not_positive(value: object) -> None:
-    with pytest.raises(ValueError, match="expected a positive USD number"):
+@pytest.mark.parametrize(
+    ("value", "value_text"),
+    [(float("nan"), "nan"), (-(10**400), "-1" + "0" * 400)],
+    ids=["nan", "negative-overflow"],
+)
+def test_parse_cost_rejects_a_number_that_is_not_positive(value: object, value_text: str) -> None:
+    with pytest.raises(ValueError) as error:
         parse_cost(value)
+    assert str(error.value) == f"invalid cost {value_text}: expected a positive USD number"
 
 
 @pytest.mark.parametrize("value", ["0", "-1", "abc"])
@@ -642,13 +656,19 @@ def test_parse_cost_rejects_a_string_that_is_not_a_positive_number(value: str) -
     assert str(error.value) == f"invalid cost '{value}': expected a positive USD number"
 
 
-@pytest.mark.parametrize("value", [math.inf, "inf", "1e400", 10**400])
-def test_parse_cost_rejects_non_finite_input(value: object) -> None:
-    with pytest.raises(ValueError, match="must be finite"):
+@pytest.mark.parametrize(
+    ("value", "value_text"),
+    [(math.inf, "inf"), ("inf", "'inf'"), ("1e400", "'1e400'"), (10**400, "1" + "0" * 400)],
+    ids=["infinity", "infinity-string", "overflow-string", "integer-overflow"],
+)
+def test_parse_cost_rejects_non_finite_input(value: object, value_text: str) -> None:
+    with pytest.raises(ValueError) as error:
         parse_cost(value)
+    assert str(error.value) == f"invalid cost {value_text}: must be finite"
 
 
 SLOT_SHAPE = "a non-empty string of ASCII letters, digits, '_', and '-'"
+ACCESS_SHAPE = "a list of non-empty strings of ASCII letters, digits, '_', and '-'"
 SLOT_LIST_SHAPE = (
     "a non-empty list of distinct non-empty strings of ASCII letters, digits, '_', and '-'"
 )
@@ -656,8 +676,7 @@ SLOT_LIST_SHAPE = (
 EXACTLY_ONE_KIND_MESSAGE = "declare exactly one of 'agent', 'command', 'script', 'map', or 'gate'"
 PASS_AND_FAIL_TO_END = {"pass": "END", "fail": "END"}
 MISSING_SCRIPT_MESSAGE = (
-    "'script': script 'ghost' not found in .workgraph/scripts of the target directory,"
-    " the invocation directory, or the home directory"
+    f"'script': script 'ghost' not found in .workgraph/scripts {LEVELS_MESSAGE}"
 )
 
 INVALID_WORKFLOWS = [
@@ -676,13 +695,13 @@ INVALID_WORKFLOWS = [
     pytest.param(
         "budgeted",
         {"budget.time_soft": "30x"},
-        "[budget]: time_soft: invalid duration '30x': expected seconds",
+        f"[budget]: time_soft: invalid duration '30x': {FORM_REASON}",
         id="unparsable-limit",
     ),
     pytest.param(
         "budgeted",
         {"budget.time_soft": True},
-        "[budget]: time_soft: invalid duration True",
+        f"[budget]: time_soft: invalid duration True: {FORM_REASON}",
         id="boolean-limit",
     ),
     pytest.param(
@@ -728,7 +747,7 @@ INVALID_WORKFLOWS = [
     pytest.param(
         "budgeted",
         {"budget.time_soft": tomlkit.value('"inf"')},
-        "[budget]: time_soft: invalid duration 'inf': expected seconds",
+        f"[budget]: time_soft: invalid duration 'inf': {FORM_REASON}",
         id="time-soft-inf-string",
     ),
     pytest.param(
@@ -752,7 +771,7 @@ INVALID_WORKFLOWS = [
     pytest.param(
         "budgeted",
         {"budget.time_hard": tomlkit.value('"inf"')},
-        "[budget]: time_hard: invalid duration 'inf': expected seconds",
+        f"[budget]: time_hard: invalid duration 'inf': {FORM_REASON}",
         id="time-hard-inf-string",
     ),
     pytest.param(
@@ -862,7 +881,7 @@ INVALID_WORKFLOWS = [
     pytest.param(
         "unknown_transition_key",
         None,
-        "node 'check': transition key 'bogus' is not an outcome",
+        "node 'check': transition key 'bogus' is not an outcome of the node",
         id="unknown-transition-key",
     ),
     pytest.param(
@@ -874,7 +893,7 @@ INVALID_WORKFLOWS = [
     pytest.param(
         "end_as_transition_key",
         None,
-        "node 'check': transition key 'END' is not an outcome",
+        "node 'check': transition key 'END' is not an outcome of the node",
         id="end-as-transition-key",
     ),
     pytest.param(
@@ -1037,7 +1056,7 @@ INVALID_WORKFLOWS = [
     pytest.param(
         "unknown_transition_key_on_gate",
         None,
-        "node 'approve': transition key 'pass' is not an outcome",
+        "node 'approve': transition key 'pass' is not an outcome of the node",
         id="unknown-transition-key-on-gate",
     ),
     pytest.param(
@@ -1328,6 +1347,36 @@ INVALID_WORKFLOWS = [
         "node 'build': 'read': slot 'notes' is declared by no node's 'store'",
         id="read-of-undeclared-slot",
     ),
+    pytest.param(
+        "command_with_access",
+        {"nodes.check.access": "cache"},
+        f"node 'check': 'access' must be {ACCESS_SHAPE}",
+        id="access-node-string",
+    ),
+    pytest.param(
+        "command_with_access",
+        {"nodes.check.access": ["bad name"]},
+        f"node 'check': 'access' must be {ACCESS_SHAPE}",
+        id="access-node-bad-name",
+    ),
+    pytest.param(
+        "defaults_access",
+        {"defaults.access": [""], "nodes.check.access": None},
+        f"[defaults]: 'access' must be {ACCESS_SHAPE}",
+        id="access-defaults-empty-name",
+    ),
+    pytest.param(
+        "fan_of_one_with_access",
+        {"nodes.checks.access": ["cache"], "nodes.lint.access": None},
+        "node 'checks': a map node cannot declare 'access'",
+        id="access-map-node",
+    ),
+    pytest.param(
+        "gate_with_access",
+        None,
+        "node 'approve': a gate node cannot declare 'access'",
+        id="access-gate-node",
+    ),
 ]
 
 
@@ -1367,15 +1416,64 @@ def test_invalid_workflow_names_node_and_rule(
     write_workflow(project, name, overrides)
     with pytest.raises(WorkflowError) as excinfo:
         load_workflow(name, Path())
-    assert message in str(excinfo.value)
-    assert str(excinfo.value).startswith(f"{name}:")
+    assert str(excinfo.value) == f"{name}: {message}"
+
+
+def test_a_node_with_a_reset_outcome_loads_with_its_limits(project: Path) -> None:
+    write_workflow(project, "spin_with_reset")
+    assert load_workflow("spin_with_reset", project)["nodes"]["spin"]["limits"] == {
+        "visits": 2,
+        "reset": "fail",
+    }
+
+
+@pytest.mark.parametrize(
+    ("levels_with_definition", "level_of_found_definition"),
+    [
+        pytest.param(("target", "invocation"), "target", id="target-and-invocation"),
+        pytest.param(("invocation", "home"), "invocation", id="invocation-and-home"),
+        pytest.param(("home",), "home", id="home"),
+        pytest.param((), None, id="no-level"),
+    ],
+)
+def test_find_agent_definition_file_returns_the_file_of_the_strongest_level_that_holds_it(
+    tmp_path: Path,
+    project: Path,
+    home: Path,
+    levels_with_definition: tuple[str, ...],
+    level_of_found_definition: str | None,
+) -> None:
+    target_directory = tmp_path / "target"
+    base_directories = map_levels_to_base_directories(target_directory, project, home)
+    for level in levels_with_definition:
+        write_agent(base_directories[level], "planner", "You are the planner.")
+    expected = (
+        None
+        if level_of_found_definition is None
+        else base_directories[level_of_found_definition] / ".workgraph" / "agents" / "planner.md"
+    )
+    assert find_agent_definition_file("planner", target_directory) == expected
+
+
+def test_list_workflows_reports_a_missing_agent_definition(project: Path) -> None:
+    write_workflow(project, "agents")
+    remove_agent(project, "planner")
+    assert [astuple(listed_workflow) for listed_workflow in list_workflows(project)] == [
+        (
+            "agents",
+            "target",
+            build_workflow_path(project, "agents"),
+            None,
+            f"agents: {build_missing_agent_definition_message('plan', 'planner')}",
+        )
+    ]
 
 
 def test_invalid_toml_names_the_file_and_the_rule(project: Path) -> None:
     write_workflow_text(project, "bad", "start =\n")
     with pytest.raises(WorkflowError) as excinfo:
         load_workflow("bad", Path())
-    assert str(excinfo.value).startswith("bad: invalid TOML")
+    assert str(excinfo.value) == "bad: invalid TOML: Invalid value (at line 1, column 8)"
 
 
 @pytest.mark.parametrize(
@@ -1399,3 +1497,73 @@ def test_missing_script_is_a_load_error(project: Path) -> None:
     with pytest.raises(WorkflowError) as excinfo:
         load_workflow("fan", Path())
     assert str(excinfo.value) == f"fan: node 'lint': {MISSING_SCRIPT_MESSAGE}"
+
+
+@pytest.mark.parametrize(
+    ("script_name", "script_text"),
+    [
+        pytest.param("check.sh", "#!/bin/sh\n", id="shell-script"),
+        pytest.param("check.py", "#!/usr/bin/env python3\n", id="python-script"),
+    ],
+)
+def test_a_script_file_that_is_not_executable_is_a_load_error(
+    project: Path, script_name: str, script_text: str
+) -> None:
+    write_workflow(
+        project,
+        "minimal",
+        {"nodes.check": {"script": script_name, "transitions": PASS_AND_FAIL_TO_END}},
+    )
+    write_script(project, script_name, script_text)
+    (project / ".workgraph" / "scripts" / script_name).chmod(0o644)
+    with pytest.raises(WorkflowError) as error:
+        load_workflow("minimal", project)
+    assert str(error.value) == (
+        "minimal: node 'check': 'script': script file"
+        f" {project}/.workgraph/scripts/{script_name} is not executable"
+    )
+
+
+def test_a_script_of_the_target_level_that_is_not_executable_is_a_load_error(
+    tmp_path: Path, project: Path, home: Path
+) -> None:
+    target_directory = tmp_path / "target"
+    write_workflow(
+        project,
+        "minimal",
+        {"nodes.check": {"script": "check.sh", "transitions": PASS_AND_FAIL_TO_END}},
+    )
+    write_script(target_directory, "check.sh", "#!/bin/sh\n")
+    (target_directory / ".workgraph" / "scripts" / "check.sh").chmod(0o644)
+    write_script(home, "check.sh", "#!/bin/sh\n")
+    with pytest.raises(WorkflowError) as error:
+        load_workflow("minimal", target_directory)
+    assert str(error.value) == (
+        "minimal: node 'check': 'script': script file"
+        f" {target_directory}/.workgraph/scripts/check.sh is not executable"
+    )
+
+
+@pytest.mark.parametrize(
+    ("workflow_name", "node_name", "overrides"),
+    [
+        pytest.param(
+            "minimal",
+            "check",
+            {"nodes.check": {"script": "check", "transitions": PASS_AND_FAIL_TO_END}},
+            id="top-level-node",
+        ),
+        pytest.param("fan", "lint", {"nodes.lint": {"script": "check"}}, id="fanned-out-node"),
+    ],
+)
+def test_a_script_value_without_its_extension_is_a_load_error(
+    project: Path, workflow_name: str, node_name: str, overrides: dict[str, object]
+) -> None:
+    write_workflow(project, workflow_name, overrides)
+    write_script(project, "check.py", "#!/usr/bin/env python3\n")
+    with pytest.raises(WorkflowError) as error:
+        load_workflow(workflow_name, project)
+    assert str(error.value) == (
+        f"{workflow_name}: node '{node_name}': 'script': script 'check' not found"
+        f" in .workgraph/scripts {LEVELS_MESSAGE}"
+    )

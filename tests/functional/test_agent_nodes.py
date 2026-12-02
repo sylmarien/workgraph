@@ -1,7 +1,6 @@
 """Tests for agent node runs: spawn argv, agent definition resolution, and failure kinds."""
 
 import json
-import os
 import tomllib
 from pathlib import Path
 
@@ -319,21 +318,6 @@ def test_user_scope_agent_definition_is_found(project: Path, home: Path, fake_cl
     assert "home planner" in find_flag_value(argv, "--agents")
 
 
-MISSING_PLANNER_MESSAGE = f"agents: {build_missing_agent_definition_message('plan', 'planner')}"
-
-
-def test_missing_agent_definition_refuses_the_run(
-    project: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    write_workflow(project, "agents")
-    remove_agent(project, "planner")
-    assert main(["run", "agents", "input"]) == 1
-    captured = capsys.readouterr()
-    assert captured.out == ""
-    assert captured.err == f"{MISSING_PLANNER_MESSAGE}\n"
-    assert not RUN_STATE_DIR.exists()
-
-
 def test_an_agent_definition_removed_after_the_load_fails_the_agent_node(
     project: Path, fake_claude: None, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -349,30 +333,6 @@ def test_an_agent_definition_removed_after_the_load_fails_the_agent_node(
     state = read_project_state()
     assert state["stopped"] == "failure"
     assert state["visits"] == {"plan": 1, "test": 1, "build": 1}
-
-
-def test_a_missing_agent_definition_refuses_viz(
-    project: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    write_workflow(project, "agents")
-    remove_agent(project, "planner")
-    assert main(["viz", "agents"]) == 1
-    captured = capsys.readouterr()
-    assert captured.out == ""
-    assert captured.err == f"{MISSING_PLANNER_MESSAGE}\n"
-
-
-def test_a_missing_agent_definition_is_the_load_error_of_list_workflows(
-    project: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    write_workflow(project, "agents")
-    remove_agent(project, "planner")
-    assert main(["list-workflows"]) == 0
-    workflow_file = os.path.realpath(project / ".workgraph" / "workflows" / "agents.toml")
-    assert (
-        f"agents  target  {workflow_file}\n    error: {MISSING_PLANNER_MESSAGE}\n"
-        in capsys.readouterr().out
-    )
 
 
 @pytest.mark.parametrize(
@@ -769,35 +729,6 @@ def test_a_trust_default_reaches_no_claude_or_pi_node(
     assert find_flag_value(pi_argv, "--model") == "opus"
     assert "--trust" not in claude_argv
     assert "--trust" not in pi_argv
-
-
-def test_trust_on_a_copilot_node_refuses_viz_and_run(
-    project: Path, fake_copilot: None, capsys: pytest.CaptureFixture[str]
-) -> None:
-    write_workflow(
-        project,
-        "codex_settings",
-        {
-            "nodes.plan.harness": "copilot",
-            "nodes.plan.sandbox": None,
-            "nodes.plan.web_search": None,
-            "nodes.plan.trust": True,
-        },
-    )
-    message = (
-        "codex_settings: node 'plan': 'trust' belongs to harness 'codex', "
-        "but the node uses 'copilot'\n"
-    )
-    assert main(["viz", "codex_settings"]) == 1
-    captured = capsys.readouterr()
-    assert captured.out == ""
-    assert captured.err == message
-    assert main(["run", "codex_settings", "input"]) == 1
-    captured = capsys.readouterr()
-    assert captured.out == ""
-    assert captured.err == message
-    assert not (project / "copilot-calls.txt").exists()
-    assert not RUN_STATE_DIR.exists()
 
 
 def test_codex_developer_instructions_survive_toml_parsing(project: Path, fake_codex: None) -> None:
