@@ -120,6 +120,19 @@ def queue_actions(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[..., Non
 
 
 @pytest.fixture
+def instant_sleep(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make a sleep return at once and advance the monotonic clock by its seconds."""
+    slept_seconds = 0.0
+
+    def sleep(seconds: float) -> None:
+        nonlocal slept_seconds
+        slept_seconds += seconds
+
+    monkeypatch.setattr(time, "sleep", sleep)
+    monkeypatch.setattr(time, "monotonic", lambda: slept_seconds)
+
+
+@pytest.fixture
 def dev_project(project: Path) -> Path:
     """Write the observed workflow, whose run record the observe commands read."""
     write_workflow(project, "observed")
