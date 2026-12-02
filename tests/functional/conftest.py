@@ -1,4 +1,4 @@
-"""Fixtures of the functional suite: fake executables, stdin, and git."""
+"""Fixtures of the functional suite: stdin and git."""
 
 import os
 from collections.abc import Iterator
@@ -7,11 +7,9 @@ from pathlib import Path
 import pytest
 
 from tests.helpers import (
-    FIXTURES_DIR,
     GIT_PROJECT_GITIGNORE,
     commit_index,
     init_repository,
-    install_script,
     stage_paths,
 )
 
@@ -32,78 +30,6 @@ def stdin_holding_a_line(tmp_path: Path) -> Iterator[None]:
     finally:
         os.dup2(original_stdin, 0)
         os.close(original_stdin)
-
-
-def install_fake_executable(
-    project: Path, monkeypatch: pytest.MonkeyPatch, script_path: Path, executable_name: str
-) -> None:
-    """Put the script on PATH as the executable."""
-    install_script(script_path, project / "bin" / executable_name)
-    monkeypatch.setenv("PATH", f"{project / 'bin'}{os.pathsep}{os.environ['PATH']}")
-
-
-@pytest.fixture
-def fake_claude(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Put a fake claude on PATH that logs its argv and its stdin and replays queued responses."""
-    install_fake_executable(
-        project, monkeypatch, FIXTURES_DIR / "harness" / "fake_harness.sh", "claude"
-    )
-
-
-@pytest.fixture
-def fake_codex(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Put a fake codex on PATH that logs its argv and its stdin and replays queued responses."""
-    install_fake_executable(
-        project, monkeypatch, FIXTURES_DIR / "harness" / "fake_harness.sh", "codex"
-    )
-
-
-@pytest.fixture
-def fake_pi(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Put a fake pi on PATH that logs its argv and its stdin and replays queued responses."""
-    install_fake_executable(
-        project, monkeypatch, FIXTURES_DIR / "harness" / "fake_harness.sh", "pi"
-    )
-
-
-@pytest.fixture
-def fake_copilot(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Put a fake copilot on PATH that logs its argv and its stdin and replays queued responses."""
-    install_fake_executable(
-        project, monkeypatch, FIXTURES_DIR / "harness" / "fake_harness.sh", "copilot"
-    )
-
-
-@pytest.fixture
-def fake_amp(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Put a fake amp on PATH that logs its argv and its stdin and replays queued responses.
-
-    The usage reads settle without waiting, so a test does not sleep.
-    """
-    monkeypatch.setattr("workgraph.harness.amp._USAGE_SETTLE_SECONDS", 0)
-    install_fake_executable(
-        project, monkeypatch, FIXTURES_DIR / "harness" / "fake_harness.sh", "amp"
-    )
-
-
-@pytest.fixture
-def fake_uv(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Put a fake uv on PATH that exits with the queued exit codes."""
-    install_fake_executable(project, monkeypatch, FIXTURES_DIR / "scripts" / "fake_uv.sh", "uv")
-
-
-@pytest.fixture
-def fake_gh(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Put a fake gh on PATH that answers `gh api <endpoint>` with the file gh-api/<endpoint>.json."""
-    install_fake_executable(project, monkeypatch, FIXTURES_DIR / "scripts" / "fake_gh.sh", "gh")
-
-
-@pytest.fixture
-def report_delivery(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Put a report-delivery command on PATH that records what a command node run received."""
-    install_fake_executable(
-        project, monkeypatch, FIXTURES_DIR / "scripts" / "report_delivery.sh", "report-delivery"
-    )
 
 
 @pytest.fixture

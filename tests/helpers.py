@@ -64,6 +64,18 @@ def mask_durations(output: str) -> str:
     return DURATION_PATTERN.sub(r"N\1", output)
 
 
+def write_executable(path: Path, text: str) -> None:
+    """Write the text to the path as an executable file."""
+    path.write_text(text)
+    path.chmod(0o755)
+
+
+def sort_fan_out_lines(output: str, first: int, end: int) -> list[str]:
+    """Return the masked lines of the output, with the lines of one fan-out sorted."""
+    lines = mask_durations(output).splitlines()
+    return lines[:first] + sorted(lines[first:end]) + lines[end:]
+
+
 def install_script(script_path: Path, target_path: Path) -> None:
     """Copy the script to the target path as an executable."""
     target_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1124,6 +1136,28 @@ def write_state(project: Path, **state: Any) -> None:
     )
     state_path.parent.mkdir(parents=True, exist_ok=True)
     state_path.write_text(json.dumps({"workflow": "observed", **kept_state, **state}))
+
+
+def write_stopped_run(
+    directory: Path, workflow_name: str, node_name: str, stop_reason: str, **state_fields: Any
+) -> None:
+    """Write the run record and the state of a run that stopped at the node."""
+    events = [
+        build_event("run", 0, workflow=workflow_name, input="input", start=node_name),
+        build_event("stop", 1, reason=stop_reason, node=node_name, spent_time=0, spent_cost=0),
+    ]
+    write_record(directory, events, set())
+    write_state(
+        directory,
+        **{
+            "workflow": workflow_name,
+            "input": "input",
+            "node": node_name,
+            "visits": {node_name: 1},
+            "stopped": stop_reason,
+            **state_fields,
+        },
+    )
 
 
 FAILED_EVENTS = read_journal_fixture("observed_failed")

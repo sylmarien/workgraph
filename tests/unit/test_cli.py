@@ -34,7 +34,6 @@ from tests.helpers import (
     build_assistant_event,
     build_default_run_records_directory,
     build_end_event,
-    build_event,
     build_permission_denials_event,
     build_text_block,
     build_tool_use_block,
@@ -50,6 +49,7 @@ from tests.helpers import (
     write_record,
     write_run_event,
     write_state,
+    write_stopped_run,
     write_user_configuration,
     write_workflow,
     write_workflow_text,
@@ -103,26 +103,6 @@ def minimal_project(project: Path) -> Path:
     return project
 
 
-def write_stopped_run(
-    directory: Path, workflow_name: str, node_name: str, stop_reason: str, **state_fields: Any
-) -> None:
-    """Write the run record and the state of a run that stopped at the node."""
-    events = [
-        build_event("run", 0, workflow=workflow_name, input="input", start=node_name),
-        build_event("stop", 1, reason=stop_reason, node=node_name, spent_time=0, spent_cost=0),
-    ]
-    write_record(directory, events, set())
-    write_state(
-        directory,
-        workflow=workflow_name,
-        input="input",
-        node=node_name,
-        visits={node_name: 1},
-        stopped=stop_reason,
-        **state_fields,
-    )
-
-
 @pytest.fixture
 def stopped_project(minimal_project: Path) -> Path:
     """Write the state of a run of the minimal workflow that stopped at check on a failure."""
@@ -136,14 +116,6 @@ def parked_project(project: Path) -> Path:
     write_workflow(project, "gated")
     write_stopped_run(project, "gated", "approve", "gate")
     return project
-
-
-@pytest.fixture
-def target_directory(project: Path) -> Path:
-    """Create the directory target next to the project directory."""
-    target = project.parent / "target"
-    target.mkdir()
-    return target
 
 
 def test_no_arguments_prints_the_help_text_and_returns_zero(
