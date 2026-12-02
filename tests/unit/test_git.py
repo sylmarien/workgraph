@@ -1,5 +1,6 @@
 """Tests for the reading of the git state of a directory."""
 
+import os
 import re
 from collections.abc import Callable
 from pathlib import Path
@@ -14,6 +15,7 @@ from tests.helpers import (
     read_repository_head,
 )
 from workgraph.git import (
+    read_git_output,
     read_head,
     read_repository_name,
     read_run_git_directory,
@@ -230,4 +232,35 @@ def test_read_repository_name_returns_none_for_an_empty_name_or_a_dot_name(
     add_origin(tmp_path, origin_url)
 
     assert read_repository_name(tmp_path) is None
+    assert capfd.readouterr() == ("", "")
+
+
+def test_read_git_output_returns_the_stdout_of_the_git_command_without_its_trailing_newline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    init_repository(tmp_path)
+    add_origin(tmp_path, "https://example.com/owner/workgraph.git")
+
+    assert read_git_output(tmp_path, "remote", "-v") == (
+        "origin\thttps://example.com/owner/workgraph.git (fetch)\n"
+        "origin\thttps://example.com/owner/workgraph.git (push)"
+    )
+
+
+@pytest.mark.parametrize(
+    "set_up",
+    [set_up_no_repository, set_up_no_git],
+    ids=lambda set_up_function: set_up_function.__name__,
+)
+def test_read_git_output_returns_none_outside_a_repository_or_without_git(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
+    set_up: Callable[[Path, pytest.MonkeyPatch], None],
+) -> None:
+    set_up(tmp_path, monkeypatch)
+
+    assert read_git_output(tmp_path, "rev-parse", "--show-toplevel") is None
     assert capfd.readouterr() == ("", "")
