@@ -37,6 +37,7 @@ from tests.helpers import (
     read_spawn_prompts,
     set_up_cost_run,
     write_agent,
+    write_executable,
     write_rework_project,
     write_state,
     write_user_configuration,
@@ -654,9 +655,7 @@ def test_failure_journals_the_end_and_resume_appends(project: Path) -> None:
         },
         build_stop_event("failure", "check", message=message),
     ]
-    fixit = project / "fixit"
-    fixit.write_text("#!/bin/sh\nexit 0\n")
-    fixit.chmod(0o755)
+    write_executable(project / "fixit", "#!/bin/sh\nexit 0\n")
     assert main(["resume"]) == 0
     assert read_journal_events()[4:] == [
         {"event": "resume"},

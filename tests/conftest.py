@@ -1,4 +1,4 @@
-"""Fixtures of both test suites: environment, projects, clock, run locks, queued actions, and podman."""
+"""Fixtures of both suites: environment, projects, clock, run locks, queued actions, podman, and fake executables."""
 
 import contextlib
 import fcntl
@@ -15,7 +15,14 @@ from pathlib import Path
 
 import pytest
 
-from tests.helpers import FROZEN_NOW, LOCK_FILE, RunLockHolder, write_workflow
+from tests.helpers import (
+    FIXTURES_DIR,
+    FROZEN_NOW,
+    LOCK_FILE,
+    RunLockHolder,
+    install_script,
+    write_workflow,
+)
 from workgraph import run, run_records
 from workgraph.view import graph, show
 
@@ -68,6 +75,14 @@ def podman_image_store(monkeypatch: pytest.MonkeyPatch) -> None:
     ):
         if variable_name not in os.environ:
             monkeypatch.setenv(variable_name, str(real_home / store_directory))
+
+
+@pytest.fixture
+def target_directory(project: Path) -> Path:
+    """Create the directory target next to the project directory."""
+    target = project.parent / "target"
+    target.mkdir()
+    return target
 
 
 @pytest.fixture
@@ -150,3 +165,75 @@ def dev_project(project: Path) -> Path:
     """Write the observed workflow, whose run record the observe commands read."""
     write_workflow(project, "observed")
     return project
+
+
+def install_fake_executable(
+    project: Path, monkeypatch: pytest.MonkeyPatch, script_path: Path, executable_name: str
+) -> None:
+    """Put the script on PATH as the executable."""
+    install_script(script_path, project / "bin" / executable_name)
+    monkeypatch.setenv("PATH", f"{project / 'bin'}{os.pathsep}{os.environ['PATH']}")
+
+
+@pytest.fixture
+def fake_claude(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Put a fake claude on PATH that logs its argv and its stdin and replays queued responses."""
+    install_fake_executable(
+        project, monkeypatch, FIXTURES_DIR / "harness" / "fake_harness.sh", "claude"
+    )
+
+
+@pytest.fixture
+def fake_codex(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Put a fake codex on PATH that logs its argv and its stdin and replays queued responses."""
+    install_fake_executable(
+        project, monkeypatch, FIXTURES_DIR / "harness" / "fake_harness.sh", "codex"
+    )
+
+
+@pytest.fixture
+def fake_pi(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Put a fake pi on PATH that logs its argv and its stdin and replays queued responses."""
+    install_fake_executable(
+        project, monkeypatch, FIXTURES_DIR / "harness" / "fake_harness.sh", "pi"
+    )
+
+
+@pytest.fixture
+def fake_copilot(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Put a fake copilot on PATH that logs its argv and its stdin and replays queued responses."""
+    install_fake_executable(
+        project, monkeypatch, FIXTURES_DIR / "harness" / "fake_harness.sh", "copilot"
+    )
+
+
+@pytest.fixture
+def fake_amp(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Put a fake amp on PATH that logs its argv and its stdin and replays queued responses.
+
+    The usage reads settle without waiting, so a test does not sleep.
+    """
+    monkeypatch.setattr("workgraph.harness.amp._USAGE_SETTLE_SECONDS", 0)
+    install_fake_executable(
+        project, monkeypatch, FIXTURES_DIR / "harness" / "fake_harness.sh", "amp"
+    )
+
+
+@pytest.fixture
+def fake_uv(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Put a fake uv on PATH that exits with the queued exit codes."""
+    install_fake_executable(project, monkeypatch, FIXTURES_DIR / "scripts" / "fake_uv.sh", "uv")
+
+
+@pytest.fixture
+def fake_gh(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Put a fake gh on PATH that answers `gh api <endpoint>` with the file gh-api/<endpoint>.json."""
+    install_fake_executable(project, monkeypatch, FIXTURES_DIR / "scripts" / "fake_gh.sh", "gh")
+
+
+@pytest.fixture
+def report_delivery(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Put a report-delivery command on PATH that records what a command node run received."""
+    install_fake_executable(
+        project, monkeypatch, FIXTURES_DIR / "scripts" / "report_delivery.sh", "report-delivery"
+    )

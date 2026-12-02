@@ -24,6 +24,7 @@ from tests.helpers import (
     send_signal_when_every_file_exists,
     wait_until_process_group_ends,
     write_agent,
+    write_executable,
     write_workflow,
 )
 from workgraph.cli import main
@@ -94,9 +95,7 @@ def test_entries_after_the_grace_re_entry_are_counted(
         {"nodes.check.command": "./fixit", "nodes.check.transitions.fail": "check"},
     )
     assert main(["run", "broken", "input"]) == 2
-    fixit = project / "fixit"
-    fixit.write_text("#!/bin/sh\ntest -f flag || { touch flag; exit 1; }\n")
-    fixit.chmod(0o755)
+    write_executable(project / "fixit", "#!/bin/sh\ntest -f flag || { touch flag; exit 1; }\n")
     assert main(["resume"]) == 0
     assert mask_durations(capsys.readouterr().out) == (
         "check: failure\nfailure at check · spent Ns\ncheck: fail\ncheck: pass\nEND · spent Ns\n"
