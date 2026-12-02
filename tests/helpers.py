@@ -677,16 +677,6 @@ def build_amp_response(outcome: str, handoff: str | None = None, session: str = 
     return "\t".join(lines)
 
 
-def build_copilot_session_start_event(session_id: str) -> str:
-    """Build the session.start event that a fresh fake Copilot spawn prints first."""
-    return json.dumps({"type": "session.start", "data": {"sessionId": session_id}})
-
-
-def build_copilot_session_resume_event() -> str:
-    """Build the session.resume event that a resumed fake Copilot spawn prints first."""
-    return json.dumps({"type": "session.resume", "data": {}})
-
-
 def build_copilot_response(outcome: str, handoff: str | None = None, nano_aiu: int = 0) -> str:
     """Build a fake Copilot spawn that checkpoints the nano AI units and reports the outcome."""
     structured_output = {"outcome": outcome}
@@ -878,6 +868,15 @@ def read_journal_events(directory: Path = Path()) -> list[dict[str, object]]:
     for event in events:
         assert TIME_PATTERN.fullmatch(str(event.pop("time")))
     return events
+
+
+def read_project_journal_events(directory: Path, event_name: str) -> list[dict[str, Any]]:
+    """Read the journal events of that name of the run record that the state of the directory names."""
+    return [
+        journal_event
+        for journal_event in read_project_journal(directory)
+        if journal_event["event"] == event_name
+    ]
 
 
 def read_node_run_file(node_run_name: str, suffix: str, directory: Path = Path()) -> str:
