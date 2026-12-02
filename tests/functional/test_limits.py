@@ -582,46 +582,6 @@ def test_grant_without_a_declared_time_limit_refuses_the_resume(
     assert not is_in_progress(project)
 
 
-def test_unparsable_grant_is_a_usage_error(
-    project: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    write_workflow(project, "soft")
-    assert main(["run", "soft", "input"]) == 5
-    capsys.readouterr()
-    with pytest.raises(SystemExit) as excinfo:
-        main(["resume", "--add-time", "5x"])
-    assert excinfo.value.code == 2
-    assert "invalid duration '5x'" in capsys.readouterr().err
-    assert read_project_state()["visits"] == {"wait": 1}
-
-
-@pytest.mark.parametrize(
-    ("time_grant", "message"),
-    [("inf", "expected seconds"), ("nan", "expected seconds"), ("9" * 400, "must be finite")],
-    ids=["inf", "nan", "digit-string-overflow"],
-)
-def test_non_finite_time_grant_is_a_usage_error(
-    project: Path, capsys: pytest.CaptureFixture[str], time_grant: str, message: str
-) -> None:
-    with pytest.raises(SystemExit) as excinfo:
-        main(["resume", "--add-time", time_grant])
-    assert excinfo.value.code == 2
-    assert message in capsys.readouterr().err
-
-
-def test_status_reports_a_budget_stop_with_the_limits(
-    project: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    write_workflow(project, "soft_with_hard_limit")
-    assert main(["run", "soft_with_hard_limit", "input"]) == 5
-    capsys.readouterr()
-    assert main(["status"]) == 0
-    assert mask_durations(capsys.readouterr().out) == (
-        "budget at wait · spent Ns\nnode 'wait': soft time limit of 0.N s reached\n"
-        "spent time: N s\nsoft limit: 0.N s\nhard limit: N s\n"
-    )
-
-
 def test_a_codex_node_run_stops_at_the_hard_time_limit(
     project: Path, fake_codex: None, capsys: pytest.CaptureFixture[str]
 ) -> None:

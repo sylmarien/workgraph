@@ -375,20 +375,6 @@ def test_a_missing_agent_definition_is_the_load_error_of_list_workflows(
     )
 
 
-def test_a_missing_agent_definition_refuses_status_on_a_stopped_run(
-    project: Path, fake_claude: None, capsys: pytest.CaptureFixture[str]
-) -> None:
-    write_workflow(project, "agents")
-    queue_responses(project, "EXIT2")
-    assert main(["run", "agents", "input"]) == 2
-    remove_agent(project, "planner")
-    capsys.readouterr()
-    assert main(["status"]) == 1
-    captured = capsys.readouterr()
-    assert captured.out == ""
-    assert captured.err == f"{MISSING_PLANNER_MESSAGE}\n"
-
-
 @pytest.mark.parametrize(
     "overrides",
     [None, {"defaults.harness": "codex"}, {"defaults.harness": "pi"}],

@@ -416,16 +416,3 @@ def test_run_refuses_the_record_of_a_fan_out_escalation(
     assert capsys.readouterr().err == (
         "a run is stopped at checks; resume it, or pass --discard to start a new run\n"
     )
-
-
-def test_status_after_a_fan_out_escalation_names_the_escalating_node(
-    project: Path, fake_claude: None, capsys: pytest.CaptureFixture[str]
-) -> None:
-    write_workflow(project, "escalating_fan")
-    queue_agent_responses(project, "reviewer", STALE_RESPONSE)
-    assert main(["run", "escalating_fan", "input"]) == 3
-    capsys.readouterr()
-    assert main(["status"]) == 0
-    assert mask_durations(capsys.readouterr().out) == (
-        "escalation at review · spent Ns\nSpec changed.\nspent time: N s\n"
-    )

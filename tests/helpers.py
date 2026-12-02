@@ -1,7 +1,9 @@
 """Shared run records, builders, and helpers of the test suites."""
 
+import contextlib
 import json
 import os
+import pty
 import re
 import shutil
 import subprocess
@@ -15,6 +17,7 @@ from typing import Any
 import pytest
 import tomlkit
 
+from workgraph.cli import main
 from workgraph.harness.harness import AgentInvocation
 from workgraph.run import JOURNAL_FILE_NAME, get_run_record
 
@@ -625,6 +628,18 @@ def create_run_record(
     return run_record
 
 
+def write_run_event(run_record: Path, target_directory: Path) -> None:
+    """Write the journal of the run record with the one `run` event of a run in the target directory."""
+    run_event = {
+        "event": "run",
+        "workflow": "implement",
+        "input": "#1",
+        "start": "check",
+        "directory": str(target_directory),
+    }
+    (run_record / JOURNAL_FILE_NAME).write_text(json.dumps(run_event) + "\n")
+
+
 def find_run_record(directory: Path = Path()) -> Path:
     """Return the run record that the state of the directory names."""
     return get_run_record(read_project_state(directory))
@@ -777,6 +792,11 @@ Done.
 """
 
 
+def read_stdout_section(output: str) -> str:
+    """Return the stdout section of a show-node output."""
+    return output.partition("── stdout ──\n")[2].partition("\n── stderr ──")[0]
+
+
 def find_event_index(events: list[dict[str, Any]], node_run_name: str, event_name: str) -> int:
     """Return the index of the node run's event of that name."""
     return next(
@@ -869,6 +889,29 @@ JOURNAL_ENDED_OUTPUT = """2026-08-31T12:00:00+02:00  run: observed "issue #5"
 """
 
 
+GRAPH_ENDED_OUTPUT = """run: observed "issue #5" · spent 1h02m · $2.47 · END
+
+◇ plan#1    30s  $0.42
+│ done
+✗ checks#1  1m00s ─────┬ ✓ lint#1  2s  pass
+│ fail                 └ ✗ test#1  1m00s  $0.50  failure
+◇ plan#2    9s  $0.10
+│ done
+┆ checks → LIMIT
+⬡ ship      1m40s
+│ reject
+◇ plan#3    30s  $0.50
+│ done
+✓ checks#2  1h00m ─────┬ ✓ lint#2  1s  pass
+│ pass                 └ ◇ test#2  1h00m  $0.75  pass
+⬡ ship      2m50s
+│ accept
+◇ pr#1      10s  $0.20
+│ done
+END
+"""
+
+
 def write_state(project: Path, **state: Any) -> None:
     """Replace the state of the project; the new state keeps the run record of the old one."""
     state_path = project / STATE_FILE
@@ -900,6 +943,8 @@ RESUMED_EVENTS = read_journal_fixture("observed_resumed")
 UNMATCHED_SESSION_EVENTS = read_journal_fixture("observed_unmatched_session")
 # The plan#2 node run resumed the session of plan#1, then fell back to a fresh spawn.
 FALLBACK_EVENTS = read_journal_fixture("observed_fallback")
+# The run through checks#2, which passes into END.
+TEST_2_ENDED_EVENTS = read_journal_fixture("observed_checks_2_ended")
 
 
 FALLBACK_WITH_NODES_LINES = """[plan#2] Resuming.
@@ -915,6 +960,44 @@ def append_events(project: Path, *events: dict[str, Any]) -> None:
     with (find_run_record(project) / JOURNAL_FILE_NAME).open("a") as journal_file:
         for journal_event in events:
             journal_file.write(json.dumps(journal_event) + "\n")
+
+
+def append_output(
+    project: Path, output_name: str, output_text: str, *events: dict[str, Any]
+) -> None:
+    """Append text to a node run output file of the run record, then the events to the journal."""
+    with (find_run_record(project) / output_name).open("a") as output_file:
+        output_file.write(output_text)
+    append_events(project, *events)
+
+
+def run_on_pty(argv: list[str]) -> tuple[int, str]:
+    """Run main with stdout on a pseudo-terminal; return the exit code and the terminal output."""
+    parent_fd, child_fd = pty.openpty()
+    with os.fdopen(child_fd, "w") as stdout, contextlib.redirect_stdout(stdout):
+        exit_code = main(argv)
+    terminal_output = b""
+    while True:
+        try:
+            chunk = os.read(parent_fd, 65536)
+        except OSError:
+            break
+        if not chunk:
+            break
+        terminal_output += chunk
+    os.close(parent_fd)
+    return exit_code, terminal_output.decode()
+
+
+def split_frames(follow_output: str) -> list[str]:
+    """Split the follow output into frames, each stripped of escape codes."""
+    assert follow_output.startswith("\x1b[2J")
+    plain_frames = [
+        re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", frame).replace("\r", "")
+        for frame in follow_output.split("\x1b[H")
+    ]
+    assert plain_frames[0] == ""
+    return plain_frames[1:]
 
 
 # checks#2 in progress: lint#2 and test#2 are running.
