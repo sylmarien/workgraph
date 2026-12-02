@@ -1,6 +1,5 @@
 """Tests for --follow, driven by a thread appending to a hand-written run record."""
 
-import contextlib
 import fcntl
 import os
 import signal
@@ -28,13 +27,12 @@ from tests.helpers import (
     STATE_FILE,
     RunLockHolder,
     append_events,
+    append_output,
     build_assistant_event,
     build_end_event,
     build_event,
-    build_permission_denials_event,
     build_start_event,
     build_text_block,
-    build_tool_use_block,
     find_event_index,
     find_run_record,
     read_directory_bytes,
@@ -45,31 +43,6 @@ from workgraph.run import (
     is_in_progress,
 )
 from workgraph.view import show
-
-
-def append_output(
-    project: Path, output_name: str, output_text: str, *events: dict[str, Any]
-) -> None:
-    """Append text to a node run output file of the run record, then the events to the journal."""
-    with (find_run_record(project) / output_name).open("a") as output_file:
-        output_file.write(output_text)
-    append_events(project, *events)
-
-
-def test_show_journal_follow_ends_after_the_stop_line(
-    dev_project: Path,
-    capsys: pytest.CaptureFixture[str],
-    queue_actions: Callable[..., None],
-    hold_run_lock: RunLockHolder,
-) -> None:
-    write_record(dev_project, PLAN_2_ENDED_EVENTS, {"checks"})
-    hold_run_lock(dev_project)
-    queue_actions(lambda: append_events(dev_project, *PARKED_EVENTS[11:]))
-    assert main(["show-journal", "--follow"]) == 0
-    followed_output = capsys.readouterr().out
-    assert followed_output.endswith("  parked at ship: Ship it? · spent 1m39s · $1.02\n")
-    assert main(["show-journal"]) == 0
-    assert followed_output == capsys.readouterr().out
 
 
 def test_show_journal_follow_ends_at_an_interrupted_stop(
@@ -93,22 +66,6 @@ def test_a_stopped_run_prints_the_same_output_as_without_follow(
     followed_output = capsys.readouterr().out
     assert main(["show-journal"]) == 0
     assert followed_output == capsys.readouterr().out
-
-
-def test_until_end_follows_through_a_park(
-    dev_project: Path,
-    capsys: pytest.CaptureFixture[str],
-    queue_actions: Callable[..., None],
-    hold_run_lock: RunLockHolder,
-) -> None:
-    write_record(dev_project, PARKED_EVENTS, {"checks"})
-    queue_actions(
-        lambda: hold_run_lock(dev_project),
-        lambda: append_events(dev_project, *ENDED_EVENTS[13:26]),
-        lambda: append_events(dev_project, *ENDED_EVENTS[26:]),
-    )
-    assert main(["show-journal", "--until-end"]) == 0
-    assert capsys.readouterr().out == JOURNAL_ENDED_OUTPUT
 
 
 def test_until_end_sees_a_resume_that_lands_between_the_lock_sample_and_the_read(
@@ -353,26 +310,6 @@ def test_ctrl_c_during_the_start_wait_exits_130(
     assert capsys.readouterr() == ("", "")
 
 
-def test_a_closed_stdout_ends_the_follow_quietly(
-    dev_project: Path, queue_actions: Callable[..., None], hold_run_lock: RunLockHolder
-) -> None:
-    write_record(dev_project, AT_CHECKS_2_EVENTS, {"checks"})
-    hold_run_lock(dev_project)
-    read_fd, write_fd = os.pipe()
-
-    def close_the_reader() -> None:
-        os.close(read_fd)
-        append_output(dev_project, "lint#2.stdout", "All checks passed!\n")
-
-    queue_actions(close_the_reader)
-    with (
-        os.fdopen(write_fd, "w") as stdout,
-        contextlib.redirect_stdout(stdout),
-        pytest.raises(SystemExit),
-    ):
-        main(["show-node", "lint#2", "--follow"])
-
-
 def test_with_nodes_interleaves_the_output_of_the_node_runs_in_progress_by_arrival(
     dev_project: Path,
     capsys: pytest.CaptureFixture[str],
@@ -410,64 +347,6 @@ def test_with_nodes_interleaves_the_output_of_the_node_runs_in_progress_by_arriv
 [workgraph#] 2026-08-31T12:01:42+02:00  END · spent 1m41s · $1.77
 """
     )
-
-
-def test_show_node_follow_prints_the_output_as_it_arrives_then_the_end_and_the_outcome(
-    dev_project: Path,
-    capsys: pytest.CaptureFixture[str],
-    queue_actions: Callable[..., None],
-    hold_run_lock: RunLockHolder,
-) -> None:
-    write_record(dev_project, AT_CHECKS_2_EVENTS, {"checks"})
-    hold_run_lock(dev_project)
-    queue_actions(
-        lambda: append_output(
-            dev_project, "test#2.stdout", build_assistant_event(build_text_block("Testing.")) + "\n"
-        ),
-        lambda: append_output(dev_project, "test#2.stderr", "warn: [x]\n"),
-        lambda: append_output(
-            dev_project,
-            "test#2.stdout",
-            build_assistant_event(build_tool_use_block("Bash", command="pytest")),
-        ),
-        lambda: append_output(
-            dev_project,
-            "test#2.stdout",
-            "\n" + build_permission_denials_event("Bash", command="git push") + "\n",
-            build_end_event(
-                "test#2", 102, outcome="pass", handoff="Green.", map="checks", cost=0.75
-            ),
-        ),
-    )
-    assert main(["show-node", "test", "--follow"]) == 0
-    output, error_output = capsys.readouterr()
-    assert (
-        output
-        == """checks/test#2
-started  2026-08-31T12:01:40+02:00
-
-── input ──
-issue #5
-
-── stdout ──
-Testing.
-▸ Bash: pytest
-
-ended    2026-08-31T12:01:42+02:00  2s
-cost     $0.75
-
-── permission denials ──
-Bash: git push
-
-── outcome ──
-pass
-
-── handoff ──
-Green.
-
-"""
-    )
-    assert error_output == "warn: [x]\n"
 
 
 def test_show_node_follow_prints_command_output_unchanged_and_flushes_the_partial_line_at_the_end(

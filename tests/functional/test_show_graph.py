@@ -1,8 +1,5 @@
 """Tests for show-journal --graph, read from a hand-written run record."""
 
-import contextlib
-import os
-import pty
 import re
 from collections.abc import Callable
 from pathlib import Path
@@ -21,6 +18,7 @@ from tests.helpers import (
     FAILURE_OUTCOME_EVENTS,
     FALLBACK_EVENTS,
     FAN_ESCALATION_EVENTS,
+    GRAPH_ENDED_OUTPUT,
     IN_PROGRESS_EVENTS,
     INTERRUPTED_EVENTS,
     INTERRUPTED_PR_RESUMED_EVENTS,
@@ -37,44 +35,14 @@ from tests.helpers import (
     build_event,
     build_start_event,
     find_event_index,
+    run_on_pty,
+    split_frames,
     write_record,
     write_state,
     write_workflow,
 )
 from workgraph.cli import main
 from workgraph.view import graph, show
-
-GRAPH_ENDED_OUTPUT = """run: observed "issue #5" · spent 1h02m · $2.47 · END
-
-◇ plan#1    30s  $0.42
-│ done
-✗ checks#1  1m00s ─────┬ ✓ lint#1  2s  pass
-│ fail                 └ ✗ test#1  1m00s  $0.50  failure
-◇ plan#2    9s  $0.10
-│ done
-┆ checks → LIMIT
-⬡ ship      1m40s
-│ reject
-◇ plan#3    30s  $0.50
-│ done
-✓ checks#2  1h00m ─────┬ ✓ lint#2  1s  pass
-│ pass                 └ ◇ test#2  1h00m  $0.75  pass
-⬡ ship      2m50s
-│ accept
-◇ pr#1      10s  $0.20
-│ done
-END
-"""
-
-
-def test_ended_run_draws_the_chain_with_costs_and_the_header(
-    dev_project: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    write_record(dev_project, ENDED_EVENTS, {"checks"})
-    assert main(["show-journal", "--graph"]) == 0
-    output = capsys.readouterr().out
-    assert output == GRAPH_ENDED_OUTPUT
-    assert "\x1b" not in output
 
 
 def test_the_graph_draws_no_row_for_a_skipped_mount(
@@ -323,43 +291,6 @@ def test_colors_on_a_terminal(
     assert "\x1b[38;5;248m  $0.42\x1b[0m" in output
 
 
-def test_graph_follow_without_a_terminal_is_an_error(
-    dev_project: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    write_record(dev_project, ENDED_EVENTS, {"checks"})
-    assert main(["show-journal", "--graph", "--follow"]) == 1
-    assert capsys.readouterr().err == "--graph --follow needs a terminal\n"
-
-
-def run_on_pty(argv: list[str]) -> tuple[int, str]:
-    """Run main with stdout on a pseudo-terminal; return the exit code and the terminal output."""
-    parent_fd, child_fd = pty.openpty()
-    with os.fdopen(child_fd, "w") as stdout, contextlib.redirect_stdout(stdout):
-        exit_code = main(argv)
-    terminal_output = b""
-    while True:
-        try:
-            chunk = os.read(parent_fd, 65536)
-        except OSError:
-            break
-        if not chunk:
-            break
-        terminal_output += chunk
-    os.close(parent_fd)
-    return exit_code, terminal_output.decode()
-
-
-def split_frames(follow_output: str) -> list[str]:
-    """Split the follow output into frames, each stripped of escape codes."""
-    assert follow_output.startswith("\x1b[2J")
-    plain_frames = [
-        re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", frame).replace("\r", "")
-        for frame in follow_output.split("\x1b[H")
-    ]
-    assert plain_frames[0] == ""
-    return plain_frames[1:]
-
-
 @pytest.fixture
 def one_poll_per_frame(monkeypatch: pytest.MonkeyPatch) -> None:
     """Make every redraw poll the journal, so one queued action advances one frame."""
@@ -413,18 +344,6 @@ def test_graph_follow_redraws_between_polls(
     # The second frame skips the poll, so it still shows the run in progress.
     assert "◆ checks#2" in frames[1]
     assert frames[-1].rstrip("\n").endswith("END")
-
-
-def test_graph_follow_on_a_stopped_run_draws_one_frame(
-    dev_project: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    write_record(dev_project, ENDED_EVENTS, {"checks"})
-    exit_code, output = run_on_pty(["show-journal", "--graph", "--follow"])
-    assert exit_code == 0
-    frames = split_frames(output)
-    assert len(frames) == 1
-    assert main(["show-journal", "--graph"]) == 0
-    assert frames[0].rstrip("\n") + "\n" == capsys.readouterr().out
 
 
 def test_graph_until_end_follows_through_a_park(

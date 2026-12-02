@@ -13,141 +13,12 @@ from tests.helpers import (
     create_run_record,
     list_run_records,
     read_directory_bytes,
+    write_run_event,
     write_state,
     write_user_configuration,
 )
 from workgraph.cli import main
 from workgraph.run import JOURNAL_FILE_NAME
-
-
-def write_run_event(run_record: Path, target_directory: Path) -> None:
-    """Write the journal of the run record with the one `run` event of a run in the target directory."""
-    run_event = {
-        "event": "run",
-        "workflow": "implement",
-        "input": "#1",
-        "start": "check",
-        "directory": str(target_directory),
-    }
-    (run_record / JOURNAL_FILE_NAME).write_text(json.dumps(run_event) + "\n")
-
-
-@pytest.mark.usefixtures("frozen_clock")
-def test_remove_run_records_removes_the_run_records_older_than_the_age_in_every_repository_folder(
-    project: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    run_records_directory = tmp_path / "records"
-    write_user_configuration(
-        project, "every_key", {"run_records_directory": str(run_records_directory)}
-    )
-    old_alpha = create_run_record("20260701T000000Z-implement-0a0a", "alpha", run_records_directory)
-    # The run id time is exactly the current time minus 30 days, so the run record is not older.
-    boundary_alpha = create_run_record(
-        "20260801T100200Z-implement-1b1b", "alpha", run_records_directory
-    )
-    recent_alpha = create_run_record(
-        "20260830T000000Z-implement-2c2c", "alpha", run_records_directory
-    )
-    old_beta = create_run_record("20260601T000000Z-fix_bug-3d3d", "beta", run_records_directory)
-    just_before_boundary_beta = create_run_record(
-        "20260731T235959Z-implement-4e4e", "beta", run_records_directory
-    )
-
-    assert main(["remove-run-records", "--older-than", "30d"]) == 0
-
-    captured = capsys.readouterr()
-    assert captured.out == (
-        f"removed {old_alpha}\nremoved {old_beta}\nremoved {just_before_boundary_beta}\n"
-    )
-    assert captured.err == ""
-    assert list_run_records(run_records_directory) == [boundary_alpha, recent_alpha]
-
-
-@pytest.mark.usefixtures("frozen_clock")
-def test_remove_run_records_dry_run_prints_would_remove_and_removes_nothing(
-    project: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    run_records_directory = build_default_run_records_directory()
-    older_first = create_run_record(
-        "20260701T000000Z-implement-0a0a", "default", run_records_directory
-    )
-    older_second = create_run_record(
-        "20260715T120000Z-fix_bug-1b1b", "default", run_records_directory
-    )
-    younger = create_run_record("20260830T000000Z-implement-2c2c", "default", run_records_directory)
-    bytes_before = read_directory_bytes(run_records_directory)
-
-    assert main(["remove-run-records", "--older-than", "30d", "--dry-run"]) == 0
-
-    captured = capsys.readouterr()
-    assert captured.out == f"would remove {older_first}\nwould remove {older_second}\n"
-    assert captured.err == ""
-    assert list_run_records(run_records_directory) == [older_first, older_second, younger]
-    assert read_directory_bytes(run_records_directory) == bytes_before
-
-
-@pytest.mark.usefixtures("frozen_clock")
-@pytest.mark.parametrize(
-    ("arguments", "error_message"),
-    [
-        (["remove-run-records"], "the following arguments are required: --older-than"),
-        (
-            ["remove-run-records", "--older-than", "30x"],
-            "argument --older-than: invalid duration '30x': "
-            "expected seconds or a number with unit s, m, h, or d",
-        ),
-        (
-            ["remove-run-records", "--older-than", "0"],
-            "argument --older-than: invalid duration '0': must be positive",
-        ),
-    ],
-    ids=["missing", "unknown-unit", "zero"],
-)
-def test_remove_run_records_refuses_a_missing_or_invalid_older_than(
-    project: Path,
-    capsys: pytest.CaptureFixture[str],
-    arguments: list[str],
-    error_message: str,
-) -> None:
-    run_records_directory = build_default_run_records_directory()
-    run_record = create_run_record("20200101T000000Z-x-0a0a", "default", run_records_directory)
-    bytes_before = read_directory_bytes(run_records_directory)
-
-    with pytest.raises(SystemExit) as excinfo:
-        main(arguments)
-
-    assert excinfo.value.code == 2
-    captured = capsys.readouterr()
-    assert captured.out == ""
-    assert captured.err.splitlines()[-1] == (
-        f"workgraph remove-run-records: error: {error_message}"
-    )
-    assert list_run_records(run_records_directory) == [run_record]
-    assert read_directory_bytes(run_records_directory) == bytes_before
-
-
-@pytest.mark.usefixtures("project", "frozen_clock")
-def test_remove_run_records_reports_a_refused_removal_and_removes_the_other_run_records(
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    run_records_directory = build_default_run_records_directory()
-    first = create_run_record("20260701T000000Z-implement-0a0a", "default", run_records_directory)
-    refused = create_run_record("20260702T000000Z-implement-1b1b", "default", run_records_directory)
-    third = create_run_record("20260703T000000Z-implement-2c2c", "default", run_records_directory)
-    (refused / "check#1.stdout").write_text("check output\n")
-    # A run record folder without write permission refuses the removal of the file inside it.
-    refused.chmod(0o555)
-    try:
-        exit_code = main(["remove-run-records", "--older-than", "30d"])
-    finally:
-        refused.chmod(0o755)
-
-    assert exit_code == 1
-    captured = capsys.readouterr()
-    assert captured.out == f"removed {first}\nremoved {third}\n"
-    assert captured.err == f"cannot remove the run record {refused}: Permission denied\n"
-    assert list_run_records(run_records_directory) == [refused]
-    assert (refused / "check#1.stdout").read_text() == "check output\n"
 
 
 @pytest.mark.usefixtures("project", "frozen_clock")
@@ -241,67 +112,6 @@ def test_remove_run_records_with_an_age_before_the_year_1_removes_nothing(
     assert captured.out == ""
     assert captured.err == ""
     assert list_run_records(run_records_directory) == [first_year_run_record, recent_run_record]
-    assert read_directory_bytes(run_records_directory) == bytes_before
-
-
-@pytest.mark.usefixtures("project", "frozen_clock")
-def test_remove_run_records_reads_the_configuration_files_of_the_directory_flag_without_a_podman_check(
-    home: Path,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    target_directory = tmp_path / "target"
-    target_records_directory = tmp_path / "target-records"
-    home_records_directory = tmp_path / "home-records"
-    write_user_configuration(
-        target_directory,
-        "every_key",
-        {"sandboxing": "podman", "run_records_directory": str(target_records_directory)},
-    )
-    write_user_configuration(
-        home, "every_key", {"run_records_directory": str(home_records_directory)}
-    )
-    target_run_record = create_run_record(
-        "20260701T000000Z-implement-0a0a", "default", target_records_directory
-    )
-    home_run_record = create_run_record(
-        "20260701T000000Z-implement-1b1b", "default", home_records_directory
-    )
-    empty_path_directory = tmp_path / "empty-path"
-    empty_path_directory.mkdir()
-    monkeypatch.setenv("PATH", str(empty_path_directory))
-
-    exit_code = main(
-        ["--directory", str(target_directory), "remove-run-records", "--older-than", "1d"]
-    )
-
-    assert exit_code == 0
-    captured = capsys.readouterr()
-    assert captured.out == f"removed {target_run_record}\n"
-    assert captured.err == ""
-    assert list_run_records(target_records_directory) == []
-    assert list_run_records(home_records_directory) == [home_run_record]
-
-
-@pytest.mark.usefixtures("frozen_clock")
-def test_remove_run_records_with_an_invalid_configuration_file_removes_nothing(
-    project: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    configuration_path = write_user_configuration(project, "unknown_top_level_key")
-    run_records_directory = build_default_run_records_directory()
-    run_record = create_run_record(
-        "20260701T000000Z-implement-0a0a", "default", run_records_directory
-    )
-    bytes_before = read_directory_bytes(run_records_directory)
-
-    exit_code = main(["remove-run-records", "--older-than", "30d"])
-
-    assert exit_code == 1
-    captured = capsys.readouterr()
-    assert captured.out == ""
-    assert captured.err == f"{configuration_path}: unknown key 'editor'\n"
-    assert list_run_records(run_records_directory) == [run_record]
     assert read_directory_bytes(run_records_directory) == bytes_before
 
 
@@ -441,49 +251,6 @@ def test_remove_run_records_reads_only_the_first_line_of_the_journal(
     assert captured.err == ""
     assert list_run_records(run_records_directory) == []
     assert not run_record.exists()
-    assert read_directory_bytes(target_directory) == target_bytes_before
-
-
-@pytest.mark.usefixtures("project", "frozen_clock")
-@pytest.mark.parametrize(
-    ("extra_arguments", "report_template", "run_record_stays"),
-    [
-        ([], "kept {run_record}: run stopped in {directory}\n", True),
-        (["--include-stopped"], "removed {run_record}\n", False),
-    ],
-    ids=["without-include-stopped", "with-include-stopped"],
-)
-def test_remove_run_records_keeps_a_stopped_run_unless_include_stopped(
-    tmp_path: Path,
-    capsys: pytest.CaptureFixture[str],
-    extra_arguments: list[str],
-    report_template: str,
-    run_record_stays: bool,
-) -> None:
-    run_records_directory = build_default_run_records_directory()
-    target_directory = tmp_path / "stopped"
-    run_record = create_run_record(
-        "20260701T000000Z-implement-0a0a", "default", run_records_directory
-    )
-    write_run_event(run_record, target_directory)
-    write_state(target_directory, run_record=str(run_record), node="check")
-    # The process of a stopped run has exited and left its lock file, which no process holds.
-    (target_directory / LOCK_FILE).touch()
-    run_record_bytes = read_directory_bytes(run_record)
-    target_bytes_before = read_directory_bytes(target_directory)
-
-    exit_code = main(["remove-run-records", "--older-than", "30d", *extra_arguments])
-
-    assert exit_code == 0
-    captured = capsys.readouterr()
-    assert captured.out == report_template.format(run_record=run_record, directory=target_directory)
-    assert captured.err == ""
-    if run_record_stays:
-        assert list_run_records(run_records_directory) == [run_record]
-        assert read_directory_bytes(run_record) == run_record_bytes
-    else:
-        assert list_run_records(run_records_directory) == []
-        assert not run_record.exists()
     assert read_directory_bytes(target_directory) == target_bytes_before
 
 

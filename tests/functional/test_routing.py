@@ -10,7 +10,7 @@ import sys
 import time
 from collections.abc import Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -19,7 +19,6 @@ import pytest
 from tests.helpers import (
     ANY_SPENT_SECONDS,
     CATATONIT_EXEC_FAILURE_LINE,
-    EMPTY_STATE_ERROR,
     FROZEN_NOW,
     LOCK_FILE,
     PLANNER_DEFINITION,
@@ -28,7 +27,6 @@ from tests.helpers import (
     RunLockHolder,
     build_codex_response,
     build_outcome_response,
-    create_run_record,
     find_event,
     find_flag_value,
     find_run_record,
@@ -680,21 +678,6 @@ def test_directory_resume_reads_target_state_and_invocation_workflow(
     assert read_project_state(target_directory)["node"] == "END"
 
 
-def test_unknown_workflow_returns_one(project: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    assert main(["run", "ghost", "input"]) == 1
-    assert "workflow 'ghost' not found" in capsys.readouterr().err
-
-
-@pytest.mark.parametrize("command", ["status", "resume"])
-def test_a_malformed_run_state_exits_with_an_error(
-    project: Path, capsys: pytest.CaptureFixture[str], command: str
-) -> None:
-    STATE_FILE.parent.mkdir(parents=True)
-    STATE_FILE.write_text("")
-    assert main([command]) == 1
-    assert capsys.readouterr() == ("", EMPTY_STATE_ERROR)
-
-
 @pytest.mark.parametrize(
     "arguments",
     [["status"], ["show-journal"], ["resume"], ["run", "loop", "issue #5"]],
@@ -713,13 +696,6 @@ def test_a_state_without_a_run_record_is_a_malformed_run_state(
         ' expected a JSON object with string "workflow", "node", and "run_record"\n',
     )
     assert read_run_state_and_run_records_bytes() == entries_before
-
-
-def test_status_without_a_run_exits_with_an_error(
-    project: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    assert main(["status"]) == 1
-    assert capsys.readouterr().err == "no run in .\n"
 
 
 @pytest.mark.parametrize(
@@ -796,131 +772,6 @@ def test_status_reports_the_run_in_progress_from_the_last_start(
     assert capsys.readouterr().out == expected_line
 
 
-def test_status_reports_a_run_that_reached_end(
-    project: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    write_workflow(project, "loop")
-    assert main(["run", "loop", "input"]) == 0
-    capsys.readouterr()
-    assert main(["status"]) == 0
-    assert mask_durations(capsys.readouterr().out) == "END · spent Ns\n"
-
-
-@pytest.mark.parametrize(
-    ("name", "overrides", "expected_line"),
-    [
-        (
-            "broken",
-            None,
-            "failure at check · spent Ns\nnode 'check': spawn failure:"
-            " [Errno 2] No such file or directory: 'workgraph-no-such-cmd'\nspent time: N s\n",
-        ),
-        (
-            "spin",
-            {"nodes.spin.transitions.LIMIT": None},
-            "escalation at spin · spent Ns\nnode 'spin' reached its visit limit of 2"
-            " and has no LIMIT transition\nspent time: N s\n",
-        ),
-        (
-            "gated",
-            None,
-            "parked at approve: Ship it? · spent Ns\nNo review material.\nspent time: N s\n",
-        ),
-    ],
-)
-def test_status_reports_the_stop_reason(
-    project: Path,
-    capsys: pytest.CaptureFixture[str],
-    name: str,
-    overrides: dict[str, object] | None,
-    expected_line: str,
-) -> None:
-    write_workflow(project, name, overrides)
-    main(["run", name, "input"])
-    capsys.readouterr()
-    assert main(["status"]) == 0
-    assert mask_durations(capsys.readouterr().out) == expected_line
-
-
-def test_status_shows_the_review_material_of_a_parked_run(
-    project: Path, fake_claude: None, capsys: pytest.CaptureFixture[str]
-) -> None:
-    write_workflow(project, "gated_agents")
-    write_agent(project, "planner", PLANNER_DEFINITION)
-    queue_responses(project, build_outcome_response("done", handoff="Split the work in two."))
-    assert main(["run", "gated_agents", "issue #9"]) == 4
-    capsys.readouterr()
-    assert main(["status"]) == 0
-    assert mask_durations(capsys.readouterr().out) == (
-        "parked at approve: Ship the plan? · spent Ns\n"
-        "Review material from plan:\nSplit the work in two.\nspent time: N s\n"
-    )
-
-
-def test_status_reports_an_interrupted_run(
-    project: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    # No held lock and no stop event: the process died between events.
-    write_workflow(project, "loop")
-    LOCK_FILE.touch()
-    run_record = create_run_record()
-    STATE_FILE.parent.mkdir()
-    STATE_FILE.write_text(
-        json.dumps(
-            {
-                "workflow": "loop",
-                "input": "i",
-                "node": "check",
-                "spent_time": 3725,
-                "spent_cost": 0.5,
-                "run_record": str(run_record),
-            }
-        )
-    )
-    (run_record / "journal.jsonl").write_text(
-        '{"event": "run", "time": "2026-08-30T10:00:00+00:00", "start": "check"}\n'
-    )
-    assert main(["status"]) == 0
-    assert capsys.readouterr().out == (
-        "interrupted at check · spent 1h02m · $0.50\nspent time: 3725 s\n"
-    )
-
-
-def test_status_reports_an_interrupted_run_without_a_journal(
-    project: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    write_workflow(project, "loop")
-    run_record = create_run_record()
-    STATE_FILE.parent.mkdir()
-    STATE_FILE.write_text(
-        json.dumps(
-            {"workflow": "loop", "input": "i", "node": "check", "run_record": str(run_record)}
-        )
-    )
-    assert main(["status"]) == 0
-    assert capsys.readouterr().out == "interrupted at check · spent 0s\nspent time: 0 s\n"
-
-
-def test_interrupt_ends_on_the_interrupted_line(
-    project: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    write_workflow(project, "minimal", {"nodes.check.command": "sh -c 'kill -INT $PPID; sleep 10'"})
-    assert main(["run", "minimal", "input"]) == 130
-    assert mask_durations(capsys.readouterr().out) == "interrupted at check · spent Ns\n"
-    assert not is_in_progress(project)
-
-
-def test_sigterm_interrupts_the_run_and_releases_the_lock(
-    project: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    write_workflow(
-        project, "minimal", {"nodes.check.command": "sh -c 'kill -TERM $PPID; sleep 10'"}
-    )
-    assert main(["run", "minimal", "input"]) == 130
-    assert mask_durations(capsys.readouterr().out) == "interrupted at check · spent Ns\n"
-    assert not is_in_progress(project)
-
-
 def run_until_the_node_run_interrupts_itself_after_a_second(project: Path) -> None:
     write_workflow(
         project,
@@ -973,18 +824,6 @@ def test_show_journal_ends_on_the_stop_line_the_run_printed_for_an_interrupt(
     assert stop_line == printed_stop_line
 
 
-def test_status_reports_a_handled_interrupt_with_the_spent_time(
-    project: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    run_until_the_node_run_interrupts_itself_after_a_second(project)
-    capsys.readouterr()
-    assert main(["status"]) == 0
-    assert re.fullmatch(
-        r"interrupted at check · spent [1-9]\d*s\nspent time: [1-9]\d* s\n",
-        capsys.readouterr().out,
-    )
-
-
 def test_show_journal_ends_a_handled_interrupt_on_the_first_line_of_status(
     project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1008,135 +847,12 @@ def test_status_reports_the_first_node_run_of_a_run_in_progress(
     assert mask_durations(stdout) == "running check#1 Ns… · spent Ns\n"
 
 
-def test_status_reports_a_run_in_progress_before_its_first_node_run(
-    project: Path, capsys: pytest.CaptureFixture[str], hold_run_lock: RunLockHolder
-) -> None:
-    run_record = create_run_record()
-    STATE_FILE.parent.mkdir(parents=True)
-    STATE_FILE.write_text(
-        json.dumps(
-            {"workflow": "loop", "input": "i", "node": "check", "run_record": str(run_record)}
-        )
-    )
-    started = (datetime.now(UTC) - timedelta(seconds=3)).isoformat(timespec="seconds")
-    (run_record / "journal.jsonl").write_text(
-        json.dumps({"event": "run", "time": started, "start": "check"}) + "\n"
-    )
-    hold_run_lock(project)
-    assert main(["status"]) == 0
-    assert mask_durations(capsys.readouterr().out) == "running check Ns… · spent Ns\n"
-
-
 def test_status_after_a_resume_drops_the_previous_stop(project: Path) -> None:
     write_workflow(project, "gated_probe")
     assert main(["run", "gated_probe", "input"]) == 4
     assert main(["resume", "--decision", "reject", "--feedback", "no"]) == 0
     stdout = read_node_run_file("probe#1", "stdout")
     assert mask_durations(stdout) == "running probe#1 Ns… · spent Ns\n"
-
-
-def test_status_reads_the_stop_from_the_journal(
-    project: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    # A stop in the state without a stop event in the journal is an interruption.
-    write_workflow(project, "loop")
-    run_record = create_run_record()
-    STATE_FILE.parent.mkdir()
-    state = {
-        "workflow": "loop",
-        "input": "i",
-        "node": "check",
-        "stopped": "failure",
-        "run_record": str(run_record),
-    }
-    STATE_FILE.write_text(json.dumps(state))
-    (run_record / "journal.jsonl").write_text(
-        '{"event": "run", "time": "2026-08-30T10:00:00+00:00", "start": "check"}\n'
-    )
-    assert main(["status"]) == 0
-    assert capsys.readouterr().out == "interrupted at check · spent 0s\nspent time: 0 s\n"
-
-
-def test_status_needs_no_workflow_for_a_run_at_end(
-    project: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    write_workflow(project, "loop")
-    assert main(["run", "loop", "input"]) == 0
-    (project / ".workgraph" / "workflows" / "loop.toml").unlink()
-    capsys.readouterr()
-    assert main(["status"]) == 0
-    assert mask_durations(capsys.readouterr().out) == "END · spent Ns\n"
-
-
-def test_status_honors_the_directory_flag(
-    project: Path, target_directory: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    write_workflow(project, "gated")
-    assert main(["--directory", str(target_directory), "run", "gated", "input"]) == 4
-    capsys.readouterr()
-    assert main(["status"]) == 1
-    assert main(["--directory", str(target_directory), "status"]) == 0
-    assert capsys.readouterr().out.startswith("parked at approve: Ship it?")
-
-
-def test_stop_line_is_styled_on_a_terminal(
-    project: Path,
-    capsys: pytest.CaptureFixture[str],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    write_workflow(project, "loop")
-    assert main(["run", "loop", "input"]) == 0
-    capsys.readouterr()
-    monkeypatch.setenv("FORCE_COLOR", "1")
-    assert main(["status"]) == 0
-    assert capsys.readouterr().out.startswith("\x1b[32mEND\x1b[0m")
-
-
-def test_no_color_prints_the_stop_line_plain_on_a_terminal(
-    project: Path,
-    capsys: pytest.CaptureFixture[str],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    write_workflow(project, "loop")
-    assert main(["run", "loop", "input"]) == 0
-    capsys.readouterr()
-    monkeypatch.setenv("FORCE_COLOR", "1")
-    monkeypatch.setenv("NO_COLOR", "1")
-    assert main(["status"]) == 0
-    assert mask_durations(capsys.readouterr().out) == "END · spent Ns\n"
-
-
-@pytest.mark.parametrize(
-    ("name", "overrides", "exit_code", "expected_output"),
-    [
-        ("broken", None, 2, "check: failure\nfailure at check · spent Ns\n"),
-        (
-            "spin",
-            {"nodes.spin.transitions.LIMIT": None},
-            3,
-            "spin: pass\nspin: pass\nescalation at spin · spent Ns\n",
-        ),
-        (
-            "gated",
-            None,
-            4,
-            "check: pass\napprove: parked\nparked at approve: Ship it? · spent Ns\n"
-            "No review material.\n",
-        ),
-        ("soft", None, 5, "wait: pass\nwait: budget\nbudget at wait · spent Ns\n"),
-    ],
-)
-def test_every_stop_ends_on_the_stop_line(
-    project: Path,
-    capsys: pytest.CaptureFixture[str],
-    name: str,
-    overrides: dict[str, object] | None,
-    exit_code: int,
-    expected_output: str,
-) -> None:
-    write_workflow(project, name, overrides)
-    assert main(["run", name, "input"]) == exit_code
-    assert mask_durations(capsys.readouterr().out) == expected_output
 
 
 def test_codex_run_delivers_the_input_and_the_handoff(

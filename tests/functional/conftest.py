@@ -1,13 +1,8 @@
-"""Fixtures of the functional suite: fake executables, run locks, and the test projects."""
+"""Fixtures of the functional suite: fake executables, stdin, podman, and git."""
 
-import contextlib
-import fcntl
 import os
 import pwd
-import time
-from collections import deque
-from collections.abc import Callable, Iterator
-from concurrent.futures import ThreadPoolExecutor
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -15,53 +10,11 @@ import pytest
 from tests.helpers import (
     FIXTURES_DIR,
     GIT_PROJECT_GITIGNORE,
-    LOCK_FILE,
-    RunLockHolder,
     commit_index,
     init_repository,
     install_script,
     stage_paths,
-    write_workflow,
 )
-
-QueuedAction = Callable[[], None]
-
-
-@pytest.fixture
-def queue_actions(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[..., None]]:
-    """Return a function queuing the actions a thread runs, one per follower sleep.
-
-    The patched sleep runs the next action on the thread and waits for it to end.
-    A sleep past the last action fails the test instead of hanging.
-    """
-    actions: deque[QueuedAction] = deque()
-
-    def poll(_seconds: float) -> None:
-        if not actions:
-            raise TimeoutError("the follow polled past the last action")
-        writer_thread.submit(actions.popleft()).result()
-
-    def queue(*new_actions: QueuedAction) -> None:
-        actions.extend(new_actions)
-
-    with ThreadPoolExecutor(max_workers=1) as writer_thread:
-        monkeypatch.setattr(time, "sleep", poll)
-        yield queue
-    assert not actions, "the follow ended before the last action"
-
-
-@pytest.fixture
-def hold_run_lock() -> Iterator[RunLockHolder]:
-    """Return a function that holds the run lock of a directory and returns its release."""
-    with contextlib.ExitStack() as open_lock_files:
-
-        def hold(directory: Path) -> Callable[[], None]:
-            (directory / LOCK_FILE).parent.mkdir(exist_ok=True)
-            lock_file = open_lock_files.enter_context((directory / LOCK_FILE).open("a"))
-            fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            return lock_file.close
-
-        yield hold
 
 
 @pytest.fixture
@@ -176,11 +129,4 @@ def git_project(project: Path, fake_claude: None, fake_codex: None, fake_uv: Non
     (project / ".gitignore").write_text(GIT_PROJECT_GITIGNORE)
     stage_paths(project, ".gitignore")
     commit_index(project, "init")
-    return project
-
-
-@pytest.fixture
-def dev_project(project: Path) -> Path:
-    """Write the observed workflow, whose run record the observe commands read."""
-    write_workflow(project, "observed")
     return project

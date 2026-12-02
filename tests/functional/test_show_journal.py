@@ -46,14 +46,6 @@ from workgraph.cli import main
 from workgraph.view import show
 
 
-def test_lists_every_event_with_its_local_time(
-    dev_project: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    write_record(dev_project, ENDED_EVENTS, {"checks"})
-    assert main(["show-journal"]) == 0
-    assert capsys.readouterr().out == JOURNAL_ENDED_OUTPUT
-
-
 def test_a_skipped_mount_renders_its_name_and_its_source(
     dev_project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -485,19 +477,6 @@ def test_a_resumed_node_run_names_its_predecessor_on_its_start_line(
     write_record(dev_project, events, {"checks"})
     assert main(["show-journal"]) == 0
     assert f"\n2026-08-31T12:01:31+02:00  {start_line}\n" in capsys.readouterr().out
-
-
-def test_sessions_and_a_fallback_leave_the_status_unchanged(
-    dev_project: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    write_record(dev_project, PARKED_EVENTS, {"checks"})
-    write_state(dev_project, node="ship", spent_time=3770, spent_cost=2.27)
-    assert main(["status"]) == 0
-    plain_output = capsys.readouterr().out
-    write_record(dev_project, FALLBACK_EVENTS, {"checks"})
-    write_state(dev_project, node="ship", spent_time=3770, spent_cost=2.27)
-    assert main(["status"]) == 0
-    assert capsys.readouterr().out == plain_output
 
 
 def test_a_fallback_prints_its_line_between_the_start_and_the_end(

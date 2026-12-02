@@ -15,6 +15,7 @@ from tests.helpers import (
     PLAN_HANDOFF,
     PLAN_STDOUT,
     PLAN_TRANSCRIPT,
+    TEST_2_ENDED_EVENTS,
     RunLockHolder,
     build_assistant_event,
     build_permission_denials_event,
@@ -23,6 +24,7 @@ from tests.helpers import (
     find_event_index,
     find_run_record,
     read_journal_fixture,
+    read_stdout_section,
     read_transcript,
     write_record,
     write_workflow,
@@ -31,16 +33,7 @@ from workgraph.cli import main
 from workgraph.view import show
 
 CHECKS_HANDOFF = "test:\nGreen."
-
-
-def read_stdout_section(output: str) -> str:
-    """Return the stdout section of a show-node output."""
-    return output.partition("── stdout ──\n")[2].partition("\n── stderr ──")[0]
-
-
 CHECKS_DELIVERED_HANDOFF = {"source": "checks", "text": CHECKS_HANDOFF}
-# The run through checks#2, which passes into END.
-TEST_2_ENDED_EVENTS = read_journal_fixture("observed_checks_2_ended")
 # The run up to checks#2 in progress: lint#2 has ended, test#2 is running.
 TEST_2_RUNNING_EVENTS = TEST_2_ENDED_EVENTS[:-3]
 # plan#2 resumed the session of plan#1, fell back to a fresh spawn, and ended with a new session.
@@ -126,49 +119,6 @@ def test_a_script_node_run_renders_its_script_before_the_slots_and_the_handoff(
         "issue #5\n\nScript:\n/home/user/.workgraph/scripts/lint.py\n\n"
         f"Store brief:\nBrief.\n\nHandoff from plan:\n{PLAN_HANDOFF}\n\n"
     )
-
-
-def test_ended_agent_node_run(recorded_project: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    assert main(["show-node", "plan#1"]) == 0
-    assert (
-        capsys.readouterr().out
-        == f"""plan#1
-started  2026-08-31T12:00:01+02:00
-ended    2026-08-31T12:00:31+02:00  30s
-cost     $0.42  spent $0.42
-session  plan-1
-
-── input ──
-issue #5
-
-── stdout ──
-{PLAN_TRANSCRIPT}
-── stderr ──
-(empty)
-
-── permission denials ──
-(none)
-
-── outcome ──
-done → checks
-
-── handoff ──
-Plan.
-Two steps.
-
-"""
-    )
-
-
-def test_raw_prints_the_stream_json_file_unchanged(
-    recorded_project: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    stdout = PLAN_STDOUT + "partial\r\t"
-    write_record(recorded_project, TEST_2_ENDED_EVENTS, {"checks"}, {"plan#1.stdout": stdout})
-    assert main(["show-node", "--raw", "plan#1"]) == 0
-    stdout_section = read_stdout_section(capsys.readouterr().out)
-    # The file lacks a final newline; show-node adds one so the next section starts on its own line.
-    assert stdout_section == stdout + "\n"
 
 
 def test_bytes_that_are_not_utf8_print_as_the_replacement_character(

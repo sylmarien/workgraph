@@ -635,6 +635,13 @@ def test_parse_cost_rejects_a_number_that_is_not_positive(value: object) -> None
         parse_cost(value)
 
 
+@pytest.mark.parametrize("value", ["0", "-1", "abc"])
+def test_parse_cost_rejects_a_string_that_is_not_a_positive_number(value: str) -> None:
+    with pytest.raises(ValueError) as error:
+        parse_cost(value)
+    assert str(error.value) == f"invalid cost '{value}': expected a positive USD number"
+
+
 @pytest.mark.parametrize("value", [math.inf, "inf", "1e400", 10**400])
 def test_parse_cost_rejects_non_finite_input(value: object) -> None:
     with pytest.raises(ValueError, match="must be finite"):

@@ -232,41 +232,6 @@ def test_cost_grant_without_a_declared_cost_limit_refuses_the_resume(
     assert read_project_state() == state_before
 
 
-@pytest.mark.parametrize("cost_grant", ["0", "-1", "abc", "nan"])
-def test_non_positive_cost_grant_is_a_usage_error(
-    project: Path, capsys: pytest.CaptureFixture[str], cost_grant: str
-) -> None:
-    with pytest.raises(SystemExit) as excinfo:
-        main(["resume", "--add-cost", cost_grant])
-    assert excinfo.value.code == 2
-    assert f"invalid cost '{cost_grant}': expected a positive USD number" in capsys.readouterr().err
-
-
-@pytest.mark.parametrize("cost_grant", ["inf", "1e400"])
-def test_non_finite_cost_grant_is_a_usage_error(
-    project: Path, capsys: pytest.CaptureFixture[str], cost_grant: str
-) -> None:
-    with pytest.raises(SystemExit) as excinfo:
-        main(["resume", "--add-cost", cost_grant])
-    assert excinfo.value.code == 2
-    assert f"invalid cost '{cost_grant}': must be finite" in capsys.readouterr().err
-
-
-def test_status_reports_a_cost_stop_with_the_limits(
-    project: Path, fake_claude: None, capsys: pytest.CaptureFixture[str]
-) -> None:
-    write_workflow(project, "cost_with_time_limit")
-    queue_responses(project, build_outcome_response("done", "plan 0", 1.5))
-    assert main(["run", "cost_with_time_limit", "input"]) == 5
-    STATE_FILE.write_text(json.dumps({**read_project_state(), "added_cost": 0.25}))
-    capsys.readouterr()
-    assert main(["status"]) == 0
-    assert mask_durations(capsys.readouterr().out) == (
-        "budget at build · spent Ns · $1.50\nnode 'build': cost limit of 1 USD reached\n"
-        "spent time: N s\nsoft limit: N s\nspent cost: 1.50 USD\ncost limit: 1.25 USD\n"
-    )
-
-
 def test_run_ends_on_the_stop_line_with_cost_when_non_zero(
     project: Path, fake_claude: None, capsys: pytest.CaptureFixture[str]
 ) -> None:

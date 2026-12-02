@@ -28,15 +28,6 @@ FAILED_CHECK_ERROR = (
 )
 
 
-def test_resume_help_lists_the_instruction_option(capsys: pytest.CaptureFixture[str]) -> None:
-    with pytest.raises(SystemExit) as excinfo:
-        main(["resume", "--help"])
-    assert excinfo.value.code == 0
-    captured = capsys.readouterr()
-    assert "--instruction" in captured.out
-    assert captured.err == ""
-
-
 def test_the_resume_event_carries_the_instruction_only_when_the_resume_has_one(
     project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

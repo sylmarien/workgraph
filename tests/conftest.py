@@ -1,18 +1,24 @@
-"""Shared fixtures of the test suites."""
+"""Fixtures of both test suites: environment, projects, clock, run locks, and queued actions."""
 
+import contextlib
+import fcntl
 import os
 import socket
 import tempfile
 import time
-from collections.abc import Iterator
+from collections import deque
+from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, tzinfo
 from pathlib import Path
 
 import pytest
 
-from tests.helpers import FROZEN_NOW
+from tests.helpers import FROZEN_NOW, LOCK_FILE, RunLockHolder, write_workflow
 from workgraph import run, run_records
 from workgraph.view import graph, show
+
+QueuedAction = Callable[[], None]
 
 
 @pytest.fixture
@@ -74,3 +80,47 @@ def frozen_clock(monkeypatch: pytest.MonkeyPatch) -> None:
     """Freeze the wall clock of every module that reads it."""
     for module in (graph, run, run_records, show):
         monkeypatch.setattr(module, "datetime", FrozenDatetime)
+
+
+@pytest.fixture
+def hold_run_lock() -> Iterator[RunLockHolder]:
+    """Return a function that holds the run lock of a directory and returns its release."""
+    with contextlib.ExitStack() as open_lock_files:
+
+        def hold(directory: Path) -> Callable[[], None]:
+            (directory / LOCK_FILE).parent.mkdir(exist_ok=True)
+            lock_file = open_lock_files.enter_context((directory / LOCK_FILE).open("a"))
+            fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return lock_file.close
+
+        yield hold
+
+
+@pytest.fixture
+def queue_actions(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[..., None]]:
+    """Return a function queuing the actions a thread runs, one per follower sleep.
+
+    The patched sleep runs the next action on the thread and waits for it to end.
+    A sleep past the last action fails the test instead of hanging.
+    """
+    actions: deque[QueuedAction] = deque()
+
+    def poll(_seconds: float) -> None:
+        if not actions:
+            raise TimeoutError("the follow polled past the last action")
+        writer_thread.submit(actions.popleft()).result()
+
+    def queue(*new_actions: QueuedAction) -> None:
+        actions.extend(new_actions)
+
+    with ThreadPoolExecutor(max_workers=1) as writer_thread:
+        monkeypatch.setattr(time, "sleep", poll)
+        yield queue
+    assert not actions, "the follow ended before the last action"
+
+
+@pytest.fixture
+def dev_project(project: Path) -> Path:
+    """Write the observed workflow, whose run record the observe commands read."""
+    write_workflow(project, "observed")
+    return project
