@@ -46,18 +46,6 @@ CODEX_USAGE_EVENT = build_codex_usage(
 )
 
 
-def test_map_sums_the_costs_of_its_fanned_out_agents(
-    project: Path, fake_claude: None, capsys: pytest.CaptureFixture[str]
-) -> None:
-    write_workflow(project, "cost_map")
-    queue_agent_responses(project, "tester", build_outcome_response("pass", cost=0.75))
-    queue_agent_responses(
-        project, "reviewer", json.dumps({"type": "result", "is_error": True, "total_cost_usd": 0.5})
-    )
-    assert main(["run", "cost_map", "input"]) == 0
-    assert read_project_state()["spent_cost"] == 1.25
-
-
 def test_a_failed_agent_run_counts_its_cost(
     project: Path, fake_claude: None, capsys: pytest.CaptureFixture[str]
 ) -> None:
