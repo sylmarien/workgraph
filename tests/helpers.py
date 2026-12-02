@@ -6,11 +6,13 @@ import json
 import os
 import pty
 import re
+import secrets
+import shlex
 import shutil
 import subprocess
 import threading
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -185,8 +187,21 @@ VALID_MOUNT: dict[str, str] = {"source": "/srv/x", "mode": "ro"}
 
 PODMAN_IMAGE = "docker.io/library/debian:bookworm-slim"
 
+# The destination does not exist on the host, so a command that runs there cannot reach a mount.
+READ_WRITE_DESTINATION = "/workgraph-probe-rw"
+
 # The `/usr` mount gives the container its shell, and the tree mount holds a fake harness on PATH.
 AGENT_CONTAINER_ACCESS = ["usr", "tree", "harness-home"]
+
+# A variable entry that sets a literal and a variable renamed from the host variable `WG_HOST_SOURCE`.
+VARIABLE_ENTRY_WITH_A_LITERAL_AND_A_RENAMED_HOST_VARIABLE: dict[str, object] = {
+    "probe-variables": {
+        "set": {
+            "WG_LITERAL": "literal value",
+            "WG_RENAMED": {"source": "WG_HOST_SOURCE"},
+        }
+    }
+}
 
 
 def set_up_agent_container_mounts(
@@ -254,6 +269,95 @@ def list_run_containers(directory: Path) -> list[str]:
     return completed_process.stdout.split()
 
 
+def inspect_run_container(directory: Path) -> dict[str, Any]:
+    """Return the `podman inspect` record of the one container of the directory's runs."""
+    (container_name,) = list_run_containers(directory)
+    completed_process = subprocess.run(
+        ["podman", "inspect", container_name],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    inspections: list[dict[str, Any]] = json.loads(completed_process.stdout)
+    (inspection,) = inspections
+    return inspection
+
+
+def start_labelled_container(directory_label: str, *, node_run_name: str | None = None) -> str:
+    """Start a container with the directory label and the node run label when given, and return its name."""
+    container_name = f"leftover-{secrets.token_hex(8)}"
+    node_run_label_argv = (
+        [] if node_run_name is None else ["--label", f"workgraph.node-run={node_run_name}"]
+    )
+    subprocess.run(
+        [
+            "podman",
+            "run",
+            "--detach",
+            "--rm",
+            "--name",
+            container_name,
+            "--label",
+            f"workgraph.directory={directory_label}",
+            *node_run_label_argv,
+            PODMAN_IMAGE,
+            "sleep",
+            "60",
+        ],
+        check=True,
+        capture_output=True,
+    )
+    return container_name
+
+
+def is_container_running(container_name: str) -> bool:
+    """Return whether the container exists and runs."""
+    completed_process = subprocess.run(
+        ["podman", "container", "inspect", "--format", "{{.State.Running}}", container_name],
+        capture_output=True,
+        text=True,
+    )
+    return completed_process.returncode == 0 and completed_process.stdout.strip() == "true"
+
+
+def remove_labelled_containers_at_teardown(*directory_labels: str) -> Iterator[None]:
+    """Yield once, then remove the containers that carry each directory label."""
+    # A test may put a fake podman first on PATH, so the helper keeps the real path.
+    podman_path = shutil.which("podman")
+    assert podman_path is not None
+    yield
+    for directory_label in directory_labels:
+        subprocess.run(
+            [
+                podman_path,
+                "rm",
+                "-f",
+                "-t0",
+                "--filter",
+                f"label=workgraph.directory={directory_label}",
+            ],
+            check=True,
+            capture_output=True,
+        )
+
+
+def install_failing_podman(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failing_subcommand: str
+) -> None:
+    """Put a podman on PATH that exits 125 for the subcommand and runs the real podman otherwise."""
+    podman_path = shutil.which("podman")
+    assert podman_path is not None
+    script_path = tmp_path / "failing-podman" / "podman"
+    script_path.parent.mkdir()
+    script_path.write_text(
+        "#!/bin/sh\n"
+        f'if [ "$1" = {shlex.quote(failing_subcommand)} ]; then exit 125; fi\n'
+        f'exec {shlex.quote(podman_path)} "$@"\n'
+    )
+    script_path.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{script_path.parent}{os.pathsep}{os.environ['PATH']}")
+
+
 def list_env_file_memfd_descriptors() -> set[str]:
     """List the open descriptors of the test process that hold a workgraph env file memfd."""
     descriptors = set()
@@ -265,6 +369,11 @@ def list_env_file_memfd_descriptors() -> set[str]:
         if link.startswith("/memfd:workgraph-env-file"):
             descriptors.add(descriptor)
     return descriptors
+
+
+def parse_environment(env_output: str) -> dict[str, str]:
+    """Parse the `NAME=value` lines of an environment listing."""
+    return dict(line.split("=", 1) for line in env_output.splitlines())
 
 
 def wait_until_process_group_ends(group_id: int) -> None:

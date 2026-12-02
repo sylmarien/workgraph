@@ -1,8 +1,9 @@
-"""Fixtures of both test suites: environment, projects, clock, run locks, and queued actions."""
+"""Fixtures of both test suites: environment, projects, clock, run locks, queued actions, and podman."""
 
 import contextlib
 import fcntl
 import os
+import pwd
 import socket
 import tempfile
 import time
@@ -55,6 +56,18 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     project.mkdir()
     monkeypatch.chdir(project)
     return project
+
+
+@pytest.fixture
+def podman_image_store(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Point rootless podman at the image store of the real user, which the fake HOME lacks."""
+    real_home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+    for variable_name, store_directory in (
+        ("XDG_DATA_HOME", ".local/share"),
+        ("XDG_CONFIG_HOME", ".config"),
+    ):
+        if variable_name not in os.environ:
+            monkeypatch.setenv(variable_name, str(real_home / store_directory))
 
 
 @pytest.fixture

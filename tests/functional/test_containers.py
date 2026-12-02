@@ -24,7 +24,9 @@ from tests.helpers import (
     CONTAINER_NAME_SUBSTITUTION,
     FIXTURES_DIR,
     PODMAN_IMAGE,
+    READ_WRITE_DESTINATION,
     RUN_STATE_DIR,
+    VARIABLE_ENTRY_WITH_A_LITERAL_AND_A_RENAMED_HOST_VARIABLE,
     add_linked_worktree,
     build_claude_session_event,
     build_codex_response,
@@ -43,6 +45,7 @@ from tests.helpers import (
     list_run_containers,
     list_run_records,
     mask_durations,
+    parse_environment,
     queue_agent_responses,
     queue_responses,
     read_container_name,
@@ -65,7 +68,6 @@ pytestmark = pytest.mark.usefixtures("podman_image_store")
 WORKFLOW_NAME = "contained"
 # The destination does not exist on the host, so a command that runs there cannot reach a mount.
 READ_ONLY_DESTINATION = "/workgraph-probe-ro"
-READ_WRITE_DESTINATION = "/workgraph-probe-rw"
 INTERPRETER_SHEBANG_LINE = f"#!{sys.executable}\n"
 # The image holds no Python, so a Python script reaches the interpreter of the test process through these mounts.
 INTERPRETER_MOUNTS: dict[str, dict[str, str]] = {
@@ -73,7 +75,6 @@ INTERPRETER_MOUNTS: dict[str, dict[str, str]] = {
     for index, path in enumerate(dict.fromkeys([sys.prefix, sys.base_prefix, sys.base_exec_prefix]))
 }
 INTERPRETER_ACCESS: list[str] = list(INTERPRETER_MOUNTS)
-RUN_STATE_DESTINATION = "/workgraph-run-state"
 MISSING_COMMAND = "workgraph-no-such-cmd"
 # The commit succeeds only where the git directory is writable, and the touch fails where the
 # working tree is read-only.
@@ -160,17 +161,6 @@ for host, port in TARGETS:
 """
 # A server of a test gives up after this time, so a connection that never arrives cannot block it.
 SERVER_TIMEOUT_SECONDS = 20
-VARIABLE_ENTRY_WITH_A_LITERAL_AND_A_RENAMED_HOST_VARIABLE: dict[str, object] = {
-    "probe-variables": {
-        "set": {
-            "WG_LITERAL": "literal value",
-            "WG_RENAMED": {"source": "WG_HOST_SOURCE"},
-        }
-    }
-}
-COMMAND_NODE_ENVIRONMENT_NAMES_WITH_A_LITERAL_AND_A_RENAMED_VARIABLE = frozenset(
-    {"HOME", "PATH", "container", "HOSTNAME", "WG_LITERAL", "WG_RENAMED"}
-)
 
 
 def write_command_workflow(project: Path, command: str, access: list[str]) -> None:
@@ -332,11 +322,6 @@ def send_pong_and_read_answer(server: socket.socket) -> bytes:
         return connection.makefile("rb").read(4)
 
 
-def parse_environment(env_output: str) -> dict[str, str]:
-    """Parse the `NAME=value` lines of an environment listing."""
-    return dict(line.split("=", 1) for line in env_output.splitlines())
-
-
 def run_env_command_and_read_container_environment(
     project: Path,
     home: Path,
@@ -344,17 +329,12 @@ def run_env_command_and_read_container_environment(
     networks: dict[str, object],
     access: list[str],
     variables: dict[str, object] | None = None,
-    groups: dict[str, list[str]] | None = None,
 ) -> dict[str, str]:
     """Run a command node `env` with the access and return its environment.
 
-    The user configuration file holds the network rules, the variable entries, and the groups.
+    The user configuration file holds the network rules and the variable entries.
     """
-    write_user_configuration(
-        home,
-        "podman",
-        {"networks": networks, "variables": variables or {}, "groups": groups or {}},
-    )
+    write_user_configuration(home, "podman", {"networks": networks, "variables": variables or {}})
     write_command_workflow(project, "env", access)
     return parse_environment(assert_check_passes(capsys, project))
 
@@ -456,37 +436,6 @@ def test_a_write_to_a_read_only_mount_fails_the_node_run(
         f"{stderr_text}"
     )
     assert not (source / "probe").exists()
-
-
-def test_a_write_to_a_read_write_mount_reaches_the_source(
-    project: Path, home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    source = tmp_path / "source"
-    source.mkdir()
-    write_user_configuration(
-        home,
-        "podman",
-        {"mounts": {"data": build_mount(source, "rw", READ_WRITE_DESTINATION)}},
-    )
-    write_command_workflow(project, f"touch {READ_WRITE_DESTINATION}/probe", ["data"])
-    assert assert_check_passes(capsys, project) == ""
-    assert (source / "probe").is_file()
-    assert os.stat(source / "probe").st_uid == os.getuid()
-
-
-def test_a_mount_whose_source_and_destination_hold_a_comma_and_a_double_quote_gives_the_node_run_its_files(
-    project: Path, home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    source = tmp_path / 'q"uo,te'
-    source.mkdir()
-    (source / "file").write_text("probe")
-    write_user_configuration(
-        home,
-        "podman",
-        {"mounts": {"data": build_mount(source, "ro", '/pro,be"x')}},
-    )
-    write_command_workflow(project, "cat '/pro,be\"x/file'", ["data"])
-    assert assert_check_passes(capsys, project) == "probe"
 
 
 def test_a_command_node_run_in_a_container_leaves_its_output_in_the_run_record(
@@ -796,59 +745,6 @@ def test_a_resume_writes_the_variable_skipped_event_after_its_resume_event(
     assert skipped_event["source"] == "WG_MISSING"
 
 
-def test_nested_mounts_of_the_run_working_tree_leave_no_host_path_of_another_uid(
-    project: Path, home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    set_up_main_working_tree(project, tmp_path)
-    (project / "sub").mkdir()
-    sub_source = tmp_path / "sub-source"
-    sub_source.mkdir()
-    real_project = os.path.realpath(project)
-    write_user_configuration(
-        home,
-        "podman",
-        {
-            "mounts": {
-                "tree": {"source": "@tree", "mode": "rw"},
-                "git": {"source": "@git", "mode": "ro"},
-                "sub": build_mount(sub_source, "ro", os.path.join(real_project, "sub")),
-            }
-        },
-    )
-    write_command_workflow(project, "true", ["tree", "git", "sub"])
-    assert assert_check_passes(capsys, project) == ""
-    # A mount point that podman creates on the host gets a subordinate uid.
-    foreign_paths = subprocess.run(
-        ["find", real_project, "!", "-uid", str(os.getuid())], capture_output=True, text=True
-    )
-    assert foreign_paths.returncode == 0
-    assert foreign_paths.stdout == ""
-
-
-def test_a_command_node_run_receives_the_mounts_of_nested_groups(
-    project: Path, home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    notes_source = tmp_path / "notes"
-    notes_source.mkdir()
-    (notes_source / "notes.txt").write_text("from the notes mount\n")
-    cache_source = tmp_path / "cache"
-    cache_source.mkdir()
-    (cache_source / "cache.txt").write_text("from the cache mount\n")
-    write_user_configuration(
-        home,
-        "podman",
-        {
-            "mounts": {
-                "notes": build_mount(notes_source, "ro", "/srv/notes"),
-                "cache": build_mount(cache_source, "ro", "/srv/cache"),
-            },
-            "groups": {"inner": ["cache"], "base": ["notes", "inner"]},
-        },
-    )
-    write_command_workflow(project, "cat /srv/notes/notes.txt /srv/cache/cache.txt", ["base"])
-    assert assert_check_passes(capsys, project) == "from the notes mount\nfrom the cache mount\n"
-
-
 def test_a_mount_reached_twice_through_groups_mounts_once(
     project: Path, home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1051,139 +947,6 @@ def test_a_copied_entry_that_cannot_be_read_refuses_the_run(
     assert list_run_containers(project) == []
 
 
-def set_up_prepared_claude_home(source: Path) -> dict[str, object]:
-    """Fill the source with the entries of a Claude home and return a prepared mount that excludes its configuration."""
-    for directory_name in ("hooks", "skills", "plugins", "projects"):
-        (source / directory_name).mkdir(parents=True)
-    for file_name in ("CLAUDE.md", "settings.json", ".credentials.json"):
-        (source / file_name).write_text(file_name)
-    return {
-        "source": str(source),
-        "mode": "rw",
-        "home": "claude",
-        "exclude": ["CLAUDE.md", "settings.json", "hooks", "skills", "plugins"],
-    }
-
-
-def test_a_prepared_home_mount_shows_the_entries_that_exclude_leaves_and_a_write_to_a_bound_entry_reaches_the_source(
-    project: Path, home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    source = tmp_path / "claude-home"
-    prepared_mount = {
-        **set_up_prepared_claude_home(source),
-        "destination": READ_WRITE_DESTINATION,
-    }
-    write_user_configuration(home, "podman", {"mounts": {"claude-home": prepared_mount}})
-    # The command has no shell, so the `sh` runs the two commands.
-    write_command_workflow(
-        project,
-        f"sh -c 'ls -A {READ_WRITE_DESTINATION}; touch {READ_WRITE_DESTINATION}/projects/probe'",
-        ["claude-home"],
-    )
-    assert assert_check_passes(capsys, project) == ".credentials.json\nprojects\n"
-    assert (source / "projects" / "probe").is_file()
-
-
-def test_a_top_level_write_to_a_prepared_mount_stays_in_the_prepared_directory(
-    project: Path, home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    source = tmp_path / "claude-home"
-    prepared_mount = {
-        **set_up_prepared_claude_home(source),
-        "destination": READ_WRITE_DESTINATION,
-    }
-    write_user_configuration(home, "podman", {"mounts": {"claude-home": prepared_mount}})
-    write_command_workflow(
-        project, f"touch {READ_WRITE_DESTINATION}/top-level-probe", ["claude-home"]
-    )
-    assert assert_check_passes(capsys, project) == ""
-    assert not (source / "top-level-probe").exists()
-    assert (project / RUN_STATE_DIR / "mounts" / "claude-home" / "top-level-probe").is_file()
-
-
-def test_an_excluded_path_inside_a_directory_is_absent_and_its_siblings_are_bound(
-    project: Path, home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    source = tmp_path / "claude-home"
-    prepared_mount = {
-        **set_up_prepared_claude_home(source),
-        "destination": READ_WRITE_DESTINATION,
-        "exclude": ["projects/secret"],
-    }
-    (source / "projects" / "other").mkdir()
-    (source / "projects" / "secret").mkdir()
-    write_user_configuration(home, "podman", {"mounts": {"claude-home": prepared_mount}})
-    write_command_workflow(
-        project,
-        f"sh -c 'ls -A {READ_WRITE_DESTINATION}/projects;"
-        f" touch {READ_WRITE_DESTINATION}/projects/other/probe'",
-        ["claude-home"],
-    )
-    assert assert_check_passes(capsys, project) == "other\n"
-    assert (source / "projects" / "other" / "probe").is_file()
-    assert (source / "projects" / "secret").is_dir()
-
-
-def test_a_copied_entry_keeps_its_execute_bit_and_a_write_to_it_leaves_the_source_unchanged(
-    project: Path, home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    source = tmp_path / "source"
-    source.mkdir()
-    tool = source / "tool"
-    tool.write_text("#!/bin/sh\necho from-tool\n")
-    tool.chmod(0o755)
-    prepared_mount = {
-        **build_mount(source, "rw", READ_WRITE_DESTINATION),
-        "include": [{"pattern": "tool", "copy": True}],
-    }
-    write_user_configuration(home, "podman", {"mounts": {"data": prepared_mount}})
-    write_command_workflow(
-        project,
-        f"sh -c '{READ_WRITE_DESTINATION}/tool; echo changed > {READ_WRITE_DESTINATION}/tool'",
-        ["data"],
-    )
-    assert assert_check_passes(capsys, project) == "from-tool\n"
-    assert tool.read_text() == "#!/bin/sh\necho from-tool\n"
-    assert stat.S_IMODE(tool.stat().st_mode) == 0o755
-
-
-def test_copy_alone_copies_every_entry_of_a_directory_source(
-    project: Path, home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    source = tmp_path / "source"
-    (source / "sub").mkdir(parents=True)
-    (source / "a.txt").write_text("a content")
-    (source / ".hidden").write_text("hidden content")
-    (source / "sub" / "file.txt").write_text("sub content")
-    prepared_mount = {**build_mount(source, "rw", READ_WRITE_DESTINATION), "copy": True}
-    write_user_configuration(home, "podman", {"mounts": {"data": prepared_mount}})
-    write_command_workflow(
-        project,
-        f"sh -c 'ls -A {READ_WRITE_DESTINATION}; echo changed > {READ_WRITE_DESTINATION}/a.txt'",
-        ["data"],
-    )
-    assert assert_check_passes(capsys, project) == ".hidden\na.txt\nsub\n"
-    assert (source / "a.txt").read_text() == "a content"
-    assert (source / ".hidden").read_text() == "hidden content"
-    assert (source / "sub" / "file.txt").read_text() == "sub content"
-
-
-def test_copy_on_a_file_source_copies_the_file_to_the_destination(
-    project: Path, home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    source = tmp_path / "source.txt"
-    source.write_text("file content\n")
-    prepared_mount = {**build_mount(source, "rw", READ_WRITE_DESTINATION), "copy": True}
-    write_user_configuration(home, "podman", {"mounts": {"data": prepared_mount}})
-    write_command_workflow(
-        project,
-        f"sh -c 'cat {READ_WRITE_DESTINATION}; echo changed > {READ_WRITE_DESTINATION}'",
-        ["data"],
-    )
-    assert assert_check_passes(capsys, project) == "file content\n"
-    assert source.read_text() == "file content\n"
-
-
 def test_a_file_in_the_prepared_directory_survives_a_resume_and_run_discard_drops_it(
     project: Path, home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1234,72 +997,6 @@ def test_a_file_in_the_prepared_directory_survives_a_resume_and_run_discard_drop
     assert not (find_run_record(project) / "check#2.stdout").exists()
 
 
-def test_a_mount_at_the_destination_of_a_bound_entry_replaces_the_entry(
-    project: Path, home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    source = tmp_path / "claude-home"
-    prepared_mount = {
-        **set_up_prepared_claude_home(source),
-        "destination": READ_WRITE_DESTINATION,
-    }
-    (source / "projects" / "own.txt").write_text("own content")
-    other_source = tmp_path / "other-source"
-    other_source.mkdir()
-    (other_source / "marker").write_text("from-other\n")
-    entry_destination = f"{READ_WRITE_DESTINATION}/projects"
-    write_user_configuration(
-        home,
-        "podman",
-        {
-            "mounts": {
-                "claude-home": prepared_mount,
-                "other": build_mount(other_source, "ro", entry_destination),
-            }
-        },
-    )
-    write_command_workflow(
-        project,
-        f"sh -c 'cat {entry_destination}/marker; ls -A {entry_destination}'",
-        ["claude-home", "other"],
-    )
-    assert assert_check_passes(capsys, project) == "from-other\nmarker\n"
-    assert (source / "projects" / "own.txt").read_text() == "own content"
-    assert sorted(path.name for path in other_source.iterdir()) == ["marker"]
-
-
-def test_a_symbolic_link_to_a_missing_target_is_absent_from_the_container(
-    project: Path, home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    source = tmp_path / "source"
-    (source / "tools").mkdir(parents=True)
-    (source / "tools" / "real.txt").write_text("real content")
-    (source / "broken").symlink_to(tmp_path / "missing-target")
-    (source / "tools" / "dangling").symlink_to("missing-target")
-    prepared_mount = {**build_mount(source, "rw", READ_WRITE_DESTINATION), "copy": True}
-    write_user_configuration(home, "podman", {"mounts": {"data": prepared_mount}})
-    write_command_workflow(
-        project,
-        f"sh -c 'ls -A {READ_WRITE_DESTINATION}; ls -A {READ_WRITE_DESTINATION}/tools'",
-        ["data"],
-    )
-    assert assert_check_passes(capsys, project) == "tools\nreal.txt\n"
-
-
-def test_a_command_node_run_sees_only_home_path_and_the_image_variables(
-    project: Path,
-    home: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    monkeypatch.setenv("WG_PROBE", "secret")
-    container_environment = run_env_command_and_read_container_environment(
-        project, home, capsys, {}, []
-    )
-    assert set(container_environment) == {"HOME", "PATH", "container", "HOSTNAME"}
-    assert container_environment["HOME"] == os.environ["HOME"]
-    assert container_environment["PATH"] == os.environ["PATH"]
-
-
 def test_a_command_node_run_with_a_network_rule_receives_the_proxy_variables(
     project: Path,
     home: Path,
@@ -1326,57 +1023,6 @@ def test_a_command_node_run_with_a_network_rule_receives_the_proxy_variables(
     assert container_environment["https_proxy"] == container_environment["HTTPS_PROXY"]
     assert container_environment["NO_PROXY"] == "localhost,127.0.0.1,::1"
     assert container_environment["no_proxy"] == container_environment["NO_PROXY"]
-
-
-def test_a_command_node_run_receives_a_literal_and_a_renamed_host_variable(
-    project: Path,
-    home: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    monkeypatch.setenv("WG_HOST_SOURCE", "host source value")
-    container_environment = run_env_command_and_read_container_environment(
-        project,
-        home,
-        capsys,
-        {},
-        ["probe-variables"],
-        VARIABLE_ENTRY_WITH_A_LITERAL_AND_A_RENAMED_HOST_VARIABLE,
-    )
-    assert (
-        set(container_environment)
-        == COMMAND_NODE_ENVIRONMENT_NAMES_WITH_A_LITERAL_AND_A_RENAMED_VARIABLE
-    )
-    assert container_environment["HOME"] == os.environ["HOME"]
-    assert container_environment["PATH"] == os.environ["PATH"]
-    assert container_environment["WG_LITERAL"] == "literal value"
-    assert container_environment["WG_RENAMED"] == "host source value"
-
-
-def test_a_command_node_run_receives_the_variables_of_an_entry_that_a_group_lists(
-    project: Path,
-    home: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    monkeypatch.setenv("WG_HOST_SOURCE", "host source value")
-    container_environment = run_env_command_and_read_container_environment(
-        project,
-        home,
-        capsys,
-        {},
-        ["probe-group"],
-        VARIABLE_ENTRY_WITH_A_LITERAL_AND_A_RENAMED_HOST_VARIABLE,
-        {"probe-group": ["probe-variables"]},
-    )
-    assert (
-        set(container_environment)
-        == COMMAND_NODE_ENVIRONMENT_NAMES_WITH_A_LITERAL_AND_A_RENAMED_VARIABLE
-    )
-    assert container_environment["HOME"] == os.environ["HOME"]
-    assert container_environment["PATH"] == os.environ["PATH"]
-    assert container_environment["WG_LITERAL"] == "literal value"
-    assert container_environment["WG_RENAMED"] == "host source value"
 
 
 def test_no_variable_value_reaches_the_run_record(
@@ -1488,77 +1134,6 @@ def test_an_entry_value_reaches_the_container_verbatim_and_workgraph_closes_the_
     assert container_environment["PATH"] == os.environ["PATH"]
     assert container_environment["WG_VERBATIM"] == verbatim_value
     assert list_env_file_memfd_descriptors() == set()
-
-
-def test_an_optional_entry_gives_the_node_run_its_other_variables_and_not_the_skipped_one(
-    project: Path,
-    home: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    monkeypatch.setenv("WG_HOST_PRESENT", "host present value")
-    monkeypatch.delenv("WG_MISSING", raising=False)
-    container_environment = run_env_command_and_read_container_environment(
-        project,
-        home,
-        capsys,
-        {},
-        ["probe-variables"],
-        {
-            "probe-variables": {
-                "optional": True,
-                "set": {
-                    "WG_LITERAL": "literal value",
-                    "WG_PRESENT": {"source": "WG_HOST_PRESENT"},
-                    "WG_ABSENT": {"source": "WG_MISSING"},
-                },
-            }
-        },
-    )
-    assert set(container_environment) == {
-        "HOME",
-        "PATH",
-        "container",
-        "HOSTNAME",
-        "WG_LITERAL",
-        "WG_PRESENT",
-    }
-    assert container_environment["HOME"] == os.environ["HOME"]
-    assert container_environment["PATH"] == os.environ["PATH"]
-    assert container_environment["WG_LITERAL"] == "literal value"
-    assert container_environment["WG_PRESENT"] == "host present value"
-
-
-def test_a_host_variable_set_to_the_empty_string_reaches_the_container_as_an_empty_variable(
-    project: Path,
-    home: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    monkeypatch.setenv("WG_HOST_EMPTY", "")
-    container_environment = run_env_command_and_read_container_environment(
-        project,
-        home,
-        capsys,
-        {},
-        ["probe-variables"],
-        {
-            "probe-variables": {
-                "set": {
-                    "WG_LITERAL": "literal value",
-                    "WG_RENAMED": {"source": "WG_HOST_EMPTY"},
-                }
-            }
-        },
-    )
-    assert (
-        set(container_environment)
-        == COMMAND_NODE_ENVIRONMENT_NAMES_WITH_A_LITERAL_AND_A_RENAMED_VARIABLE
-    )
-    assert container_environment["HOME"] == os.environ["HOME"]
-    assert container_environment["PATH"] == os.environ["PATH"]
-    assert container_environment["WG_LITERAL"] == "literal value"
-    assert container_environment["WG_RENAMED"] == ""
 
 
 def test_a_denied_connect_gets_403_once_in_the_journal_and_the_listener_closes_with_the_spawn(
@@ -2322,54 +1897,6 @@ def test_a_command_node_run_after_a_resume_reads_the_instruction(
     assert read_node_run_file("design#1", "prompt") == "issue #9\n\nInstruction from the human:\nI"
 
 
-@pytest.mark.parametrize(
-    ("access", "expected_outcome"),
-    [
-        (["nested-group"], "pass"),
-        (["masked"], "fail"),
-        ([], "fail"),
-    ],
-    ids=["unmask-proc-through-a-group", "unmask-proc-false", "no-container-setting"],
-)
-def test_only_a_container_setting_that_unmasks_proc_lets_a_command_node_run_mount_a_new_proc(
-    project: Path,
-    home: Path,
-    capsys: pytest.CaptureFixture[str],
-    access: list[str],
-    expected_outcome: str,
-) -> None:
-    write_user_configuration(
-        home,
-        "podman",
-        {
-            "containers": {"nested": {"unmask_proc": True}, "masked": {"unmask_proc": False}},
-            "groups": {"nested-group": ["nested"]},
-        },
-    )
-    write_workflow(
-        project,
-        "command_with_access",
-        {
-            "nodes.check.command": "unshare --user --map-root-user --pid --fork --mount-proc true",
-            "nodes.check.access": access,
-        },
-        "accessing",
-    )
-    assert main(["run", "accessing", "input"]) == 0
-    captured = capsys.readouterr()
-    assert mask_durations(captured.out) == f"check: {expected_outcome}\nEND · spent Ns\n"
-    assert captured.err == ""
-
-
-def test_a_command_node_run_without_access_sees_an_empty_target_directory(
-    project: Path, home: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    write_user_configuration(home, "podman")
-    write_command_workflow(project, "sh -c 'pwd; ls -A'", [])
-    # The host target directory holds `.workgraph`, which the container must not show.
-    assert assert_check_passes(capsys, project) == f"{os.path.realpath(project)}\n"
-
-
 def test_a_mount_point_under_the_home_path_belongs_to_the_user_and_the_home_directory_is_deleted(
     project: Path, home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -2401,51 +1928,6 @@ def test_a_file_mount_under_the_home_path_shows_the_file(
     write_command_workflow(project, "sh -c 'cat ~/.config/probe.txt'", ["probe"])
     assert assert_check_passes(capsys, project) == "mounted text\n"
     assert not (project / RUN_STATE_DIR / "check#1.home").exists()
-
-
-def test_a_mount_at_the_home_path_replaces_the_home_directory(
-    project: Path, home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    source = tmp_path / "source"
-    source.mkdir()
-    # The run-state mount lets the command list the run state directory while the node run runs.
-    (project / RUN_STATE_DIR).mkdir(parents=True)
-    write_user_configuration(
-        home,
-        "podman",
-        {
-            "mounts": {
-                "home": build_mount(source, "rw", "~"),
-                "run-state": build_mount(project / RUN_STATE_DIR, "ro", RUN_STATE_DESTINATION),
-            }
-        },
-    )
-    # The command has no shell, so the `sh` expands `~` with `HOME`.
-    write_command_workflow(
-        project, f"sh -c 'touch ~/probe; ls {RUN_STATE_DESTINATION}'", ["home", "run-state"]
-    )
-    # The run state directory holds the state and no home directory.
-    assert assert_check_passes(capsys, project) == "state.json\n"
-    assert (source / "probe").is_file()
-    assert os.stat(source / "probe").st_uid == os.getuid()
-    assert not (project / RUN_STATE_DIR / "check#1.home").exists()
-
-
-def test_a_mount_at_the_target_directory_replaces_the_tmpfs(
-    project: Path, home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    source = tmp_path / "source"
-    source.mkdir()
-    (source / "marker.txt").write_text("marker\n")
-    write_user_configuration(
-        home,
-        "podman",
-        {"mounts": {"target": build_mount(source, "ro", os.path.realpath(project))}},
-    )
-    write_command_workflow(project, "ls", ["target"])
-    # The host target directory holds only `.workgraph`, which `ls` hides.
-    assert assert_check_passes(capsys, project) == "marker.txt\n"
-    assert sorted(path.name for path in source.iterdir()) == ["marker.txt"]
 
 
 def test_a_target_directory_at_the_home_path_gets_no_tmpfs(

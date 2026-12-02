@@ -1,7 +1,6 @@
-"""Fixtures of the functional suite: fake executables, stdin, podman, and git."""
+"""Fixtures of the functional suite: fake executables, stdin, and git."""
 
 import os
-import pwd
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -33,18 +32,6 @@ def stdin_holding_a_line(tmp_path: Path) -> Iterator[None]:
     finally:
         os.dup2(original_stdin, 0)
         os.close(original_stdin)
-
-
-@pytest.fixture
-def podman_image_store(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Point rootless podman at the image store of the real user, which the fake HOME lacks."""
-    real_home = Path(pwd.getpwuid(os.getuid()).pw_dir)
-    for variable_name, store_directory in (
-        ("XDG_DATA_HOME", ".local/share"),
-        ("XDG_CONFIG_HOME", ".config"),
-    ):
-        if variable_name not in os.environ:
-            monkeypatch.setenv(variable_name, str(real_home / store_directory))
 
 
 def install_fake_executable(
