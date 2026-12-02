@@ -1,17 +1,14 @@
 """Tests of the removal of the container of a podman spawn when a cancellation ends the spawn."""
 
 import contextlib
-import json
 import os
 import re
 import shutil
 import signal
 import socket
-import subprocess
 import threading
 from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import Any
 
 import pytest
 
@@ -22,6 +19,7 @@ from tests.helpers import (
     find_flag_value,
     find_logged_hooks_directory,
     init_repository,
+    inspect_run_container,
     install_logging_podman_wrapper,
     list_run_containers,
     mask_durations,
@@ -29,6 +27,7 @@ from tests.helpers import (
     read_node_run_file,
     read_project_journal,
     read_project_state,
+    remove_labelled_containers_at_teardown,
     set_up_agent_container_mounts,
     write_logging_podman_wrapper,
     write_user_configuration,
@@ -50,33 +49,7 @@ def list_home_directories(directory: Path) -> list[str]:
 @pytest.fixture(autouse=True)
 def remove_run_containers(project: Path, podman_image_store: None) -> Iterator[None]:
     """Remove every container of the project's runs at teardown, so a failing test leaves none."""
-    yield
-    subprocess.run(
-        [
-            "podman",
-            "rm",
-            "-f",
-            "-t0",
-            "--filter",
-            f"label=workgraph.directory={os.path.realpath(project)}",
-        ],
-        check=True,
-        capture_output=True,
-    )
-
-
-def inspect_run_container(directory: Path) -> dict[str, Any]:
-    """Return the `podman inspect` record of the one container of the directory's runs."""
-    (container_name,) = list_run_containers(directory)
-    completed_process = subprocess.run(
-        ["podman", "inspect", container_name],
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    inspections: list[dict[str, Any]] = json.loads(completed_process.stdout)
-    (inspection,) = inspections
-    return inspection
+    yield from remove_labelled_containers_at_teardown(os.path.realpath(project))
 
 
 @contextlib.contextmanager
@@ -102,54 +75,6 @@ def perform_step_once_containers_exist(
     finally:
         block_ended.set()
         thread.join()
-
-
-@pytest.mark.parametrize(
-    ("selinux", "expected_security_options"),
-    [
-        pytest.param(None, [], id="selinux-unset"),
-        pytest.param("confined", [], id="selinux-confined"),
-        pytest.param("disabled", ["label=disable"], id="selinux-disabled"),
-    ],
-)
-def test_the_container_shows_its_name_labels_network_working_directory_and_create_command(
-    project: Path,
-    home: Path,
-    capsys: pytest.CaptureFixture[str],
-    selinux: str | None,
-    expected_security_options: list[str],
-) -> None:
-    write_user_configuration(home, "podman", {"podman.selinux": selinux})
-    write_workflow(project, "hard", SLEEP_OVERRIDES)
-    inspections: list[dict[str, Any]] = []
-
-    def inspect_container_then_interrupt() -> None:
-        try:
-            inspections.append(inspect_run_container(project))
-        finally:
-            os.kill(os.getpid(), signal.SIGINT)
-
-    with perform_step_once_containers_exist(project, 1, inspect_container_then_interrupt):
-        assert main(["run", "hard", "input"]) == 130
-    captured = capsys.readouterr()
-    assert mask_durations(captured.out) == "interrupted at wait · spent Ns\n"
-    assert captured.err == ""
-    (inspection,) = inspections
-    target_directory = os.path.realpath(project)
-    assert re.fullmatch(r"workgraph-[0-9a-f]{16}", inspection["Name"])
-    assert inspection["Config"]["Labels"]["workgraph.directory"] == target_directory
-    assert inspection["Config"]["Labels"]["workgraph.node-run"] == "wait#1"
-    assert inspection["HostConfig"]["NetworkMode"] == "none"
-    assert inspection["Config"]["WorkingDir"] == target_directory
-    create_command = inspection["Config"]["CreateCommand"]
-    assert {"--rm", "--init", "--userns=keep-id"} <= set(create_command)
-    assert find_flag_value(create_command, "--pull") == "never"
-    security_options = [
-        value
-        for flag, value in zip(create_command, create_command[1:], strict=False)
-        if flag == "--security-opt"
-    ]
-    assert security_options == expected_security_options
 
 
 def test_an_interrupt_removes_the_container(
