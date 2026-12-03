@@ -27,9 +27,9 @@ from tests.helpers import (
     parse_environment,
     remove_labelled_containers_at_teardown,
     start_labelled_container,
+    write_and_load_workflow,
     write_logging_podman_wrapper,
     write_user_configuration,
-    write_workflow,
 )
 from workgraph.sandboxing.sandboxing import (
     SandboxingError,
@@ -47,7 +47,6 @@ from workgraph.sandboxing.sandboxing import (
     run_start_check,
 )
 from workgraph.user_configuration import UserConfiguration, load_user_configuration
-from workgraph.workflow import load_workflow
 
 WORKFLOW_NAME = "contained"
 
@@ -189,13 +188,12 @@ def build_container_command(
     run_state_directory: Path,
 ) -> ContainerCommand:
     """Build the container of the command node run `check#1` with the calls that a podman run makes."""
-    write_workflow(
+    workflow = write_and_load_workflow(
         target_directory,
         "command_with_access",
         {"nodes.check.command": command, "nodes.check.access": access},
         WORKFLOW_NAME,
     )
-    workflow = load_workflow(WORKFLOW_NAME, target_directory)
     real_target_directory = os.path.realpath(target_directory)
     start_check_result = run_start_check(
         WORKFLOW_NAME,

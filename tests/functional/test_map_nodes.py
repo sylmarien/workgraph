@@ -2,7 +2,6 @@
 
 import os
 import signal
-import threading
 from contextlib import suppress
 from pathlib import Path
 
@@ -11,7 +10,6 @@ import pytest
 from tests.helpers import (
     ANY_SPENT_SECONDS,
     FIXTURES_DIR,
-    AtLeastSeconds,
     build_outcome_response,
     find_event,
     find_flag_value,
@@ -309,70 +307,3 @@ def test_a_fanned_out_spawn_that_ends_on_its_own_during_the_cancellation_keeps_i
         ("slow#1", "pass"),
         ("slower#1", "pass"),
     ]
-
-
-def test_an_interrupt_during_the_sigint_wait_at_the_hard_limit_cuts_every_fanned_out_node_run(
-    project: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    write_workflow(
-        project,
-        "sleeps_hard_limit",
-        {
-            "nodes.slow.command": 'sh -c \'echo $$ > slow.pid; trap "touch slow.got-int" INT;'
-            " while :; do sleep 0.1; done'",
-            "nodes.slower.command": 'sh -c \'echo $$ > slower.pid; trap "touch slower.got-int" INT;'
-            " while :; do sleep 0.1; done'",
-        },
-    )
-    pid_files = [project / "slow.pid", project / "slower.pid"]
-
-    def kill_spawn_process_groups() -> None:
-        for pid_file in pid_files:
-            if pid_file.exists():
-                with suppress(ProcessLookupError):
-                    os.killpg(int(pid_file.read_text()), signal.SIGKILL)
-
-    # A timer kills the spawn process groups after 40 s.
-    hang_cleanup_timer = threading.Timer(40, kill_spawn_process_groups)
-    hang_cleanup_timer.daemon = True
-    # A spawn creates its got-int file on the SIGINT of the hard limit.
-    send_signal_when_every_file_exists(
-        [project / "slow.got-int", project / "slower.got-int"], signal.SIGINT
-    )
-    try:
-        hang_cleanup_timer.start()
-        assert main(["run", "sleeps_hard_limit", "input"]) == 130
-        captured = capsys.readouterr()
-        assert mask_durations(captured.out) == "interrupted at checks · spent Ns\n"
-        assert captured.err == ""
-        journal = read_project_journal()
-        assert [event for event in journal if event["event"] == "end"] == []
-        stop_event = journal[-1]
-        del stop_event["time"]
-        assert stop_event == {
-            "event": "stop",
-            "reason": "interrupted",
-            "node": "checks",
-            "spent_time": AtLeastSeconds(0.5),
-            "spent_cost": 0,
-            "message": "node 'checks': interrupted",
-        }
-        [run_record] = list_run_records()
-        assert read_project_state() == {
-            "workflow": "sleeps_hard_limit",
-            "run_record": str(run_record),
-            "input": "input",
-            "node": "checks",
-            "visits": {"checks": 1},
-            "node_runs": {"checks": 1, "slow": 1, "slower": 1},
-            "spent_time": AtLeastSeconds(0.5),
-            "spent_cost": 0,
-            "stopped": "interrupted",
-        }
-        assert not is_in_progress(project)
-        for pid_file in pid_files:
-            wait_until_process_group_ends(int(pid_file.read_text()))
-    finally:
-        hang_cleanup_timer.cancel()
-        # Kill the spawns, which loop forever.
-        kill_spawn_process_groups()

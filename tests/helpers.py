@@ -26,6 +26,7 @@ from workgraph.cli import main
 from workgraph.harness.harness import AgentInvocation
 from workgraph.run import JOURNAL_FILE_NAME, get_run_record
 from workgraph.view.show import StderrLine
+from workgraph.workflow import WorkflowDefinition, load_workflow
 
 RunLockHolder = Callable[[Path], Callable[[], None]]
 
@@ -474,6 +475,17 @@ def write_workflow(
         agents_directory = base_directory / ".workgraph" / "agents"
         if agent_name and not (agents_directory / f"{agent_name}.md").exists():
             write_agent(base_directory, agent_name, f"You are the {agent_name}.")
+
+
+def write_and_load_workflow(
+    base_directory: Path,
+    name: str,
+    overrides: dict[str, object] | None = None,
+    workflow_name: str | None = None,
+) -> WorkflowDefinition:
+    """Write the scenario file with the overrides, as write_workflow does, and load it."""
+    write_workflow(base_directory, name, overrides, workflow_name)
+    return load_workflow(workflow_name or name, base_directory)
 
 
 def queue_responses(project: Path, *responses: str) -> None:
