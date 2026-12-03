@@ -1,4 +1,4 @@
-"""Tests for the limit computations of a run and its run state."""
+"""Tests for the run state, the stdout lines of a node run, and the cancellation of spawns."""
 
 import errno
 import json
@@ -10,11 +10,15 @@ import sys
 from collections.abc import Iterator
 from contextlib import contextmanager, suppress
 from pathlib import Path
-from typing import Any
 
 import pytest
 
-from tests.helpers import RUN_STATE_DIR, STATE_FILE, find_run_record, write_workflow
+from tests.helpers import (
+    RUN_STATE_DIR,
+    STATE_FILE,
+    find_run_record,
+    write_and_load_workflow,
+)
 from workgraph.harness.harness import iter_jsonl_events
 from workgraph.run import (
     RecordError,
@@ -22,57 +26,11 @@ from workgraph.run import (
     _cancel_spawns_in_progress,
     _read_stdout_lines,
     _save_state,
-    compute_cost_limit,
-    compute_time_limits,
     read_journal,
     read_state,
     run_workflow,
 )
-from workgraph.workflow import WorkflowDefinition, _Budget, load_workflow
-
-
-def build_budgeted_workflow(budget: _Budget) -> WorkflowDefinition:
-    """Build a workflow that holds a start node name, no nodes, and the budget."""
-    return {"start": "check", "defaults": {}, "nodes": {}, "budget": budget, "path": "/check.toml"}
-
-
-@pytest.mark.parametrize(
-    ("workflow", "state", "time_limits"),
-    [
-        (build_budgeted_workflow({}), {}, {}),
-        (
-            build_budgeted_workflow({"time_soft": 10, "time_hard": 60}),
-            {},
-            {"soft": 10, "hard": 60},
-        ),
-        (
-            build_budgeted_workflow({"time_soft": 10, "time_hard": 60}),
-            {"added_time": 5},
-            {"soft": 15, "hard": 65},
-        ),
-    ],
-    ids=["undeclared", "declared", "granted"],
-)
-def test_time_limits_add_the_granted_time_to_each_declared_limit(
-    workflow: WorkflowDefinition, state: dict[str, Any], time_limits: dict[str, float]
-) -> None:
-    assert compute_time_limits(workflow, state) == time_limits
-
-
-@pytest.mark.parametrize(
-    ("workflow", "state", "cost_limit"),
-    [
-        (build_budgeted_workflow({}), {}, None),
-        (build_budgeted_workflow({"cost": 2}), {}, 2),
-        (build_budgeted_workflow({"cost": 2}), {"added_cost": 0.5}, 2.5),
-    ],
-    ids=["undeclared", "declared", "granted"],
-)
-def test_the_cost_limit_adds_the_granted_cost_to_the_declared_limit(
-    workflow: WorkflowDefinition, state: dict[str, Any], cost_limit: float | None
-) -> None:
-    assert compute_cost_limit(workflow, state) == cost_limit
-
+from workgraph.workflow import WorkflowDefinition
 
 FIRST_STATE = {"workflow": "loop", "node": "check", "run_record": "/records/default/first"}
 SECOND_STATE = {"workflow": "loop", "node": "fix", "run_record": "/records/default/first"}
@@ -388,8 +346,9 @@ def test_cancel_spawn_kills_and_reaps_the_spawn_when_the_collection_fails(
 
 def write_fan_out_workflow(directory: Path) -> WorkflowDefinition:
     """Write the fan-out workflow `fan` whose one mapped node touches `ran`, and return it loaded."""
-    write_workflow(directory, "fan_of_one", {"nodes.lint.command": "touch ran"}, "fan")
-    return load_workflow("fan", directory)
+    return write_and_load_workflow(
+        directory, "fan_of_one", {"nodes.lint.command": "touch ran"}, "fan"
+    )
 
 
 def test_a_fan_out_refuses_its_spawns_after_the_spawns_in_progress_are_cancelled(

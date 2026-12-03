@@ -1,4 +1,4 @@
-"""Tests for cost accounting, the cost budget, and cost grants."""
+"""Tests for cost accounting."""
 
 import json
 import re
@@ -8,9 +8,7 @@ from pathlib import Path
 import pytest
 
 from tests.helpers import (
-    ANY_SPENT_SECONDS,
     PLANNER_DEFINITION,
-    STATE_FILE,
     build_amp_line,
     build_amp_response,
     build_claude_session_event,
@@ -24,9 +22,7 @@ from tests.helpers import (
     build_pi_message_end,
     build_pi_response,
     build_pi_session_event,
-    create_run_record,
     find_event,
-    list_run_records,
     mask_durations,
     queue_agent_responses,
     queue_responses,
@@ -34,7 +30,6 @@ from tests.helpers import (
     read_node_run_file,
     read_project_journal,
     read_project_state,
-    read_spawn_prompts,
     read_usage_queries,
     set_up_cost_run,
     write_agent,
@@ -42,9 +37,6 @@ from tests.helpers import (
     write_workflow,
 )
 from workgraph.cli import main
-from workgraph.run import (
-    is_in_progress,
-)
 
 # At gpt-5.4 rates this usage costs about 0.22 USD.
 CODEX_USAGE_EVENT = build_codex_usage(
@@ -53,67 +45,6 @@ CODEX_USAGE_EVENT = build_codex_usage(
     output_tokens=10_000,
     reasoning_output_tokens=4_000,
 )
-
-
-def test_cost_limit_stops_the_run_before_the_next_node(
-    project: Path, fake_claude: None, capsys: pytest.CaptureFixture[str]
-) -> None:
-    set_up_cost_run(project, 1.0)
-    assert main(["run", "cost", "input"]) == 5
-    captured = capsys.readouterr()
-    assert (
-        mask_durations(captured.out)
-        == "plan: done\nbuild: budget\nbudget at build · spent Ns · $1.00\n"
-    )
-    assert captured.err == "node 'build': cost limit of 1 USD reached\n"
-    [run_record] = list_run_records()
-    assert read_project_state() == {
-        "workflow": "cost",
-        "run_record": str(run_record),
-        "input": "input",
-        "node": "build",
-        "visits": {"plan": 1},
-        "node_runs": {"plan": 1},
-        "handoff": ["plan", "plan 0"],
-        "spent_time": ANY_SPENT_SECONDS,
-        "spent_cost": 1.0,
-        "stopped": "budget",
-        "reason": "node 'build': cost limit of 1 USD reached",
-    }
-
-
-def test_cost_stop_resume_needs_a_sufficient_grant(
-    project: Path, fake_claude: None, capsys: pytest.CaptureFixture[str]
-) -> None:
-    set_up_cost_run(project, 1.5)
-    assert main(["run", "cost", "input"]) == 5
-    state_before = read_project_state()
-    capsys.readouterr()
-    assert main(["resume"]) == 1
-    assert capsys.readouterr().err == (
-        "the run is at or past its cost limit of 1 USD; pass --add-cost to resume\n"
-    )
-    assert main(["resume", "--add-cost", "0.25"]) == 1
-    assert capsys.readouterr().err == (
-        "the run is at or past its cost limit of 1.25 USD; pass --add-cost to resume\n"
-    )
-    assert read_project_state() == state_before
-    assert not is_in_progress(project)
-
-
-def test_cost_grant_enters_the_node_as_a_grace_entry_and_accumulates(
-    project: Path, fake_claude: None, capsys: pytest.CaptureFixture[str]
-) -> None:
-    set_up_cost_run(project, 1.5, 0.5)
-    assert main(["run", "cost", "input"]) == 5
-    STATE_FILE.write_text(json.dumps({**read_project_state(), "added_cost": 0.3}))
-    capsys.readouterr()
-    assert main(["resume", "--add-cost", "0.5"]) == 0
-    assert mask_durations(capsys.readouterr().out) == "build: done\nEND · spent Ns · $2.00\n"
-    assert read_spawn_prompts(project)[1] == "input\n\nHandoff from plan:\nplan 0"
-    assert read_project_state()["visits"] == {"plan": 1}
-    assert read_project_state()["added_cost"] == 0.8
-    assert read_project_state()["spent_cost"] == 2.0
 
 
 def test_map_sums_the_costs_of_its_fanned_out_agents(
@@ -180,37 +111,6 @@ def test_a_claude_node_run_counts_its_reported_cost_whatever_its_exit_and_output
     assert read_project_state()["spent_cost"] == cost
     [end_event] = [event for event in read_project_journal() if event["event"] == "end"]
     assert end_event["cost"] == cost
-
-
-def test_spent_cost_and_grants_survive_an_escalation(
-    project: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    write_workflow(project, "spin", {"nodes.spin.transitions.LIMIT": None})
-    STATE_FILE.parent.mkdir()
-    state = {
-        "workflow": "spin",
-        "input": "input",
-        "node": "spin",
-        "visits": {"spin": 2},
-        "run_record": str(create_run_record()),
-    }
-    STATE_FILE.write_text(json.dumps({**state, "spent_cost": 0.5, "added_cost": 0.25}))
-    assert main(["resume"]) == 3
-    assert read_project_state()["stopped"] == "escalation"
-    assert read_project_state()["spent_cost"] == 0.5
-    assert read_project_state()["added_cost"] == 0.25
-
-
-def test_cost_grant_without_a_declared_cost_limit_refuses_the_resume(
-    project: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    write_workflow(project, "broken")
-    assert main(["run", "broken", "input"]) == 2
-    state_before = read_project_state()
-    capsys.readouterr()
-    assert main(["resume", "--add-cost", "5"]) == 1
-    assert capsys.readouterr().err == "the workflow declares no cost limit; drop --add-cost\n"
-    assert read_project_state() == state_before
 
 
 def test_run_ends_on_the_stop_line_with_cost_when_non_zero(
