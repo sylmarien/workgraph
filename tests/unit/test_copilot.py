@@ -7,11 +7,27 @@ from pathlib import Path
 
 import pytest
 
-from tests.helpers import build_agent_invocation
+from tests.helpers import (
+    OUTCOME_INSTRUCTION_TEXT,
+    TWO_OUTCOMES_SCHEMA_TEXT,
+    WINDOW_END,
+    WINDOW_START,
+    build_agent_invocation,
+    read_row_texts_and_styles,
+)
 from workgraph.harness import copilot
 from workgraph.harness.harness import AgentInvocation, NodeFailure
 
 build_invocation = partial(build_agent_invocation, model="mai-code-2-flash", effort="medium")
+
+
+def build_agent_file_text(description: str) -> str:
+    """Return the whole text of the agent file of the planner with the description."""
+    return (
+        f'---\nname: "planner"\ndescription: "{description}"\n---\n'
+        "You are the planner.\n\n"
+        f"{OUTCOME_INSTRUCTION_TEXT}{TWO_OUTCOMES_SCHEMA_TEXT}\n"
+    )
 
 
 def build_event(event_type: str, **data: object) -> str:
@@ -49,15 +65,26 @@ def flag_values(argv: list[str], flag: str) -> list[str]:
 
 
 def test_a_fresh_spawn_argv_names_the_agent_and_the_run_settings(tmp_path: Path) -> None:
-    argv = read_argv(build_invocation(agent_directory=tmp_path / "plan#1.agent"))
-    assert argv[0] == "copilot"
-    assert flag_values(argv, "--add-dir") == [str(tmp_path / "plan#1.agent")]
-    assert flag_values(argv, "--agent") == ["planner"]
-    assert flag_values(argv, "--model") == ["mai-code-2-flash"]
-    assert flag_values(argv, "--reasoning-effort") == ["medium"]
-    assert "--output-format" in argv and "json" in argv
-    assert "--no-ask-user" in argv and "--no-auto-update" in argv
-    assert "--resume" not in " ".join(argv)
+    argv = read_argv(
+        build_invocation(outcomes=["done", "again"], agent_directory=tmp_path / "plan#1.agent")
+    )
+    assert argv == [
+        "copilot",
+        "--output-format",
+        "json",
+        "--no-ask-user",
+        "--no-auto-update",
+        "--add-dir",
+        str(tmp_path / "plan#1.agent"),
+        "--agent",
+        "planner",
+        "--model",
+        "mai-code-2-flash",
+        "--reasoning-effort",
+        "medium",
+    ]
+    agent_file = tmp_path / "plan#1.agent" / ".github" / "agents" / "planner.agent.md"
+    assert agent_file.read_text() == build_agent_file_text("Plans the work.")
 
 
 def test_the_prompt_is_not_an_argument(tmp_path: Path) -> None:
@@ -82,59 +109,119 @@ def test_no_tool_setting_adds_no_tool_flag(tmp_path: Path) -> None:
     assert "--available-tools" not in argv
 
 
-@pytest.mark.parametrize("session", [None, "sess-1"], ids=["fresh", "resumed"])
-def test_trust_changes_no_copilot_argv(tmp_path: Path, session: str | None) -> None:
-    trusted_argv = read_argv(
-        build_invocation(trust=True, session=session, agent_directory=tmp_path / "x.agent")
-    )
-    untrusted_argv = read_argv(
-        build_invocation(trust=False, session=session, agent_directory=tmp_path / "x.agent")
-    )
-    assert trusted_argv == untrusted_argv
-    assert "--trust-folder" not in trusted_argv
+@pytest.mark.parametrize(
+    ("session", "expected_argv"),
+    [
+        pytest.param(
+            None,
+            [
+                "copilot",
+                "--output-format",
+                "json",
+                "--no-ask-user",
+                "--no-auto-update",
+                "--add-dir",
+                "plan#1.agent",
+                "--agent",
+                "planner",
+                "--model",
+                "mai-code-2-flash",
+                "--reasoning-effort",
+                "medium",
+            ],
+            id="fresh",
+        ),
+        pytest.param(
+            "sess-1",
+            [
+                "copilot",
+                "--output-format",
+                "json",
+                "--no-ask-user",
+                "--no-auto-update",
+                "--add-dir",
+                "plan#1.agent",
+                "--agent",
+                "planner",
+                "--model",
+                "mai-code-2-flash",
+                "--reasoning-effort",
+                "medium",
+                "--resume=sess-1",
+            ],
+            id="resumed",
+        ),
+    ],
+)
+def test_trust_changes_no_copilot_argv(
+    project: Path, session: str | None, expected_argv: list[str]
+) -> None:
+    assert read_argv(build_invocation(trust=True, session=session)) == expected_argv
+    assert read_argv(build_invocation(trust=False, session=session)) == expected_argv
 
 
 def test_a_resumed_spawn_repeats_the_flags_and_names_the_session(tmp_path: Path) -> None:
-    fresh = read_argv(build_invocation(agent_directory=tmp_path / "x.agent"))
     resumed = read_argv(build_invocation(session="sess-1", agent_directory=tmp_path / "x.agent"))
-    assert resumed == [*fresh, "--resume=sess-1"]
+    assert resumed == [
+        "copilot",
+        "--output-format",
+        "json",
+        "--no-ask-user",
+        "--no-auto-update",
+        "--add-dir",
+        str(tmp_path / "x.agent"),
+        "--agent",
+        "planner",
+        "--model",
+        "mai-code-2-flash",
+        "--reasoning-effort",
+        "medium",
+        "--resume=sess-1",
+    ]
 
 
 def test_the_agent_file_holds_the_prompt_and_the_outcome_schema_without_tools(
     tmp_path: Path,
 ) -> None:
-    read_argv(build_invocation(allowed_tools="Bash", tools="bash", agent_directory=tmp_path))
+    read_argv(
+        build_invocation(
+            outcomes=["done", "again"], allowed_tools="Bash", tools="bash", agent_directory=tmp_path
+        )
+    )
     agent_file = tmp_path / ".github" / "agents" / "planner.agent.md"
-    text = agent_file.read_text()
-    assert text.startswith('---\nname: "planner"\ndescription: "Plans the work."\n---\n')
-    assert "You are the planner." in text
-    assert json.dumps(build_invocation().outcome_schema) in text
-    assert "tools" not in text
+    assert agent_file.read_text() == build_agent_file_text("Plans the work.")
 
 
 def test_an_agent_without_a_description_is_named_by_its_agent(tmp_path: Path) -> None:
     read_argv(
         build_invocation(
-            agent_definition={"prompt": "You are the planner."}, agent_directory=tmp_path
+            outcomes=["done", "again"],
+            agent_definition={"prompt": "You are the planner."},
+            agent_directory=tmp_path,
         )
     )
-    text = (tmp_path / ".github" / "agents" / "planner.agent.md").read_text()
-    assert 'description: "planner"' in text
+    agent_file = tmp_path / ".github" / "agents" / "planner.agent.md"
+    assert agent_file.read_text() == build_agent_file_text("planner")
 
 
 def test_an_agent_directory_that_cannot_be_written_is_a_spawn_failure(tmp_path: Path) -> None:
     blocked = tmp_path / "blocked"
     blocked.write_text("a file, not a directory")
     with (
-        pytest.raises(NodeFailure, match="spawn failure"),
+        pytest.raises(NodeFailure) as failure,
         copilot.build_argv(build_invocation(agent_directory=blocked)),
     ):
         pass
+    assert str(failure.value) == (
+        f"node 'plan': spawn failure: [Errno 20] Not a directory: '{blocked}/.github/agents'"
+    )
+    assert failure.value.cost == 0.0
 
 
 def test_the_cost_is_the_checkpoint_total_in_usd() -> None:
     stdout = [build_checkpoint(15_436_000), DONE_MESSAGE, build_result()]
-    _output, cost = copilot.read_result(build_invocation(), stdout)
+    output, cost = copilot.read_result(build_invocation(), stdout)
+    assert output == {"outcome": "done"}
     assert cost == pytest.approx(0.00015436)
 
 
@@ -145,35 +232,36 @@ def test_the_cost_is_the_last_checkpoint_total() -> None:
         DONE_MESSAGE,
         build_result(),
     ]
-    _output, cost = copilot.read_result(build_invocation(), stdout)
+    output, cost = copilot.read_result(build_invocation(), stdout)
+    assert output == {"outcome": "done"}
     assert cost == pytest.approx(2.0)
 
 
-@pytest.mark.parametrize("total", [None, "not a number", 10**400])
+@pytest.mark.parametrize(
+    "total", [None, "not a number", 10**400, True, -5, float("nan"), float("inf")]
+)
 def test_an_invalid_checkpoint_total_counts_as_no_cost(total: object) -> None:
-    _output, cost = copilot.read_result(
-        build_invocation(), [build_checkpoint(total), DONE_MESSAGE, build_result()]
-    )
-    assert cost == 0.0
+    stdout = [build_checkpoint(total), DONE_MESSAGE, build_result()]
+    assert copilot.read_result(build_invocation(), stdout) == ({"outcome": "done"}, 0.0)
 
 
 def test_a_run_without_a_checkpoint_costs_nothing() -> None:
-    _output, cost = copilot.read_result(build_invocation(), [DONE_MESSAGE, build_result()])
-    assert cost == 0.0
+    stdout = [DONE_MESSAGE, build_result()]
+    assert copilot.read_result(build_invocation(), stdout) == ({"outcome": "done"}, 0.0)
 
 
 def test_a_resumed_spawn_pays_only_what_the_session_grew_by() -> None:
     invocation = build_invocation(session="sess-1", previous_cost=1.0, agent_node_name="plan")
     stdout = [build_checkpoint(150_000_000_000), DONE_MESSAGE, build_result(session_id="sess-1")]
-    _output, cost = copilot.read_result(invocation, stdout)
+    output, cost = copilot.read_result(invocation, stdout)
+    assert output == {"outcome": "done"}
     assert cost == pytest.approx(0.5)
 
 
 def test_a_resumed_spawn_costs_nothing_when_the_session_did_not_grow() -> None:
     invocation = build_invocation(session="sess-1", previous_cost=3.0)
     stdout = [build_checkpoint(100_000_000_000), DONE_MESSAGE, build_result(session_id="sess-1")]
-    _output, cost = copilot.read_result(invocation, stdout)
-    assert cost == 0.0
+    assert copilot.read_result(invocation, stdout) == ({"outcome": "done"}, 0.0)
 
 
 def test_the_structured_output_is_the_last_agent_message_as_json() -> None:
@@ -182,28 +270,28 @@ def test_the_structured_output_is_the_last_agent_message_as_json() -> None:
         build_agent_message('{"outcome": "done", "handoff": "ship it"}'),
         build_result(),
     ]
-    output, _cost = copilot.read_result(build_invocation(), stdout)
-    assert output == {"outcome": "done", "handoff": "ship it"}
+    assert copilot.read_result(build_invocation(), stdout) == (
+        {"outcome": "done", "handoff": "ship it"},
+        0.0,
+    )
 
 
 def test_a_message_that_is_not_json_is_no_structured_output() -> None:
-    output, _cost = copilot.read_result(
-        build_invocation(), [build_agent_message("done, I think"), build_result()]
-    )
-    assert output is None
+    stdout = [build_agent_message("done, I think"), build_result()]
+    assert copilot.read_result(build_invocation(), stdout) == (None, 0.0)
 
 
 @pytest.mark.parametrize("content", [None, 5])
 def test_a_message_without_text_is_no_structured_output(content: object) -> None:
-    output, _cost = copilot.read_result(
-        build_invocation(), [build_agent_message(content), build_result()]
-    )
-    assert output is None
+    stdout = [build_agent_message(content), build_result()]
+    assert copilot.read_result(build_invocation(), stdout) == (None, 0.0)
 
 
 def test_a_run_without_a_result_event_is_a_failure() -> None:
-    with pytest.raises(NodeFailure, match="holds no result event"):
+    with pytest.raises(NodeFailure) as failure:
         copilot.read_result(build_invocation(), [build_agent_message('{"outcome": "done"}')])
+    assert str(failure.value) == "node 'plan': agent output holds no result event"
+    assert failure.value.cost == 0.0
 
 
 def test_a_nonzero_exit_reports_the_last_session_error() -> None:
@@ -212,31 +300,42 @@ def test_a_nonzero_exit_reports_the_last_session_error() -> None:
         build_event("session.error", message='Model "x" is not available.'),
         build_result(exit_code=1),
     ]
-    with pytest.raises(NodeFailure, match='agent reported an error: Model "x" is not available.'):
+    with pytest.raises(NodeFailure) as failure:
         copilot.read_result(build_invocation(), stdout)
+    assert (
+        str(failure.value) == "node 'plan': agent reported an error: Model \"x\" is not available."
+    )
+    assert failure.value.cost == 0.0
 
 
 def test_a_nonzero_exit_without_a_message_reports_the_exit_code() -> None:
     stdout = [build_event("session.error", message=None), build_result(exit_code=3)]
-    with pytest.raises(NodeFailure, match="agent reported an error: exit code 3"):
+    with pytest.raises(NodeFailure) as failure:
         copilot.read_result(build_invocation(), stdout)
+    assert str(failure.value) == "node 'plan': agent reported an error: exit code 3"
+    assert failure.value.cost == 0.0
 
 
 def test_a_missing_exit_code_is_a_failure() -> None:
-    with pytest.raises(NodeFailure, match="exit code None"):
+    with pytest.raises(NodeFailure) as failure:
         copilot.read_result(build_invocation(), [build_result(exit_code=None)])
+    assert str(failure.value) == "node 'plan': agent reported an error: exit code None"
+    assert failure.value.cost == 0.0
 
 
 def test_a_failure_carries_the_cost_of_the_spawn() -> None:
     stdout = [build_checkpoint(100_000_000_000), build_result(exit_code=1)]
-    with pytest.raises(NodeFailure) as error:
+    with pytest.raises(NodeFailure) as failure:
         copilot.read_result(build_invocation(), stdout)
-    assert error.value.cost == pytest.approx(1.0)
+    assert str(failure.value) == "node 'plan': agent reported an error: exit code 1"
+    assert failure.value.cost == pytest.approx(1.0)
 
 
 def test_a_successful_run_without_an_agent_message_is_a_failure() -> None:
-    with pytest.raises(NodeFailure, match="holds no agent message"):
+    with pytest.raises(NodeFailure) as failure:
         copilot.read_result(build_invocation(), [build_result()])
+    assert str(failure.value) == "node 'plan': agent output holds no agent message"
+    assert failure.value.cost == 0.0
 
 
 def test_the_session_is_the_id_of_the_last_result_event() -> None:
@@ -287,8 +386,11 @@ def test_the_session_is_the_last_result_session_else_the_last_session_start_sess
     assert copilot.read_session(stdout_lines) == expected_session
 
 
-def test_a_stream_without_a_result_names_no_session() -> None:
-    assert copilot.read_session([build_checkpoint(1)]) is None
+def test_copilot_reports_no_usage_cost_outside_its_output() -> None:
+    assert (
+        copilot.read_usage_cost(build_invocation(), ["copilot"], "sess-1", WINDOW_START, WINDOW_END)
+        == 0.0
+    )
 
 
 def test_the_transcript_renders_the_narration_and_one_row_per_tool_call() -> None:
@@ -309,21 +411,26 @@ def test_the_transcript_renders_the_narration_and_one_row_per_tool_call() -> Non
         build_event("assistant.message_delta", deltaContent="ignored"),
         build_result(),
     ]
-    rows = [row.plain for row in copilot.render_transcript(stdout)]
-    assert rows == [
-        "▸ bash: echo bee > b.txt",
-        "I wrote the file.",
-        "▸ apply_patch: *** Begin Patch *** Add File: c.txt *** End Patch",
-        "Handed off.",
+    assert read_row_texts_and_styles(copilot.render_transcript(stdout)) == [
+        ("▸ bash: echo bee > b.txt", "bold"),
+        ("I wrote the file.", ""),
+        ("▸ apply_patch: *** Begin Patch *** Add File: c.txt *** End Patch", "bold"),
+        ("Handed off.", ""),
     ]
 
 
 def test_a_tool_call_without_arguments_renders_an_empty_summary() -> None:
     stdout = [build_event("tool.execution_start", toolName="list_bash")]
-    assert [row.plain for row in copilot.render_transcript(stdout)] == ["▸ list_bash: {}"]
+    assert read_row_texts_and_styles(copilot.render_transcript(stdout)) == [
+        ("▸ list_bash: {}", "bold")
+    ]
 
 
-def test_an_event_without_a_data_object_is_ignored() -> None:
+def test_an_agent_message_without_a_data_object_renders_no_row() -> None:
     stdout = [json.dumps({"type": "assistant.message", "data": "not an object"}), build_result()]
     assert copilot.render_transcript(stdout) == []
-    assert copilot.read_result(build_invocation(), stdout)[0] is None
+
+
+def test_an_agent_message_without_a_data_object_gives_no_structured_output() -> None:
+    stdout = [json.dumps({"type": "assistant.message", "data": "not an object"}), build_result()]
+    assert copilot.read_result(build_invocation(), stdout) == (None, 0.0)
