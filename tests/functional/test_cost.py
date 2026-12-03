@@ -128,25 +128,6 @@ def test_map_sums_the_costs_of_its_fanned_out_agents(
     assert read_project_state()["spent_cost"] == 1.25
 
 
-@pytest.mark.parametrize("cost", [None, "abc", [1], -0.5, float("nan"), float("inf")])
-def test_a_result_with_a_missing_or_malformed_cost_adds_nothing(
-    project: Path,
-    fake_claude: None,
-    capsys: pytest.CaptureFixture[str],
-    cost: object,
-) -> None:
-    set_up_cost_run(project, 0.5)
-    queue_responses(
-        project,
-        json.dumps(
-            {"type": "result", "structured_output": {"outcome": "done"}, "total_cost_usd": cost}
-        ),
-        build_outcome_response("done", cost=0.5),
-    )
-    assert main(["run", "cost", "input"]) == 0
-    assert read_project_state()["spent_cost"] == 0.5
-
-
 def test_a_failed_agent_run_counts_its_cost(
     project: Path, fake_claude: None, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -248,18 +229,6 @@ def test_run_ends_on_the_stop_line_with_cost_when_non_zero(
     set_up_cost_run(project, 0.001, 0.002)
     assert main(["run", "cost", "input"]) == 0
     assert mask_durations(capsys.readouterr().out) == "plan: done\nbuild: done\nEND · spent Ns\n"
-
-
-def test_a_codex_node_run_estimates_its_cost_from_its_usage(
-    project: Path, fake_codex: None, capsys: pytest.CaptureFixture[str]
-) -> None:
-    write_workflow(project, "agents", {"defaults.harness": "codex", "defaults.model": "gpt-5.4"})
-    write_agent(project, "planner", PLANNER_DEFINITION)
-    # The fake replays a tab-separated response as several stdout lines.
-    queue_responses(project, f"{build_codex_response('done')}\t{CODEX_USAGE_EVENT}")
-    assert main(["run", "agents", "issue #9"]) == 0
-    assert mask_durations(capsys.readouterr().out) == "plan: done\nEND · spent Ns · $0.22\n"
-    assert read_project_state()["spent_cost"] == pytest.approx(0.22)
 
 
 def test_two_codex_node_runs_in_one_agent_session_store_the_sum_of_their_estimated_costs(

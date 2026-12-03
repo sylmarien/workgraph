@@ -487,6 +487,32 @@ def build_agent_invocation(**fields: Any) -> AgentInvocation:
     return AgentInvocation(**{**defaults, **fields})
 
 
+# The instruction that precedes the outcome schema in what a Pi, Copilot, or Amp spawn receives.
+OUTCOME_INSTRUCTION_TEXT = (
+    "Your final message is a single JSON object and nothing else. "
+    "Write no sentence before or after it, and no explanation outside it. "
+    "Do not wrap it in a code fence. Put every explanation in the handoff field. "
+    "The object matches this JSON schema: "
+)
+# The outcome schema text that a spawn receives for the outcomes done and again.
+TWO_OUTCOMES_SCHEMA_TEXT = (
+    '{"type": "object", "properties": {"outcome": {"enum": ["done", "again"]}, '
+    '"handoff": {"type": "string", "description": '
+    '"Optional free text delivered to the next node of the workflow."}}, '
+    '"required": ["outcome"]}'
+)
+# The start and the end of the time window of a spawn, passed to `read_usage_cost`.
+WINDOW_START = datetime(2026, 11, 24, 19, 5, 52, tzinfo=UTC)
+WINDOW_END = datetime(2026, 11, 24, 19, 6, 0, tzinfo=UTC)
+# The session values that a session reader ignores, by case id.
+MALFORMED_SESSIONS: dict[str, Any] = {"null": None, "number": 7, "empty": ""}
+
+
+def read_row_texts_and_styles(rows: Iterable[Text]) -> list[tuple[str, str]]:
+    """Return the text and the style of each rendered row."""
+    return [(str(row), str(row.style)) for row in rows]
+
+
 def build_amp_line(line_type: str, **fields: object) -> str:
     """Build one fake Amp stream line of the type, carrying the fields."""
     return json.dumps({"type": line_type, **fields})

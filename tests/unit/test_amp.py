@@ -1,30 +1,23 @@
 """Tests for the Amp harness: the argv, the result reader, the session reader, and the transcript,
 called without a run."""
 
-import json
-from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from tests.helpers import build_agent_invocation, build_amp_line
+from tests.helpers import (
+    OUTCOME_INSTRUCTION_TEXT,
+    TWO_OUTCOMES_SCHEMA_TEXT,
+    WINDOW_END,
+    WINDOW_START,
+    build_agent_invocation,
+    build_amp_line,
+    read_row_texts_and_styles,
+)
 from workgraph.harness import amp
-from workgraph.harness.harness import OUTCOME_INSTRUCTION, AgentInvocation, NodeFailure
-
-DONE_OUTCOME_SCHEMA = {
-    "type": "object",
-    "properties": {
-        "outcome": {"enum": ["done"]},
-        "handoff": {
-            "type": "string",
-            "description": "Optional free text delivered to the next node of the workflow.",
-        },
-    },
-    "required": ["outcome"],
-}
-
+from workgraph.harness.harness import AgentInvocation, NodeFailure
 
 build_invocation = partial(build_agent_invocation, model="medium", effort="high")
 
@@ -36,19 +29,16 @@ def read_argv(invocation: AgentInvocation) -> list[str]:
 
 
 def test_a_fresh_spawn_passes_the_agent_prompt_and_the_outcome_instruction_in_execute() -> None:
-    argv = read_argv(build_invocation(model="medium"))
-    assert argv[:1] + argv[2:] == [
+    argv = read_argv(build_invocation(model="medium", outcomes=["done", "again"]))
+    assert argv == [
         "amp",
+        "--execute=You are the planner.\n\n" + OUTCOME_INSTRUCTION_TEXT + TWO_OUTCOMES_SCHEMA_TEXT,
         "--stream-json",
         "--no-ide",
         "--no-archive-after-execute",
         "--mode",
         "medium",
     ]
-    (execute_item,) = argv[1:2]
-    execute_start = "--execute=You are the planner.\n\n" + OUTCOME_INSTRUCTION
-    assert execute_item.startswith(execute_start)
-    assert json.loads(execute_item.removeprefix(execute_start)) == DONE_OUTCOME_SCHEMA
 
 
 def test_a_fresh_spawn_of_a_provider_model_passes_the_effort() -> None:
@@ -57,19 +47,18 @@ def test_a_fresh_spawn_of_a_provider_model_passes_the_effort() -> None:
 
 
 def test_a_resumed_spawn_continues_the_agent_session_with_the_outcome_instruction_alone() -> None:
-    argv = read_argv(build_invocation(session="T-1", model="openai/gpt-6-astra"))
-    assert argv[:4] + argv[5:] == [
+    invocation = build_invocation(
+        session="T-1", model="openai/gpt-6-astra", outcomes=["done", "again"]
+    )
+    assert read_argv(invocation) == [
         "amp",
         "threads",
         "continue",
         "T-1",
+        "--execute=" + OUTCOME_INSTRUCTION_TEXT + TWO_OUTCOMES_SCHEMA_TEXT,
         "--stream-json",
         "--no-ide",
     ]
-    execute_item = argv[4]
-    assert execute_item.startswith("--execute=" + OUTCOME_INSTRUCTION)
-    execute_rest = execute_item.removeprefix("--execute=" + OUTCOME_INSTRUCTION)
-    assert json.loads(execute_rest) == DONE_OUTCOME_SCHEMA
 
 
 @pytest.mark.parametrize("session", [None, "T-1"])
@@ -277,8 +266,7 @@ def test_the_transcript_renders_text_blocks_tool_calls_sub_agent_rows_and_the_ha
             session_id="T-1",
         ),
     ]
-    rows = [(str(row), str(row.style)) for row in amp.render_transcript(stdout_lines)]
-    assert rows == [
+    assert read_row_texts_and_styles(amp.render_transcript(stdout_lines)) == [
         ("Reading run.py.", ""),
         ("Done.", ""),
         ("▸ Bash: ls", "bold"),
@@ -365,10 +353,6 @@ def write_sequenced_usage_command(directory: Path, outputs: list[str]) -> list[s
     return [str(script)]
 
 
-WINDOW_START = datetime(2026, 11, 24, 19, 5, 52, tzinfo=UTC)
-WINDOW_END = datetime(2026, 11, 24, 19, 6, 0, tzinfo=UTC)
-
-
 @pytest.mark.parametrize(
     ("output", "cost"),
     [
@@ -383,8 +367,13 @@ WINDOW_END = datetime(2026, 11, 24, 19, 6, 0, tzinfo=UTC)
             "token list price of $0.43.",
             0.43,
         ),
+        (
+            "Your personal Anthropic was used for some inference, with an estimated "
+            "token list price of $0.43.",
+            0.43,
+        ),
     ],
-    ids=["credits-and-estimate", "credits-only", "estimate-only"],
+    ids=["credits-and-estimate", "credits-only", "estimate-only", "estimate-without-cost-line"],
 )
 def test_the_usage_of_a_window_sums_the_credits_and_the_list_price_estimate(
     tmp_path: Path, output: str, cost: float
@@ -412,7 +401,7 @@ def test_a_missing_amp_command_gives_none(tmp_path: Path) -> None:
 
 def test_the_usage_query_names_the_thread_and_the_window_in_utc(tmp_path: Path) -> None:
     command = write_usage_command(tmp_path, "Cost: $0.00")
-    amp.read_usage_cost(build_invocation(), command, "T-1", WINDOW_START, WINDOW_END)
+    assert amp.read_usage_cost(build_invocation(), command, "T-1", WINDOW_START, WINDOW_END) == 0.0
     assert (tmp_path / "argv.txt").read_text() == (
         "threads usage T-1 --details --start 2026-11-24T19:05:52Z --end 2026-11-24T19:06:00Z\n"
     )
@@ -421,7 +410,7 @@ def test_the_usage_query_names_the_thread_and_the_window_in_utc(tmp_path: Path) 
 def test_the_usage_query_reads_the_data_directory_of_the_node_amp_home(tmp_path: Path) -> None:
     command = write_usage_command(tmp_path, "Cost: $0.00")
     invocation = build_invocation(home_mount_source=tmp_path / "amp-home" / "amp")
-    amp.read_usage_cost(invocation, command, "T-1", WINDOW_START, WINDOW_END)
+    assert amp.read_usage_cost(invocation, command, "T-1", WINDOW_START, WINDOW_END) == 0.0
     assert (tmp_path / "xdg.txt").read_text() == str(tmp_path / "amp-home")
 
 
