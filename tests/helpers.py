@@ -1,6 +1,7 @@
 """Shared run records, builders, and helpers of the test suites."""
 
 import contextlib
+import io
 import json
 import os
 import pty
@@ -9,17 +10,20 @@ import shutil
 import subprocess
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
 import tomlkit
+from rich.console import Console
+from rich.text import Text
 
 from workgraph.cli import main
 from workgraph.harness.harness import AgentInvocation
 from workgraph.run import JOURNAL_FILE_NAME, get_run_record
+from workgraph.view.show import StderrLine
 
 RunLockHolder = Callable[[Path], Callable[[], None]]
 
@@ -731,9 +735,6 @@ def set_up_cost_run(project: Path, *costs: float | None) -> None:
     )
 
 
-PLAN_HANDOFF = "Plan.\nTwo steps."
-
-
 def build_event(event_name: str, offset_seconds: int, **fields: Any) -> dict[str, Any]:
     """Build one journal event <offset_seconds> seconds after 10:00:00 UTC."""
     event_time = datetime(2026, 8, 31, 10, tzinfo=UTC) + timedelta(seconds=offset_seconds)
@@ -801,10 +802,49 @@ Reading it.
 Done.
 """
 
+PLAN_1_NODE_RUN_OUTPUT = f"""plan#1
+started  2026-08-31T12:00:01+02:00
+ended    2026-08-31T12:00:31+02:00  30s
+cost     $0.42  spent $0.42
+session  plan-1
 
-def read_stdout_section(output: str) -> str:
-    """Return the stdout section of a show-node output."""
-    return output.partition("── stdout ──\n")[2].partition("\n── stderr ──")[0]
+── input ──
+issue #5
+
+── stdout ──
+{PLAN_TRANSCRIPT}
+── stderr ──
+(empty)
+
+── permission denials ──
+(none)
+
+── outcome ──
+done → checks
+
+── handoff ──
+Plan.
+Two steps.
+
+"""
+
+
+def render_view_lines(lines: Iterable[Text | str], color: bool = False) -> tuple[str, str]:
+    """Return the stdout text and the stderr text that the lines of a view function print.
+
+    With color, the console is a terminal whose color system comes from the environment.
+    """
+    stdout_buffer = io.StringIO()
+    stderr_text = ""
+    console = Console(file=stdout_buffer, force_terminal=color)
+    for line in lines:
+        if isinstance(line, StderrLine):
+            stderr_text += line
+        elif isinstance(line, str):
+            stdout_buffer.write(line)
+        else:
+            console.print(line, soft_wrap=True)
+    return stdout_buffer.getvalue(), stderr_text
 
 
 def find_event_index(events: list[dict[str, Any]], node_run_name: str, event_name: str) -> int:
@@ -863,10 +903,28 @@ def write_record(
 # with a cost grant, one more loop, an accept, then END.
 ENDED_EVENTS = read_journal_fixture("observed_ended")
 PARKED_EVENTS = ENDED_EVENTS[:13]
-PLAN_1_STARTED_EVENTS = PARKED_EVENTS[:2]
-AT_PLAN_2_EVENTS = PARKED_EVENTS[:10]
 PLAN_2_ENDED_EVENTS = PARKED_EVENTS[:11]
 LIMITED_EVENTS = PARKED_EVENTS[:12]
+# The escalation stop at checks, after PLAN_2_ENDED_EVENTS.
+ESCALATION_STOP_EVENT = build_event(
+    "stop",
+    100,
+    reason="escalation",
+    node="checks",
+    spent_time=99,
+    spent_cost=1.0213,
+    message="node 'checks' reached its visit limit of 2 and has no LIMIT transition",
+)
+# The budget stop at ship, after LIMITED_EVENTS.
+BUDGET_STOP_EVENT = build_event(
+    "stop",
+    100,
+    reason="budget",
+    node="ship",
+    spent_time=99,
+    spent_cost=1.0213,
+    message="node 'ship': cost limit of 1 USD reached",
+)
 
 
 JOURNAL_ENDED_OUTPUT = """2026-08-31T12:00:00+02:00  run: observed "issue #5"
@@ -953,16 +1011,12 @@ RESUMED_EVENTS = read_journal_fixture("observed_resumed")
 UNMATCHED_SESSION_EVENTS = read_journal_fixture("observed_unmatched_session")
 # The plan#2 node run resumed the session of plan#1, then fell back to a fresh spawn.
 FALLBACK_EVENTS = read_journal_fixture("observed_fallback")
+# The run in progress at plan#2, which resumed the session of plan#1.
+RESUMED_EVENTS_AT_PLAN_2 = RESUMED_EVENTS[:10]
+# The fallback of plan#2 to a fresh spawn, after RESUMED_EVENTS_AT_PLAN_2.
+FALLBACK_EVENT = build_event("fallback", 95, node="plan#2", error="boom")
 # The run through checks#2, which passes into END.
 TEST_2_ENDED_EVENTS = read_journal_fixture("observed_checks_2_ended")
-
-
-FALLBACK_WITH_NODES_LINES = """[plan#2] Resuming.
-[plan#2 stderr] resumed warn
-[workgraph#] 2026-08-31T12:01:35+02:00  plan#2: FALLBACK → fresh spawn  boom
-[plan#2] Starting over.
-[workgraph#] 2026-08-31T12:01:40+02:00  plan#2: done → checks  9s  $0.10
-"""
 
 
 def append_events(project: Path, *events: dict[str, Any]) -> None:
