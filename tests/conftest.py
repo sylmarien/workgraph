@@ -8,7 +8,9 @@ import contextlib
 import fcntl
 import os
 import pwd
+import shutil
 import socket
+import subprocess
 import tempfile
 import time
 from collections import deque
@@ -83,6 +85,28 @@ def podman_image_store(monkeypatch: pytest.MonkeyPatch) -> None:
     ):
         if variable_name not in os.environ:
             monkeypatch.setenv(variable_name, str(real_home / store_directory))
+
+
+@pytest.fixture
+def remove_project_containers(project: Path, podman_image_store: None) -> Iterator[None]:
+    """Remove the containers of the project and of its `-other` directory at teardown."""
+    # A test may put a fake podman first on PATH, so the fixture keeps the real path.
+    podman_path = shutil.which("podman")
+    assert podman_path is not None
+    yield
+    for directory_label in (os.path.realpath(project), f"{os.path.realpath(project)}-other"):
+        subprocess.run(
+            [
+                podman_path,
+                "rm",
+                "-f",
+                "-t0",
+                "--filter",
+                f"label=workgraph.directory={directory_label}",
+            ],
+            check=True,
+            capture_output=True,
+        )
 
 
 @pytest.fixture

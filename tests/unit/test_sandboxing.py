@@ -3,8 +3,6 @@
 import importlib.util
 import json
 import os
-import shlex
-import shutil
 import stat
 import sys
 from collections.abc import Callable
@@ -16,6 +14,7 @@ import pytest
 from tests.helpers import (
     RUN_STATE_DIR,
     add_linked_worktree,
+    build_podman_only_path,
     commit_index,
     init_repository,
     write_and_load_workflow,
@@ -53,24 +52,6 @@ pytestmark = pytest.mark.usefixtures("podman_image_store")
 
 WORKFLOW_NAME = "sandboxed"
 CACHE_ACCESS: dict[str, object] = {"nodes.check.access": ["cache"]}
-
-
-def build_podman_only_path(tmp_path: Path) -> str:
-    """Create a directory that holds only a `podman` script and return it as a PATH value.
-
-    Rootless podman finds its helper programs through PATH, so the script runs the real podman
-    with the PATH of the test process.
-    """
-    podman_path = shutil.which("podman")
-    assert podman_path is not None
-    podman_only_directory = tmp_path / "podman-only-path"
-    podman_only_directory.mkdir()
-    podman_script = podman_only_directory / "podman"
-    podman_script.write_text(
-        f'#!/bin/sh\nPATH={shlex.quote(os.environ["PATH"])} exec {shlex.quote(podman_path)} "$@"\n'
-    )
-    podman_script.chmod(0o755)
-    return str(podman_only_directory)
 
 
 def build_mount(source: Path, destination: str | None = None) -> Mount:

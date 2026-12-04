@@ -3,7 +3,6 @@
 import os
 import subprocess
 import sys
-from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -15,14 +14,13 @@ from tests.helpers import (
     mask_durations,
     read_project_journal,
     read_run_state_and_run_records_bytes,
-    remove_labelled_containers_at_teardown,
     start_labelled_container,
     write_user_configuration,
     write_workflow,
 )
 from workgraph.cli import main
 
-pytestmark = pytest.mark.usefixtures("podman_image_store")
+pytestmark = pytest.mark.usefixtures("remove_project_containers")
 
 COMMAND_ARGV_CASES = pytest.mark.parametrize(
     "command_argv",
@@ -31,12 +29,6 @@ COMMAND_ARGV_CASES = pytest.mark.parametrize(
         pytest.param(["run", "--discard", "command_with_access", "input"], id="run-discard"),
     ],
 )
-
-
-@pytest.fixture(autouse=True)
-def remove_test_containers(project: Path, podman_image_store: None) -> Iterator[None]:
-    """Remove the containers of the project at teardown."""
-    yield from remove_labelled_containers_at_teardown(os.path.realpath(project))
 
 
 def start_killed_run(project: Path, workflow_overrides: dict[str, object] | None = None) -> str:
