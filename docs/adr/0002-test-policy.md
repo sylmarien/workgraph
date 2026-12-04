@@ -19,7 +19,7 @@ A case that a single public module function decides is a unit test of that funct
 
 A unit test of `src/workgraph/cli.py` calls `cli.main()` once, for one case: one argument error, one output format, or one exit code. A functional test chains several CLI calls.
 
-A unit test replaces a deleted functional test only when no remaining test shows the same behavior.
+A unit test replaces a deleted functional test only when no unit test asserts the same input or error case.
 
 ## Test interfaces
 
@@ -32,7 +32,36 @@ No change to the code of `src/workgraph/` serves a test. A private function does
 
 No test looks for an internal name of workgraph, such as a thread name. No test replaces a function of workgraph.
 
-Two tests of the same scenario through the same test interface become one test.
+Two tests of the same suite that assert the same behavior become one test.
+
+## Contribution and pruning
+
+Each suite has its own contribution rule. A behavior that a test of one suite asserts never makes a test of the other suite redundant, in either direction.
+
+A new unit test asserts how a public module function behaves for an input or an error case that no other unit test asserts. Together, the unit tests of a function cover every possible or reasonable input.
+
+The functional suite shows that workgraph works when someone uses it. A new functional test adds a usage scenario that no other functional test covers.
+
+A change removes a test only when the test cannot fail, when workgraph no longer has the behavior that the test asserts, when another test of the same suite asserts the same behavior, or when the test is a functional test whose distinct content is one input or one error case that a single public module function decides. Another unit test asserts the same behavior when it asserts the same input or error case of the same public module function. Another functional test asserts the same behavior when it covers the same usage scenario.
+
+## Stand-ins
+
+A test replaces only a system boundary.
+
+A test asserts a call count or a call order only on a system boundary.
+
+The system boundaries are:
+
+- The harness executables
+- `podman`
+- `git`
+- `gh`
+- `uv`
+- The clock
+- The calls of the operating system
+- The network
+
+A test may change the value of a wait constant of workgraph.
 
 ## Executables
 
