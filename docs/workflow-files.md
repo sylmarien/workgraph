@@ -10,7 +10,8 @@ workflow of the same name at a weaker level.
 
 The `.workgraph/` directory of the workgraph repository holds the workflows,
 agent definitions, and scripts that the repository runs on itself. They are an
-example for a user's own definitions. Its two workflows declare the same graph:
+example for a user's own definitions. The workflows below declare the same
+graph:
 
 - `wg` runs every agent node on Claude Code. It requires `claude` on `PATH`,
   or the harness command that a
@@ -18,6 +19,8 @@ example for a user's own definitions. Its two workflows declare the same graph:
 - `wg-eco` runs every agent node on Claude Code. It runs `claim`, `dispatch`,
   `implement`, `summary`, and `pr` on Sonnet and the other agent nodes on
   Opus.
+- `wg-eco-opus` declares the same graph and models as `wg-eco`, except that
+  `implement` runs on Opus at `high`.
 - `wg-eco-pi` declares the same graph and models as `wg-eco`, with every agent
   node on Pi. Each Pi node names its tools in `tools`: `diagnose` and
   `implement` get `read,bash,edit,write,grep,find,ls`, the other agent nodes
@@ -27,12 +30,12 @@ example for a user's own definitions. Its two workflows declare the same graph:
   effort of `implement` in `wg-eco-pi`, Sonnet at `xhigh`, which the agent
   definition states.
 
-The `claim` node runs first in `wg`, `wg-eco`, `wg-eco-pi`, and `wg-amp`. When the run input names an
-issue without an assignee, it assigns the issue to the user of the `gh` token
-and sets the Status of the issue in the Project "Workgraph Kanban" to
-`In progress`. It leaves the Agent field empty. It changes nothing on an issue
-that has an assignee, and it skips a run input that names no issue. A failed
-`gh` command routes `blocked` to `ESCALATE`.
+The `claim` node runs first in `wg`, `wg-eco`, `wg-eco-opus`, `wg-eco-pi`, and
+`wg-amp`. When the run input names an issue without an assignee, it assigns the
+issue to the user of the `gh` token and sets the Status of the issue in the
+Project "Workgraph Kanban" to `In progress`. It leaves the Agent field empty. It
+changes nothing on an issue that has an assignee, and it skips a run input that
+names no issue. A failed `gh` command routes `blocked` to `ESCALATE`.
 
 A defect without a diagnosis passes through `diagnose` before `design`. The
 `reset-tree` node runs `git reset --hard && git clean -fd -e .workgraph/`
