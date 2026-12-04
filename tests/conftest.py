@@ -270,18 +270,6 @@ def fake_amp(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
-def fake_uv(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Put a fake uv on PATH that exits with the queued exit codes."""
-    install_fake_executable(project, monkeypatch, FIXTURES_DIR / "scripts" / "fake_uv.sh", "uv")
-
-
-@pytest.fixture
-def fake_gh(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Put a fake gh on PATH that answers `gh api <endpoint>` with the file gh-api/<endpoint>.json."""
-    install_fake_executable(project, monkeypatch, FIXTURES_DIR / "scripts" / "fake_gh.sh", "gh")
-
-
-@pytest.fixture
 def report_delivery(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Put a report-delivery command on PATH that records what a command node run received."""
     install_fake_executable(
@@ -290,8 +278,8 @@ def report_delivery(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
-def git_project(project: Path, fake_claude: None, fake_codex: None, fake_uv: None) -> Path:
-    """Make the project a git repository, run by fake claude, codex, and uv.
+def git_project(project: Path, fake_claude: None, fake_codex: None) -> Path:
+    """Make the project a git repository, run by fake claude and codex.
 
     The one commit holds the `.gitignore` that keeps the fake executables and their records.
     """

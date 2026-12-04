@@ -1,0 +1,11 @@
+start = "check"
+
+[nodes.check]
+command = "sh -c 'echo entry >> entries && test \"$(wc -l < entries)\" -ge 3'"
+
+[nodes.check.limits]
+visits = 2
+
+[nodes.check.transitions]
+pass = "END"
+fail = "check"

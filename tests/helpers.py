@@ -10,6 +10,7 @@ import secrets
 import shlex
 import shutil
 import subprocess
+import sys
 import threading
 import time
 from collections.abc import Callable, Iterable
@@ -36,28 +37,20 @@ STATE_FILE = Path(".workgraph/run-state/state.json")
 LOCK_FILE = Path(".workgraph/run.lock")
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
-REPOSITORY_DEFINITIONS_DIR = Path(__file__).parent.parent / ".workgraph"
 WORKFLOW_CONFIGS_DIR = Path(__file__).parent / "configs" / "workflows"
 USER_CONFIGURATION_CONFIGS_DIR = Path(__file__).parent / "configs" / "user_configurations"
-# The paths of the fake executables and their records, which `reset-tree` must keep.
-GIT_PROJECT_GITIGNORE = "/bin/\n/responses*\n/uv-exits\n/*-calls.txt\n/gh-api/\n"
+# Git ignores the paths of the fake executables and their records.
+GIT_PROJECT_GITIGNORE = "/bin/\n/responses*\n/*-calls.txt\n"
 # What a command prints on stderr for an empty state file in the working directory.
 EMPTY_STATE_ERROR = (
     "malformed run state at .workgraph/run-state/state.json:"
     " Expecting value: line 1 column 1 (char 0)\n"
 )
 
-DURATION_PATTERN = re.compile(r"\b\d+( ?s)\b")
-# The shell command substitution that prints the container name read_container_name returns.
-CONTAINER_NAME_SUBSTITUTION = '$(grep -o "workgraph-[0-9a-f]*" /etc/hosts | tail -n 1)'
+# A measured duration is a whole number; a number with a point, such as a declared limit, stays.
+DURATION_PATTERN = re.compile(r"(?<![\w.])\d+( ?s)\b")
 # The stderr line of catatonit, the init process of a container, for a path that does not exist.
 CATATONIT_EXEC_FAILURE_LINE = "ERROR (catatonit:2): failed to exec pid1: No such file or directory"
-
-
-def read_container_name() -> str:
-    """Return the last workgraph container name in /etc/hosts of the test process, or "" outside one."""
-    container_names: list[str] = re.findall(r"workgraph-[0-9a-f]*", Path("/etc/hosts").read_text())
-    return container_names[-1] if container_names else ""
 
 
 def mask_durations(output: str) -> str:
@@ -81,6 +74,28 @@ def read_masked_output(capture: pytest.CaptureFixture[str]) -> tuple[str, str]:
     """Read the captured stdout with its durations masked, and the captured stderr."""
     captured = capture.readouterr()
     return mask_durations(captured.out), captured.err
+
+
+def run_workgraph(directory: Path, *arguments: str) -> subprocess.CompletedProcess[str]:
+    """Run the `workgraph` executable of the project environment in the directory."""
+    return subprocess.run(
+        [Path(sys.executable).with_name("workgraph"), *arguments],
+        cwd=directory,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def start_workgraph(directory: Path, *arguments: str) -> subprocess.Popen[str]:
+    """Start the `workgraph` executable of the project environment in the directory, in the background."""
+    return subprocess.Popen(
+        [Path(sys.executable).with_name("workgraph"), *arguments],
+        cwd=directory,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
 
 
 def install_script(script_path: Path, target_path: Path) -> None:
@@ -390,22 +405,30 @@ def parse_environment(env_output: str) -> dict[str, str]:
     return dict(line.split("=", 1) for line in env_output.splitlines())
 
 
+def poll_until(condition: Callable[[], bool]) -> None:
+    """Call the condition every 0.01 s until it returns `True`; `pytest-timeout` ends a stuck poll."""
+    while not condition():
+        time.sleep(0.01)
+
+
 def wait_until_process_group_ends(group_id: int) -> None:
     """Poll until no process is left in the group."""
-    while True:
+
+    def is_process_group_gone() -> bool:
         try:
             os.killpg(group_id, 0)
         except ProcessLookupError:
-            return
-        time.sleep(0.01)
+            return True
+        return False
+
+    poll_until(is_process_group_gone)
 
 
 def send_signal_when_every_file_exists(ready_files: list[Path], signal_number: int) -> None:
     """Start a thread that sends the signal to this process once every file exists."""
 
     def send_signal() -> None:
-        while not all(ready_file.exists() for ready_file in ready_files):
-            time.sleep(0.01)
+        poll_until(lambda: all(ready_file.exists() for ready_file in ready_files))
         os.kill(os.getpid(), signal_number)
 
     threading.Thread(target=send_signal, daemon=True).start()
@@ -504,11 +527,6 @@ def queue_usage_responses(project: Path, *answers: str) -> None:
     )
 
 
-def read_usage_queries(project: Path) -> list[str]:
-    """Return the arguments after the harness name of every Amp usage query."""
-    return (project / "usage-calls.txt").read_text().splitlines()
-
-
 def queue_agent_responses(project: Path, response_key: str, *responses: str) -> None:
     """Queue fake-harness responses under one response file key; parallel spawns need their own.
 
@@ -516,11 +534,6 @@ def queue_agent_responses(project: Path, response_key: str, *responses: str) -> 
     Pi system prompt, a Codex thread id, or a Pi session id.
     """
     (project / f"responses-{response_key}").write_text("\n".join(responses) + "\n")
-
-
-def queue_uv_exits(project: Path, *exit_codes: int) -> None:
-    """Queue the exit codes of the fake uv calls, one per call."""
-    (project / "uv-exits").write_text("".join(f"{exit_code}\n" for exit_code in exit_codes))
 
 
 def build_outcome_response(
@@ -742,13 +755,6 @@ def read_spawn_prompts(project: Path, harness_name: str = "claude") -> list[str]
     return [stdin for _, stdin in _read_spawn_records(project, harness_name)]
 
 
-def read_codex_resumed_session(spawn_argv: list[str]) -> str | None:
-    """Return the session that a fake-Codex spawn argv resumes, or None for another argv."""
-    if spawn_argv[:4] != ["exec", "-C", ".", "resume"]:
-        return None
-    return spawn_argv[4]
-
-
 def find_flag_value(argv: list[str], flag: str) -> str:
     """Return the value following the flag in the argv."""
     return argv[argv.index(flag) + 1]
@@ -757,21 +763,6 @@ def find_flag_value(argv: list[str], flag: str) -> str:
 def find_config_overrides(argv: list[str]) -> list[str]:
     """Return the value following every -c flag in the argv."""
     return [argv[index + 1] for index, argument in enumerate(argv) if argument == "-c"]
-
-
-# Every Claude flag a fresh and a resumed spawn of the same agent node carry with the same value.
-SHARED_CLAUDE_FLAGS = (
-    "--output-format",
-    "--json-schema",
-    "--agents",
-    "--agent",
-    "--permission-mode",
-    "--disallowedTools",
-    "--model",
-    "--effort",
-    "--allowedTools",
-    "--settings",
-)
 
 
 def read_project_state(directory: Path = Path()) -> dict[str, object]:

@@ -1,0 +1,8 @@
+start = "wait"
+
+[nodes.wait]
+command = "sh -c 'test -f wait-started && exit 0; touch wait-started; exec sleep 60'"
+
+[nodes.wait.transitions]
+pass = "END"
+fail = "END"

@@ -13,7 +13,7 @@ No test asserts on the content or the existence of a file the repository ships. 
 ## Test types
 
 - A unit test drives a public module function with controlled inputs.
-- A functional test drives the CLI boundary with real files, processes, and deterministic fake agents.
+- A functional test drives the CLI boundary with real files, processes, and deterministic fake agents. It runs the `workgraph` executable of the project environment as a subprocess, one subprocess per CLI call.
 
 A case that a single public module function decides is a unit test of that function: one input, one error case, or one format.
 
@@ -25,7 +25,7 @@ A unit test replaces a deleted functional test only when no remaining test shows
 
 A test drives one of two interfaces:
 
-- The CLI boundary, through `cli.main()`. One scenario runs the installed executable instead.
+- The CLI boundary. A unit test of `src/workgraph/cli.py` reaches it through `cli.main()`. A functional test reaches it through the `workgraph` executable.
 - A public module function.
 
 No change to the code of `src/workgraph/` serves a test. A private function does not become public for a test. A test reaches a private function through the public function that calls it.
@@ -36,7 +36,7 @@ Two tests of the same scenario through the same test interface become one test.
 
 ## Executables
 
-A unit test may put a fake executable of `tests/fixtures/` on `PATH`: a harness, `uv`, or `gh`. A unit test reaches the harness spawn code of `src/workgraph/run.py` this way. The fixtures that put a fake executable on `PATH` live in `tests/conftest.py`.
+A unit test may put a fake executable of `tests/fixtures/` on `PATH`: a harness. A unit test reaches the harness spawn code of `src/workgraph/run.py` this way. The fixtures that put a fake executable on `PATH` live in `tests/conftest.py`.
 
 A unit test of container behavior runs real `podman`. The unit suite needs `podman`.
 
@@ -61,7 +61,7 @@ A test reads each workflow file and configuration file from `tests/configs/`. Ov
 
 ## Coverage
 
-The full suite enforces 100% line and branch coverage. A single suite does not enforce it.
+The unit suite alone enforces 100% line and branch coverage. The functional suite enforces only that its scenarios pass.
 
 Coverage is a floor. Full coverage does not show that the tests are sufficient.
 

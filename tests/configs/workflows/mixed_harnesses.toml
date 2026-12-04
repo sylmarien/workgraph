@@ -22,4 +22,28 @@ harness = "codex"
 outcomes = ["done"]
 
 [nodes.build.transitions]
+done = "review"
+
+[nodes.review]
+agent = "reviewer"
+harness = "pi"
+outcomes = ["done"]
+
+[nodes.review.transitions]
+done = "document"
+
+[nodes.document]
+agent = "writer"
+harness = "copilot"
+outcomes = ["done"]
+
+[nodes.document.transitions]
+done = "ship"
+
+[nodes.ship]
+agent = "shipper"
+harness = "amp"
+outcomes = ["done"]
+
+[nodes.ship.transitions]
 done = "END"

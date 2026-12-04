@@ -17,4 +17,5 @@ jobs:
       - run: uv run mypy
       - run: podman --version
       - run: podman pull docker.io/library/debian:bookworm-slim
-      - run: uv run pytest --cov
+      - run: uv run pytest tests/unit --cov
+      - run: uv run pytest tests/functional
