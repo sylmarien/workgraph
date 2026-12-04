@@ -19,7 +19,8 @@ An agent creates an issue by these rules. `docs/agents/issue-workflow.md` lists 
 - The body is the brief. The next agent of the pipeline reads it by its sections. No brief goes in a comment.
   - An `implement` issue holds `## Goal` (what to change and why), `## Done when`, and `## Fix` once the fix is chosen.
   - An `investigate` issue holds `## Goal` (why the answer is needed), `## Questions`, and `## Done when`. `## Questions` is a numbered list with one checkable question per item, and the verdict last when one is wanted. #460 shows the shape; its list "What the investigation answers" is `## Questions`.
-- The kind label is `implement` or `investigate`.
+  - A `refine` issue holds `## Goal` (what the decisions unblock), `## Decisions`, and `## Done when`. `## Decisions` is a numbered list with one decision per item, each one that only the human can make.
+- The kind label is `implement`, `investigate`, or `refine`.
 - The agent does not add the issue to the Project. The Project workflow "Auto-add to project" adds every new issue of workgraph.
 - The agent sets the priority only when the human names one, with `gh project item-edit 2 --owner sylmarien --url <issue URL> --field Priority --value <P0|P1|P2>`.
 
