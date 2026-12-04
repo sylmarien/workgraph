@@ -27,7 +27,6 @@ from tests.helpers import (
     read_node_run_file,
     read_project_journal,
     read_project_state,
-    remove_labelled_containers_at_teardown,
     set_up_agent_container_mounts,
     write_logging_podman_wrapper,
     write_user_configuration,
@@ -35,7 +34,7 @@ from tests.helpers import (
 )
 from workgraph.cli import main
 
-pytestmark = pytest.mark.usefixtures("podman_image_store")
+pytestmark = pytest.mark.usefixtures("remove_project_containers")
 
 # The `hard` workflow without its budget runs one command node `wait`.
 SLEEP_OVERRIDES: dict[str, object] = {"budget": None, "nodes.wait.command": "sleep 60"}
@@ -44,12 +43,6 @@ SLEEP_OVERRIDES: dict[str, object] = {"budget": None, "nodes.wait.command": "sle
 def list_home_directories(directory: Path) -> list[str]:
     """List the names of the node run home directories in the run record of the directory."""
     return sorted(path.name for path in (directory / RUN_STATE_DIR).glob("*.home"))
-
-
-@pytest.fixture(autouse=True)
-def remove_run_containers(project: Path, podman_image_store: None) -> Iterator[None]:
-    """Remove every container of the project's runs at teardown, so a failing test leaves none."""
-    yield from remove_labelled_containers_at_teardown(os.path.realpath(project))
 
 
 @contextlib.contextmanager

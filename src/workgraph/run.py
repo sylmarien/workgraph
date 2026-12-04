@@ -1473,8 +1473,8 @@ def _spawn(
     When the spent time reaches the hard limit, _spawn sends SIGINT to the process group of the
     spawn, waits up to _HARD_LIMIT_SIGINT_WAIT_SECONDS for the spawn to exit, and cancels it.
     An interrupt during the spawn or during this wait cancels the spawn at once, and _spawn raises
-    KeyboardInterrupt. _spawn also raises KeyboardInterrupt for a spawn that
-    _cancel_spawns_in_progress cancelled or refused.
+    KeyboardInterrupt. _spawn also raises KeyboardInterrupt for a spawn that _start_spawn
+    refuses, and for a spawn that ends while _SPAWNS_REFUSED is set.
     """
     hard_time_limit = run_context.hard_time_limit
     timeout = None if hard_time_limit is None else hard_time_limit - spent_time
@@ -1496,8 +1496,7 @@ def _spawn(
     finally:
         with _SPAWNS_IN_PROGRESS_LOCK:
             del _SPAWNS_IN_PROGRESS[process]
-    # A spawn that ended on its own before the cancellation keeps its result.
-    if _SPAWNS_REFUSED.is_set() and process.returncode == -signal.SIGKILL:
+    if _SPAWNS_REFUSED.is_set():
         raise KeyboardInterrupt
     return process
 

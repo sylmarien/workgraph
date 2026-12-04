@@ -12,7 +12,7 @@ import shutil
 import subprocess
 import threading
 import time
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -235,6 +235,22 @@ def set_up_agent_container_mounts(
     }
 
 
+def build_podman_only_path(tmp_path: Path) -> str:
+    """Create a directory that holds only a `podman` script and return it as a PATH value.
+
+    The script runs the real podman with the PATH of the test process.
+    """
+    podman_path = shutil.which("podman")
+    assert podman_path is not None
+    podman_only_directory = tmp_path / "podman-only-path"
+    podman_only_directory.mkdir()
+    write_executable(
+        podman_only_directory / "podman",
+        f'#!/bin/sh\nPATH={shlex.quote(os.environ["PATH"])} exec {shlex.quote(podman_path)} "$@"\n',
+    )
+    return str(podman_only_directory)
+
+
 def write_logging_podman_wrapper(directory: Path, podman_path: str, log_file: Path) -> None:
     """Write a `podman` wrapper in the directory that logs its arguments to the file, then runs podman."""
     directory.mkdir()
@@ -337,27 +353,6 @@ def is_container_running(container_name: str) -> bool:
         text=True,
     )
     return completed_process.returncode == 0 and completed_process.stdout.strip() == "true"
-
-
-def remove_labelled_containers_at_teardown(*directory_labels: str) -> Iterator[None]:
-    """Yield once, then remove the containers that carry each directory label."""
-    # A test may put a fake podman first on PATH, so the helper keeps the real path.
-    podman_path = shutil.which("podman")
-    assert podman_path is not None
-    yield
-    for directory_label in directory_labels:
-        subprocess.run(
-            [
-                podman_path,
-                "rm",
-                "-f",
-                "-t0",
-                "--filter",
-                f"label=workgraph.directory={directory_label}",
-            ],
-            check=True,
-            capture_output=True,
-        )
 
 
 def install_failing_podman(

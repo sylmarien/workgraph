@@ -6,7 +6,6 @@ import shlex
 import shutil
 import stat
 import subprocess
-from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
 from typing import NamedTuple
@@ -25,7 +24,6 @@ from tests.helpers import (
     is_container_running,
     list_run_containers,
     parse_environment,
-    remove_labelled_containers_at_teardown,
     start_labelled_container,
     write_and_load_workflow,
     write_logging_podman_wrapper,
@@ -50,15 +48,7 @@ from workgraph.user_configuration import UserConfiguration, load_user_configurat
 
 WORKFLOW_NAME = "contained"
 
-pytestmark = pytest.mark.usefixtures("podman_image_store")
-
-
-@pytest.fixture(autouse=True)
-def remove_test_containers(project: Path, podman_image_store: None) -> Iterator[None]:
-    """Remove the containers of the project and of its `-other` directory at teardown."""
-    yield from remove_labelled_containers_at_teardown(
-        os.path.realpath(project), f"{os.path.realpath(project)}-other"
-    )
+pytestmark = pytest.mark.usefixtures("remove_project_containers")
 
 
 def test_remove_leftover_containers_returns_no_container_without_a_container_of_the_directory(

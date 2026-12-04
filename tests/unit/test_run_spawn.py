@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import signal
+import socket
 import subprocess
 import threading
 import time
@@ -17,24 +18,32 @@ from typing import Any
 import pytest
 
 from tests.helpers import (
+    AGENT_CONTAINER_ACCESS,
     ANY_SPENT_SECONDS,
     COMMAND_END_FIELDS,
     FALLBACK_RESPONSES,
     FIXTURES_DIR,
     HARNESS_DONE_RESPONSES,
     PLANNER_DEFINITION,
+    READ_WRITE_DESTINATION,
     RUN_STATE_DIR,
+    VARIABLE_ENTRY_WITH_A_LITERAL_AND_A_RENAMED_HOST_VARIABLE,
     add_origin,
     build_amp_response,
     build_codex_response,
     build_outcome_response,
     build_pi_message_end,
+    build_podman_only_path,
     build_stop_event,
     find_event,
     find_event_index,
     find_flag_value,
+    find_logged_hooks_directory,
     find_run_record,
     init_repository,
+    install_logging_podman_wrapper,
+    list_env_file_memfd_descriptors,
+    list_run_containers,
     list_run_records,
     mask_durations,
     queue_agent_responses,
@@ -51,8 +60,11 @@ from tests.helpers import (
     read_spawn_prompts,
     remove_agent,
     send_signal_when_every_file_exists,
+    set_up_agent_container_mounts,
+    start_labelled_container,
     wait_until_process_group_ends,
     write_agent,
+    write_and_load_workflow,
     write_previous_run,
     write_rework_project,
     write_script,
@@ -71,7 +83,7 @@ from workgraph.run import (
     read_state,
     run_workflow,
 )
-from workgraph.workflow import load_workflow
+from workgraph.workflow import WorkflowDefinition, load_workflow
 
 AGENT_START_FIELDS = {"kind": "agent", "harness": "claude"}
 HEAD_PATTERN = re.compile("[0-9a-f]{40}")
@@ -179,6 +191,27 @@ def default_sigint_handler() -> Iterator[None]:
     previous_handler = signal.signal(signal.SIGINT, signal.default_int_handler)
     yield
     signal.signal(signal.SIGINT, previous_handler)
+
+
+def load_command_workflow(project: Path, command: str, access: list[str]) -> WorkflowDefinition:
+    """Write and load the workflow whose one command node `check` has the command and the access."""
+    return write_and_load_workflow(
+        project,
+        "command_with_access",
+        {"nodes.check.command": command, "nodes.check.access": access},
+    )
+
+
+def assert_run_ends_with_spawn_failure(
+    workflow: WorkflowDefinition, capsys: pytest.CaptureFixture[str], message: str
+) -> None:
+    """Run the workflow of load_command_workflow and assert that `check` ends with the spawn failure."""
+    with pytest.raises(NodeFailure) as error_info:
+        run_workflow("command_with_access", workflow, "input", Path())
+    assert str(error_info.value) == message
+    assert read_masked_output(capsys) == ("check: failure\nfailure at check · spent Ns\n", "")
+    assert find_event(Path(), "check#1", "end")["failure"] == message
+    assert read_project_state()["stopped"] == "failure"
 
 
 def test_run_names_the_run_record_folder_with_the_utc_start_time_the_workflow_and_four_hex_characters(  # noqa: E501
@@ -1942,3 +1975,288 @@ def test_a_failed_replace_keeps_the_previous_state_and_leaves_no_temporary_file(
         "run_record": str(run_record),
     }
     assert list_file_names(RUN_STATE_DIR) == ["state.json"]
+
+
+def test_a_command_node_run_in_a_container_receives_its_variables_and_leaves_no_env_file_open(
+    project: Path,
+    home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    remove_project_containers: None,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("WG_HOST_SOURCE", "host source value")
+    write_user_configuration(
+        home, "podman", {"variables": VARIABLE_ENTRY_WITH_A_LITERAL_AND_A_RENAMED_HOST_VARIABLE}
+    )
+    workflow = load_command_workflow(project, "printenv WG_LITERAL WG_RENAMED", ["probe-variables"])
+    run_workflow("command_with_access", workflow, "input", Path())
+    assert read_masked_output(capsys) == ("check: pass\nEND · spent Ns\n", "")
+    assert read_node_run_file("check#1", "stdout") == "literal value\nhost source value\n"
+    assert read_node_run_file("check#1", "stderr") == ""
+    assert list_env_file_memfd_descriptors() == set()
+    assert not (RUN_STATE_DIR / "check#1.home").exists()
+
+
+def test_a_run_in_podman_journals_what_it_skips_and_removes_before_its_first_node_run(
+    project: Path,
+    home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    remove_project_containers: None,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.delenv("WG_MISSING", raising=False)
+    missing_source = tmp_path / "missing"
+    write_user_configuration(
+        home,
+        "podman",
+        {
+            "mounts": {"cache": {"source": str(missing_source), "mode": "ro", "optional": True}},
+            "variables": {
+                "token": {"optional": True, "set": {"WG_TOKEN": {"source": "WG_MISSING"}}}
+            },
+        },
+    )
+    workflow = load_command_workflow(project, "true", ["cache", "token"])
+    leftover_container_name = start_labelled_container(
+        os.path.realpath(project), node_run_name="check#1"
+    )
+    run_workflow("command_with_access", workflow, "input", Path())
+    assert read_masked_output(capsys) == ("check: pass\nEND · spent Ns\n", "")
+    events = read_journal_events()
+    assert [event["event"] for event in events] == [
+        "run",
+        "mount_skipped",
+        "variable_skipped",
+        "container_removed",
+        "start",
+        "end",
+        "stop",
+    ]
+    assert events[1:4] == [
+        {"event": "mount_skipped", "mount": "cache", "source": str(missing_source)},
+        {
+            "event": "variable_skipped",
+            "entry": "token",
+            "variable": "WG_TOKEN",
+            "source": "WG_MISSING",
+        },
+        {"event": "container_removed", "container": leftover_container_name, "node_run": "check#1"},
+    ]
+    assert list_run_containers(project) == []
+
+
+def test_an_interrupt_removes_the_container_of_a_command_node_run(
+    project: Path,
+    home: Path,
+    tmp_path: Path,
+    remove_project_containers: None,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    source = tmp_path / "source"
+    source.mkdir()
+    write_user_configuration(
+        home,
+        "podman",
+        {
+            "mounts": {
+                "data": {"source": str(source), "mode": "rw", "destination": READ_WRITE_DESTINATION}
+            }
+        },
+    )
+    workflow = load_command_workflow(
+        project, f"sh -c 'touch {READ_WRITE_DESTINATION}/started; exec sleep 60'", ["data"]
+    )
+    send_signal_when_every_file_exists([source / "started"], signal.SIGINT)
+    with pytest.raises(KeyboardInterrupt):
+        run_workflow("command_with_access", workflow, "input", Path())
+    assert read_masked_output(capsys) == ("interrupted at check · spent Ns\n", "")
+    assert list_run_containers(project) == []
+    assert not (RUN_STATE_DIR / "check#1.home").exists()
+    assert read_project_state()["stopped"] == "interrupted"
+
+
+def test_a_node_run_with_hosts_gets_a_proxy_that_journals_a_denial_and_closes_with_the_spawn(
+    project: Path,
+    home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    remove_project_containers: None,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    podman_log = install_logging_podman_wrapper(tmp_path, monkeypatch)
+    write_user_configuration(home, "podman", {"networks": {"web": {"hosts": ["pinned.invalid"]}}})
+    # The command prints the proxy URL, then the status line of a CONNECT to a host outside the rule.
+    workflow = load_command_workflow(
+        project,
+        """bash -c 'echo "$HTTPS_PROXY"; exec 3<>"/dev/tcp/127.0.0.1/${HTTPS_PROXY##*:}";"""
+        """ printf "CONNECT denied.invalid:443 HTTP/1.1\\r\\n\\r\\n" >&3; head -n 1 <&3'""",
+        ["web"],
+    )
+    run_workflow("command_with_access", workflow, "input", Path())
+    assert read_masked_output(capsys) == ("check: pass\nEND · spent Ns\n", "")
+    assert read_node_run_file("check#1", "stderr") == ""
+    proxy_url, status_line = read_node_run_file("check#1", "stdout").splitlines()
+    proxy_url_match = re.fullmatch(r"http://127\.0\.0\.1:(\d+)", proxy_url)
+    assert proxy_url_match is not None
+    assert status_line == "HTTP/1.1 403 Forbidden"
+    assert [event for event in read_journal_events() if event["event"] == "network_denied"] == [
+        {"event": "network_denied", "node": "check#1", "host": "denied.invalid", "port": 443}
+    ]
+    with pytest.raises(ConnectionRefusedError):
+        socket.create_connection(("127.0.0.1", int(proxy_url_match.group(1))), timeout=5)
+    assert not find_logged_hooks_directory(podman_log).exists()
+
+
+def test_a_node_run_with_hosts_without_ip_on_path_is_a_spawn_failure(
+    project: Path,
+    home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    remove_project_containers: None,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    write_user_configuration(home, "podman", {"networks": {"web": {"hosts": ["pinned.invalid"]}}})
+    workflow = load_command_workflow(project, "true", ["web"])
+    monkeypatch.setenv("PATH", build_podman_only_path(tmp_path))
+    assert_run_ends_with_spawn_failure(
+        workflow, capsys, "node 'check': spawn failure: a node run with hosts needs ip on PATH"
+    )
+
+
+def test_a_host_entry_port_that_is_a_loopback_port_is_a_spawn_failure_naming_the_lowest_one(
+    project: Path, home: Path, remove_project_containers: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    network_with_two_conflicting_ports = {
+        "hosts": ["pinned.invalid:9090", "pinned.invalid:8080"],
+        "loopback_ports": [9090, 8080],
+    }
+    write_user_configuration(
+        home, "podman", {"networks": {"web": network_with_two_conflicting_ports}}
+    )
+    workflow = load_command_workflow(project, "true", ["web"])
+    assert_run_ends_with_spawn_failure(
+        workflow,
+        capsys,
+        "node 'check': spawn failure: host entry port 8080 is a loopback port of the node run",
+    )
+
+
+def test_a_host_entry_port_that_is_the_proxy_port_is_a_spawn_failure_and_closes_the_proxy(
+    project: Path,
+    home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    remove_project_containers: None,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with socket.create_server(("127.0.0.1", 0)) as proxy_listener:
+        proxy_port = proxy_listener.getsockname()[1]
+        write_user_configuration(
+            home, "podman", {"networks": {"web": {"hosts": [f"pinned.invalid:{proxy_port}"]}}}
+        )
+        workflow = load_command_workflow(project, "true", ["web"])
+        # The proxy of the run gets the listener that the test binds.
+        monkeypatch.setattr(socket, "create_server", lambda address: proxy_listener)
+        assert_run_ends_with_spawn_failure(
+            workflow,
+            capsys,
+            f"node 'check': spawn failure: host entry port {proxy_port} is the proxy port",
+        )
+        with pytest.raises(ConnectionRefusedError):
+            socket.create_connection(("127.0.0.1", proxy_port), timeout=5)
+
+
+@pytest.mark.parametrize(
+    ("command", "reason"),
+    [
+        pytest.param("workgraph-no-such-cmd", "No such file or directory", id="catatonit"),
+        pytest.param("sh -c 'echo \"Error: probe\" >&2; exit 125'", "probe", id="podman"),
+    ],
+)
+def test_a_container_start_failure_on_the_first_stderr_line_is_a_spawn_failure(
+    project: Path,
+    home: Path,
+    remove_project_containers: None,
+    capsys: pytest.CaptureFixture[str],
+    command: str,
+    reason: str,
+) -> None:
+    write_user_configuration(home, "podman")
+    workflow = load_command_workflow(project, command, [])
+    assert_run_ends_with_spawn_failure(workflow, capsys, f"node 'check': spawn failure: {reason}")
+
+
+def test_a_command_that_fails_in_a_container_hands_off_its_exit_code_and_output(
+    project: Path, home: Path, remove_project_containers: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_user_configuration(home, "podman")
+    workflow = load_command_workflow(project, "sh -c 'echo broken >&2; exit 1'", [])
+    run_workflow("command_with_access", workflow, "input", Path())
+    assert read_masked_output(capsys) == ("check: fail\nEND · spent Ns\n", "")
+    [run_record] = list_run_records()
+    end_event = find_event(Path(), "check#1", "end")
+    assert end_event["outcome"] == "fail"
+    assert end_event["handoff"] == (
+        "sh -c 'echo broken >&2; exit 1'\n"
+        "exit 1\n"
+        f"{run_record / 'check#1.stdout'}\n"
+        f"{run_record / 'check#1.stderr'}\n"
+        "\n"
+        "stderr:\n"
+        "broken"
+    )
+
+
+def test_a_codex_agent_node_run_in_a_container_reads_its_outcome_schema_and_cannot_write_it(
+    project: Path,
+    home: Path,
+    tmp_path: Path,
+    fake_codex: None,
+    remove_project_containers: None,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    init_repository(project)
+    harness_script = (
+        'for argument in "$@"; do '
+        'if [ "$previous" = --output-schema ]; then schema="$argument"; fi; '
+        'previous="$argument"; done; '
+        'cat "$schema" > schema.txt; '
+        'if { echo x >> "$schema"; } 2>/dev/null; then echo written; else echo refused; fi'
+        " > schema-write.txt; "
+        'exec codex "$@"'
+    )
+    write_user_configuration(
+        home,
+        "podman_harnesses",
+        {
+            "harnesses": {"codex": ["sh", "-c", harness_script, "sh"]},
+            "mounts": set_up_agent_container_mounts("codex", tmp_path / "codex-home"),
+        },
+    )
+    queue_responses(project, build_codex_response("done"))
+    workflow = write_and_load_workflow(
+        project,
+        "agents",
+        {
+            "defaults.harness": "codex",
+            "defaults.model": "gpt-5.6-sol",
+            "defaults.access": AGENT_CONTAINER_ACCESS,
+        },
+    )
+    run_workflow("agents", workflow, "issue #9", Path())
+    assert read_masked_output(capsys) == ("plan: done\nEND · spent Ns\n", "")
+    assert read_spawn_prompts(project, "codex") == ["issue #9"]
+    assert read_node_run_file("plan#1", "stderr") == ""
+    assert json.loads((project / "schema.txt").read_text()) == {
+        "type": "object",
+        "properties": {
+            "outcome": {"enum": ["done"]},
+            "handoff": {
+                "type": ["string", "null"],
+                "description": "Optional free text delivered to the next node of the workflow.",
+            },
+        },
+        "required": ["outcome", "handoff"],
+        "additionalProperties": False,
+    }
+    assert (project / "schema-write.txt").read_text() == "refused\n"
