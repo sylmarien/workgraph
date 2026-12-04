@@ -31,8 +31,10 @@ from tests.helpers import (
     add_origin,
     build_amp_response,
     build_codex_response,
+    build_copilot_response,
     build_outcome_response,
     build_pi_message_end,
+    build_pi_response,
     build_podman_only_path,
     build_stop_event,
     find_event,
@@ -815,14 +817,27 @@ def test_agent_node_runs_keep_the_raw_stream_json(
 
 
 def test_start_events_record_the_harness_the_node_run_resolves(
-    project: Path, fake_claude: None, fake_codex: None, capsys: pytest.CaptureFixture[str]
+    project: Path,
+    fake_claude: None,
+    fake_codex: None,
+    fake_pi: None,
+    fake_copilot: None,
+    fake_amp: None,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     write_workflow(project, "mixed_harnesses")
-    queue_responses(project, build_outcome_response("done"), build_codex_response("done"))
+    queue_responses(
+        project,
+        build_outcome_response("done"),
+        build_codex_response("done"),
+        build_pi_response("done"),
+        build_copilot_response("done"),
+        build_amp_response("done"),
+    )
     workflow = load_workflow("mixed_harnesses", Path())
     run_workflow("mixed_harnesses", workflow, "input", Path())
     assert read_masked_output(capsys) == (
-        "plan: done\nbuild: done\nEND · spent Ns\n",
+        "plan: done\nbuild: done\nreview: done\ndocument: done\nship: done\nEND · spent Ns\n",
         "",
     )
     harnesses = {
@@ -830,7 +845,13 @@ def test_start_events_record_the_harness_the_node_run_resolves(
         for event in read_journal_events()
         if event["event"] == "start"
     }
-    assert harnesses == {"plan#1": "claude", "build#1": "codex"}
+    assert harnesses == {
+        "plan#1": "claude",
+        "build#1": "codex",
+        "review#1": "pi",
+        "document#1": "copilot",
+        "ship#1": "amp",
+    }
 
 
 def test_node_runs_read_no_stdin(

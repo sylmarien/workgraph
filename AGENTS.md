@@ -70,8 +70,10 @@ A module-level name of `src/workgraph/` is a function, a class, or a constant th
 ## Testing
 
 - `uv run pytest tests/unit` runs the unit tests.
+- `uv run pytest tests/unit --cov` runs the unit tests and enforces the coverage floor.
 - `uv run pytest tests/functional` runs the functional tests.
-- `uv run pytest --cov` runs both suites and enforces the coverage floor.
 - `pytest-timeout` fails a test after 30 s. The CI `gate` job ends after 10 minutes.
+
+The unit suite alone enforces 100% line and branch coverage, and the functional suite enforces only that its scenarios pass. A functional test runs the `workgraph` executable of the project environment as a subprocess, one subprocess per CLI call.
 
 Unit tests live in `tests/unit/`. Functional tests live in `tests/functional/`. A test imports shared test code from `tests.helpers` only. The test policy is `docs/adr/0002-test-policy.md`.

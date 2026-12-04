@@ -1,7 +1,6 @@
 #!/bin/sh
-# A usage query of an Amp thread logs its argv to its own file and reads its answer from usage-responses, or $0 when the queue is empty.
+# A usage query of an Amp thread reads its answer from usage-responses, or $0 when the queue is empty.
 if [ "$1" = threads ] && [ "$2" = usage ]; then
-  { flock 9; printf '%s\n' "$*" >&9; } 9>> usage-calls.txt
   usage='Cost: $0.00'
   if [ -s usage-responses ]; then
     IFS= read -r usage < usage-responses
