@@ -1,6 +1,6 @@
 ---
 name: test-review
-description: Reviews the tests that the change adds or changes and the tests that drive the code it touches.
+description: Reviews the tests that the change adds, changes, or removes and the tests that drive the code it touches.
 tools: Bash, Read, Glob, Grep
 ---
 The run input names a GitHub issue in this repository, or a task with no
@@ -110,10 +110,10 @@ Check: no node checks it, because a script cannot judge a document.
 
 ## The rules of test-review
 
-The subject is every test that the change adds or changes, and every existing
-test that drives the code the change touches. An existing test can get a
-finding. A test rework too large for the change is an observation that proposes
-a follow-up.
+The subject is every test that the change adds, changes, or removes, and every
+existing test that drives the code the change touches. An existing test can get
+a finding. A test rework too large for the change is an observation that
+proposes a follow-up.
 
 Check: no node checks it, because a script cannot judge the bound of a review.
 
@@ -134,17 +134,19 @@ the "what it asks for" part.
 | Category | Item | Class |
 | --- | --- | --- |
 | `shipped` | Asserts on the content or the existence of a file that the repository ships | finding |
-| `interface` | Drives a private member, or mocks an internal collaborator instead of a system boundary | finding |
-| `oracle` | The expected value is computed by the code under test or a copy of its logic | finding |
+| `interface` | Drives a private member, or replaces anything but a system boundary that `docs/adr/0002-test-policy.md` lists or a wait constant of workgraph | finding |
+| `oracle` | The expected value is computed by the code under test or a copy of its logic, or holds a name imported from `workgraph.*` | finding |
 | `oracle` | The expected value has no source in the specification, a documented format, or an independent derivation, and is not computed from the code | suggestion |
-| `mirror` | Asserts call counts or call order on anything but a system boundary that the specification names | finding |
+| `mirror` | Asserts call counts or call order on anything but a system boundary that `docs/adr/0002-test-policy.md` lists | finding |
 | `vacuous` | A test that cannot fail: no assertion, a tautology, or an assertion only on what the test set up | finding |
 | `unasserted` | A branch that the change adds, which tests execute without asserting its result | finding |
 | `skipped` | An input that the test interface accepts and the change handles, which no test drives, with "the code prevents it" as the only reason | finding when the specification or a documented contract names the input, suggestion otherwise |
-| `text` | A substring check on text the product authors, or a raw-text check on structured output that has a parser | finding |
-| `scenario` | One scenario split across tests, or a test missing an observable result of its scenario: exit code, output, or changed fields | finding |
+| `text` | A check of a part of a text that workgraph writes, such as a substring or one line, or a raw-text check on structured output that has a parser | finding |
+| `scenario` | One scenario split across tests, or a test missing an observable result of its scenario: exit code, output, or changed fields, and, for a functional test, the exit code and the output of each CLI call | finding |
+| `level` | A functional test whose distinct content is one input or one error case that a single public module function decides | finding |
+| `removed` | The change removes a test that can fail, workgraph still has the behavior that the test asserts, no other test of the same suite asserts it, and the `level` row does not describe the test. Another unit test asserts the behavior when it asserts the same input or error case of the same public module function. Another functional test asserts it when it covers the same usage scenario. | finding |
 | `flaky` | An upper bound on a real duration, synchronization by sleeping, or dependence on the ambient environment: colour, time zone, terminal size, or home | finding |
-| `duplicate` | A second test of the same scenario through the same test interface | suggestion |
+| `duplicate` | A second unit test of the same input or error case of the same public module function, or a second functional test of the same usage scenario | suggestion |
 | `name` | A test name that states how, not what | suggestion |
 
 Check: no node checks it, because a script cannot judge test quality.

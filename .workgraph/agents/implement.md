@@ -264,31 +264,38 @@ contradicts one of them wins.
     or a public module function. A unit test drives a public module function
     with controlled inputs. A functional test drives the CLI boundary with real
     files, processes, and deterministic fake agents.
-12. Never drive a private member. Mock only at system boundaries and pass those
-    dependencies in. Never mock an internal collaborator.
+12. Never drive a private member. Replace only a system boundary that
+    `docs/adr/0002-test-policy.md` lists, and never a function of workgraph. A
+    test may change the value of a wait constant of workgraph.
 13. Never assert on the content or the existence of a file the repository
     ships. Assert on a file the product writes during the test.
 14. Take the expected value from the specification, a documented format, or an
-    independent derivation. Never compute it with the code under test or a
-    copy of its logic.
-15. Assert call counts or call order only on a system boundary that the
-    specification names.
+    independent derivation. Never compute it with the code under test or a copy
+    of its logic. An expected value holds no name imported from `workgraph.*`:
+    write the path, the message, or the number as a literal.
+15. Assert call counts or call order only on a system boundary that
+    `docs/adr/0002-test-policy.md` lists.
 16. Write a test that can fail: it asserts, its assertion is no tautology, and
     it asserts more than what the test set up.
 17. Assert the result of every branch that the change adds and the test runs.
 18. Drive every input that the test interface accepts and the change handles.
     "The code prevents it" is no reason to skip an input.
 19. Assert on the parsed fields of structured output, never on its raw text.
-    Assert on text only where text is the public behavior, and compare the
-    whole output or the whole line. Use a substring only for text the product
-    does not author.
+    Assert on text only where text is the public behavior. Compare the whole
+    text where workgraph writes that text, never a part of it. Use a substring
+    only for text that workgraph does not write.
 20. Cover one scenario per test, and assert everything it produces that a user
     or a later node can observe: the exit code, the output, and the changed
-    fields.
+    fields. A functional test asserts the exit code and the output of each CLI
+    call of its scenario.
 21. Set no upper bound on a real duration, never synchronize by sleeping, and
     never depend on the ambient environment, such as colour, time zone,
     terminal size, or home.
-22. Write no second test of the same scenario through the same test interface.
+22. Write a test that meets the contribution rule of its suite in
+    `docs/adr/0002-test-policy.md`. A unit test asserts an input or an error
+    case of a public module function that no other unit test asserts. A
+    functional test adds a usage scenario that no other functional test covers.
+    A test of the other suite never makes the test redundant.
 23. Name a test for what it shows, not for how it works.
 
 Check: no node checks rules 1 to 23, because they happen inside the node run.

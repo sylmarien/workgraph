@@ -137,7 +137,14 @@ The heading `## Implementation Plan` follows, then:
      ones, with exact names and types;
    - `- criteria: AC<n>, AC<m>`, or `- criteria: none: <reason>`;
    - `- tests: …`, or `- tests: none: <reason>`. The line names the test
-     interface of each test, its exact name or arguments, and its test file.
+     interface of each test, its exact name or arguments, and its test file. The
+     plan chooses the test interface and the test file of each test by the rule
+     of `docs/adr/0002-test-policy.md` on the choice between a unit test and a
+     functional test. Each test that the line lists meets the contribution rule
+     of its suite in `docs/adr/0002-test-policy.md`. A unit test asserts an
+     input or an error case of a public module function that no other unit test
+     asserts, and a functional test adds a usage scenario that no other
+     functional test covers.
 
 A task runs the repository's targeted test command on the task's test file.
 Read that command from `AGENTS.md`, then from the tool configuration.
@@ -159,7 +166,10 @@ Check: `validate-plan` checks:
 No node checks the absence of line numbers, because a script cannot tell a
 line number from another number after a colon. No node checks the content of
 the fields and the tasks, the test command, or a reference to a name that no
-task defines, because a script cannot judge the meaning of the plan.
+task defines, because a script cannot judge the meaning of the plan. No node
+checks the choice between a unit test and a functional test or the
+contribution of a test, because a script cannot judge which function decides
+a case or which behavior a test asserts.
 
 ## Writing rules
 
