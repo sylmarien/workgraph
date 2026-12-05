@@ -32,6 +32,11 @@ DECISION_STYLE = {"accept": "green", "reject": "red"}
 POLL_INTERVAL = 0.5
 # The bound in seconds of the start wait, from the command's first read of the run record.
 _RUN_START_WAIT_SECONDS: float = 10.0
+# The marker text of each journal event kind that separates two spawns of a node run.
+_MARKER_TEXT_BY_EVENT_KIND = {
+    "fallback": "FALLBACK → fresh spawn",
+    "outcome_request": "OUTCOME REQUEST → same session",
+}
 
 Event = dict[str, Any]
 # A str prints verbatim; a Text renders through rich.
@@ -89,6 +94,7 @@ class RunRecord:
         # The stop or resume event that cut each node run: it follows the start without an end.
         self.cutting_events: dict[str, Event] = {}
         self.fallback_events: dict[str, Event] = {}
+        self.outcome_request_events: dict[str, Event] = {}
         self.read_events()
         if self._read_state_of_run_record() is None or not self.events:
             raise no_run_error
@@ -114,6 +120,8 @@ class RunRecord:
                     self.end_events[event["node"]] = event
                 elif event["event"] == "fallback":
                     self.fallback_events[event["node"]] = event
+                elif event["event"] == "outcome_request":
+                    self.outcome_request_events[event["node"]] = event
                 elif event["event"] in ("stop", "resume"):
                     self.cutting_events.update(
                         (node_run_name, event)
@@ -239,11 +247,7 @@ def follow_node(directory: Path, node_run_identifier: str, raw: bool) -> Iterato
     yield from _render_section("input", _render_input(record.events[0]["input"], start_event))
     yield _render_heading("stdout")
     output_readers = (
-        None
-        if start_event["kind"] == "map"
-        else _open_outputs(
-            record, node_run_name, resumed_spawn=node_run_name in record.fallback_events
-        )
+        None if start_event["kind"] == "map" else _open_first_spawn_outputs(record, node_run_name)
     )
     if output_readers is None:
         yield Text("(none: map node)", GREY)
@@ -261,17 +265,18 @@ def _follow_node_run_output(
     output_readers: tuple[_LineReader, _LineReader] | None,
     raw: bool,
 ) -> Iterator[Line]:
-    """Yield the node run output and the fallback marker until the node run ends or the run stops."""
+    """Yield the node run output and the markers until the node run ends or the run stops."""
     transcript_harness = record.find_transcript_harness(node_run_name, raw)
-    markers_rendered = False
+    rendered_marker_count = 0
     while True:
-        fallback_event = record.fallback_events.get(node_run_name)
-        if output_readers is not None and fallback_event is not None and not markers_rendered:
-            yield from _render_new_output(output_readers, transcript_harness, True)
-            yield _render_fallback_text(fallback_event, with_error=True)
-            yield StderrLine(_render_fallback_text(fallback_event, with_error=False).plain + "\n")
-            output_readers = _open_outputs(record, node_run_name)
-            markers_rendered = True
+        if output_readers is not None:
+            marker_events = [event for _, event in _list_spawns(record, node_run_name) if event]
+            for marker_event in marker_events[rendered_marker_count:]:
+                yield from _render_new_output(output_readers, transcript_harness, True)
+                yield _render_marker_text(marker_event, with_error=True)
+                yield StderrLine(_render_marker_text(marker_event, with_error=False).plain + "\n")
+                output_readers = _open_outputs_after_marker(record, node_run_name, marker_event)
+            rendered_marker_count = len(marker_events)
         output_complete = node_run_name in record.end_events or record.stop_event is not None
         if output_readers is not None:
             yield from _render_new_output(output_readers, transcript_harness, output_complete)
@@ -371,36 +376,32 @@ def _render_status(record: RunRecord, node_run_name: str, now: datetime | None) 
 def _render_stream_body(
     record: RunRecord, node_run_name: str, stream: str, transcript_harness: Harness | None
 ) -> Sequence[Line]:
-    """Return one stream of a node run whole; after a fallback, both spawns around the marker.
+    """Return one stream of a node run whole: every spawn in spawn order, with the markers.
 
-    An empty file renders as `(empty)`; after a fallback, a spawn that wrote nothing renders
-    as no line at all.
+    A single spawn that wrote nothing renders as `(empty)`; of several spawns, one that wrote
+    nothing renders as no line at all.
     """
-    output_lines = _open_output(record, node_run_name, stream).read_lines(include_partial=True)
-    fallback_event = record.fallback_events.get(node_run_name)
-    if fallback_event is None:
-        if not output_lines:
+    spawns = _list_spawns(record, node_run_name)
+    body: list[Line] = []
+    for spawn_file_prefix, marker_event in spawns:
+        output = _open_output(record, node_run_name, stream, spawn_file_prefix)
+        output_lines = output.read_lines(include_partial=True)
+        if len(spawns) == 1 and not output_lines:
             return [Text("(empty)", GREY)]
-        return _render_output_lines(output_lines, transcript_harness)
-    resumed_lines = _open_output(record, node_run_name, stream, resumed_spawn=True).read_lines(
-        include_partial=True
-    )
-    return [
-        *_render_output_lines(resumed_lines, transcript_harness),
-        _render_fallback_text(fallback_event, with_error=stream == "stdout"),
-        *_render_output_lines(output_lines, transcript_harness),
-    ]
+        body.extend(_render_output_lines(output_lines, transcript_harness))
+        if marker_event is not None:
+            body.append(_render_marker_text(marker_event, with_error=stream == "stdout"))
+    return body
 
 
 def _render_permission_denials(record: RunRecord, node_run_name: str) -> list[Line]:
-    """Render the permission denials of a Claude agent node run, resumed spawn first."""
+    """Render the permission denials of a Claude agent node run, in spawn order."""
     start_event = record.start_events[node_run_name]
     if start_event["kind"] != "agent" or start_event["harness"] != "claude":
         return []
-    fell_back = node_run_name in record.fallback_events
     denial_rows: list[Line] = []
-    for resumed_spawn in (True, False) if fell_back else (False,):
-        stdout = _open_output(record, node_run_name, "stdout", resumed_spawn)
+    for spawn_file_prefix, _ in _list_spawns(record, node_run_name):
+        stdout = _open_output(record, node_run_name, "stdout", spawn_file_prefix)
         denial_rows.extend(claude.read_permission_denials(stdout.read_lines(include_partial=True)))
     return _render_section("permission denials", denial_rows)
 
@@ -465,8 +466,8 @@ class _JournalRenderer:
 
         The remaining output of a node run, a trailing partial line included, precedes its
         end line, or the resume or stop line that follows its interruption. With include_partial,
-        a trailing partial line of a node run in progress renders as a line. The resumed
-        spawn's remaining output precedes the fallback marker.
+        a trailing partial line of a node run in progress renders as a line. The remaining
+        output of a spawn precedes the marker line that follows it.
         """
         for event in self.record.events[self.rendered_event_count :]:
             if not self.with_nodes:
@@ -477,8 +478,8 @@ class _JournalRenderer:
                     closing_node_runs = [event["node"]]
                 case "resume" | "stop":
                     closing_node_runs = list(self.output_readers)
-                case "fallback":
-                    yield from self._render_resumed_spawn_after_fallback(event["node"])
+                case "fallback" | "outcome_request":
+                    yield from self._render_spawn_before_marker(event["node"], event)
                     closing_node_runs = []
                 case _:
                     closing_node_runs = []
@@ -490,21 +491,23 @@ class _JournalRenderer:
                     del self.output_readers[node_run_name]
             yield _render_origin(_WORKGRAPH_ORIGIN).append_text(self._render_row(event))
             if event["event"] == "start" and event["kind"] != "map":
-                self.output_readers[event["node"]] = _open_outputs(
-                    self.record,
-                    event["node"],
-                    resumed_spawn=event["node"] in self.record.fallback_events,
+                self.output_readers[event["node"]] = _open_first_spawn_outputs(
+                    self.record, event["node"]
                 )
         self.rendered_event_count = len(self.record.events)
         for node_run_name, output_readers in self.output_readers.items():
             yield from self._render_output(node_run_name, output_readers, include_partial)
 
-    def _render_resumed_spawn_after_fallback(self, node_run_name: str) -> Iterator[Text]:
-        """Render the resumed spawn's remaining output, then hold the fresh spawn's files."""
+    def _render_spawn_before_marker(
+        self, node_run_name: str, marker_event: Event
+    ) -> Iterator[Text]:
+        """Render the remaining output of the spawn before a marker, then hold the next spawn's files."""
         yield from self._render_output(
             node_run_name, self.output_readers[node_run_name], include_partial=True
         )
-        self.output_readers[node_run_name] = _open_outputs(self.record, node_run_name)
+        self.output_readers[node_run_name] = _open_outputs_after_marker(
+            self.record, node_run_name, marker_event
+        )
 
     def _render_output(
         self,
@@ -542,8 +545,8 @@ class _JournalRenderer:
                 event_text = _render_end_row_text(record, event)
             case "limit":
                 event_text = Text(f"{event['node']}: LIMIT → {event['target']}", "yellow")
-            case "fallback":
-                event_text = _render_fallback_text(
+            case "fallback" | "outcome_request":
+                event_text = _render_marker_text(
                     event, with_error=True, prefix=f"{event['node']}: "
                 )
             case "resume":
@@ -603,22 +606,53 @@ def _render_resume_row_text(event: Event, stopped_at_node: str) -> Text:
     return event_text
 
 
-def _open_outputs(
-    record: RunRecord, node_run_name: str, resumed_spawn: bool = False
+def _list_spawns(record: RunRecord, node_run_name: str) -> list[tuple[str, Event | None]]:
+    """Return the file prefix of each spawn and the event whose marker follows it, in spawn order."""
+    earlier_spawns = [
+        (spawn_file_prefix, marker_events[node_run_name])
+        for spawn_file_prefix, marker_events in (
+            ("resume.", record.fallback_events),
+            ("no-outcome.", record.outcome_request_events),
+        )
+        if node_run_name in marker_events
+    ]
+    return [*earlier_spawns, ("", None)]
+
+
+def _open_first_spawn_outputs(
+    record: RunRecord, node_run_name: str
 ) -> tuple[_LineReader, _LineReader]:
-    """Return the readers of a node run's stdout and stderr, or of its resumed spawn's."""
+    """Return the output readers of a node run's first spawn."""
+    first_spawn_file_prefix, _ = _list_spawns(record, node_run_name)[0]
+    return _open_outputs(record, node_run_name, first_spawn_file_prefix)
+
+
+def _open_outputs_after_marker(
+    record: RunRecord, node_run_name: str, marker_event: Event
+) -> tuple[_LineReader, _LineReader]:
+    """Return the output readers of the spawn that follows a marker."""
+    spawns = _list_spawns(record, node_run_name)
+    events_after_spawns = [event for _, event in spawns]
+    next_spawn_file_prefix, _ = spawns[events_after_spawns.index(marker_event) + 1]
+    return _open_outputs(record, node_run_name, next_spawn_file_prefix)
+
+
+def _open_outputs(
+    record: RunRecord, node_run_name: str, spawn_file_prefix: str
+) -> tuple[_LineReader, _LineReader]:
+    """Return the readers of the stdout and stderr of one spawn of a node run."""
     return (
-        _open_output(record, node_run_name, "stdout", resumed_spawn),
-        _open_output(record, node_run_name, "stderr", resumed_spawn),
+        _open_output(record, node_run_name, "stdout", spawn_file_prefix),
+        _open_output(record, node_run_name, "stderr", spawn_file_prefix),
     )
 
 
 def _open_output(
-    record: RunRecord, node_run_name: str, stream: str, resumed_spawn: bool = False
+    record: RunRecord, node_run_name: str, stream: str, spawn_file_prefix: str
 ) -> _LineReader:
     """Return the reader of one node run output file; a missing file is an error."""
     output_path = build_run_record_file_path(
-        record.run_record, node_run_name, f"resume.{stream}" if resumed_spawn else stream
+        record.run_record, node_run_name, f"{spawn_file_prefix}{stream}"
     )
     try:
         return _LineReader(output_path)
@@ -769,12 +803,12 @@ def _format_interrupted_text(record: RunRecord, node_run_name: str) -> str:
     return f"interrupted  {duration}"
 
 
-def _render_fallback_text(fallback_event: Event, with_error: bool, prefix: str = "") -> Text:
-    """Render the fallback marker; with_error appends the resumed spawn's error."""
-    fallback_text = Text(f"{prefix}FALLBACK → fresh spawn", "yellow")
+def _render_marker_text(marker_event: Event, with_error: bool, prefix: str = "") -> Text:
+    """Render the marker of a `fallback` or `outcome_request` event; with_error appends its error."""
+    marker_text = Text(f"{prefix}{_MARKER_TEXT_BY_EVENT_KIND[marker_event['event']]}", "yellow")
     if with_error:
-        fallback_text.append(f"  {fallback_event['error']}", GREY)
-    return fallback_text
+        marker_text.append(f"  {marker_event['error']}", GREY)
+    return marker_text
 
 
 def _render_end_text(record: RunRecord, node_run_name: str) -> Text:

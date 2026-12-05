@@ -13,10 +13,11 @@ access reaches.
 
 With sandboxing `"podman"`, every spawn of an agent node, a command node, and a
 script node runs in a container: the first spawn, the resumed spawn, the fresh
-spawn of a fallback, and the spawns of fanned-out node runs. Each spawn gets its
-own container and its own home directory of the node run. workgraph deletes the
-home directory of a resumed spawn before the fresh spawn of its fallback starts.
-The spawn runs the following command.
+spawn of a fallback, the [outcome request](workflow-files.md#agent-sessions),
+and the spawns of fanned-out node runs. Each spawn gets its own container and its
+own home directory of the node run. workgraph deletes the home directory of a
+resumed spawn before the fresh spawn of its fallback starts. The spawn runs the
+following command.
 
 ```
 podman [--hooks-dir <directory>] run --rm --init --interactive --userns=keep-id --pull never
@@ -73,11 +74,11 @@ podman [--hooks-dir <directory>] run --rm --init --interactive --userns=keep-id 
 
 An agent node run keeps the rules of an agent node run on the host: the output
 files, the agent session that stdout names, the fallback after a resumed spawn
-that exits non-zero, the cost, and the hard time limit. podman exits with a code
-from 125 to 127 on its own errors and writes them to the stderr file. The node
-run treats that exit as any other non-zero exit of the harness. The cancellation
-of an agent node spawn works as for a command node run; see
-[Cancellation](#cancellation).
+that exits non-zero, the outcome request after a spawn that reports no outcome,
+the cost, and the hard time limit. podman exits with a code from 125 to 127 on
+its own errors and writes them to the stderr file. The node run treats that exit
+as any other non-zero exit of the harness. The cancellation of an agent node
+spawn works as for a command node run; see [Cancellation](#cancellation).
 
 A command node run and a script node run keep the rules of a command node run on
 the host: the output files, no stdin, the hard time limit, and exit 0 for
@@ -99,8 +100,9 @@ Any other non-zero exit ends the node run with `fail`. The handoff of a failed
 node run names the node's command, not the podman command.
 
 The `podman` process runs with the environment of workgraph, the home
-variables, and the proxy variables. No value of a variable entry reaches it. For
-a command node run and a script node run, workgraph sets or removes the
+variables, and the proxy variables. For a Copilot agent node run, it also holds
+`COPILOT_TASK_WAIT_TIMEOUT_SECONDS=1800`. No value of a variable entry reaches
+it. For a command node run and a script node run, workgraph sets or removes the
 variables `WORKGRAPH_STORE`, `WORKGRAPH_HANDOFF`, and `WORKGRAPH_INSTRUCTION`
 under the rules of a command node run on the host. An agent node run receives
 none of them, even when the environment of workgraph holds them.
@@ -328,6 +330,8 @@ receives only these variables:
   - `HTTPS_PROXY` and `https_proxy`, set to `http://127.0.0.1:<port>`.
   - `NO_PROXY` and `no_proxy`, set to `localhost,127.0.0.1,::1`.
   - For a Claude agent node run, `CLAUDE_CODE_PROXY_RESOLVES_HOSTS`, set to `1`.
+- For a Copilot agent node run, `COPILOT_TASK_WAIT_TIMEOUT_SECONDS`, set to
+  `1800`.
 - For a command node run and a script node run, `WORKGRAPH_STORE`,
   `WORKGRAPH_HANDOFF`, and `WORKGRAPH_INSTRUCTION`, under the rules of a command
   node run on the host. See [Store](workflow-files.md#store). An agent node run
@@ -348,9 +352,10 @@ podman also sets `container` and `HOSTNAME`. No other variable of the
 environment of workgraph reaches the container.
 
 workgraph passes `HOME`, `PATH`, the home variables, the proxy variables, and
-the variables `WORKGRAPH_STORE`, `WORKGRAPH_HANDOFF`, and
-`WORKGRAPH_INSTRUCTION` that the node run receives as `--env NAME` with no
-value. The `podman` process holds their values in its environment.
+the variables `COPILOT_TASK_WAIT_TIMEOUT_SECONDS`, `WORKGRAPH_STORE`,
+`WORKGRAPH_HANDOFF`, and `WORKGRAPH_INSTRUCTION` that the node run receives as
+`--env NAME` with no value. The `podman` process holds their values in its
+environment.
 
 workgraph passes the variables of the variable entries in an env file. The env
 file is a memfd that the `podman run` command reads with
@@ -366,7 +371,9 @@ No value of a variable entry appears in the podman argv, the journal, or the run
 record.
 
 With sandboxing `"none"`, every spawn inherits the environment of workgraph, and
-a variable entry has no effect.
+a variable entry has no effect. A Copilot spawn receives
+`COPILOT_TASK_WAIT_TIMEOUT_SECONDS=1800`, which replaces a value of the
+environment of workgraph.
 
 ## Network
 

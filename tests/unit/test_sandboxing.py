@@ -1091,6 +1091,7 @@ def test_build_podman_argv_passes_the_security_options_before_the_network(
         network_rule=NetworkRule(frozenset()),
         proxy_port=None,
         proxy_variables={},
+        harness_variables={},
         entry_variables={},
         env_file_descriptor=None,
         unmask_proc=unmask_proc,
@@ -1171,6 +1172,7 @@ def test_build_podman_argv_quotes_a_mount_field_that_holds_a_comma_or_a_double_q
         network_rule=NetworkRule(frozenset()),
         proxy_port=None,
         proxy_variables={},
+        harness_variables={},
         entry_variables={},
         env_file_descriptor=None,
         unmask_proc=False,
@@ -2896,6 +2898,7 @@ def test_list_container_mounts_puts_the_prepared_directory_then_its_bound_entrie
         network_rule=NetworkRule(frozenset()),
         proxy_port=None,
         proxy_variables={},
+        harness_variables={},
         entry_variables={},
         env_file_descriptor=None,
         unmask_proc=False,
@@ -2980,6 +2983,7 @@ def test_build_podman_argv_passes_the_network_and_the_proxy_variables_after_the_
         network_rule=network_rule,
         proxy_port=proxy_port,
         proxy_variables=proxy_variables,
+        harness_variables={},
         entry_variables={},
         env_file_descriptor=None,
         unmask_proc=False,
@@ -2999,6 +3003,40 @@ def test_build_podman_argv_passes_the_network_and_the_proxy_variables_after_the_
         "WORKGRAPH_STORE",
     ]
     assert "--env-file" not in argv
+
+
+def test_build_podman_argv_passes_the_harness_variables_after_the_proxy_variables() -> None:
+    argv = build_podman_argv(
+        "container",
+        "node#1",
+        build_user_configuration({}),
+        "/work",
+        [],
+        {"WORKGRAPH_STORE": "/run/store"},
+        {},
+        ["true"],
+        interactive=False,
+        network_rule=NetworkRule(frozenset({("example.com", 443)})),
+        proxy_port=4567,
+        proxy_variables=dict(PROXY_VARIABLES_FOR_PORT_4567),
+        harness_variables={"COPILOT_TASK_WAIT_TIMEOUT_SECONDS": "1800"},
+        entry_variables={},
+        env_file_descriptor=None,
+        unmask_proc=False,
+        hooks_directory=None,
+        pinned_addresses={},
+    )
+
+    assert [argv[index + 1] for index, argument in enumerate(argv) if argument == "--env"] == [
+        "HOME",
+        "PATH",
+        "HTTPS_PROXY",
+        "https_proxy",
+        "NO_PROXY",
+        "no_proxy",
+        "COPILOT_TASK_WAIT_TIMEOUT_SECONDS",
+        "WORKGRAPH_STORE",
+    ]
 
 
 @pytest.mark.parametrize(
@@ -3052,6 +3090,7 @@ def test_build_podman_argv_passes_the_entry_variables_through_the_env_file_after
         network_rule=NetworkRule(frozenset({("example.com", 443)})),
         proxy_port=4567,
         proxy_variables=dict(PROXY_VARIABLES_FOR_PORT_4567),
+        harness_variables={},
         entry_variables=entry_variables,
         env_file_descriptor=7,
         unmask_proc=False,
@@ -3106,6 +3145,7 @@ def test_build_podman_argv_passes_the_hooks_directory_before_run_and_one_add_hos
         network_rule=NetworkRule(frozenset({("smtp.example", 587), ("api.example", 443)})),
         proxy_port=4567,
         proxy_variables={},
+        harness_variables={},
         entry_variables={},
         env_file_descriptor=None,
         unmask_proc=False,
@@ -3157,6 +3197,7 @@ def test_build_podman_argv_passes_interactive_after_init() -> None:
         network_rule=NetworkRule(frozenset()),
         proxy_port=None,
         proxy_variables={},
+        harness_variables={},
         entry_variables={},
         env_file_descriptor=None,
         unmask_proc=False,

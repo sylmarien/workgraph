@@ -3,7 +3,6 @@ denials, and the transcript, called without a run."""
 
 import json
 from functools import partial
-from typing import Any
 
 import pytest
 
@@ -48,13 +47,13 @@ def test_a_fresh_claude_argv_holds_the_agent_the_settings_and_the_outcome_schema
         "--permission-mode",
         "dontAsk",
         "--disallowedTools",
-        "ScheduleWakeup,Monitor",
+        "ScheduleWakeup",
         "--model",
         "opus",
         "--effort",
         "high",
         "--settings",
-        '{"env": {"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1"}}',
+        '{"env": {"CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS": "1800000"}}',
         "--allowedTools",
         "Read, Grep",
     ]
@@ -111,13 +110,13 @@ def test_a_resumed_claude_argv_names_the_session_and_keeps_every_fresh_flag() ->
         "--permission-mode",
         "dontAsk",
         "--disallowedTools",
-        "ScheduleWakeup,Monitor",
+        "ScheduleWakeup",
         "--model",
         "opus",
         "--effort",
         "high",
         "--settings",
-        '{"env": {"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1"}}',
+        '{"env": {"CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS": "1800000"}}',
         "--allowedTools",
         "Read, Grep",
         "--resume",
@@ -126,49 +125,12 @@ def test_a_resumed_claude_argv_names_the_session_and_keeps_every_fresh_flag() ->
 
 
 @pytest.mark.parametrize("session", [None, "sess-1"], ids=["fresh", "resumed"])
-@pytest.mark.parametrize(
-    ("invocation_fields", "expected_allowed_tools"),
-    [
-        ({"allowed_tools": "Read, Grep"}, "Read, Grep"),
-        ({"allowed_tools": None}, None),
-        ({"allowed_tools": "Read, Monitor"}, "Read, Monitor"),
-        (
-            {
-                "allowed_tools": None,
-                "agent_definition": {
-                    "description": "Plans the work.",
-                    "prompt": "You are the planner.",
-                    "tools": "Read, Monitor",
-                },
-            },
-            "Read, Monitor",
-        ),
-    ],
-    ids=[
-        "with-allowed-tools",
-        "without-allowed-tools",
-        "allowed-tools-naming-monitor",
-        "agent-tools-naming-monitor",
-    ],
-)
-def test_every_claude_argv_disallows_schedule_wakeup_and_monitor(
-    session: str | None, invocation_fields: dict[str, Any], expected_allowed_tools: str | None
+def test_a_claude_argv_without_allowed_tools_holds_no_allowed_tools_flag(
+    session: str | None,
 ) -> None:
-    with claude.build_argv(build_invocation(session=session, **invocation_fields)) as argv:
+    with claude.build_argv(build_invocation(session=session, allowed_tools=None)) as argv:
         pass
-    if expected_allowed_tools is None:
-        assert "--allowedTools" not in argv
-    else:
-        assert find_flag_value(argv, "--allowedTools") == expected_allowed_tools
-    assert argv.count("--disallowedTools") == 1
-    permission_mode_index = argv.index("--permission-mode")
-    assert argv[permission_mode_index : permission_mode_index + 5] == [
-        "--permission-mode",
-        "dontAsk",
-        "--disallowedTools",
-        "ScheduleWakeup,Monitor",
-        "--model",
-    ]
+    assert "--allowedTools" not in argv
 
 
 @pytest.mark.parametrize(
@@ -297,6 +259,117 @@ def test_claude_reads_the_structured_output_and_the_cost_of_the_last_result(
     structured_output, cost = claude.read_result(build_invocation(), stdout_lines)
     assert structured_output == expected_output
     assert cost == pytest.approx(expected_cost)
+
+
+# The stdout lines of an agent call in the background, the start of its task, and its stop.
+BACKGROUND_AGENT_CALL_LINE = json.dumps(
+    {
+        "type": "assistant",
+        "message": {
+            "content": [{"type": "tool_use", "name": "Agent", "input": {"run_in_background": True}}]
+        },
+    }
+)
+TASK_STARTED_LINE = json.dumps(
+    {"type": "system", "subtype": "task_started", "task_id": "t1", "task_type": "local_agent"}
+)
+TASK_STOPPED_LINE = json.dumps(
+    {"type": "system", "subtype": "task_notification", "task_id": "t1", "status": "stopped"}
+)
+DONE_RESULT_LINE = json.dumps(
+    {"type": "result", "total_cost_usd": 0.4, "structured_output": {"outcome": "done"}}
+)
+SUBAGENT_TEXT_LINE = json.dumps(
+    {
+        "type": "assistant",
+        "parent_tool_use_id": "toolu_01",
+        "message": {"content": [{"type": "text", "text": "Reading."}]},
+    }
+)
+
+
+@pytest.mark.parametrize(
+    "lines_after_the_stop",
+    [[], [SUBAGENT_TEXT_LINE]],
+    ids=["no later assistant event", "later sub-agent event"],
+)
+def test_workgraph_ignores_the_outcome_when_the_claude_stdout_ends_on_a_stopped_agent_task(
+    lines_after_the_stop: list[str],
+) -> None:
+    stdout_lines = [
+        BACKGROUND_AGENT_CALL_LINE,
+        TASK_STARTED_LINE,
+        TASK_STOPPED_LINE,
+        *lines_after_the_stop,
+        DONE_RESULT_LINE,
+    ]
+    structured_output, cost = claude.read_result(build_invocation(), stdout_lines)
+    assert structured_output is None
+    assert cost == pytest.approx(0.4)
+
+
+NULL_PARENT_TEXT_LINE = json.dumps(
+    {
+        "type": "assistant",
+        "parent_tool_use_id": None,
+        "message": {"content": [{"type": "text", "text": "Reporting."}]},
+    }
+)
+TASK_COMPLETED_LINE = json.dumps(
+    {"type": "system", "subtype": "task_notification", "task_id": "t1", "status": "completed"}
+)
+COMMAND_STARTED_LINE = json.dumps(
+    {"type": "system", "subtype": "task_started", "task_id": "t1", "task_type": "local_bash"}
+)
+OTHER_TASK_STOPPED_LINE = json.dumps(
+    {"type": "system", "subtype": "task_notification", "task_id": "t2", "status": "stopped"}
+)
+
+
+@pytest.mark.parametrize(
+    "lines_between_the_call_and_the_result",
+    [
+        [TASK_STARTED_LINE, TASK_STOPPED_LINE, NULL_PARENT_TEXT_LINE],
+        [TASK_STARTED_LINE, TASK_STOPPED_LINE, BACKGROUND_AGENT_CALL_LINE],
+        [TASK_STOPPED_LINE],
+        [TASK_STARTED_LINE, TASK_COMPLETED_LINE],
+        [COMMAND_STARTED_LINE, TASK_STOPPED_LINE],
+        [TASK_STARTED_LINE, OTHER_TASK_STOPPED_LINE],
+    ],
+    ids=[
+        "later main-agent event with a null parent",
+        "later main-agent event without a parent",
+        "no task start",
+        "completed agent",
+        "stopped command",
+        "stop of another task",
+    ],
+)
+def test_workgraph_keeps_the_outcome_when_no_stopped_agent_task_ends_the_claude_stdout(
+    lines_between_the_call_and_the_result: list[str],
+) -> None:
+    stdout_lines = [
+        BACKGROUND_AGENT_CALL_LINE,
+        *lines_between_the_call_and_the_result,
+        DONE_RESULT_LINE,
+    ]
+    structured_output, cost = claude.read_result(build_invocation(), stdout_lines)
+    assert structured_output == {"outcome": "done"}
+    assert cost == pytest.approx(0.4)
+
+
+def test_workgraph_fails_on_a_claude_error_result_that_follows_a_stopped_agent_task() -> None:
+    error_result_line = json.dumps({**json.loads(DONE_RESULT_LINE), "is_error": True})
+    stdout_lines = [
+        BACKGROUND_AGENT_CALL_LINE,
+        TASK_STARTED_LINE,
+        TASK_STOPPED_LINE,
+        error_result_line,
+    ]
+    with pytest.raises(NodeFailure) as failure:
+        claude.read_result(build_invocation(), stdout_lines)
+    assert str(failure.value) == "node 'plan': agent reported an error"
+    assert failure.value.cost == pytest.approx(0.4)
 
 
 @pytest.mark.parametrize(

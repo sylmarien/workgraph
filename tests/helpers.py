@@ -641,6 +641,14 @@ OUTCOME_INSTRUCTION_TEXT = (
     "Do not wrap it in a code fence. Put every explanation in the handoff field. "
     "The object matches this JSON schema: "
 )
+# What the outcome request of a node run sends on stdin.
+OUTCOME_REQUEST_MESSAGE = (
+    "workgraph received no outcome from your last run of this node. "
+    "Either your last message was not the outcome report, "
+    "or the harness stopped background work that still ran after your last message. "
+    "Check the state of your work, and complete it when it is not complete. "
+    "Wait until all your background work has ended. Then report your outcome."
+)
 # The outcome schema text that a spawn receives for the outcomes done and again.
 TWO_OUTCOMES_SCHEMA_TEXT = (
     '{"type": "object", "properties": {"outcome": {"enum": ["done", "again"]}, '
@@ -1244,6 +1252,12 @@ FALLBACK_EVENTS = read_journal_fixture("observed_fallback")
 RESUMED_EVENTS_AT_PLAN_2 = RESUMED_EVENTS[:10]
 # The fallback of plan#2 to a fresh spawn, after RESUMED_EVENTS_AT_PLAN_2.
 FALLBACK_EVENT = build_event("fallback", 95, node="plan#2", error="boom")
+# The plan#1 node run made an outcome request, and the plan#2 node run resumed its session.
+OUTCOME_REQUEST_EVENTS = read_journal_fixture("observed_outcome_request")
+# The plan#2 node run resumed the session of plan#1, fell back, then made an outcome request.
+PLAN_2_FELL_BACK_AND_REQUESTED_OUTCOME_EVENTS = read_journal_fixture(
+    "observed_plan_2_fell_back_and_requested_outcome"
+)
 # The run through checks#2, which passes into END.
 TEST_2_ENDED_EVENTS = read_journal_fixture("observed_checks_2_ended")
 

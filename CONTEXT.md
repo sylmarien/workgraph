@@ -217,16 +217,24 @@ One entry of a node by a run, from its start to its outcome or failure. A map no
 _Avoid_: Visit, execution, attempt
 
 **Agent session**:
-The conversation a harness keeps for an agent node run, named by Claude's session ID, Codex's thread ID, Pi's session ID, Copilot's session ID, or Amp's thread ID. A node run resumes the session of the node's latest node run in the run. The first node run of a node starts fresh. An interruption during an agent node run that is not fanned out stores the session the node run named or resumed, and the node run that follows resumes it. When the run state stores no session, the entry of the node resumes the session that the stdout file of a cut node run names. When the stdout file names no session, the entry resumes the session the cut node run resumed, unless that node run fell back. Both rules cover fanned-out agent node runs.
+The conversation a harness keeps for an agent node run, named by Claude's session ID, Codex's thread ID, Pi's session ID, Copilot's session ID, or Amp's thread ID. A node run resumes the session of the node's latest node run in the run. The first node run of a node starts fresh. An outcome request resumes the session of the spawn that reported no outcome. An interruption during an agent node run that is not fanned out stores the session the node run named or resumed, and the node run that follows resumes it. When the run state stores no session, the entry of the node resumes the session that the stdout file of a cut node run names. When the stdout file names no session, the entry resumes the session that the outcome request of the cut node run resumed. Without an outcome request, it resumes the session the cut node run resumed, unless that node run fell back. The rules for a cut node run cover fanned-out agent node runs.
 _Avoid_: Conversation, thread, context
 
 **Spawn**:
-One harness process a node run launches. A node run has one spawn, or two after a fallback: the resumed spawn, then the fresh spawn.
+One harness process a node run launches. A node run has one spawn. A fallback adds a fresh spawn after the resumed spawn, and an outcome request adds a spawn after a spawn that reports no outcome.
 _Avoid_: Attempt, process, launch
+
+**Background wait limit**:
+The idle time after the last turn of the main agent at which Claude Code and Copilot stop the background work of a spawn: 1800 s.
+_Avoid_: Timeout
 
 **Fallback**:
 The fresh spawn a node run makes after its resumed spawn exits non-zero. The node run keeps its name and counts one visit; the resumed spawn's output moves to `<node run>.resume.stdout` and `.resume.stderr`.
 _Avoid_: Retry, restart
+
+**Outcome request**:
+The spawn that a node run makes after a spawn that exits with code 0 and reports no outcome. It resumes the agent session of that spawn with a fixed message that asks for the outcome. A node run makes one at most.
+_Avoid_: Retry, resume, nudge
 
 **Predecessor**:
 The node run whose end event carried the agent session a node run resumed. A view names it in the suffix `resumed <predecessor>`. When no end event carries that session, the session identifier stands in for the predecessor.
@@ -235,6 +243,9 @@ _Avoid_: Parent, previous run, source session
 **Fallback marker**:
 The `FALLBACK → fresh spawn` text a view draws where a node run fell back. It carries the error in the journal and in a `stdout` section; a `stderr` section draws it alone.
 _Avoid_: Fallback line, fallback row
+
+**Outcome request marker**:
+The `OUTCOME REQUEST → same session` text that a view draws where a node run made an outcome request.
 
 **Run record**:
 The folder of a run in the run records directory. It holds the journal, every node run output, the prompt file of every agent node run, and the copy of the workflow file. `run` creates it, `resume` appends to it, and only `remove-run-records` removes it.

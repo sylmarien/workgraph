@@ -24,6 +24,9 @@ OUTCOME_INSTRUCTION = (
     "The object matches this JSON schema: "
 )
 
+# The idle time after the last turn of the main agent at which a harness stops background work.
+BACKGROUND_WAIT_LIMIT_SECONDS: int = 1800
+
 
 class NodeFailure(Exception):
     """A node run ended without an outcome; the run stops."""
@@ -93,6 +96,8 @@ class Harness(Protocol):
 
     # The harness home when no variable names another one.
     DEFAULT_HOME: str
+    # The environment variables that workgraph sets for every spawn of the harness.
+    SPAWN_VARIABLES: dict[str, str]
 
     @property
     def HOME_VARIABLE(self) -> str | None:

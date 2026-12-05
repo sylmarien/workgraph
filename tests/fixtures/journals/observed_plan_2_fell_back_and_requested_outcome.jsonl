@@ -1,0 +1,20 @@
+{"event": "run", "time": "2026-08-31T10:00:00+00:00", "workflow": "observed", "input": "issue #5", "start": "plan"}
+{"event": "start", "time": "2026-08-31T10:00:01+00:00", "node": "plan#1", "kind": "agent", "harness": "claude", "handoff": null}
+{"event": "end", "time": "2026-08-31T10:00:31+00:00", "node": "plan#1", "handoff": "Plan.\nTwo steps.", "target": "checks", "map": null, "outcome": "done", "cost": 0.4213, "session": "plan-1", "spent_time": 30, "spent_cost": 0.4213}
+{"event": "start", "time": "2026-08-31T10:00:31+00:00", "node": "checks#1", "kind": "map", "handoff": {"source": "plan", "text": "Plan.\nTwo steps."}}
+{"event": "start", "time": "2026-08-31T10:00:31+00:00", "node": "lint#1", "kind": "command", "handoff": {"source": "plan", "text": "Plan.\nTwo steps."}, "map": "checks"}
+{"event": "start", "time": "2026-08-31T10:00:31+00:00", "node": "test#1", "kind": "agent", "harness": "claude", "handoff": {"source": "plan", "text": "Plan.\nTwo steps."}, "map": "checks"}
+{"event": "end", "time": "2026-08-31T10:00:33+00:00", "node": "lint#1", "handoff": null, "target": null, "map": "checks", "outcome": "pass", "cost": 0}
+{"event": "end", "time": "2026-08-31T10:01:31+00:00", "node": "test#1", "handoff": null, "target": null, "map": "checks", "failure": "node 'test': agent reported an error", "cost": 0.5}
+{"event": "end", "time": "2026-08-31T10:01:31+00:00", "node": "checks#1", "handoff": null, "target": "plan", "map": null, "outcome": "fail", "cost": 0.5, "spent_time": 90, "spent_cost": 0.9213}
+{"event": "start", "time": "2026-08-31T10:01:31+00:00", "node": "plan#2", "kind": "agent", "harness": "claude", "handoff": {"source": "checks", "text": "test:\nGreen."}, "session": "plan-1"}
+{"event": "fallback", "time": "2026-08-31T10:01:35+00:00", "node": "plan#2", "error": "boom"}
+{"event": "outcome_request", "time": "2026-08-31T10:01:38+00:00", "node": "plan#2", "error": "node 'plan': agent reported no outcome from ['done']", "session": "plan-2"}
+{"event": "end", "time": "2026-08-31T10:01:40+00:00", "node": "plan#2", "handoff": null, "target": "checks", "map": null, "outcome": "done", "cost": 0.1, "session": "plan-2", "spent_time": 99, "spent_cost": 1.0213}
+{"event": "start", "time": "2026-08-31T10:01:40+00:00", "node": "checks#2", "kind": "map", "handoff": null}
+{"event": "start", "time": "2026-08-31T10:01:40+00:00", "node": "lint#2", "kind": "command", "handoff": null, "map": "checks"}
+{"event": "start", "time": "2026-08-31T10:01:40+00:00", "node": "test#2", "kind": "agent", "harness": "claude", "handoff": null, "map": "checks"}
+{"event": "end", "time": "2026-08-31T10:01:41+00:00", "node": "lint#2", "handoff": null, "target": null, "map": "checks", "outcome": "pass", "cost": 0}
+{"event": "end", "time": "2026-08-31T11:01:40+00:00", "node": "test#2", "handoff": "Green.", "target": null, "map": "checks", "outcome": "pass", "cost": 0.75}
+{"event": "end", "time": "2026-08-31T11:01:40+00:00", "node": "checks#2", "handoff": "test:\nGreen.", "target": "END", "map": null, "outcome": "pass", "cost": 0.75, "spent_time": 3699, "spent_cost": 1.7713}
+{"event": "stop", "time": "2026-08-31T11:01:40+00:00", "reason": "end", "node": "checks", "spent_time": 3699, "spent_cost": 1.7713}

@@ -27,8 +27,10 @@ from tests.helpers import (
     INTERRUPTED_PR_RESUMED_EVENTS,
     LIMITED_EVENTS,
     LOCK_FILE,
+    OUTCOME_REQUEST_EVENTS,
     PARKED_EVENTS,
     PLAN_2_ENDED_EVENTS,
+    PLAN_2_FELL_BACK_AND_REQUESTED_OUTCOME_EVENTS,
     REDRAWS_WITHOUT_A_READ,
     RESUMED_EVENTS,
     RESUMED_EVENTS_AT_PLAN_2,
@@ -636,19 +638,75 @@ run: observed "issue #5" · spent 1h02m · $2.47 · END
     )
 
 
+@pytest.mark.parametrize(
+    ("events", "expected_output"),
+    [
+        (
+            OUTCOME_REQUEST_EVENTS,
+            """◇ plan#1    30s  $0.42  outcome request
+│ done
+✗ checks#1  1m00s ──────────────────────┬ ✓ lint#1  2s  pass
+│ fail                                  └ ✗ test#1  1m00s  $0.50  failure
+↻ plan#2    9s  $0.10  resumed plan#1
+│ done
+┆ checks → LIMIT
+⬡ ship      parked 20s
+
+run: observed "issue #5" · spent 1m39s · $1.02 · parked at ship for 20s: Ship it?
+""",
+        ),
+        (
+            PLAN_2_FELL_BACK_AND_REQUESTED_OUTCOME_EVENTS,
+            """◇ plan#1    30s  $0.42
+│ done
+✗ checks#1  1m00s ───────────────────────────────────────────────┬ ✓ lint#1  2s  pass
+│ fail                                                           └ ✗ test#1  1m00s  $0.50  failure
+◇ plan#2    9s  $0.10  resumed plan#1  fallback  outcome request
+│ done
+✓ checks#2  1h00m ───────────────────────────────────────────────┬ ✓ lint#2  1s  pass
+│ pass                                                           └ ◇ test#2  1h00m  $0.75  pass
+END
+
+run: observed "issue #5" · spent 1h01m · $1.77 · END
+""",
+        ),
+    ],
+    ids=["outcome request", "fell back and outcome request"],
+)
+def test_a_node_run_that_made_an_outcome_request_draws_the_suffix_after_the_fallback(
+    dev_project: Path,
+    frozen_clock: None,
+    events: list[dict[str, Any]],
+    expected_output: str,
+) -> None:
+    write_record(dev_project, events, {"checks"})
+    assert render_view_lines(show_graph(dev_project)) == (expected_output, "")
+
+
 def test_the_row_suffix_is_colored_on_a_terminal(dev_project: Path, frozen_clock: None) -> None:
-    write_record(dev_project, FALLBACK_EVENTS, {"checks"})
+    events = list(FALLBACK_EVENTS)
+    events.insert(
+        find_event_index(events, "plan#2", "end"),
+        build_event(
+            "outcome_request",
+            98,
+            node="plan#2",
+            error="node 'plan': agent reported no outcome from ['done']",
+            session="plan-2",
+        ),
+    )
+    write_record(dev_project, events, {"checks"})
     assert render_view_lines(show_graph(dev_project), color=True) == (
         "◇ plan#1  \x1b[38;5;248m  30s\x1b[0m\x1b[38;5;248m  $0.42\x1b[0m\n"
         "\x1b[38;5;248m│ \x1b[0mdone\n"
         "\x1b[31m✗ checks#1\x1b[0m\x1b[38;5;248m  1m00s\x1b[0m"
-        "\x1b[38;5;248m ──────────────────────────────\x1b[0m"
+        "\x1b[38;5;248m ───────────────────────────────────────────────\x1b[0m"
         "\x1b[38;5;248m┬ \x1b[0m\x1b[32m✓ lint#1\x1b[0m\x1b[38;5;248m  2s\x1b[0m\x1b[32m  pass\x1b[0m\n"
-        "\x1b[38;5;248m│ \x1b[0m\x1b[31mfail\x1b[0m                                          "
+        "\x1b[38;5;248m│ \x1b[0m\x1b[31mfail\x1b[0m                                                           "
         "\x1b[38;5;248m└ \x1b[0m\x1b[31m✗ test#1\x1b[0m\x1b[38;5;248m  1m00s\x1b[0m"
         "\x1b[38;5;248m  $0.50\x1b[0m\x1b[31m  failure\x1b[0m\n"
         "◇ plan#2  \x1b[38;5;248m  9s\x1b[0m\x1b[38;5;248m  $0.10\x1b[0m"
-        "\x1b[38;5;248m  resumed plan#1\x1b[0m\x1b[33m  fallback\x1b[0m\n"
+        "\x1b[38;5;248m  resumed plan#1\x1b[0m\x1b[33m  fallback\x1b[0m\x1b[33m  outcome request\x1b[0m\n"
         "\x1b[38;5;248m│ \x1b[0mdone\n"
         "\x1b[33m┆ checks → LIMIT\x1b[0m\n"
         "\x1b[1;33m⬡ ship      parked 20s\x1b[0m\n"

@@ -22,6 +22,7 @@ from workgraph.harness.harness import (
 
 HOME_VARIABLE = "PI_CODING_AGENT_DIR"
 DEFAULT_HOME = "~/.pi/agent"
+SPAWN_VARIABLES: dict[str, str] = {}
 
 
 @contextmanager

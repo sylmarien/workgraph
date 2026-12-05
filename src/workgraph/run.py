@@ -101,6 +101,13 @@ _CATATONIT_EXEC_FAILURE_MARKER = "failed to exec pid1: "
 _PODMAN_ERROR_EXIT_CODES = (125, 126, 127)
 _PODMAN_ERROR_LINE_PREFIX = "Error: "
 _SPENT_AMOUNT_KEYS = ("spent_time", "spent_cost")
+_OUTCOME_REQUEST_MESSAGE = (
+    "workgraph received no outcome from your last run of this node. "
+    "Either your last message was not the outcome report, "
+    "or the harness stopped background work that still ran after your last message. "
+    "Check the state of your work, and complete it when it is not complete. "
+    "Wait until all your background work has ended. Then report your outcome."
+)
 
 # Secondary text style.
 GREY = "grey66"
@@ -186,6 +193,10 @@ class DecisionError(Exception):
 
 class RecordError(Exception):
     """The run record does not hold what the command asks for."""
+
+
+class _NoOutcomeFailure(NodeFailure):
+    """A spawn exited with code 0 and reported no outcome of the node."""
 
 
 def run_workflow(
@@ -1149,22 +1160,15 @@ def _read_cut_session(
 ) -> str | None:
     """Return the session of the node's latest node run when it has no `end` event.
 
-    The session is the one the stdout names, else the one the last `start` event carries
-    when no `fallback` event follows it. A session other than that one starts with no
-    session cost.
+    The session is the one the stdout names, else the one of the last `outcome_request`
+    event, else the one the last `start` event carries when no `fallback` event follows it.
+    Only a `start` event session with no later `fallback` event keeps the stored session cost.
     """
     if node_name not in run_context.state["node_runs"]:
         return None
     node_run_name = f"{node_name}#{run_context.state['node_runs'][node_name]}"
-    try:
-        journal = read_journal(run_context.run_record)
-    except ValueError:
-        return None
-    node_run_events = [
-        event for event in journal if isinstance(event, dict) and event.get("node") == node_run_name
-    ]
-    event_kinds = [event.get("event") for event in node_run_events]
-    if "end" in event_kinds:
+    node_run_events = _read_node_run_events(run_context.run_record, node_run_name)
+    if node_run_events is None or "end" in [event.get("event") for event in node_run_events]:
         return None
     try:
         stdout_lines = _read_stdout_lines(run_context.run_record, node_run_name)
@@ -1173,18 +1177,39 @@ def _read_cut_session(
     harness = find_harness(
         resolve_agent_settings(node_definition, run_context.workflow["defaults"])["harness"]
     )
-    stdout_session = harness.read_session(stdout_lines)
-    resumed_session = None
+    start_session = None
     for event in node_run_events:
         if event.get("event") == "start":
-            resumed_session = read_last_value([event], "session")
+            start_session = read_last_value([event], "session")
         elif event.get("event") == "fallback":
-            resumed_session = None
-    if stdout_session is None:
-        return resumed_session
-    if stdout_session != resumed_session:
+            start_session = None
+    session = (
+        harness.read_session(stdout_lines)
+        or _read_outcome_request_session(node_run_events)
+        or start_session
+    )
+    if session != start_session:
         _store_session_cost(run_context.state, node_name, 0.0)
-    return stdout_session
+    return session
+
+
+def _read_outcome_request_session(node_run_events: list[dict[str, Any]]) -> str | None:
+    """Return the session of the last `outcome_request` event of a node run, or None."""
+    outcome_requests = (
+        event for event in node_run_events if event.get("event") == "outcome_request"
+    )
+    return read_last_value(outcome_requests, "session")
+
+
+def _read_node_run_events(run_record: Path, node_run_name: str) -> list[dict[str, Any]] | None:
+    """Return the journal events of the node run, or None when the journal does not parse."""
+    try:
+        journal = read_journal(run_record)
+    except ValueError:
+        return None
+    return [
+        event for event in journal if isinstance(event, dict) and event.get("node") == node_run_name
+    ]
 
 
 def _store_interrupted_session(
@@ -1195,8 +1220,11 @@ def _store_interrupted_session(
 ) -> None:
     """Store the session an interrupted agent node run's stdout names, else the one it resumed.
 
+    After an outcome request, the resumed session is the one of the `outcome_request` event.
     A stored session other than the resumed one starts with no session cost.
     """
+    node_run_events = _read_node_run_events(run_context.run_record, node_run_name) or []
+    resumed_session = _read_outcome_request_session(node_run_events) or resumed_session
     harness = find_harness(
         resolve_agent_settings(node_definition, run_context.workflow["defaults"])["harness"]
     )
@@ -1511,17 +1539,19 @@ def _spawn_in_container(
     prompt: str | None = None,
     harness_read_only_paths: list[str] | None = None,
     harness_name: str | None = None,
+    harness_variables: dict[str, str] | None = None,
 ) -> subprocess.Popen[bytes]:
     """Run the command in a podman container that holds the access of the node; see _spawn.
 
     A command text splits with shlex.split. The container reads the prompt on stdin when
     _spawn_in_container receives one. The container mounts the harness read-only paths, the files
-    the harness wrote for the spawn, read-only.
+    the harness wrote for the spawn, read-only. The container receives the harness variables.
     A node run with hosts and no open rule gets the network of
     _start_network_of_node_run_with_hosts, and the harness name selects its proxy variables.
     podman runs the network hook of the hook directory, and the container finds the pinned address
     of each pinned host in /etc/hosts.
     """
+    harness_variables = harness_variables or {}
     command_argv = _split_command(node_run_name, command)
     target_directory = os.path.realpath(run_context.directory)
     home_directory = _build_run_state_file_path(
@@ -1577,6 +1607,7 @@ def _spawn_in_container(
                 network_rule=network_rule,
                 proxy_port=proxy_port,
                 proxy_variables=proxy_variables,
+                harness_variables=harness_variables,
                 entry_variables=entry_variables,
                 env_file_descriptor=env_file_descriptor,
                 unmask_proc=is_proc_unmasked(run_context.user_configuration, access),
@@ -1588,7 +1619,7 @@ def _spawn_in_container(
                 node_run_name,
                 podman_argv,
                 spent_time,
-                {**env, **home_variables, **proxy_variables},
+                {**env, **home_variables, **proxy_variables, **harness_variables},
                 prompt,
                 container_name,
                 pass_fds=() if env_file_descriptor is None else (env_file_descriptor,),
@@ -1986,16 +2017,39 @@ def _read_node_run_session(
     )
 
 
+def _move_output_aside(run_record: Path, node_run_name: str, spawn_label: str) -> None:
+    """Move the output files of a spawn to `<node run>.<label>.<stream>` and open fresh ones."""
+    for stream in ("stdout", "stderr"):
+        plain_path = build_run_record_file_path(run_record, node_run_name, stream)
+        plain_path.rename(
+            build_run_record_file_path(run_record, node_run_name, f"{spawn_label}.{stream}")
+        )
+        plain_path.touch()
+
+
 def _record_fallback(run_record: Path, node_run_name: str, exit_message: str) -> None:
     """Move the resumed spawn's output aside, open fresh files, then journal the fallback.
 
     The event comes last, so a follower that reads it finds the fresh output files.
     """
-    for stream in ("stdout", "stderr"):
-        plain_path = build_run_record_file_path(run_record, node_run_name, stream)
-        plain_path.rename(build_run_record_file_path(run_record, node_run_name, f"resume.{stream}"))
-        plain_path.touch()
+    _move_output_aside(run_record, node_run_name, "resume")
     _append_journal_event(run_record, "fallback", node=node_run_name, error=exit_message)
+
+
+def _record_outcome_request(
+    run_record: Path, node_run_name: str, no_outcome_message: str, session: str
+) -> None:
+    """Move the prompt and the output of the spawn without outcome aside, then journal the outcome request.
+
+    The event comes last, so a follower that reads it finds the fresh output files.
+    """
+    build_run_record_file_path(run_record, node_run_name, "prompt").rename(
+        build_run_record_file_path(run_record, node_run_name, "no-outcome.prompt")
+    )
+    _move_output_aside(run_record, node_run_name, "no-outcome")
+    _append_journal_event(
+        run_record, "outcome_request", node=node_run_name, error=no_outcome_message, session=session
+    )
 
 
 def _read_output_cost(
@@ -2130,15 +2184,15 @@ def _add_cost_and_session_to_failure(
     error: NodeFailure,
     harness: Harness,
     invocation: AgentInvocation,
-    resumed_cost: float,
+    earlier_spawns_cost: float,
     node_run_name: str,
 ) -> None:
-    """Add the resumed spawn's cost and the output's agent session, else the resumed one, to a failure."""
-    error.cost += resumed_cost
+    """Add the earlier spawns' cost and the output's agent session, else the resumed one, to a failure."""
+    error.cost += earlier_spawns_cost
     error.session = _read_node_run_session(run_context, harness, node_run_name, invocation.session)
     if error.session is not None:
         _store_spawn_session_cost(
-            run_context.state, invocation, error.session, error.cost - resumed_cost
+            run_context.state, invocation, error.session, error.cost - earlier_spawns_cost
         )
 
 
@@ -2165,7 +2219,8 @@ def _spawn_agent(
     NODE_RUN_FILE_VARIABLES.
     """
     harness_command = run_context.user_configuration.harness_commands[harness_name]
-    with find_harness(harness_name).build_argv(invocation) as argv:
+    harness = find_harness(harness_name)
+    with harness.build_argv(invocation) as argv:
         command = [*harness_command, *argv[1:]]
         if run_context.user_configuration.sandboxing == "podman":
             process = _spawn_in_container(
@@ -2178,10 +2233,16 @@ def _spawn_agent(
                 invocation.prompt,
                 _read_harness_read_only_paths(invocation, harness_name),
                 harness_name=harness_name,
+                harness_variables=harness.SPAWN_VARIABLES,
             )
         else:
             process = _spawn(
-                run_context, node_run_name, command, spent_time, prompt=invocation.prompt
+                run_context,
+                node_run_name,
+                command,
+                spent_time,
+                {**os.environ, **harness.SPAWN_VARIABLES},
+                prompt=invocation.prompt,
             )
     return process.returncode
 
@@ -2236,16 +2297,40 @@ def _build_fallback_invocation(
     )
 
 
+def _build_outcome_request_invocation(
+    invocation: AgentInvocation, session: str, state: dict[str, Any]
+) -> AgentInvocation:
+    """Build the invocation of the outcome request: the session, its stored cost, and the message."""
+    return replace(
+        invocation,
+        session=session,
+        previous_cost=state["session_costs"][invocation.agent_node_name],
+        prompt=_OUTCOME_REQUEST_MESSAGE,
+    )
+
+
 def _read_outcome_and_handoff(
     run_context: _RunContext,
     harness: Harness,
     invocation: AgentInvocation,
     node_definition: NodeDefinition,
     node_run_name: str,
-    resumed_cost: float,
+    exit_code: int,
+    earlier_spawns_cost: float,
     spawn_usage_cost: float,
 ) -> _NodeRunResult:
-    """Return the outcome, the handoff, the cost, and the agent session of a finished spawn."""
+    """Return the outcome, the handoff, the cost, and the agent session of a finished spawn.
+
+    The returned cost includes the cost of the earlier spawns, and the cost of a NodeFailure
+    excludes it. A spawn that exits with code 0 and reports no outcome raises _NoOutcomeFailure,
+    which carries the session that the output names.
+    """
+    if exit_code != 0:
+        raise NodeFailure(
+            f"node '{invocation.agent_node_name}': agent exited with code {exit_code}",
+            _read_output_cost(harness, invocation, run_context.run_record, node_run_name)
+            + spawn_usage_cost,
+        )
     stdout_lines = _read_stdout_lines(run_context.run_record, node_run_name)
     try:
         structured_output, cost = harness.read_result(invocation, stdout_lines)
@@ -2260,15 +2345,17 @@ def _read_outcome_and_handoff(
         not isinstance(structured_output, dict)
         or structured_output.get("outcome") not in node_definition["outcomes"]
     ):
-        raise NodeFailure(
+        no_outcome_failure = _NoOutcomeFailure(
             f"node '{invocation.agent_node_name}': agent reported no outcome from {node_definition['outcomes']}",
             cost,
         )
+        no_outcome_failure.session = session
+        raise no_outcome_failure
     handoff_text = structured_output.get("handoff")
     return _NodeRunResult(
         structured_output["outcome"],
         str(handoff_text) if handoff_text is not None else None,
-        cost + resumed_cost,
+        cost + earlier_spawns_cost,
         session,
     )
 
@@ -2284,10 +2371,11 @@ def _run_agent(
 ) -> _NodeRunResult:
     """Run the agent and return what the node run produced.
 
-    The harness reads the result from the JSONL events the agent writes to stdout. A resumed
-    spawn that exits non-zero falls back to one fresh spawn under the same node run name; the
-    resumed spawn's cost and time count toward the run. A spawn that fails with NodeFailure
-    adds its cost to the failure.
+    The harness reads the result from the JSONL events the agent writes to stdout. The spawns share
+    the node run name and come in this order: the first spawn, then the fallback when the first
+    spawn resumed a session and exits non-zero, then the outcome request when the last spawn exits
+    with code 0, reports no outcome, and names a session. The cost and the time of every spawn
+    count toward the run. A NodeFailure carries the cost of every spawn.
     """
     agent_node_name = parse_node_name(node_run_name)
     agent_definition = _load_agent_definition(
@@ -2316,31 +2404,39 @@ def _run_agent(
         if run_context.user_configuration.sandboxing == "podman"
         else None,
     )
-    resumed_cost = 0.0
+    earlier_spawns_cost = 0.0
     harness_command = run_context.user_configuration.harness_commands[settings["harness"]]
     started_monotonic = time.monotonic()
-    spawn_started = datetime.now(UTC)
-    try:
+
+    def spawn_and_read_usage_cost(spawn_invocation: AgentInvocation) -> tuple[int, float]:
+        """Spawn the agent once and return the exit code and the usage cost of the spawn."""
+        spawn_started = datetime.now(UTC)
         exit_code = _spawn_agent_and_add_cost_to_failure(
             run_context,
             settings["harness"],
             harness,
-            invocation,
+            spawn_invocation,
             node_run_name,
             node_definition,
-            spent_time,
+            spent_time + time.monotonic() - started_monotonic,
             spawn_started,
         )
-        spawn_ended = datetime.now(UTC)
+        spawn_usage_cost = _read_usage_cost(
+            run_context,
+            harness,
+            spawn_invocation,
+            harness_command,
+            node_run_name,
+            spawn_started,
+            datetime.now(UTC),
+        )
+        return exit_code, spawn_usage_cost
+
+    try:
+        exit_code, spawn_usage_cost = spawn_and_read_usage_cost(invocation)
         if invocation.session is not None and exit_code != 0:
-            resumed_cost = _read_spawn_cost(
-                run_context,
-                harness,
-                invocation,
-                harness_command,
-                node_run_name,
-                spawn_started,
-                spawn_ended,
+            earlier_spawns_cost = spawn_usage_cost + _read_output_cost(
+                harness, invocation, run_context.run_record, node_run_name
             )
             _record_fallback(
                 run_context.run_record,
@@ -2350,49 +2446,49 @@ def _run_agent(
             invocation = _build_fallback_invocation(
                 invocation, delivered_slots, handoff, run_context.state
             )
-            spawn_started = datetime.now(UTC)
-            exit_code = _spawn_agent_and_add_cost_to_failure(
+            exit_code, spawn_usage_cost = spawn_and_read_usage_cost(invocation)
+        try:
+            return _read_outcome_and_handoff(
                 run_context,
-                settings["harness"],
                 harness,
                 invocation,
-                node_run_name,
                 node_definition,
-                spent_time + time.monotonic() - started_monotonic,
-                spawn_started,
+                node_run_name,
+                exit_code,
+                earlier_spawns_cost,
+                spawn_usage_cost,
             )
-            spawn_ended = datetime.now(UTC)
-        spawn_usage_cost = _read_usage_cost(
-            run_context,
-            harness,
-            invocation,
-            harness_command,
-            node_run_name,
-            spawn_started,
-            spawn_ended,
-        )
-        if exit_code != 0:
-            raise NodeFailure(
-                f"node '{invocation.agent_node_name}': agent exited with code {exit_code}",
-                _read_output_cost(harness, invocation, run_context.run_record, node_run_name)
-                + spawn_usage_cost,
+        except _NoOutcomeFailure as no_outcome_failure:
+            if no_outcome_failure.session is None:
+                raise
+            earlier_spawns_cost += no_outcome_failure.cost
+            _record_outcome_request(
+                run_context.run_record,
+                node_run_name,
+                str(no_outcome_failure),
+                no_outcome_failure.session,
             )
-        return _read_outcome_and_handoff(
-            run_context,
-            harness,
-            invocation,
-            node_definition,
-            node_run_name,
-            resumed_cost,
-            spawn_usage_cost,
-        )
+            invocation = _build_outcome_request_invocation(
+                invocation, no_outcome_failure.session, run_context.state
+            )
+            exit_code, spawn_usage_cost = spawn_and_read_usage_cost(invocation)
+            return _read_outcome_and_handoff(
+                run_context,
+                harness,
+                invocation,
+                node_definition,
+                node_run_name,
+                exit_code,
+                earlier_spawns_cost,
+                spawn_usage_cost,
+            )
     except NodeFailure as error:
         _add_cost_and_session_to_failure(
             run_context,
             error,
             harness,
             invocation,
-            resumed_cost,
+            earlier_spawns_cost,
             node_run_name,
         )
         raise

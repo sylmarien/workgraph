@@ -50,7 +50,19 @@ def build_checkpoint(total_nano_aiu: object) -> str:
     return build_event("session.usage_checkpoint", totalNanoAiu=total_nano_aiu)
 
 
+def build_subagent_event(event_type: str, agent_id: str = "x1") -> str:
+    """Return an event of a sub-agent, which names its agent outside the data."""
+    return json.dumps({"type": event_type, "agentId": agent_id, "data": {}})
+
+
 DONE_MESSAGE = build_agent_message('{"outcome": "done"}')
+SESSION_START = build_event("session.start", sessionId="sess-1")
+SUBAGENT_STARTED = build_subagent_event("subagent.started")
+BACKGROUND_WAIT_TIMEOUT_WARNING = build_event(
+    "session.warning",
+    warningType="background_task_wait_timeout",
+    message="Timed out after 600s waiting for background tasks to finish.",
+)
 
 
 def read_argv(invocation: AgentInvocation) -> list[str]:
@@ -336,6 +348,99 @@ def test_a_successful_run_without_an_agent_message_is_a_failure() -> None:
         copilot.read_result(build_invocation(), [build_result()])
     assert str(failure.value) == "node 'plan': agent output holds no agent message"
     assert failure.value.cost == 0.0
+
+
+@pytest.mark.parametrize(
+    "events_before_the_cost",
+    [
+        pytest.param(
+            [SESSION_START, SUBAGENT_STARTED, DONE_MESSAGE, BACKGROUND_WAIT_TIMEOUT_WARNING],
+            id="no-agent-ended",
+        ),
+        pytest.param(
+            [
+                SESSION_START,
+                SUBAGENT_STARTED,
+                build_subagent_event("subagent.started", agent_id="x2"),
+                DONE_MESSAGE,
+                build_subagent_event("subagent.completed", agent_id="x2"),
+                BACKGROUND_WAIT_TIMEOUT_WARNING,
+            ],
+            id="another-agent-completed",
+        ),
+    ],
+)
+def test_workgraph_ignores_the_copilot_outcome_after_a_wait_timeout_warning_with_an_unended_subagent(
+    events_before_the_cost: list[str],
+) -> None:
+    stdout = [*events_before_the_cost, build_checkpoint(40_000_000_000), build_result()]
+    structured_output, cost = copilot.read_result(build_invocation(), stdout)
+    assert structured_output is None
+    assert cost == pytest.approx(0.4)
+
+
+@pytest.mark.parametrize(
+    "events_before_the_cost",
+    [
+        pytest.param(
+            [
+                SESSION_START,
+                SUBAGENT_STARTED,
+                DONE_MESSAGE,
+                build_subagent_event("subagent.completed"),
+                BACKGROUND_WAIT_TIMEOUT_WARNING,
+            ],
+            id="agent-completed",
+        ),
+        pytest.param(
+            [
+                SESSION_START,
+                SUBAGENT_STARTED,
+                DONE_MESSAGE,
+                build_subagent_event("subagent.failed"),
+                BACKGROUND_WAIT_TIMEOUT_WARNING,
+            ],
+            id="agent-failed",
+        ),
+        pytest.param(
+            [SESSION_START, DONE_MESSAGE, BACKGROUND_WAIT_TIMEOUT_WARNING],
+            id="no-agent-started",
+        ),
+        pytest.param([SESSION_START, SUBAGENT_STARTED, DONE_MESSAGE], id="no-warning"),
+        pytest.param(
+            [
+                SESSION_START,
+                SUBAGENT_STARTED,
+                DONE_MESSAGE,
+                build_event("session.warning", warningType="another_warning"),
+            ],
+            id="another-warning-type",
+        ),
+    ],
+)
+def test_workgraph_keeps_the_copilot_outcome_without_the_wait_timeout_warning_or_the_unended_subagent(
+    events_before_the_cost: list[str],
+) -> None:
+    stdout = [*events_before_the_cost, build_checkpoint(40_000_000_000), build_result()]
+    structured_output, cost = copilot.read_result(build_invocation(), stdout)
+    assert structured_output == {"outcome": "done"}
+    assert cost == pytest.approx(0.4)
+
+
+def test_workgraph_fails_on_a_copilot_error_that_follows_a_wait_timeout_warning() -> None:
+    stdout = [
+        SESSION_START,
+        SUBAGENT_STARTED,
+        DONE_MESSAGE,
+        BACKGROUND_WAIT_TIMEOUT_WARNING,
+        build_event("session.error", message="The model request failed."),
+        build_checkpoint(40_000_000_000),
+        build_result(exit_code=1),
+    ]
+    with pytest.raises(NodeFailure) as failure:
+        copilot.read_result(build_invocation(), stdout)
+    assert str(failure.value) == "node 'plan': agent reported an error: The model request failed."
+    assert failure.value.cost == pytest.approx(0.4)
 
 
 def test_the_session_is_the_id_of_the_last_result_event() -> None:
