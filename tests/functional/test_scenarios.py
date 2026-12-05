@@ -1,6 +1,7 @@
 """The functional scenarios of the CLI boundary.
 
-Each test runs one scenario of #554 through the `workgraph` executable, one subprocess per CLI call.
+Each test runs one scenario of #554 or #608 through the `workgraph` executable, one subprocess per
+CLI call.
 """
 
 import re
@@ -10,18 +11,22 @@ from pathlib import Path
 
 from tests.helpers import (
     AGENT_CONTAINER_ACCESS,
+    OUTCOME_REQUEST_MESSAGE,
     PODMAN_IMAGE,
     build_amp_response,
     build_codex_response,
     build_copilot_response,
     build_outcome_response,
     build_pi_response,
+    find_flag_value,
     init_repository,
     list_run_containers,
     mask_durations,
     poll_until,
     queue_agent_responses,
     queue_responses,
+    read_spawn_argv,
+    read_spawn_prompts,
     run_workgraph,
     set_up_agent_container_mounts,
     sort_fan_out_lines,
@@ -1269,3 +1274,85 @@ END · spent Ns
     assert removal.stdout == "".join(f"removed {path}\n" for path in created_run_records)
     assert list(repository_folder.iterdir()) == []
     assert_cli_call(run_workgraph(project, "status"), 0, "END · spent Ns\n")
+
+
+def test_run_makes_one_outcome_request_for_a_spawn_without_outcome_and_the_views_show_it(
+    project: Path, fake_claude: None
+) -> None:
+    """S20: `plan#1` reports no outcome, its outcome request reports `done`, and the views show it."""
+    write_workflow(project, "agents")
+    init_line = '{"type":"system","subtype":"init","session_id":"s1"}'
+    no_outcome_result_line = '{"type":"result","session_id":"s1","total_cost_usd":0.5}'
+    done_result_line = (
+        '{"type":"result","session_id":"s1","total_cost_usd":0.8,'
+        '"structured_output":{"outcome":"done","handoff":"h"}}'
+    )
+    queue_responses(project, f"{init_line}\t{no_outcome_result_line}", done_result_line)
+
+    assert_cli_call(
+        run_workgraph(project, "run", "agents", "input"),
+        0,
+        """\
+plan: done
+END · spent Ns · $0.80
+""",
+    )
+    first_spawn_argv, outcome_request_argv = read_spawn_argv(project)
+    assert "--resume" not in first_spawn_argv
+    assert find_flag_value(outcome_request_argv, "--resume") == "s1"
+    assert read_spawn_prompts(project)[1] == OUTCOME_REQUEST_MESSAGE
+    assert_cli_call(
+        run_workgraph(project, "show-journal"),
+        0,
+        """\
+<time>  run: agents "input"
+<time>  plan#1: started
+<time>  plan#1: OUTCOME REQUEST → same session  node 'plan': agent reported no outcome from ['done']
+<time>  plan#1: done → END  Ns  $0.80
+<time>  END · spent Ns · $0.80
+""",
+    )
+    assert_cli_call(
+        run_workgraph(project, "show-node", "plan#1", "--raw"),
+        0,
+        f"""\
+plan#1
+started  <time>
+ended    <time>  Ns
+cost     $0.80  spent $0.80
+session  s1
+
+── input ──
+input
+
+── stdout ──
+{init_line}
+{no_outcome_result_line}
+OUTCOME REQUEST → same session  node 'plan': agent reported no outcome from ['done']
+{done_result_line}
+
+── stderr ──
+OUTCOME REQUEST → same session
+
+── permission denials ──
+(none)
+
+── outcome ──
+done → END
+
+── handoff ──
+h
+
+""",
+    )
+    assert_cli_call(
+        run_workgraph(project, "show-journal", "--graph"),
+        0,
+        """\
+◇ plan#1  Ns  $0.80  outcome request
+│ done
+END
+
+run: agents "input" · spent Ns · $0.80 · END
+""",
+    )

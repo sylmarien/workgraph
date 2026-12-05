@@ -26,7 +26,8 @@ The run input names a GitHub issue. Read it, implement it, write tests.
   arrives on stdin as the user message of a fresh session; a resumed session
   receives the handoff alone on stdin. The instruction block, when the run
   holds an instruction, arrives on stdin as the last part of the user message
-  of a fresh and a resumed session (see
+  of a fresh and a resumed session. An outcome request receives only its fixed
+  message on stdin (see
   [Agent sessions](workflow-files.md#agent-sessions)). Amp builds one user
   message from the prompt on stdin, then `<message>`.
 - A Claude agent receives the agent name as its description when the agent
@@ -38,18 +39,31 @@ The run input names a GitHub issue. Read it, implement it, write tests.
   `allowed_tools`. Without either setting, workgraph passes no
   `--allowedTools`. Claude agents run with `--permission-mode dontAsk`;
   Claude denies tools its permission settings do not pre-approve.
-  Every Claude agent node runs with `--disallowedTools ScheduleWakeup,Monitor`.
-  A scheduled wakeup keeps the spawn running after the outcome, and the
-  spawn then ends with a `result` event that holds no outcome.
-  A Monitor call starts a background task that
-  `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS` does not stop, and a task that
-  ends after the outcome report starts a second turn. The node run then
-  reports the outcome of the second turn.
-- Claude agent nodes run with background tasks off. On a fresh and on a
-  resumed spawn, workgraph passes `--settings` with
-  `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS` set to `1` under its `env` key.
-  Claude Code then runs every `Agent` and `Bash` call in the foreground,
-  also a call that passes `run_in_background: true`.
+- Claude agent nodes run with background work on. On a fresh and on a resumed
+  spawn, workgraph passes `--disallowedTools ScheduleWakeup` and `--settings`
+  with `{"env": {"CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS": "1800000"}}`.
+  - Claude Code runs an `Agent` call in the background unless the model passes
+    `run_in_background` false. It runs a `Bash` call in the background when the
+    call passes `run_in_background` true.
+  - A Claude agent can call the Monitor tool. It cannot call `ScheduleWakeup`,
+    because a pending wakeup keeps a `claude -p` spawn running past the
+    background wait limit.
+  - The background wait limit is 1800 s. Claude Code stops the background
+    agents and the Monitor watches that still run 1800 s after the last turn of
+    the main agent. The count starts over at each turn.
+  - Claude Code makes the model report an outcome at the end of each turn. It
+    writes the last `result` event after the background work ends, and
+    workgraph reads the outcome from that event.
+  - A Claude spawn in which Claude Code stopped a background agent after the
+    last turn of the main agent reports no outcome, so the node run makes an
+    [outcome request](workflow-files.md#agent-sessions).
+- Background work of a Claude agent node has these limits:
+  - Every event of a Monitor watch starts a turn of the main agent. A watch
+    that keeps printing holds the spawn open until the watch times out.
+  - A background command of the main Claude agent gets 10 minutes, or the
+    `timeout` that the model passes. No variable shortens it.
+  - An agent that acts before the notice of a sub-agent arrives acts on the
+    state before that sub-agent ended.
 - Codex takes its restrictions from the workflow's `sandbox` and
   `web_search` harness settings. Without `sandbox`, workgraph passes
   `--sandbox workspace-write`. `web_search = false` disables the web
@@ -79,6 +93,15 @@ The run input names a GitHub issue. Read it, implement it, write tests.
   `--allow-tool` flag and its `tools` becomes `--available-tools`, both with
   the value as written. The values use Copilot's tool names and rule syntax,
   such as `bash`, `view`, or `shell(git:*)`.
+- Every Copilot spawn receives `COPILOT_TASK_WAIT_TIMEOUT_SECONDS=1800`, the
+  background wait limit. Copilot counts the limit as idle waiting after the
+  last turn of the main agent, and the count starts over at each turn. On the
+  host, the value replaces a value of the environment of workgraph.
+  - A Copilot spawn in which Copilot stopped a background agent at the
+    background wait limit reports no outcome, so the node run makes an
+    [outcome request](workflow-files.md#agent-sessions).
+  - A Copilot agent that leaves an async command running ends its node run at
+    the background wait limit with its outcome.
 - Copilot loads the repository hooks (`.github/hooks`) and the workspace MCP
   servers (`.mcp.json`, `.github/mcp.json`) only in a trusted folder.
   workgraph passes no trust flag to Copilot. In a folder without the trust,
@@ -125,8 +148,9 @@ The run input names a GitHub issue. Read it, implement it, write tests.
   of `--append-system-prompt`, to Copilot in the agent file body, and to Amp in
   the `--execute` message; the final Codex agent message, the final Pi
   assistant message, the final Copilot assistant message, and the `result`
-  line of Amp carry the JSON. A malformed outcome report
-  is a failure, not a misroute.
+  line of Amp carry the JSON. A malformed outcome report counts as no outcome
+  and never routes the run (see
+  [Agent sessions](workflow-files.md#agent-sessions)).
 
 ## The /workflow skill
 

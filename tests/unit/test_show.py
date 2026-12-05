@@ -30,9 +30,11 @@ from tests.helpers import (
     JOURNAL_ENDED_OUTPUT,
     LIMITED_EVENTS,
     LOCK_FILE,
+    OUTCOME_REQUEST_EVENTS,
     PARKED_EVENTS,
     PLAN_1_NODE_RUN_OUTPUT,
     PLAN_2_ENDED_EVENTS,
+    PLAN_2_FELL_BACK_AND_REQUESTED_OUTCOME_EVENTS,
     PLAN_STDOUT,
     PLAN_TRANSCRIPT,
     RESUMED_EVENTS,
@@ -727,6 +729,20 @@ RESUMED_SPAWN_OUTPUT = {
     "plan#2.resume.stderr": "resumed warn\n",
     "plan#2.stdout": build_assistant_event(build_text_block("Starting over.")) + "\n",
 }
+# The output of the spawn of plan#1 without outcome, then of its outcome request.
+OUTCOME_REQUEST_SPAWN_OUTPUT = {
+    "plan#1.no-outcome.stdout": build_assistant_event(build_text_block("Still working.")) + "\n",
+    "plan#1.no-outcome.stderr": "first spawn warn\n",
+    "plan#1.stdout": build_assistant_event(build_text_block("Reporting.")) + "\n",
+}
+# The output of the resumed spawn of plan#2, of its fresh spawn without outcome, then of its outcome request.
+FELL_BACK_AND_REQUESTED_OUTCOME_SPAWN_OUTPUT = {
+    **RESUMED_SPAWN_OUTPUT,
+    "plan#2.no-outcome.stdout": RESUMED_SPAWN_OUTPUT["plan#2.stdout"],
+    "plan#2.no-outcome.stderr": "fresh spawn warn\n",
+    "plan#2.stdout": build_assistant_event(build_text_block("Reporting.")) + "\n",
+    "plan#2.stderr": "outcome request warn\n",
+}
 PLAN_2_FELL_BACK_OUTPUT = f"""plan#2
 started  2026-08-31T12:01:31+02:00  resumed plan#1
 fallback 2026-08-31T12:01:35+02:00  boom
@@ -807,26 +823,46 @@ def test_a_node_run_that_fell_back_shows_both_spawns_around_the_marker(dev_proje
     assert stderr_text == ""
 
 
-def test_a_claude_node_run_that_fell_back_lists_the_resumed_spawn_denials_first(
+@pytest.mark.parametrize(
+    ("journal_events", "node_run_name", "denied_path_by_spawn_file_prefix", "expected_denials"),
+    [
+        (
+            PLAN_2_FELL_BACK_EVENTS,
+            "plan#2",
+            {"resume.": "resumed.txt", "": "last.txt"},
+            "Read: resumed.txt\nRead: last.txt\n",
+        ),
+        (
+            OUTCOME_REQUEST_EVENTS,
+            "plan#1",
+            {"no-outcome.": "no-outcome.txt", "": "last.txt"},
+            "Read: no-outcome.txt\nRead: last.txt\n",
+        ),
+        (
+            PLAN_2_FELL_BACK_AND_REQUESTED_OUTCOME_EVENTS,
+            "plan#2",
+            {"resume.": "resumed.txt", "no-outcome.": "no-outcome.txt", "": "last.txt"},
+            "Read: resumed.txt\nRead: no-outcome.txt\nRead: last.txt\n",
+        ),
+    ],
+    ids=["fallback", "outcome-request", "fallback-and-outcome-request"],
+)
+def test_show_node_lists_the_permission_denials_of_every_spawn_of_a_claude_node_run_in_order(
     dev_project: Path,
+    journal_events: list[dict[str, Any]],
+    node_run_name: str,
+    denied_path_by_spawn_file_prefix: dict[str, str],
+    expected_denials: str,
 ) -> None:
-    write_record(
-        dev_project,
-        PLAN_2_FELL_BACK_EVENTS,
-        {"checks"},
-        {
-            **RESUMED_SPAWN_OUTPUT,
-            "plan#2.resume.stdout": RESUMED_SPAWN_OUTPUT["plan#2.resume.stdout"]
-            + build_permission_denials_event("Read", file_path="resumed.txt")
-            + "\n",
-            "plan#2.stdout": RESUMED_SPAWN_OUTPUT["plan#2.stdout"]
-            + build_permission_denials_event("Bash", command="git push")
-            + "\n",
-        },
-    )
-    stdout_text, stderr_text = render_view_lines(show_node(dev_project, "plan#2", False))
-    denials_section = read_section(stdout_text, "permission denials")
-    assert denials_section == "Read: resumed.txt\nBash: git push\n"
+    spawn_output = {}
+    for spawn_file_prefix, denied_path in denied_path_by_spawn_file_prefix.items():
+        spawn_output[f"{node_run_name}.{spawn_file_prefix}stdout"] = (
+            build_permission_denials_event("Read", file_path=denied_path) + "\n"
+        )
+        spawn_output[f"{node_run_name}.{spawn_file_prefix}stderr"] = ""
+    write_record(dev_project, journal_events, {"checks"}, spawn_output)
+    stdout_text, stderr_text = render_view_lines(show_node(dev_project, node_run_name, False))
+    assert read_section(stdout_text, "permission denials") == expected_denials
     assert stderr_text == ""
 
 
@@ -881,6 +917,99 @@ def test_raw_prints_both_spawns_json_lines_around_the_marker(dev_project: Path) 
         RESUMED_SPAWN_OUTPUT["plan#2.resume.stdout"]
         + "FALLBACK → fresh spawn  boom\n"
         + RESUMED_SPAWN_OUTPUT["plan#2.stdout"]
+    )
+    assert stderr_text == ""
+
+
+def test_a_node_run_that_made_an_outcome_request_shows_both_spawns_around_the_marker(
+    dev_project: Path,
+) -> None:
+    write_record(dev_project, OUTCOME_REQUEST_EVENTS, {"checks"}, OUTCOME_REQUEST_SPAWN_OUTPUT)
+    stdout_text, stderr_text = render_view_lines(show_node(dev_project, "plan#1", True))
+    assert stdout_text == (
+        """plan#1
+started  2026-08-31T12:00:01+02:00
+ended    2026-08-31T12:00:31+02:00  30s
+cost     $0.42  spent $0.42
+session  plan-1
+
+── input ──
+issue #5
+
+── stdout ──
+"""
+        + OUTCOME_REQUEST_SPAWN_OUTPUT["plan#1.no-outcome.stdout"]
+        + "OUTCOME REQUEST → same session  node 'plan': agent reported no outcome from ['done']\n"
+        + OUTCOME_REQUEST_SPAWN_OUTPUT["plan#1.stdout"]
+        + """
+── stderr ──
+first spawn warn
+OUTCOME REQUEST → same session
+
+── permission denials ──
+(none)
+
+── outcome ──
+done → checks
+
+── handoff ──
+Plan.
+Two steps.
+
+"""
+    )
+    assert stderr_text == ""
+
+
+def test_a_node_run_that_fell_back_and_made_an_outcome_request_shows_its_three_spawns_in_order(
+    dev_project: Path,
+) -> None:
+    write_record(
+        dev_project,
+        PLAN_2_FELL_BACK_AND_REQUESTED_OUTCOME_EVENTS,
+        {"checks"},
+        FELL_BACK_AND_REQUESTED_OUTCOME_SPAWN_OUTPUT,
+    )
+    stdout_text, stderr_text = render_view_lines(show_node(dev_project, "plan#2", True))
+    assert stdout_text == (
+        f"""plan#2
+started  2026-08-31T12:01:31+02:00  resumed plan#1
+fallback 2026-08-31T12:01:35+02:00  boom
+ended    2026-08-31T12:01:40+02:00  9s
+cost     $0.10  spent $1.02
+session  plan-2
+
+── input ──
+issue #5
+
+Handoff from checks:
+{CHECKS_HANDOFF}
+
+── stdout ──
+"""
+        + FELL_BACK_AND_REQUESTED_OUTCOME_SPAWN_OUTPUT["plan#2.resume.stdout"]
+        + "FALLBACK → fresh spawn  boom\n"
+        + FELL_BACK_AND_REQUESTED_OUTCOME_SPAWN_OUTPUT["plan#2.no-outcome.stdout"]
+        + "OUTCOME REQUEST → same session  node 'plan': agent reported no outcome from ['done']\n"
+        + FELL_BACK_AND_REQUESTED_OUTCOME_SPAWN_OUTPUT["plan#2.stdout"]
+        + """
+── stderr ──
+resumed warn
+FALLBACK → fresh spawn
+fresh spawn warn
+OUTCOME REQUEST → same session
+outcome request warn
+
+── permission denials ──
+(none)
+
+── outcome ──
+done → checks
+
+── handoff ──
+(none)
+
+"""
     )
     assert stderr_text == ""
 
@@ -1518,13 +1647,18 @@ PLAN_2_ENDED_AFTER_FALLBACK_EVENTS = [
 ]
 
 
-def fall_back(project: Path) -> None:
-    """Move plan#2's output aside, open fresh files, then journal the fallback, as a run does."""
+def move_output_aside(project: Path, node_run_name: str, spawn_label: str) -> None:
+    """Move a node run's output to `<node run>.<label>.<stream>` and open fresh files."""
     run_record = find_run_record(project)
     for stream in ("stdout", "stderr"):
-        output_path = run_record / f"plan#2.{stream}"
-        output_path.rename(run_record / f"plan#2.resume.{stream}")
+        output_path = run_record / f"{node_run_name}.{stream}"
+        output_path.rename(run_record / f"{node_run_name}.{spawn_label}.{stream}")
         output_path.touch()
+
+
+def fall_back(project: Path) -> None:
+    """Move plan#2's output aside, open fresh files, then journal the fallback, as a run does."""
+    move_output_aside(project, "plan#2", "resume")
     append_events(project, FALLBACK_EVENT)
 
 
@@ -1613,6 +1747,153 @@ def test_show_node_follow_attached_after_a_fallback_prints_the_same_output(
     assert render_view_lines(follow_node(dev_project, "plan#2", False)) == (
         FOLLOWED_FALLBACK_OUTPUT,
         FOLLOWED_FALLBACK_STDERR,
+    )
+
+
+def request_outcome(project: Path) -> None:
+    """Write plan#1's last partial line, move its output aside, then journal the outcome request."""
+    last_stderr_line = OUTCOME_REQUEST_SPAWN_OUTPUT["plan#1.no-outcome.stderr"].removesuffix("\n")
+    append_output(project, "plan#1.stderr", last_stderr_line)
+    move_output_aside(project, "plan#1", "no-outcome")
+    append_events(project, OUTCOME_REQUEST_EVENTS[2])
+
+
+def queue_outcome_request_actions(
+    project: Path, queue_actions: Callable[..., None], attached_after_the_request: bool
+) -> None:
+    """Queue plan#1's spawn without outcome, its outcome request, and its end.
+
+    For a follow that attaches after the outcome request, the actions up to the request run now.
+    """
+    actions_through_the_request: list[Callable[[], None]] = [
+        lambda: append_output(
+            project, "plan#1.stdout", OUTCOME_REQUEST_SPAWN_OUTPUT["plan#1.no-outcome.stdout"]
+        ),
+        lambda: request_outcome(project),
+    ]
+    if attached_after_the_request:
+        for run_action in actions_through_the_request:
+            run_action()
+    else:
+        queue_actions(*actions_through_the_request)
+    queue_actions(
+        lambda: append_output(
+            project, "plan#1.stdout", OUTCOME_REQUEST_SPAWN_OUTPUT["plan#1.stdout"]
+        ),
+        lambda: append_output(project, "plan#1.stderr", "outcome request warn\n"),
+        lambda: append_events(project, OUTCOME_REQUEST_EVENTS[3]),
+    )
+
+
+@pytest.mark.parametrize(
+    "attached_after_the_request",
+    [False, True],
+    ids=["attached-before-call-1-ends", "attached-after-the-outcome-request"],
+)
+def test_show_node_follow_prints_the_lines_of_show_node_around_an_outcome_request(
+    dev_project: Path,
+    queue_actions: Callable[..., None],
+    hold_run_lock: RunLockHolder,
+    attached_after_the_request: bool,
+) -> None:
+    write_record(dev_project, OUTCOME_REQUEST_EVENTS[:2], {"checks"}, {"plan#1.stdout": ""})
+    hold_run_lock(dev_project)
+    queue_outcome_request_actions(dev_project, queue_actions, attached_after_the_request)
+    assert render_view_lines(follow_node(dev_project, "plan#1", True)) == (
+        """plan#1
+started  2026-08-31T12:00:01+02:00
+
+── input ──
+issue #5
+
+── stdout ──
+"""
+        + OUTCOME_REQUEST_SPAWN_OUTPUT["plan#1.no-outcome.stdout"]
+        + "OUTCOME REQUEST → same session  node 'plan': agent reported no outcome from ['done']\n"
+        + OUTCOME_REQUEST_SPAWN_OUTPUT["plan#1.stdout"]
+        + """
+ended    2026-08-31T12:00:31+02:00  30s
+cost     $0.42  spent $0.42
+session  plan-1
+
+── permission denials ──
+(none)
+
+── outcome ──
+done → checks
+
+── handoff ──
+Plan.
+Two steps.
+
+""",
+        "first spawn warn\nOUTCOME REQUEST → same session\noutcome request warn\n",
+    )
+
+
+def prepare_follow_after_a_fallback_and_an_outcome_request(
+    project: Path, queue_actions: Callable[..., None], hold_run_lock: RunLockHolder
+) -> None:
+    """Write the record of plan#2 before its outcome request writes, then queue its output and end."""
+    write_record(
+        project,
+        PLAN_2_FELL_BACK_AND_REQUESTED_OUTCOME_EVENTS[:12],
+        {"checks"},
+        {**FELL_BACK_AND_REQUESTED_OUTCOME_SPAWN_OUTPUT, "plan#2.stdout": "", "plan#2.stderr": ""},
+    )
+    hold_run_lock(project)
+    queue_actions(
+        lambda: append_output(
+            project, "plan#2.stdout", FELL_BACK_AND_REQUESTED_OUTCOME_SPAWN_OUTPUT["plan#2.stdout"]
+        ),
+        lambda: append_output(
+            project, "plan#2.stderr", FELL_BACK_AND_REQUESTED_OUTCOME_SPAWN_OUTPUT["plan#2.stderr"]
+        ),
+        lambda: append_events(project, *PLAN_2_ENDED_AFTER_FALLBACK_EVENTS),
+    )
+
+
+def test_show_node_follow_after_a_fallback_and_an_outcome_request_prints_the_three_spawns_in_order(
+    dev_project: Path, queue_actions: Callable[..., None], hold_run_lock: RunLockHolder
+) -> None:
+    prepare_follow_after_a_fallback_and_an_outcome_request(
+        dev_project, queue_actions, hold_run_lock
+    )
+    assert render_view_lines(follow_node(dev_project, "plan#2", False)) == (
+        f"""plan#2
+started  2026-08-31T12:01:31+02:00  resumed plan#1
+
+── input ──
+issue #5
+
+Handoff from checks:
+{CHECKS_HANDOFF}
+
+── stdout ──
+Resuming.
+FALLBACK → fresh spawn  boom
+Starting over.
+OUTCOME REQUEST → same session  node 'plan': agent reported no outcome from ['done']
+Reporting.
+
+fallback 2026-08-31T12:01:35+02:00  boom
+ended    2026-08-31T12:01:40+02:00  9s
+cost     $0.10  spent $1.02
+session  plan-2
+
+── permission denials ──
+(none)
+
+── outcome ──
+done → checks
+
+── handoff ──
+(none)
+
+""",
+        "resumed warn\nFALLBACK → fresh spawn\n"
+        "fresh spawn warn\nOUTCOME REQUEST → same session\n"
+        "outcome request warn\n",
     )
 
 
@@ -2158,19 +2439,13 @@ FALLBACK_WITH_NODES_LINES = """[plan#2] Resuming.
 [plan#2] Starting over.
 [workgraph#] 2026-08-31T12:01:40+02:00  plan#2: done → checks  9s  $0.10
 """
-
-
-def test_with_nodes_prints_both_spawns_output_around_the_fallback_marker(
-    dev_project: Path,
-) -> None:
-    write_record(dev_project, FALLBACK_EVENTS, {"checks"}, RESUMED_SPAWN_OUTPUT)
-    stdout_text, stderr_text = render_view_lines(show_journal(dev_project, True, False))
-    assert stdout_text == (
-        """[workgraph#] 2026-08-31T12:00:00+02:00  run: observed "issue #5"
+# The --with-nodes lines up to the start of plan#2, which resumed the session of plan#1.
+PLAN_2_RESUMED_START_WITH_NODES_OUTPUT = (
+    """[workgraph#] 2026-08-31T12:00:00+02:00  run: observed "issue #5"
 [workgraph#] 2026-08-31T12:00:01+02:00  plan#1: started
 """
-        + "".join(f"[plan#1] {line}\n" for line in PLAN_TRANSCRIPT.splitlines())
-        + """[workgraph#] 2026-08-31T12:00:31+02:00  plan#1: done → checks  30s  $0.42
+    + "".join(f"[plan#1] {line}\n" for line in PLAN_TRANSCRIPT.splitlines())
+    + """[workgraph#] 2026-08-31T12:00:31+02:00  plan#1: done → checks  30s  $0.42
 [workgraph#] 2026-08-31T12:00:31+02:00  checks#1: started
 [workgraph#] 2026-08-31T12:00:31+02:00  checks/lint#1: started
 [workgraph#] 2026-08-31T12:00:31+02:00  checks/test#1: started
@@ -2179,9 +2454,128 @@ def test_with_nodes_prints_both_spawns_output_around_the_fallback_marker(
 [workgraph#] 2026-08-31T12:01:31+02:00  checks#1: fail → plan  1m00s
 [workgraph#] 2026-08-31T12:01:31+02:00  plan#2: started  resumed plan#1
 """
+)
+# The --with-nodes lines of plan#2 after its start, when it fell back and then made an outcome request.
+FELL_BACK_AND_REQUESTED_OUTCOME_WITH_NODES_LINES = (
+    """[plan#2] Resuming.
+[plan#2 stderr] resumed warn
+[workgraph#] 2026-08-31T12:01:35+02:00  plan#2: FALLBACK → fresh spawn  boom
+[plan#2] Starting over.
+[plan#2 stderr] fresh spawn warn
+"""
+    "[workgraph#] 2026-08-31T12:01:38+02:00  plan#2: OUTCOME REQUEST → same session"
+    "  node 'plan': agent reported no outcome from ['done']\n"
+    """[plan#2] Reporting.
+[plan#2 stderr] outcome request warn
+[workgraph#] 2026-08-31T12:01:40+02:00  plan#2: done → checks  9s  $0.10
+"""
+)
+
+
+def test_with_nodes_prints_both_spawns_output_around_the_fallback_marker(
+    dev_project: Path,
+) -> None:
+    write_record(dev_project, FALLBACK_EVENTS, {"checks"}, RESUMED_SPAWN_OUTPUT)
+    stdout_text, stderr_text = render_view_lines(show_journal(dev_project, True, False))
+    assert stdout_text == (
+        PLAN_2_RESUMED_START_WITH_NODES_OUTPUT
         + FALLBACK_WITH_NODES_LINES
         + """[workgraph#] 2026-08-31T12:01:40+02:00  checks: LIMIT → ship
 [workgraph#] 2026-08-31T12:01:40+02:00  parked at ship: Ship it? · spent 1m39s · $1.02
+"""
+    )
+    assert stderr_text == ""
+
+
+def test_an_outcome_request_prints_its_line_between_the_start_and_the_end(
+    dev_project: Path,
+) -> None:
+    write_record(dev_project, OUTCOME_REQUEST_EVENTS, {"checks"}, OUTCOME_REQUEST_SPAWN_OUTPUT)
+    stdout_text, stderr_text = render_view_lines(
+        show_journal(dev_project, False, False), color=True
+    )
+    assert stdout_text == (
+        '\x1b[38;5;248m2026-08-31T12:00:00+02:00  \x1b[0mrun: observed "issue #5"\n'
+        "\x1b[38;5;248m2026-08-31T12:00:01+02:00  \x1b[0m\x1b[38;5;248mplan#1: started\x1b[0m\n"
+        "\x1b[38;5;248m2026-08-31T12:00:20+02:00  \x1b[0m"
+        "\x1b[33mplan#1: OUTCOME REQUEST → same session\x1b[0m"
+        "\x1b[38;5;248m  node 'plan': agent reported no outcome from ['done']\x1b[0m\n"
+        "\x1b[38;5;248m2026-08-31T12:00:31+02:00  \x1b[0m"
+        "plan#1: done → checks\x1b[38;5;248m  30s\x1b[0m\x1b[38;5;248m  $0.42\x1b[0m\n"
+        "\x1b[38;5;248m2026-08-31T12:00:31+02:00  \x1b[0m\x1b[38;5;248mchecks#1: started\x1b[0m\n"
+        "\x1b[38;5;248m2026-08-31T12:00:31+02:00  \x1b[0m"
+        "\x1b[38;5;248mchecks/lint#1: started\x1b[0m\n"
+        "\x1b[38;5;248m2026-08-31T12:00:31+02:00  \x1b[0m"
+        "\x1b[38;5;248mchecks/test#1: started\x1b[0m\n"
+        "\x1b[38;5;248m2026-08-31T12:00:33+02:00  \x1b[0m"
+        "checks/lint#1: \x1b[32mpass\x1b[0m\x1b[38;5;248m  2s\x1b[0m\n"
+        "\x1b[38;5;248m2026-08-31T12:01:31+02:00  \x1b[0m"
+        "checks/test#1: \x1b[31mfailure: node 'test': agent reported an error\x1b[0m"
+        "\x1b[38;5;248m  1m00s\x1b[0m\n"
+        "\x1b[38;5;248m2026-08-31T12:01:31+02:00  \x1b[0m"
+        "checks#1: \x1b[31mfail → plan\x1b[0m\x1b[38;5;248m  1m00s\x1b[0m\n"
+        "\x1b[38;5;248m2026-08-31T12:01:31+02:00  \x1b[0m"
+        "\x1b[38;5;248mplan#2: started  resumed plan#1\x1b[0m\n"
+        "\x1b[38;5;248m2026-08-31T12:01:40+02:00  \x1b[0m"
+        "plan#2: done → checks\x1b[38;5;248m  9s\x1b[0m\x1b[38;5;248m  $0.10\x1b[0m\n"
+        "\x1b[38;5;248m2026-08-31T12:01:40+02:00  \x1b[0m\x1b[33mchecks: LIMIT → ship\x1b[0m\n"
+        "\x1b[38;5;248m2026-08-31T12:01:40+02:00  \x1b[0m"
+        "\x1b[1;33mparked at ship: Ship it?\x1b[0m\x1b[1;38;5;248m · spent 1m39s · $1.02\x1b[0m\n"
+    )
+    assert stderr_text == ""
+
+
+def test_with_nodes_prints_the_output_of_both_spawns_around_the_outcome_request_line(
+    dev_project: Path,
+) -> None:
+    write_record(dev_project, OUTCOME_REQUEST_EVENTS, {"checks"}, OUTCOME_REQUEST_SPAWN_OUTPUT)
+    stdout_text, stderr_text = render_view_lines(show_journal(dev_project, True, True))
+    assert stdout_text == (
+        """[workgraph#] 2026-08-31T12:00:00+02:00  run: observed "issue #5"
+[workgraph#] 2026-08-31T12:00:01+02:00  plan#1: started
+[plan#1] """
+        + OUTCOME_REQUEST_SPAWN_OUTPUT["plan#1.no-outcome.stdout"]
+        + "[plan#1 stderr] first spawn warn\n"
+        + "[workgraph#] 2026-08-31T12:00:20+02:00  plan#1: OUTCOME REQUEST → same session"
+        + "  node 'plan': agent reported no outcome from ['done']\n"
+        + "[plan#1] "
+        + OUTCOME_REQUEST_SPAWN_OUTPUT["plan#1.stdout"]
+        + """[workgraph#] 2026-08-31T12:00:31+02:00  plan#1: done → checks  30s  $0.42
+[workgraph#] 2026-08-31T12:00:31+02:00  checks#1: started
+[workgraph#] 2026-08-31T12:00:31+02:00  checks/lint#1: started
+[workgraph#] 2026-08-31T12:00:31+02:00  checks/test#1: started
+[workgraph#] 2026-08-31T12:00:33+02:00  checks/lint#1: pass  2s
+[workgraph#] 2026-08-31T12:01:31+02:00  checks/test#1: failure: node 'test': agent reported an error  1m00s
+[workgraph#] 2026-08-31T12:01:31+02:00  checks#1: fail → plan  1m00s
+[workgraph#] 2026-08-31T12:01:31+02:00  plan#2: started  resumed plan#1
+[workgraph#] 2026-08-31T12:01:40+02:00  plan#2: done → checks  9s  $0.10
+[workgraph#] 2026-08-31T12:01:40+02:00  checks: LIMIT → ship
+[workgraph#] 2026-08-31T12:01:40+02:00  parked at ship: Ship it? · spent 1m39s · $1.02
+"""
+    )
+    assert stderr_text == ""
+
+
+def test_with_nodes_prints_the_output_of_the_three_spawns_around_both_marker_lines(
+    dev_project: Path,
+) -> None:
+    write_record(
+        dev_project,
+        PLAN_2_FELL_BACK_AND_REQUESTED_OUTCOME_EVENTS,
+        {"checks"},
+        FELL_BACK_AND_REQUESTED_OUTCOME_SPAWN_OUTPUT,
+    )
+    stdout_text, stderr_text = render_view_lines(show_journal(dev_project, True, False))
+    assert stdout_text == (
+        PLAN_2_RESUMED_START_WITH_NODES_OUTPUT
+        + FELL_BACK_AND_REQUESTED_OUTCOME_WITH_NODES_LINES
+        + """[workgraph#] 2026-08-31T12:01:40+02:00  checks#2: started
+[workgraph#] 2026-08-31T12:01:40+02:00  checks/lint#2: started
+[workgraph#] 2026-08-31T12:01:40+02:00  checks/test#2: started
+[workgraph#] 2026-08-31T12:01:41+02:00  checks/lint#2: pass  1s
+[workgraph#] 2026-08-31T13:01:40+02:00  checks/test#2: pass  1h00m  $0.75
+[workgraph#] 2026-08-31T13:01:40+02:00  checks#2: pass → END  1h00m
+[workgraph#] 2026-08-31T13:01:40+02:00  END · spent 1h01m · $1.77
 """
     )
     assert stderr_text == ""
@@ -2600,19 +2994,7 @@ def test_with_nodes_interleaves_the_output_of_the_node_runs_in_progress_by_arriv
 
 
 FOLLOWED_FALLBACK_WITH_NODES_OUTPUT = (
-    """[workgraph#] 2026-08-31T12:00:00+02:00  run: observed "issue #5"
-[workgraph#] 2026-08-31T12:00:01+02:00  plan#1: started
-"""
-    + "".join(f"[plan#1] {line}\n" for line in PLAN_TRANSCRIPT.splitlines())
-    + """[workgraph#] 2026-08-31T12:00:31+02:00  plan#1: done → checks  30s  $0.42
-[workgraph#] 2026-08-31T12:00:31+02:00  checks#1: started
-[workgraph#] 2026-08-31T12:00:31+02:00  checks/lint#1: started
-[workgraph#] 2026-08-31T12:00:31+02:00  checks/test#1: started
-[workgraph#] 2026-08-31T12:00:33+02:00  checks/lint#1: pass  2s
-[workgraph#] 2026-08-31T12:01:31+02:00  checks/test#1: failure: node 'test': agent reported an error  1m00s
-[workgraph#] 2026-08-31T12:01:31+02:00  checks#1: fail → plan  1m00s
-[workgraph#] 2026-08-31T12:01:31+02:00  plan#2: started  resumed plan#1
-"""
+    PLAN_2_RESUMED_START_WITH_NODES_OUTPUT
     + FALLBACK_WITH_NODES_LINES
     + "[workgraph#] 2026-08-31T12:01:40+02:00  parked at ship: Ship it? · spent 1m39s · $1.02\n"
 )
@@ -2637,5 +3019,61 @@ def test_with_nodes_follow_attached_after_a_fallback_prints_the_same_lines(
     queue_fresh_spawn_actions(dev_project, queue_actions)
     assert render_view_lines(follow_journal(dev_project, True, False, False)) == (
         FOLLOWED_FALLBACK_WITH_NODES_OUTPUT,
+        "",
+    )
+
+
+@pytest.mark.parametrize(
+    "attached_after_the_request",
+    [False, True],
+    ids=["attached-before-call-1-ends", "attached-after-the-outcome-request"],
+)
+def test_with_nodes_follow_prints_the_lines_of_show_journal_around_an_outcome_request(
+    dev_project: Path,
+    queue_actions: Callable[..., None],
+    hold_run_lock: RunLockHolder,
+    attached_after_the_request: bool,
+) -> None:
+    write_record(dev_project, OUTCOME_REQUEST_EVENTS[:2], {"checks"}, {"plan#1.stdout": ""})
+    hold_run_lock(dev_project)
+    queue_outcome_request_actions(dev_project, queue_actions, attached_after_the_request)
+    stop_after_plan_1 = build_event(
+        "stop",
+        31,
+        reason="interrupted",
+        node="checks",
+        spent_time=30,
+        spent_cost=0.4213,
+        message="node 'checks': interrupted",
+    )
+    queue_actions(lambda: append_events(dev_project, stop_after_plan_1))
+    assert render_view_lines(follow_journal(dev_project, True, True, False)) == (
+        """[workgraph#] 2026-08-31T12:00:00+02:00  run: observed "issue #5"
+[workgraph#] 2026-08-31T12:00:01+02:00  plan#1: started
+[plan#1] """
+        + OUTCOME_REQUEST_SPAWN_OUTPUT["plan#1.no-outcome.stdout"]
+        + "[plan#1 stderr] first spawn warn\n"
+        + "[workgraph#] 2026-08-31T12:00:20+02:00  plan#1: OUTCOME REQUEST → same session"
+        + "  node 'plan': agent reported no outcome from ['done']\n"
+        + "[plan#1] "
+        + OUTCOME_REQUEST_SPAWN_OUTPUT["plan#1.stdout"]
+        + """[plan#1 stderr] outcome request warn
+[workgraph#] 2026-08-31T12:00:31+02:00  plan#1: done → checks  30s  $0.42
+[workgraph#] 2026-08-31T12:00:31+02:00  interrupted at checks · spent 30s · $0.42
+""",
+        "",
+    )
+
+
+def test_with_nodes_follow_after_a_fallback_and_an_outcome_request_prints_the_three_spawns_in_order(
+    dev_project: Path, queue_actions: Callable[..., None], hold_run_lock: RunLockHolder
+) -> None:
+    prepare_follow_after_a_fallback_and_an_outcome_request(
+        dev_project, queue_actions, hold_run_lock
+    )
+    assert render_view_lines(follow_journal(dev_project, True, False, False)) == (
+        PLAN_2_RESUMED_START_WITH_NODES_OUTPUT
+        + FELL_BACK_AND_REQUESTED_OUTCOME_WITH_NODES_LINES
+        + "[workgraph#] 2026-08-31T12:01:40+02:00  parked at ship: Ship it? · spent 1m39s · $1.02\n",
         "",
     )

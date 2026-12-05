@@ -10,6 +10,7 @@ from typing import Any
 from rich.text import Text
 
 from workgraph.harness.harness import (
+    BACKGROUND_WAIT_LIMIT_SECONDS,
     OUTCOME_INSTRUCTION,
     AgentInvocation,
     NodeFailure,
@@ -23,6 +24,7 @@ from workgraph.harness.harness import (
 
 HOME_VARIABLE = "COPILOT_HOME"
 DEFAULT_HOME = "~/.copilot"
+SPAWN_VARIABLES = {"COPILOT_TASK_WAIT_TIMEOUT_SECONDS": str(BACKGROUND_WAIT_LIMIT_SECONDS)}
 # The usage checkpoint counts nano AI units; 1 AI credit is 10^9 of them and 1 credit is 0.01 USD.
 _NANO_AIU_PER_USD = 1e11
 
@@ -115,11 +117,31 @@ def _read_error_message(events: list[dict[str, Any]], exit_code: object) -> str:
     return strings[-1] if strings else f"exit code {exit_code}"
 
 
+def _read_agent_ids(events: list[dict[str, Any]], *event_types: str) -> set[str]:
+    """Return the agent ids that the events of the types name."""
+    agent_ids = (event.get("agentId") for event in events if event.get("type") in event_types)
+    return {agent_id for agent_id in agent_ids if isinstance(agent_id, str)}
+
+
+def _was_background_agent_stopped(events: list[dict[str, Any]]) -> bool:
+    """Return whether Copilot reached the background wait limit before a background agent ended."""
+    was_wait_limit_reached = any(
+        event.get("type") == "session.warning"
+        and _read_data(event).get("warningType") == "background_task_wait_timeout"
+        for event in events
+    )
+    unended_agent_ids = _read_agent_ids(events, "subagent.started") - _read_agent_ids(
+        events, "subagent.completed", "subagent.failed"
+    )
+    return was_wait_limit_reached and bool(unended_agent_ids)
+
+
 def read_result(invocation: AgentInvocation, stdout_lines: Sequence[str]) -> tuple[Any, float]:
     """Return the structured output of the last agent message and the USD cost of the spawn.
 
     The cost of a resumed spawn excludes the cost its session already holds. A nonzero exit code
-    is a failure, and every NodeFailure carries the cost.
+    is a failure, and every NodeFailure carries the cost. The structured output is None when
+    Copilot stopped a background agent at the background wait limit.
     """
     agent_node_name = invocation.agent_node_name
     events = list(iter_jsonl_events(stdout_lines))
@@ -137,6 +159,8 @@ def read_result(invocation: AgentInvocation, stdout_lines: Sequence[str]) -> tup
     agent_messages = [event for event in events if event.get("type") == "assistant.message"]
     if not agent_messages:
         raise NodeFailure(f"node '{agent_node_name}': agent output holds no agent message", cost)
+    if _was_background_agent_stopped(events):
+        return None, cost
     try:
         structured_output = json.loads(_read_data(agent_messages[-1]).get("content") or "")
     except (json.JSONDecodeError, TypeError):

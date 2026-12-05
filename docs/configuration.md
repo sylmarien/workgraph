@@ -90,8 +90,9 @@ A harness that no configuration file sets gives the harness name: `claude`,
 
 Every spawn of an agent node runs the harness command of the node's harness,
 followed by the harness arguments. This covers the first spawn, the resumed
-spawn, the fresh spawn of a fallback, and fanned-out agent node runs. The
-harness arguments are the same as without a configuration file.
+spawn, the fresh spawn of a fallback, the
+[outcome request](workflow-files.md#agent-sessions), and fanned-out agent node
+runs. The harness arguments are the same as without a configuration file.
 
 The stdin of every spawn holds the prompt. A harness command that wraps the
 harness forwards its stdin to the harness.

@@ -81,15 +81,21 @@
     run renders each web search of Codex CLI 0.156.0 as
     `▸ web_search: <query>`. A Codex node run renders each MCP tool call of
     Codex CLI 0.172.0 as `▸ mcp_tool_call: <server>.<tool>`. After a fallback
-    each section holds the resumed spawn's output, the marker
-    `FALLBACK → fresh spawn` (with the error on `stdout`), then the fresh
-    spawn's output; `--raw` applies to both spawns.
+    or an outcome request, each section holds the output of every spawn in
+    this order:
+    - the resumed spawn's output and the marker `FALLBACK → fresh spawn`, after
+      a fallback;
+    - the output of the spawn without outcome and the marker
+      `OUTCOME REQUEST → same session`, after an outcome request;
+    - the output of the last spawn.
+
+    A marker carries the error on `stdout`. `--raw` applies to every spawn.
   - `permission denials`: for a Claude node run, one row
     `<tool_name>: <summary>` per permission denial of each `result` event, in
-    stdout order. After a fallback, the denials of the resumed spawn come
-    first. The section reads `(none)` without a denial and prints with
-    `--raw`. Claude Code 2.1.269 reports the denials of a path rule. Other
-    node runs print no such section.
+    stdout order. The section lists the denials of every spawn, in spawn
+    order. It reads `(none)` without a denial and prints with `--raw`. Claude
+    Code 2.1.269 reports the denials of a path rule. Other node runs print no
+    such section.
   - `outcome`: `<outcome> → <target>`; a map node run lists its children.
   - `handoff`: the emitted handoff.
 
@@ -122,9 +128,11 @@
   --follow` prints the output of `show-node` and ends.
 
   At a fallback the marker `FALLBACK → fresh spawn  <error>` prints on stdout
-  and `FALLBACK → fresh spawn` on stderr, and the fresh spawn's output
-  follows. A follow attached after the fallback prints the resumed spawn's
-  output and the markers first.
+  and `FALLBACK → fresh spawn` on stderr. At an outcome request the marker
+  `OUTCOME REQUEST → same session  <error>` prints on stdout and
+  `OUTCOME REQUEST → same session` on stderr. The output of the next spawn
+  follows the markers. A follow attached after a fallback or an outcome request
+  prints the output of the earlier spawns and their markers first.
 - `workgraph show-journal` — list the events of the run in the current
   directory, one line per event, each starting with the local ISO 8601 time.
   The command reads only the state and the run record and needs no workflow
@@ -142,11 +150,15 @@
   - `<node>: LIMIT → <target>`
   - `<node run>: FALLBACK → fresh spawn  <error>` when a resumed spawn exits
     non-zero
+  - `<node run>: OUTCOME REQUEST → same session  <error>` when a node run makes
+    an [outcome request](workflow-files.md#agent-sessions)
   - `<gate>: accept` or `<gate>: reject`, or `resumed`; then `+<time>` and
     `+$<cost>` for the grants
   - the stop line
 
-  A fanned-out node run reads `<map>/<node run>`. A run without a stop ends on an untimestamped line:
+  A fanned-out node run reads `<map>/<node run>`. Its `FALLBACK` line and its
+  `OUTCOME REQUEST` line read `<node run>`.
+  A run without a stop ends on an untimestamped line:
   `running <node run> <elapsed>… · spent <t>` while the run is in progress,
   `interrupted at <node> · …` otherwise.
   `--with-nodes` prints a node run's stdout and stderr before its end line,
@@ -157,8 +169,10 @@
   - `[<node run> stderr] ` for a stderr line
 
   A node run that fell back prints the resumed spawn's stdout and stderr
-  before its `FALLBACK → fresh spawn` marker. The fresh spawn's output
-  follows the marker. The lines and their order are the same with and
+  before its `FALLBACK → fresh spawn` line. A node run that made an outcome
+  request prints the stdout and stderr of the spawn without outcome before its
+  `OUTCOME REQUEST → same session` line. The output of the next spawn follows
+  each of these lines. The lines and their order are the same with and
   without `--follow`, and whenever the follow attached.
 
   The command waits up to 10 s for a journal that holds the `run` event, with
@@ -207,9 +221,11 @@
   `⬡` gate, `┆ <node> → LIMIT` diversion, `⚠` escalation or budget. `⚠` also
   marks the map node run of an escalated fan-out, which has no outcome edge
   row. After a fallback the row draws `◆`, then `◇` at the node run's end.
-  The row of a resumed node run carries `resumed <predecessor>`, and a row
-  that fell back carries `fallback` after it. Both follow the duration and
-  the cost, and precede the outcome of a fanned-out row. The chain ends on
+  The row of a resumed node run carries `resumed <predecessor>`, a row that
+  fell back carries `fallback`, and a row of a node run that made an
+  [outcome request](workflow-files.md#agent-sessions) carries
+  `outcome request`. These suffixes follow the duration and the cost in this
+  order, and precede the outcome of a fanned-out row. The chain ends on
   `END`, `✗ failure: <message>`, or `⚠ <reason> at <node>`. A cut node run
   draws `◇`, or `↻` when it resumed a session and did not fall back, with its
   duration up to the stop that cut it, no cost, and no edge row; a resume that
@@ -357,6 +373,10 @@ directory, and that the commands resolve files from first:
     reads on stdin.
   - `<node>#<n>.resume.stdout` and `.resume.stderr`: the output of a resumed
     spawn, present only after a fallback (see
+    [Agent sessions](workflow-files.md#agent-sessions)).
+  - `<node>#<n>.no-outcome.prompt`, `.no-outcome.stdout`, and
+    `.no-outcome.stderr`: the prompt and the output of the spawn that reported
+    no outcome, present only after an outcome request (see
     [Agent sessions](workflow-files.md#agent-sessions)).
 - `<repository>` is the repository name: the last component of the URL of the
   remote `origin` of `<dir>`, without a trailing `.git`. The folder is

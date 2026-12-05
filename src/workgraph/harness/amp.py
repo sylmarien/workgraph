@@ -25,6 +25,7 @@ from workgraph.harness.harness import (
 
 HOME_VARIABLE = None
 DEFAULT_HOME = "~/.local/share/amp"
+SPAWN_VARIABLES: dict[str, str] = {}
 _USAGE_TIMEOUT_SECONDS = 60
 # Amp records a request's usage a few seconds after the request, so the usage read repeats.
 _USAGE_SETTLE_SECONDS = 5

@@ -2,6 +2,7 @@
 
 import contextlib
 import errno
+import itertools
 import json
 import os
 import re
@@ -117,6 +118,9 @@ SPAWN_WITH_A_SLEEPING_CHILD_COMMAND = (
     "sh -c 'echo $$ > spawn.pid; sleep 60 & kill -INT $PPID; wait'"
 )
 RECORD_SCRIPT_TEXT = (FIXTURES_DIR / "scripts" / "record_script_run.py").read_text()
+RECORD_WAIT_LIMIT_SHELL_COMMAND = (
+    'printf %s "${COPILOT_TASK_WAIT_TIMEOUT_SECONDS-unset}" > wait-limit.txt'
+)
 # A shell script that fails on its first run and records its argv and stdin in script-run.txt on
 # its second run.
 CHECK_SHELL_SCRIPT_TEXT = """#!/bin/sh
@@ -1419,6 +1423,137 @@ def test_a_prompt_that_starts_with_a_hyphen_reaches_the_harness_on_stdin(
     assert "-input" not in argv
 
 
+@pytest.mark.parametrize(
+    ("harness", "workgraph_wait_limit", "response", "spawn_wait_limit"),
+    [
+        pytest.param("copilot", "600", build_copilot_response("done"), "1800", id="copilot"),
+        pytest.param("claude", None, build_outcome_response("done"), "unset", id="claude"),
+    ],
+)
+def test_only_a_copilot_agent_spawn_on_the_host_receives_the_background_wait_limit_variable(
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_claude: None,
+    fake_copilot: None,
+    capsys: pytest.CaptureFixture[str],
+    harness: str,
+    workgraph_wait_limit: str | None,
+    response: str,
+    spawn_wait_limit: str,
+) -> None:
+    if workgraph_wait_limit is None:
+        monkeypatch.delenv("COPILOT_TASK_WAIT_TIMEOUT_SECONDS", raising=False)
+    else:
+        monkeypatch.setenv("COPILOT_TASK_WAIT_TIMEOUT_SECONDS", workgraph_wait_limit)
+    harness_script = f'{RECORD_WAIT_LIMIT_SHELL_COMMAND}; exec {harness} "$@"'
+    write_user_configuration(
+        project, "every_key", {"harnesses": {harness: ["sh", "-c", harness_script, "sh"]}}
+    )
+    queue_responses(project, response)
+    workflow = write_and_load_workflow(project, "agents", {"defaults.harness": harness})
+    run_workflow("agents", workflow, "input", Path())
+    assert read_masked_output(capsys) == ("plan: done\nEND · spent Ns\n", "")
+    assert (project / "wait-limit.txt").read_text() == spawn_wait_limit
+
+
+@pytest.mark.parametrize(
+    (
+        "configured_harness",
+        "workflow_name",
+        "overrides",
+        "responses",
+        "node_name",
+        "outcome",
+        "wait_limit_env_values",
+        "spawn_wait_limit",
+    ),
+    [
+        pytest.param(
+            "copilot",
+            "agents",
+            {"defaults.harness": "copilot", "defaults.access": AGENT_CONTAINER_ACCESS},
+            [build_copilot_response("done")],
+            "plan",
+            "done",
+            ["COPILOT_TASK_WAIT_TIMEOUT_SECONDS"],
+            "1800",
+            id="copilot",
+        ),
+        pytest.param(
+            "claude",
+            "agents",
+            {"defaults.access": AGENT_CONTAINER_ACCESS},
+            [build_outcome_response("done")],
+            "plan",
+            "done",
+            [],
+            "unset",
+            id="claude",
+        ),
+        pytest.param(
+            "claude",
+            "command_with_access",
+            {
+                "nodes.check.command": f"sh -c '{RECORD_WAIT_LIMIT_SHELL_COMMAND}'",
+                "nodes.check.access": ["tree"],
+            },
+            [],
+            "check",
+            "pass",
+            [],
+            "unset",
+            id="command",
+        ),
+    ],
+)
+def test_only_a_copilot_agent_spawn_in_a_container_receives_the_background_wait_limit_variable(
+    project: Path,
+    home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_claude: None,
+    fake_copilot: None,
+    remove_project_containers: None,
+    capsys: pytest.CaptureFixture[str],
+    configured_harness: str,
+    workflow_name: str,
+    overrides: dict[str, object],
+    responses: list[str],
+    node_name: str,
+    outcome: str,
+    wait_limit_env_values: list[str],
+    spawn_wait_limit: str,
+) -> None:
+    monkeypatch.setenv("COPILOT_TASK_WAIT_TIMEOUT_SECONDS", "600")
+    podman_log = install_logging_podman_wrapper(tmp_path, monkeypatch)
+    init_repository(project)
+    harness_script = f'{RECORD_WAIT_LIMIT_SHELL_COMMAND}; exec {configured_harness} "$@"'
+    write_user_configuration(
+        home,
+        "podman_harnesses",
+        {
+            "harnesses": {configured_harness: ["sh", "-c", harness_script, "sh"]},
+            "mounts": set_up_agent_container_mounts(configured_harness, tmp_path / "harness-home"),
+        },
+    )
+    queue_responses(project, *responses)
+    workflow = write_and_load_workflow(project, workflow_name, overrides)
+    run_workflow(workflow_name, workflow, "input", Path())
+    assert read_masked_output(capsys) == (f"{node_name}: {outcome}\nEND · spent Ns\n", "")
+    assert read_node_run_file(f"{node_name}#1", "stderr") == ""
+    [podman_run_arguments] = [
+        podman_call.split()
+        for podman_call in podman_log.read_text().splitlines()
+        if podman_call.startswith("run ")
+    ]
+    assert [
+        value
+        for option, value in itertools.pairwise(podman_run_arguments)
+        if option == "--env" and value.startswith("COPILOT_TASK_WAIT_TIMEOUT_SECONDS")
+    ] == wait_limit_env_values
+    assert (project / "wait-limit.txt").read_text() == spawn_wait_limit
+
+
 def test_an_agent_definition_of_the_target_level_shadows_the_home_level(
     project: Path, home: Path, fake_claude: None, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1554,22 +1689,35 @@ def test_a_run_input_that_utf8_cannot_encode_is_a_spawn_failure(
 
 
 @pytest.mark.parametrize(
-    ("response", "expected_message"),
+    ("response", "expected_message", "expected_cost_text", "expected_sessions"),
     [
-        pytest.param("EXIT2", "node 'plan': agent exited with code 2", id="exit-code"),
+        pytest.param(
+            '{"type": "system", "subtype": "init", "session_id": "s1"}\t'
+            '{"type": "result", "session_id": "s1", "total_cost_usd": 0.5}\tEXIT1',
+            "node 'plan': agent exited with code 1",
+            " · $0.50",
+            {"plan": "s1"},
+            id="exit-code",
+        ),
         pytest.param(
             json.dumps({"type": "result", "result": "done"}),
             NO_OUTCOME_MESSAGE,
+            "",
+            {},
             id="no-structured-output",
         ),
         pytest.param(
             json.dumps({"type": "result", "structured_output": {"outcome": "maybe"}}),
             NO_OUTCOME_MESSAGE,
+            "",
+            {},
             id="undeclared-outcome",
         ),
         pytest.param(
-            json.dumps({"type": "result", "is_error": True}),
+            json.dumps({"type": "result", "is_error": True, "session_id": "s1"}),
             "node 'plan': agent reported an error",
+            "",
+            {"plan": "s1"},
             id="error-result",
         ),
     ],
@@ -1580,6 +1728,8 @@ def test_each_agent_failure_kind_stops_the_run(
     capsys: pytest.CaptureFixture[str],
     response: str,
     expected_message: str,
+    expected_cost_text: str,
+    expected_sessions: dict[str, str],
 ) -> None:
     write_workflow(project, "agents")
     write_agent(project, "planner", PLANNER_DEFINITION)
@@ -1589,35 +1739,17 @@ def test_each_agent_failure_kind_stops_the_run(
         run_workflow("agents", workflow, "input", Path())
     assert str(error_info.value) == expected_message
     assert read_masked_output(capsys) == (
-        "plan: failure\nfailure at plan · spent Ns\n",
+        f"plan: failure\nfailure at plan · spent Ns{expected_cost_text}\n",
         "",
     )
-    assert read_project_state()["visits"] == {"plan": 1}
-    assert len(read_spawn_argv(project)) == 1
-    assert "fallback" not in [event["event"] for event in read_journal_events()]
-    assert not is_in_progress(Path())
-
-
-def test_a_failed_agent_node_run_keeps_its_cost_and_its_session(
-    project: Path, fake_claude: None, capsys: pytest.CaptureFixture[str]
-) -> None:
-    write_workflow(project, "agents")
-    write_agent(project, "planner", PLANNER_DEFINITION)
-    queue_responses(project, build_outcome_response("maybe", cost=0.5, session="plan-1"))
-    workflow = load_workflow("agents", Path())
-    with pytest.raises(NodeFailure) as error_info:
-        run_workflow("agents", workflow, "input", Path())
-    assert str(error_info.value) == NO_OUTCOME_MESSAGE
-    assert read_masked_output(capsys) == (
-        "plan: failure\nfailure at plan · spent Ns · $0.50\n",
-        "",
-    )
-    end_event = find_event(project, "plan#1", "end")
     state = read_project_state()
-    assert end_event["cost"] == 0.5
-    assert end_event["session"] == "plan-1"
-    assert state["spent_cost"] == 0.5
-    assert state["sessions"] == {"plan": "plan-1"}
+    assert state["visits"] == {"plan": 1}
+    assert state.get("sessions", {}) == expected_sessions
+    assert len(read_spawn_argv(project)) == 1
+    journal_event_names = [event["event"] for event in read_journal_events()]
+    assert "fallback" not in journal_event_names
+    assert "outcome_request" not in journal_event_names
+    assert not is_in_progress(Path())
 
 
 def test_an_amp_spawn_whose_usage_is_unavailable_counts_zero_with_a_warning(

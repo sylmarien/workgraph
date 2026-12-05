@@ -52,6 +52,7 @@ class _NodeRun:
     cost: float = 0.0
     resumed_session: bool = False
     fell_back: bool = False
+    made_outcome_request: bool = False
     # A stop or resume event follows the start without an end; cut_time is the stop's time.
     cut: bool = False
     cut_time: datetime | None = None
@@ -176,6 +177,8 @@ def _build_chain(record: RunRecord) -> list[_ChainEntry]:
                 node_run.cost = event["cost"]
             case "fallback":
                 runs_by_name[event["node"]].fell_back = True
+            case "outcome_request":
+                runs_by_name[event["node"]].made_outcome_request = True
             case "limit" | "stop" | "resume":
                 chain.append(event)
     return chain
@@ -357,10 +360,12 @@ def _render_node_row(
 
 
 def _append_resumed_suffix(record: RunRecord, row: Text, node_run: _NodeRun) -> Text:
-    """Append the node run the row resumed the session of, then its fallback."""
+    """Append the node run the row resumed the session of, its fallback, and its outcome request."""
     row.append(format_resumed_suffix(record, node_run.node_run_name), GREY)
     if node_run.fell_back:
         row.append("  fallback", "yellow")
+    if node_run.made_outcome_request:
+        row.append("  outcome request", "yellow")
     return row
 
 

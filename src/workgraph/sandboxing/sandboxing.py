@@ -903,6 +903,7 @@ def build_podman_argv(
     network_rule: NetworkRule,
     proxy_port: int | None,
     proxy_variables: dict[str, str],
+    harness_variables: dict[str, str],
     entry_variables: dict[str, str],
     env_file_descriptor: int | None,
     unmask_proc: bool,
@@ -919,6 +920,8 @@ def build_podman_argv(
     The proxy port and the loopback ports of network_rule forward the loopback ports of the
     container to the same ports of the host.
     An open network_rule gives the container the pasta network with the internet and no --splice-only.
+    The command passes --env for HOME, PATH, the home variables, the proxy variables, the harness
+    variables, and the node run file variables of env, in this order.
     The command passes no --env for a variable of entry_variables, and omits --env PATH when
     entry_variables holds PATH. It passes --env-file /dev/fd/<env_file_descriptor>, which holds
     the entry variables, after the --env options unless env_file_descriptor is None.
@@ -964,6 +967,7 @@ def build_podman_argv(
                 *([] if "PATH" in entry_variables else ["PATH"]),
                 *home_variables,
                 *proxy_variables,
+                *harness_variables,
                 *_list_node_run_file_variables(env),
             ),
         ),

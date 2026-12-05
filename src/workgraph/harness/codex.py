@@ -22,6 +22,7 @@ from workgraph.harness.harness import (
 
 HOME_VARIABLE = "CODEX_HOME"
 DEFAULT_HOME = "~/.codex"
+SPAWN_VARIABLES: dict[str, str] = {}
 # The search app of the ChatGPT account: `SEARCH_CONNECTOR` in codex-rs/codex-mcp/src/model_search.rs of Codex.
 _SEARCH_CONNECTOR_ID = "connector_openai_search_service"
 

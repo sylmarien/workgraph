@@ -11,6 +11,7 @@ import pytest
 
 from tests.helpers import (
     FALLBACK_RESPONSES,
+    OUTCOME_REQUEST_MESSAGE,
     RUN_STATE_DIR,
     STATE_FILE,
     AtLeastSeconds,
@@ -21,6 +22,7 @@ from tests.helpers import (
     build_event,
     build_outcome_response,
     build_start_event,
+    build_stop_event,
     find_event,
     find_flag_value,
     find_run_record,
@@ -30,6 +32,8 @@ from tests.helpers import (
     queue_agent_responses,
     queue_responses,
     read_directory_bytes,
+    read_journal_events,
+    read_masked_output,
     read_node_run_file,
     read_project_journal,
     read_project_journal_events,
@@ -79,6 +83,16 @@ def read_resumed_sessions(project: Path) -> list[str | None]:
         find_flag_value(argv, "--resume") if "--resume" in argv else None
         for argv in read_spawn_argv(project)
     ]
+
+
+def build_copilot_session_response(session: str, nano_aiu: int, content: str) -> str:
+    """Build a fake Copilot spawn of the session that checkpoints the nano AI units and says the content."""
+    events: list[dict[str, Any]] = [
+        {"type": "session.usage_checkpoint", "data": {"totalNanoAiu": nano_aiu}},
+        {"type": "assistant.message", "data": {"content": content}},
+        {"type": "result", "sessionId": session, "exitCode": 0},
+    ]
+    return "\t".join(map(json.dumps, events))
 
 
 def write_cut_review_run(project: Path) -> None:
@@ -935,6 +949,160 @@ def test_an_interruption_keeps_the_session_cost_only_of_the_resumed_agent_sessio
     assert state["session_costs"] == {"plan": stored_session_cost}
 
 
+def test_an_interruption_during_an_outcome_request_stores_the_session_it_resumed(
+    project: Path,
+    fake_copilot: None,
+    default_sigint_handler: None,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    workflow = write_and_load_workflow(project, "agents", {"defaults.harness": "copilot"})
+    # A usage checkpoint of 50 billion nano AI units is $0.50, and one of 80 billion is $0.80.
+    no_outcome_events: list[dict[str, Any]] = [
+        {"type": "session.usage_checkpoint", "data": {"totalNanoAiu": 50_000_000_000}},
+        {"type": "assistant.message", "data": {"content": "Still working."}},
+        {"type": "result", "sessionId": "c1", "exitCode": 0},
+    ]
+    done_events: list[dict[str, Any]] = [
+        {"type": "session.usage_checkpoint", "data": {"totalNanoAiu": 80_000_000_000}},
+        {"type": "assistant.message", "data": {"content": '{"outcome": "done"}'}},
+        {"type": "result", "sessionId": "c1", "exitCode": 0},
+    ]
+    queue_responses(
+        project,
+        "\t".join(map(json.dumps, no_outcome_events)),
+        "INTERRUPT",
+        "\t".join(map(json.dumps, done_events)),
+    )
+    with pytest.raises(KeyboardInterrupt):
+        run_workflow("agents", workflow, "input", project)
+    assert mask_durations(capsys.readouterr().out) == "interrupted at plan · spent Ns\n"
+    assert read_journal_events(project)[2:] == [
+        {
+            "event": "outcome_request",
+            "node": "plan#1",
+            "error": "node 'plan': agent reported no outcome from ['done']",
+            "session": "c1",
+        },
+        build_stop_event("interrupted", "plan", message="node 'plan': interrupted"),
+    ]
+    state = read_project_state(project)
+    assert state["stopped"] == "interrupted"
+    assert state["sessions"] == {"plan": "c1"}
+    assert state["session_costs"] == {"plan": 0.5}
+    resume_run(project)
+    assert mask_durations(capsys.readouterr().out) == "plan: done\nEND · spent Ns · $0.30\n"
+    _, outcome_request_argv, resumed_argv = read_spawn_argv(project, "copilot")
+    assert outcome_request_argv[-1] == resumed_argv[-1] == "--resume=c1"
+    assert read_spawn_prompts(project, "copilot")[2] == "The run re-entered plan with no handoff."
+    assert find_event(project, "plan#2", "start")["session"] == "c1"
+    assert find_event(project, "plan#2", "end")["session"] == "c1"
+    assert read_project_journal_events(project, "fallback") == []
+    state = read_project_state(project)
+    assert state["spent_cost"] == pytest.approx(0.3)
+    assert state["sessions"] == {"plan": "c1"}
+    assert state["session_costs"] == {"plan": 0.8}
+
+
+def test_an_interruption_during_an_outcome_request_after_a_fallback_stores_the_fresh_agent_session(
+    project: Path,
+    fake_copilot: None,
+    default_sigint_handler: None,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    workflow = write_and_load_workflow(project, "rework", {"defaults.harness": "copilot"})
+    # A usage checkpoint of 50 billion nano AI units is $0.50.
+    rework_response = build_copilot_session_response(
+        "s1", 50_000_000_000, '{"outcome": "rework", "handoff": "Again."}'
+    )
+    no_outcome_response = build_copilot_session_response("s2", 70_000_000_000, "Still working.")
+    # A Copilot event that names no session.
+    unnamed_session_event = {"type": "assistant.message", "data": {"content": "Checking."}}
+    queue_responses(
+        project,
+        rework_response,
+        "EXIT1",
+        no_outcome_response,
+        f"{json.dumps(unnamed_session_event)}\tINTERRUPT",
+        build_copilot_session_response("s2", 90_000_000_000, '{"outcome": "done"}'),
+    )
+    with pytest.raises(KeyboardInterrupt):
+        run_workflow("rework", workflow, "input", project)
+    assert read_masked_output(capsys) == (
+        "plan: rework\ninterrupted at plan · spent Ns · $0.50\n",
+        "",
+    )
+    assert read_journal_events(project)[3:] == [
+        {
+            "event": "start",
+            "node": "plan#2",
+            "kind": "agent",
+            "harness": "copilot",
+            "handoff": {"source": "plan", "text": "Again."},
+            "session": "s1",
+        },
+        {"event": "fallback", "node": "plan#2", "error": "node 'plan': agent exited with code 1"},
+        {
+            "event": "outcome_request",
+            "node": "plan#2",
+            "error": "node 'plan': agent reported no outcome from ['done', 'rework']",
+            "session": "s2",
+        },
+        build_stop_event("interrupted", "plan", 0.5, message="node 'plan': interrupted"),
+    ]
+    assert sorted(path.name for path in find_run_record(project).glob("plan#2.*")) == [
+        "plan#2.no-outcome.prompt",
+        "plan#2.no-outcome.stderr",
+        "plan#2.no-outcome.stdout",
+        "plan#2.prompt",
+        "plan#2.resume.stderr",
+        "plan#2.resume.stdout",
+        "plan#2.stderr",
+        "plan#2.stdout",
+    ]
+    assert read_node_run_file("plan#2", "resume.stdout", project) == ""
+    assert read_node_run_file("plan#2", "no-outcome.prompt", project) == (
+        "input\n\nHandoff from plan:\nAgain."
+    )
+    assert [
+        json.loads(line)
+        for line in read_node_run_file("plan#2", "no-outcome.stdout", project).splitlines()
+    ] == [json.loads(line) for line in no_outcome_response.split("\t")]
+    assert read_node_run_file("plan#2", "prompt", project) == OUTCOME_REQUEST_MESSAGE
+    assert json.loads(read_node_run_file("plan#2", "stdout", project)) == unnamed_session_event
+    state = read_project_state(project)
+    assert (state["stopped"], state["node"]) == ("interrupted", "plan")
+    assert state["handoff"] == ["plan", "Again."]
+    assert state["visits"] == {"plan": 2}
+    assert state["spent_cost"] == 0.5
+    assert state["sessions"] == {"plan": "s2"}
+    assert state["session_costs"] == {"plan": 0.7}
+    resume_run(project)
+    assert read_masked_output(capsys) == ("plan: done\nEND · spent Ns · $0.70\n", "")
+    assert [
+        [argument for argument in argv if argument.startswith("--resume")]
+        for argv in read_spawn_argv(project, "copilot")
+    ] == [[], ["--resume=s1"], [], ["--resume=s2"], ["--resume=s2"]]
+    assert read_spawn_prompts(project, "copilot") == [
+        "input",
+        "Handoff from plan:\nAgain.",
+        "input\n\nHandoff from plan:\nAgain.",
+        OUTCOME_REQUEST_MESSAGE,
+        "Handoff from plan:\nAgain.",
+    ]
+    assert find_event(project, "plan#3", "start")["session"] == "s2"
+    end_event = find_event(project, "plan#3", "end")
+    assert (end_event["outcome"], end_event["session"]) == ("done", "s2")
+    # The session s2 holds $0.70 before plan#3, and the spawn of plan#3 reports $0.90.
+    assert end_event["cost"] == pytest.approx(0.2)
+    assert len(read_project_journal_events(project, "fallback")) == 1
+    state = read_project_state(project)
+    assert state["node"] == "END"
+    assert state["visits"] == {"plan": 2}
+    assert state["spent_cost"] == pytest.approx(0.7)
+    assert state["sessions"] == {"plan": "s2"}
+    assert state["session_costs"] == {"plan": 0.9}
+
+
 def test_a_second_run_starts_its_first_node_run_fresh(
     project: Path, fake_claude: None, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1274,6 +1442,77 @@ def test_a_cut_node_run_is_resumed_from_the_agent_session_of_a_start_event_after
     resume_run(project)
     assert mask_durations(capsys.readouterr().out) == "plan: done\nEND · spent Ns · $0.50\n"
     assert read_resumed_sessions(project) == ["plan-9"]
+
+
+def test_a_cut_outcome_request_is_resumed_from_the_session_of_its_event(
+    project: Path, fake_copilot: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "agents", {"defaults.harness": "copilot"})
+    write_previous_run(project, "agents", "plan", node_runs={"plan": 1})
+    append_events(
+        project,
+        build_start_event("plan#1", 2, kind="agent", harness="copilot"),
+        build_event(
+            "outcome_request",
+            3,
+            node="plan#1",
+            error="node 'plan': agent reported no outcome from ['done']",
+            session="c1",
+        ),
+    )
+    (find_run_record(project) / "plan#1.stdout").write_bytes(b"")
+    done_events: list[dict[str, Any]] = [
+        {"type": "assistant.message", "data": {"content": '{"outcome": "done"}'}},
+        {"type": "result", "sessionId": "c1", "exitCode": 0},
+    ]
+    queue_responses(project, "\t".join(map(json.dumps, done_events)))
+    resume_run(project)
+    assert mask_durations(capsys.readouterr().out) == "plan: done\nEND · spent Ns\n"
+    [resumed_argv] = read_spawn_argv(project, "copilot")
+    assert resumed_argv[-1] == "--resume=c1"
+    assert read_spawn_prompts(project, "copilot") == ["The run re-entered plan with no handoff."]
+    assert find_event(project, "plan#2", "start")["session"] == "c1"
+    assert find_event(project, "plan#2", "end")["session"] == "c1"
+    assert read_project_journal_events(project, "fallback") == []
+    assert read_project_state(project)["sessions"] == {"plan": "c1"}
+
+
+@pytest.mark.parametrize(
+    ("stdout", "resumed_session"),
+    [(b"", "plan-2"), (build_claude_session_event("plan-3").encode() + b"\n", "plan-3")],
+    ids=["empty", "names-another-session"],
+)
+def test_a_cut_outcome_request_after_a_fallback_is_resumed_with_no_session_cost(
+    project: Path,
+    fake_claude: None,
+    capsys: pytest.CaptureFixture[str],
+    stdout: bytes,
+    resumed_session: str,
+) -> None:
+    write_cut_rework_run(project, stdout, handoff=["plan", "Again."])
+    append_events(
+        project,
+        build_event("fallback", 3, node="plan#2", error="node 'plan': agent exited with code 1"),
+        build_event(
+            "outcome_request",
+            4,
+            node="plan#2",
+            error="node 'plan': agent reported no outcome from ['done', 'rework']",
+            session="plan-2",
+        ),
+    )
+    queue_responses(project, build_outcome_response("done", cost=0.75, session=resumed_session))
+    resume_run(project)
+    assert mask_durations(capsys.readouterr().out) == "plan: done\nEND · spent Ns · $1.25\n"
+    assert read_resumed_sessions(project) == [resumed_session]
+    assert read_spawn_prompts(project) == ["Handoff from plan:\nAgain."]
+    assert find_event(project, "plan#3", "start")["session"] == resumed_session
+    end_event = find_event(project, "plan#3", "end")
+    assert (end_event["session"], end_event["cost"]) == (resumed_session, 0.75)
+    state = read_project_state(project)
+    assert state["spent_cost"] == 1.25
+    assert state["sessions"] == {"plan": resumed_session}
+    assert state["session_costs"] == {"plan": 0.75}
 
 
 def test_a_cut_fanned_out_agent_node_run_is_resumed_and_a_command_runs_as_before(

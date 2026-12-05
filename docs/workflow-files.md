@@ -298,11 +298,15 @@ node run's session is resumed too.
   starts fresh.
 - A failed agent node run stores the agent session that its stdout names. When
   the stdout names none, it stores the agent session the node run resumed. A
-  node run that fell back stores only the agent session that the stdout of the
-  fresh spawn names.
+  node run that fell back and made no outcome request stores only the agent
+  session that the stdout of the fresh spawn names. A node run that made an
+  outcome request stores the agent session that the stdout of the outcome
+  request names, else the agent session that the outcome request resumed.
 - An interruption during an agent node run that is not fanned out stores the
   session the node run's stdout names. When the stdout names none, it stores
-  the session the node run resumed. The grace entry of the following
+  the session the node run resumed. An interruption during an outcome request
+  stores the session that the stdout of the outcome request names, else the
+  session that the outcome request resumed. The grace entry of the following
   `workgraph resume` resumes the stored session, under the message rules and
   the fallback of a resumed spawn.
 - A cut node run that stores no session, such as one a SIGKILL ends, leaves
@@ -310,13 +314,14 @@ node run's session is resumed too.
   run state stores no session for the node and the journal holds no `end`
   event for the node's latest node run.
   - The session comes from the stdout file of that node run. When the stdout
-    names none, the session is the one in the node run's last `start` event,
-    provided no `fallback` event of the node run follows that `start` event.
-    Otherwise the spawn is fresh. The entry resumes a stored session before
-    any session it reads.
-  - A stdout session other than the one in the node run's `start` event
-    starts with no session cost. The `start` event's session keeps its stored
-    session cost.
+    names none, the session is the one in the node run's last `outcome_request`
+    event. Without such an event, the session is the one in the node run's last
+    `start` event, provided no `fallback` event of the node run follows that
+    `start` event. Otherwise the spawn is fresh. The entry resumes a stored
+    session before any session it reads.
+  - The session in the node run's `start` event keeps its stored session cost,
+    provided no `fallback` event of the node run follows that event. Every
+    other session that the entry reads starts with no session cost.
   - The read covers fanned-out agent node runs on the re-entry of the map
     node.
   - A missing or unreadable stdout file names no session. A journal that is
@@ -352,7 +357,43 @@ blocks, the handoff, then the instruction block.
   resumed spawn of a node run that fell back, it is `<node run>.resume.stdout`.
 - Only a non-zero exit of a resumed spawn causes a fallback. A first entry
   that exits non-zero, a spawn failure, a hard time limit, and a fresh spawn
-  that fails after a fallback are node failures.
+  that exits non-zero after a fallback are node failures.
+
+When the first spawn, or the fresh spawn of a fallback, exits with code 0,
+reports no outcome of the node, and names an agent session in its stdout, the
+same node run makes one outcome request. The outcome request is a spawn that
+resumes that agent session. Its prompt is this message and nothing else, with no
+instruction block:
+
+> workgraph received no outcome from your last run of this node. Either your
+> last message was not the outcome report, or the harness stopped background
+> work that still ran after your last message. Check the state of your work, and
+> complete it when it is not complete. Wait until all your background work has
+> ended. Then report your outcome.
+
+- The outcome request applies to every harness and to fanned-out agent node
+  runs. It passes the arguments and the settings of a resumed spawn.
+- The node run keeps its name and counts one visit. A node run makes one
+  outcome request at most. A later node run of the same node makes its own.
+- The cost of the node run is the sum of the costs of its spawns, also when the
+  node run fails. The cost of the outcome request excludes the cost that its
+  agent session held before it. The hard time limit covers every spawn of the
+  node run, so the outcome request starts with the time of the earlier spawns
+  spent.
+- Before the outcome request, workgraph renames the files `<node run>.prompt`,
+  `.stdout`, and `.stderr` to `.no-outcome.prompt`, `.no-outcome.stdout`, and
+  `.no-outcome.stderr`. The outcome request writes the plain files.
+- The `outcome_request` event carries `node`, the node run name, `error`, the
+  message `node '<node>': agent reported no outcome from [<outcomes>]`, and
+  `session`, the agent session that the outcome request resumes.
+- An outcome request that reports no outcome fails the node run with that
+  message. An outcome request that exits non-zero fails the node run with
+  `node '<node>': agent exited with code <n>`, and it causes no fallback.
+- A spawn that exits with code 0, reports no outcome, and names no agent session
+  fails the node run with the `reported no outcome` message, with no outcome
+  request. A spawn that exits non-zero, a spawn failure, a hard time limit, and
+  a failure that workgraph reads from the output, such as
+  `node '<node>': agent reported an error`, lead to no outcome request.
 
 ## Scripts
 

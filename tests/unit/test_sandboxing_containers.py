@@ -227,6 +227,7 @@ def build_container_command(
         network_rule=network_rule,
         proxy_port=None,
         proxy_variables={},
+        harness_variables={},
         entry_variables=entry_variables,
         env_file_descriptor=env_file_descriptor,
         unmask_proc=unmask_proc,
