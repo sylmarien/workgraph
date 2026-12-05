@@ -12,11 +12,14 @@ import pytest
 
 from tests.helpers import (
     AT_CHECKS_2_EVENTS,
+    CHECKS_2_ENDED_EVENTS,
     EMPTY_STATE_ERROR,
     ENDED_EVENTS,
     FALLBACK_EVENTS,
     FAN_ESCALATION_EVENTS,
     FROZEN_NOW,
+    GRAPH_AT_CHECKS_2_OUTPUT,
+    GRAPH_CHECKS_2_ENDED_OUTPUT,
     GRAPH_ENDED_OUTPUT,
     JOURNAL_ENDED_OUTPUT,
     LOCK_FILE,
@@ -25,9 +28,11 @@ from tests.helpers import (
     PLAN_2_ENDED_EVENTS,
     PLAN_STDOUT,
     PLAN_TRANSCRIPT,
+    REDRAWS_WITHOUT_A_READ,
     RUN_STATE_DIR,
     STATE_FILE,
     TEST_2_ENDED_EVENTS,
+    PseudoTerminal,
     RunLockHolder,
     append_events,
     append_output,
@@ -44,8 +49,8 @@ from tests.helpers import (
     read_project_state,
     read_run_state_and_run_records_bytes,
     remove_agent,
+    replay_terminal_lines,
     run_on_pty,
-    split_frames,
     write_previous_run,
     write_record,
     write_run_event,
@@ -1186,16 +1191,99 @@ def test_graph_follow_without_a_terminal_is_an_error(
     assert captured.err == "--graph --follow needs a terminal\n"
 
 
-def test_graph_follow_on_a_stopped_run_draws_one_frame(
-    dev_project: Path, capsys: pytest.CaptureFixture[str]
+def test_graph_follow_without_a_run_writes_nothing_to_the_terminal(
+    project: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    instant_sleep: None,
 ) -> None:
+    monkeypatch.setenv("TERM", "xterm-256color")
+    monkeypatch.setenv("COLUMNS", "120")
+    monkeypatch.setenv("LINES", "10")
+    exit_code, terminal_output = run_on_pty(["show-journal", "--graph", "--follow"])
+    assert exit_code == 1
+    assert terminal_output == ""
+    assert capsys.readouterr() == ("", "no run in .\n")
+
+
+def test_graph_follow_on_a_stopped_run_leaves_the_plain_graph_on_the_terminal(
+    dev_project: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TERM", "xterm-256color")
+    monkeypatch.setenv("COLUMNS", "120")
+    monkeypatch.setenv("LINES", "10")
     write_record(dev_project, ENDED_EVENTS, {"checks"})
     exit_code, terminal_output = run_on_pty(["show-journal", "--graph", "--follow"])
     assert exit_code == 0
-    assert terminal_output.startswith("\x1b[2J")
-    frames = split_frames(terminal_output)
-    assert len(frames) == 1
-    assert frames[0].rstrip("\n") == GRAPH_ENDED_OUTPUT.rstrip("\n")
+    assert replay_terminal_lines(terminal_output, 10) == GRAPH_ENDED_OUTPUT.splitlines()
+    assert capsys.readouterr() == ("", "")
+
+
+# The rows that still change, the empty line, and the header line need 4 rows before the run ends.
+@pytest.mark.usefixtures("frozen_clock")
+@pytest.mark.parametrize(
+    ("terminal_height", "expected_lines_during_follow"),
+    [
+        (8, GRAPH_AT_CHECKS_2_OUTPUT.splitlines()),
+        # The value holds the 6 finished rows, 2 of the 4 other lines, and the ellipsis line.
+        (3, [*GRAPH_AT_CHECKS_2_OUTPUT.splitlines()[:8], "..."]),
+    ],
+)
+def test_graph_follow_leaves_each_row_once_on_the_terminal_and_its_scrollback(
+    dev_project: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    queue_actions: Callable[..., None],
+    hold_run_lock: RunLockHolder,
+    terminal_height: int,
+    expected_lines_during_follow: list[str],
+) -> None:
+    monkeypatch.setenv("TERM", "xterm-256color")
+    monkeypatch.setenv("COLUMNS", "120")
+    monkeypatch.setenv("LINES", str(terminal_height))
+    monkeypatch.setenv("NO_COLOR", "1")
+    write_record(dev_project, AT_CHECKS_2_EVENTS, {"checks"})
+    hold_run_lock(dev_project)
+    pseudo_terminal = PseudoTerminal()
+    outputs_during_follow: list[str] = []
+
+    def read_the_terminal_then_end_the_run() -> None:
+        outputs_during_follow.append(pseudo_terminal.read_output())
+        append_events(dev_project, *CHECKS_2_ENDED_EVENTS)
+
+    queue_actions(*REDRAWS_WITHOUT_A_READ, read_the_terminal_then_end_the_run)
+    exit_code, terminal_output = run_on_pty(
+        ["show-journal", "--graph", "--follow"], pseudo_terminal
+    )
+    assert exit_code == 0
+    *upper_lines, last_line = replay_terminal_lines(outputs_during_follow[0], terminal_height)
+    # The strip removes the spaces that center the ellipsis.
+    assert [*upper_lines, last_line.strip()] == expected_lines_during_follow
+    assert (
+        replay_terminal_lines(terminal_output, terminal_height)
+        == GRAPH_CHECKS_2_ENDED_OUTPUT.splitlines()
+    )
+    assert capsys.readouterr() == ("", "")
+
+
+@pytest.mark.usefixtures("frozen_clock")
+def test_ctrl_c_ends_the_graph_follow_with_its_last_frame_in_full(
+    dev_project: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    queue_actions: Callable[..., None],
+    hold_run_lock: RunLockHolder,
+) -> None:
+    monkeypatch.setenv("TERM", "xterm-256color")
+    monkeypatch.setenv("COLUMNS", "120")
+    monkeypatch.setenv("LINES", "3")
+    monkeypatch.setenv("NO_COLOR", "1")
+    write_record(dev_project, AT_CHECKS_2_EVENTS, {"checks"})
+    hold_run_lock(dev_project)
+    queue_actions(lambda: os.kill(os.getpid(), signal.SIGINT))
+    exit_code, terminal_output = run_on_pty(["show-journal", "--graph", "--follow"])
+    assert exit_code == 130
+    assert replay_terminal_lines(terminal_output, 3) == GRAPH_AT_CHECKS_2_OUTPUT.splitlines()
     assert capsys.readouterr() == ("", "")
 
 

@@ -1,6 +1,7 @@
 """Command-line entry point."""
 
 import argparse
+import itertools
 import signal
 import sys
 from collections.abc import Callable, Iterable
@@ -8,7 +9,8 @@ from importlib.metadata import version
 from pathlib import Path
 
 from rich.cells import cell_len
-from rich.console import Console
+from rich.console import Console, Group
+from rich.live import Live
 from rich.text import Text
 from termaid import render_rich
 from termaid.renderer.themes import THEMES
@@ -40,7 +42,7 @@ from workgraph.run import (
 from workgraph.run_records import remove_run_records
 from workgraph.sandboxing.sandboxing import SandboxingError
 from workgraph.user_configuration import UserConfigurationError, load_user_configuration
-from workgraph.view.graph import follow_graph, show_graph
+from workgraph.view.graph import GraphFrame, follow_graph, show_graph
 from workgraph.view.show import (
     Line,
     StderrLine,
@@ -378,17 +380,18 @@ def _show_journal_command(args: argparse.Namespace) -> int:
     return _report_exit_code(lambda: _print_frames(follow_graph(args.directory, args.until_end)))
 
 
-def _print_frames(frames: Iterable[list[Text]]) -> None:
-    """Redraw each frame in place: cursor home, the lines each cleared to its end, clear below."""
-    console = Console()
-    sys.stdout.write("\x1b[2J")
-    for frame in frames:
-        sys.stdout.write("\x1b[H")
-        for line in frame:
-            console.print(line, soft_wrap=True, end="")
-            sys.stdout.write("\x1b[K\n")
-        sys.stdout.write("\x1b[J")
-        sys.stdout.flush()
+def _print_frames(frames: Iterable[GraphFrame]) -> None:
+    """Print each finished row once above a Live that redraws the other lines of each frame."""
+    frame_iterator = iter(frames)
+    first_frame = next(frame_iterator)
+    printed_row_count = 0
+    with Live(console=Console(), auto_refresh=False) as live:
+        for frame in itertools.chain([first_frame], frame_iterator):
+            newly_finished_rows = frame.lines[printed_row_count : frame.finished_line_count]
+            if newly_finished_rows:
+                live.console.print(Text("\n").join(newly_finished_rows), soft_wrap=True)
+            printed_row_count = frame.finished_line_count
+            live.update(Group(*frame.lines[frame.finished_line_count :]), refresh=True)
 
 
 def _print_lines(lines: Iterable[Line]) -> None:

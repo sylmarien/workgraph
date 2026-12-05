@@ -85,7 +85,7 @@ from workgraph.workflow import (
 _RUN_STATE_DIR = Path(".workgraph") / "run-state"
 _STATE_FILE = _RUN_STATE_DIR / "state.json"
 JOURNAL_FILE_NAME = "journal.jsonl"
-_WORKFLOW_FILE_NAME = "workflow.toml"
+WORKFLOW_FILE_NAME = "workflow.toml"
 _DEFAULT_REPOSITORY_FOLDER = "default"
 RUN_ID_TIME_FORMAT = "%Y%m%dT%H%M%SZ"
 RUN_ID_PATTERN = re.compile(r"(\d{8}T\d{6}Z)-.+-[0-9a-f]{4}")
@@ -294,8 +294,8 @@ def _create_run_record(
 
 
 def _copy_workflow_file(workflow: WorkflowDefinition, run_record: Path) -> None:
-    """Copy the workflow file to _WORKFLOW_FILE_NAME in the run record, replacing any copy."""
-    shutil.copyfile(workflow["path"], run_record / _WORKFLOW_FILE_NAME)
+    """Copy the workflow file to WORKFLOW_FILE_NAME in the run record, replacing any copy."""
+    shutil.copyfile(workflow["path"], run_record / WORKFLOW_FILE_NAME)
 
 
 def _wipe_run_state_directory(directory: Path) -> None:

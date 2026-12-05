@@ -1090,6 +1090,11 @@ def write_record(
     return run_record
 
 
+def write_workflow_copy(run_record: Path, scenario_name: str) -> None:
+    """Copy the scenario file of tests/configs to workflow.toml in the run record, as `run` does."""
+    shutil.copyfile(WORKFLOW_CONFIGS_DIR / f"{scenario_name}.toml", run_record / "workflow.toml")
+
+
 # A loop through plan and checks, a LIMIT diversion into the ship gate, which parks, a reject
 # with a cost grant, one more loop, an accept, then END.
 ENDED_EVENTS = read_journal_fixture("observed_ended")
@@ -1148,9 +1153,7 @@ JOURNAL_ENDED_OUTPUT = """2026-08-31T12:00:00+02:00  run: observed "issue #5"
 """
 
 
-GRAPH_ENDED_OUTPUT = """run: observed "issue #5" · spent 1h02m · $2.47 · END
-
-◇ plan#1    30s  $0.42
+GRAPH_ENDED_OUTPUT = """◇ plan#1    30s  $0.42
 │ done
 ✗ checks#1  1m00s ─────┬ ✓ lint#1  2s  pass
 │ fail                 └ ✗ test#1  1m00s  $0.50  failure
@@ -1168,6 +1171,8 @@ GRAPH_ENDED_OUTPUT = """run: observed "issue #5" · spent 1h02m · $2.47 · END
 ◇ pr#1      10s  $0.20
 │ done
 END
+
+run: observed "issue #5" · spent 1h02m · $2.47 · END
 """
 
 
@@ -1259,37 +1264,89 @@ def append_output(
     append_events(project, *events)
 
 
-def run_on_pty(argv: list[str]) -> tuple[int, str]:
+class PseudoTerminal:
+    """A pseudo-terminal whose output a test can read during and after a run of main."""
+
+    def __init__(self) -> None:
+        self.parent_fd, self.child_fd = pty.openpty()
+        os.set_blocking(self.parent_fd, False)
+        self._received_bytes = b""
+
+    def read_output(self) -> str:
+        """Return all the output that the pseudo-terminal has received so far."""
+        with contextlib.suppress(OSError):
+            while chunk := os.read(self.parent_fd, 65536):
+                self._received_bytes += chunk
+        return self._received_bytes.decode()
+
+
+def run_on_pty(argv: list[str], pseudo_terminal: PseudoTerminal | None = None) -> tuple[int, str]:
     """Run main with stdout on a pseudo-terminal; return the exit code and the terminal output."""
-    parent_fd, child_fd = pty.openpty()
-    with os.fdopen(child_fd, "w") as stdout, contextlib.redirect_stdout(stdout):
+    pseudo_terminal = pseudo_terminal or PseudoTerminal()
+    with os.fdopen(pseudo_terminal.child_fd, "w") as stdout, contextlib.redirect_stdout(stdout):
         exit_code = main(argv)
-    terminal_output = b""
-    while True:
-        try:
-            chunk = os.read(parent_fd, 65536)
-        except OSError:
-            break
-        if not chunk:
-            break
-        terminal_output += chunk
-    os.close(parent_fd)
-    return exit_code, terminal_output.decode()
+    terminal_output = pseudo_terminal.read_output()
+    os.close(pseudo_terminal.parent_fd)
+    return exit_code, terminal_output
 
 
-def split_frames(follow_output: str) -> list[str]:
-    """Split the follow output into frames, each stripped of escape codes."""
-    assert follow_output.startswith("\x1b[2J")
-    plain_frames = [
-        re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", frame).replace("\r", "")
-        for frame in follow_output.split("\x1b[H")
-    ]
-    assert plain_frames[0] == ""
-    return plain_frames[1:]
+# One token of terminal output: a cursor up, an erase of the line, a sequence that changes no text
+# (a style, or the hiding or showing of the cursor), any other escape sequence, or one character.
+_TERMINAL_TOKEN_PATTERN = re.compile(
+    r"\x1b\[(?P<cursor_up_count>\d+)A"
+    r"|(?P<line_erase>\x1b\[2K)"
+    r"|(?P<ignored_sequence>\x1b\[[0-9;]*m|\x1b\[\?25[lh])"
+    r"|(?P<other_token>\x1b\[[0-9;?]*[A-Za-z]|.)",
+    re.DOTALL,
+)
+
+
+def replay_terminal_lines(terminal_output: str, terminal_height: int) -> list[str]:
+    """Return the lines of the scrollback and the screen after the output, without trailing empty lines.
+
+    The screen is the last `terminal_height` lines. An escape sequence that the replay neither
+    applies nor ignores fails an assertion.
+    """
+    terminal_lines = [""]
+    cursor_line = cursor_column = 0
+    for token in _TERMINAL_TOKEN_PATTERN.finditer(terminal_output):
+        other_token = token["other_token"]
+        if token["cursor_up_count"]:
+            screen_top_line = max(len(terminal_lines) - terminal_height, 0)
+            cursor_line = max(cursor_line - int(token["cursor_up_count"]), screen_top_line)
+        elif token["line_erase"]:
+            terminal_lines[cursor_line] = ""
+        elif other_token == "\r":
+            cursor_column = 0
+        elif other_token == "\n":
+            cursor_line += 1
+            if cursor_line == len(terminal_lines):
+                terminal_lines.append("")
+        elif other_token:
+            assert other_token.isprintable(), f"unknown terminal sequence {other_token!r}"
+            old_line = terminal_lines[cursor_line].ljust(cursor_column)
+            new_line = old_line[:cursor_column] + other_token + old_line[cursor_column + 1 :]
+            terminal_lines[cursor_line] = new_line
+            cursor_column += 1
+    while terminal_lines and not terminal_lines[-1]:
+        terminal_lines.pop()
+    return terminal_lines
 
 
 # checks#2 in progress: lint#2 and test#2 are running.
 AT_CHECKS_2_EVENTS = IN_PROGRESS_EVENTS[:-1]
+# The graph of AT_CHECKS_2_EVENTS under frozen_clock, without a workflow copy.
+GRAPH_AT_CHECKS_2_OUTPUT = """◇ plan#1    30s  $0.42
+│ done
+✗ checks#1  1m00s ─────┬ ✓ lint#1  2s  pass
+│ fail                 └ ✗ test#1  1m00s  $0.50  failure
+◇ plan#2    9s  $0.10
+│ done
+◆ checks#2  20s… ──────┬ ◆ lint#2  20s…
+                       └ ◆ test#2  20s…
+
+run: observed "issue #5" · spent 1m59s · $1.02 · running checks#2 20s…
+"""
 
 
 CHECKS_2_ENDED_EVENTS = [
@@ -1300,6 +1357,21 @@ CHECKS_2_ENDED_EVENTS = [
     ),
     build_event("stop", 102, reason="end", node="checks", spent_time=101, spent_cost=1.7713),
 ]
+# The graph of AT_CHECKS_2_EVENTS and CHECKS_2_ENDED_EVENTS, without a workflow copy.
+GRAPH_CHECKS_2_ENDED_OUTPUT = """◇ plan#1    30s  $0.42
+│ done
+✗ checks#1  1m00s ─────┬ ✓ lint#1  2s  pass
+│ fail                 └ ✗ test#1  1m00s  $0.50  failure
+◇ plan#2    9s  $0.10
+│ done
+✓ checks#2  2s ────────┬ ✓ lint#2  1s  pass
+│ pass                 └ ◇ test#2  2s  $0.75  pass
+END
+
+run: observed "issue #5" · spent 1m41s · $1.77 · END
+"""
+# The four sleeps of a follow that redraw the graph between two reads of the journal.
+REDRAWS_WITHOUT_A_READ = [lambda: None] * 4
 
 
 # checks#2 starts at 100 s and an interrupt cuts it at 105 s; a resume starts checks#3 at 110 s.
