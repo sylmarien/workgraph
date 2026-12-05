@@ -295,8 +295,14 @@ contradicts one of them wins.
     `docs/adr/0002-test-policy.md`. A unit test asserts an input or an error
     case of a public module function that no other unit test asserts. A
     functional test adds a usage scenario that no other functional test covers.
-    A test of the other suite never makes the test redundant.
-23. Name a test for what it shows, not for how it works.
+    A test of the other suite never makes the test redundant. A case that one
+    public module function decides gets its test on that function, also when
+    the acceptance criterion states the case as a run.
+23. Name a test for what it shows, not for how it works. The actor of a test
+    name is workgraph or a part of workgraph, such as a command or a function.
+    The name states the input that workgraph receives and what workgraph does
+    with it. It never states what the system behind a stand-in did. A comment
+    in a test follows the same rule.
 
 Check: no node checks rules 1 to 23, because they happen inside the node run.
 The red check checks that the new test fails.

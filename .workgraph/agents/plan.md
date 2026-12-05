@@ -144,7 +144,9 @@ The heading `## Implementation Plan` follows, then:
      of its suite in `docs/adr/0002-test-policy.md`. A unit test asserts an
      input or an error case of a public module function that no other unit test
      asserts, and a functional test adds a usage scenario that no other
-     functional test covers.
+     functional test covers. A case that one public module function decides
+     gets its test on that function, also when the acceptance criterion states
+     the case as a run.
 
 A task runs the repository's targeted test command on the task's test file.
 Read that command from `AGENTS.md`, then from the tool configuration.

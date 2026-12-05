@@ -86,7 +86,7 @@ def test_a_codex_argv_ends_with_the_stdin_prompt_argument(project: Path) -> None
     assert argv[-1] == "-"
 
 
-def test_codex_writes_the_strict_schema_to_the_invocation_path_and_leaves_it(
+def test_workgraph_writes_the_strict_codex_schema_to_the_invocation_path_and_leaves_it(
     tmp_path: Path,
 ) -> None:
     schema_path = tmp_path / "plan#1.schema.json"
@@ -509,7 +509,7 @@ def test_codex_web_search_passes_another_value_as_toml_on_the_web_search_key(
     ] == []
 
 
-def test_codex_estimates_the_cost_of_a_spawn_from_its_usage() -> None:
+def test_workgraph_estimates_the_cost_of_a_codex_spawn_from_its_usage() -> None:
     stdout_lines = [build_codex_thread_event("thread-1"), DONE_MESSAGE, USAGE_EVENT]
     structured_output, cost = codex.read_result(build_invocation(model="gpt-5.4"), stdout_lines)
     assert structured_output == {"outcome": "done", "handoff": None}
@@ -528,7 +528,7 @@ def test_codex_estimates_the_cost_of_a_spawn_from_its_usage() -> None:
     ],
     ids=["one message", "two messages", "not json"],
 )
-def test_codex_reads_the_structured_output_of_the_last_agent_message(
+def test_workgraph_reads_the_structured_output_of_the_last_codex_agent_message(
     stdout_lines: list[str], expected_output: dict[str, Any] | None
 ) -> None:
     assert codex.read_result(build_invocation(model="gpt-5.4"), stdout_lines) == (
@@ -546,7 +546,7 @@ def test_codex_reads_the_structured_output_of_the_last_agent_message(
     ],
     ids=["same session", "another session", "usage under the previous cost"],
 )
-def test_a_resumed_codex_spawn_costs_what_its_session_gained(
+def test_workgraph_counts_what_the_session_gained_as_the_cost_of_a_resumed_codex_spawn(
     previous_cost: float, thread_id: str, usage_event: str, expected_cost: float
 ) -> None:
     invocation = build_invocation(model="gpt-5.4", session="plan-1", previous_cost=previous_cost)
@@ -596,7 +596,7 @@ def test_a_resumed_codex_spawn_costs_what_its_session_gained(
         "turn failed with a null error",
     ],
 )
-def test_codex_fails_with_the_first_error_message_of_the_output(
+def test_workgraph_fails_with_the_first_error_message_of_the_codex_stdout(
     stdout_lines: list[str], expected_message: str
 ) -> None:
     with pytest.raises(NodeFailure) as failure:
@@ -617,7 +617,9 @@ def test_codex_fails_with_the_first_error_message_of_the_output(
     ],
     ids=["null item", "no text", "number text", "turn completed alone", "not json", "no line"],
 )
-def test_codex_fails_on_output_without_an_agent_message(stdout_lines: list[str]) -> None:
+def test_workgraph_fails_on_a_codex_stdout_without_an_agent_message(
+    stdout_lines: list[str],
+) -> None:
     with pytest.raises(NodeFailure) as failure:
         codex.read_result(build_invocation(), stdout_lines)
     assert str(failure.value) == "node 'plan': agent output holds no agent message"
@@ -635,7 +637,7 @@ def test_codex_fails_on_output_without_an_agent_message(stdout_lines: list[str])
     ],
     ids=["no agent message", "turn failed"],
 )
-def test_a_failed_codex_spawn_carries_its_estimated_cost(
+def test_workgraph_puts_the_estimated_cost_of_a_failed_codex_spawn_in_its_failure(
     stdout_lines: list[str], expected_message: str
 ) -> None:
     with pytest.raises(NodeFailure) as failure:
@@ -649,7 +651,7 @@ def test_a_failed_codex_spawn_carries_its_estimated_cost(
     [("chatgpt", 0.0244), ("apikey", 0.0294), (None, 0.0294)],
     ids=["chatgpt", "apikey", "no auth file"],
 )
-def test_codex_cache_writes_are_priced_by_the_login(
+def test_workgraph_prices_codex_cache_writes_by_the_login(
     home: Path, auth_mode: str | None, cost: float
 ) -> None:
     if auth_mode is not None:
@@ -664,7 +666,7 @@ def test_codex_cache_writes_are_priced_by_the_login(
 
 
 @pytest.mark.parametrize("auth_text", ["not json", "[]", "{}"])
-def test_a_codex_auth_file_without_a_login_mode_prices_cache_writes_as_an_api_key_login(
+def test_workgraph_prices_codex_cache_writes_as_an_api_key_login_without_a_login_mode(
     home: Path, auth_text: str
 ) -> None:
     auth_file = home / ".codex" / "auth.json"
@@ -680,7 +682,7 @@ def test_a_codex_auth_file_without_a_login_mode_prices_cache_writes_as_an_api_ke
     [("chatgpt", "apikey", 0.0244), ("apikey", "chatgpt", 0.0294), (None, "chatgpt", 0.0294)],
     ids=["chatgpt", "apikey", "no auth file"],
 )
-def test_codex_cache_writes_are_priced_by_the_login_in_the_home_mount_source(
+def test_workgraph_prices_codex_cache_writes_by_the_login_in_the_home_mount_source(
     tmp_path: Path, home: Path, mount_auth_mode: str | None, home_auth_mode: str, cost: float
 ) -> None:
     home_auth_file = home / ".codex" / "auth.json"
@@ -697,7 +699,7 @@ def test_codex_cache_writes_are_priced_by_the_login_in_the_home_mount_source(
     assert estimated_cost == pytest.approx(cost)
 
 
-def test_codex_rates_cover_pro_cached_input() -> None:
+def test_workgraph_prices_the_cached_input_of_a_codex_pro_model() -> None:
     cached_only = {"input_tokens": 1_000_000, "cached_input_tokens": 1_000_000, "output_tokens": 0}
     structured_output, cost = read_estimated_result("gpt-5.5-pro", cached_only)
     assert structured_output == {"outcome": "done", "handoff": None}
@@ -713,7 +715,7 @@ def test_codex_rates_cover_pro_cached_input() -> None:
         ("gpt-6.1-terra", 8.30),
     ],
 )
-def test_codex_gpt_6_models_have_rates(model: str, cost: float) -> None:
+def test_workgraph_prices_the_usage_of_the_codex_gpt_6_models(model: str, cost: float) -> None:
     structured_output, estimated_cost = read_estimated_result(model, MILLIONS_OF_TOKENS_USAGE)
     assert structured_output == {"outcome": "done", "handoff": None}
     assert estimated_cost == pytest.approx(cost)
@@ -727,7 +729,7 @@ def test_codex_gpt_6_models_have_rates(model: str, cost: float) -> None:
         ("gpt-daybreak-red-latest", 116.875),
     ],
 )
-def test_codex_alias_costs_the_same_as_its_model(alias: str, cost: float) -> None:
+def test_workgraph_prices_a_codex_alias_as_its_model(alias: str, cost: float) -> None:
     structured_output, estimated_cost = read_estimated_result(alias, MILLIONS_OF_TOKENS_USAGE)
     assert structured_output == {"outcome": "done", "handoff": None}
     assert estimated_cost == pytest.approx(cost)
@@ -760,11 +762,13 @@ def test_codex_alias_costs_the_same_as_its_model(alias: str, cost: float) -> Non
         "infinite estimate",
     ],
 )
-def test_codex_cost_degrades_to_zero(model: str, usage: object) -> None:
+def test_workgraph_estimates_zero_for_an_unknown_codex_model_or_an_invalid_usage(
+    model: str, usage: object
+) -> None:
     assert read_estimated_result(model, usage) == ({"outcome": "done", "handoff": None}, 0.0)
 
 
-def test_codex_reports_no_usage_cost_outside_its_output() -> None:
+def test_workgraph_counts_no_codex_cost_outside_the_stdout() -> None:
     assert (
         codex.read_usage_cost(build_invocation(), ["codex"], "plan-1", WINDOW_START, WINDOW_END)
         == 0.0
@@ -801,13 +805,13 @@ CODEX_SESSION_EVENT = build_codex_thread_event("thread-1")
         *[f"string then {case_name}" for case_name in MALFORMED_SESSIONS],
     ],
 )
-def test_codex_reads_the_session_of_the_last_thread_started_event(
+def test_workgraph_reads_the_codex_session_from_the_last_thread_started_event(
     stdout_lines: list[str], session: str | None
 ) -> None:
     assert codex.read_session(stdout_lines) == session
 
 
-def test_codex_renders_each_web_search_as_one_bold_row() -> None:
+def test_workgraph_renders_each_codex_web_search_as_one_bold_row() -> None:
     web_search_stdout = read_transcript("web_search_codex")
     expected_rows = [
         (
@@ -836,7 +840,7 @@ def test_codex_renders_each_web_search_as_one_bold_row() -> None:
     ],
     ids=["completed", "failed"],
 )
-def test_codex_renders_the_completed_event_of_an_mcp_tool_call_as_one_bold_row(
+def test_workgraph_renders_the_completed_event_of_a_codex_mcp_tool_call_as_one_bold_row(
     status: str, result: dict[str, Any] | None, error: dict[str, str] | None
 ) -> None:
     line = build_codex_event(
@@ -854,7 +858,7 @@ def test_codex_renders_the_completed_event_of_an_mcp_tool_call_as_one_bold_row(
     ]
 
 
-def test_codex_renders_the_mcp_tool_call_stream_in_event_order() -> None:
+def test_workgraph_renders_the_codex_mcp_tool_call_stream_in_event_order() -> None:
     mcp_tool_call_stdout = read_transcript("mcp_tool_call_codex")
     expected_rows = [
         ("Searching the Python 3.13 release notes.", ""),
@@ -865,7 +869,7 @@ def test_codex_renders_the_mcp_tool_call_stream_in_event_order() -> None:
     assert read_row_texts_and_styles(rows) == expected_rows
 
 
-def test_codex_renders_the_plan_stream_in_event_order() -> None:
+def test_workgraph_renders_the_codex_plan_stream_in_event_order() -> None:
     rows = codex.render_transcript(read_transcript("plan_codex").splitlines())
     assert read_row_texts_and_styles(rows) == [
         ("▸ command_execution: bash -lc ls", "bold"),

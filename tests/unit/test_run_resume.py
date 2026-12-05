@@ -849,7 +849,7 @@ def test_a_failed_node_run_stores_the_agent_session_its_stdout_names(
     assert read_project_state(project)["sessions"] == {"plan": "plan-1"}
 
 
-def test_a_resumed_spawn_that_reports_an_error_stores_the_previous_session_cost_plus_its_own(
+def test_run_stores_the_previous_session_cost_plus_the_cost_of_a_resumed_spawn_with_an_error_result(
     project: Path, fake_claude: None, capsys: pytest.CaptureFixture[str]
 ) -> None:
     queue_responses(
@@ -1339,7 +1339,7 @@ def test_a_cut_node_run_is_resumed_from_the_valid_lines_of_its_stdout(
     assert read_resumed_sessions(project) == ["plan-1"]
 
 
-def test_a_read_agent_session_the_harness_cannot_resume_falls_back_to_one_fresh_spawn(
+def test_resume_falls_back_to_one_fresh_spawn_when_the_spawn_that_resumes_a_read_agent_session_exits_1(
     project: Path, fake_claude: None, capsys: pytest.CaptureFixture[str]
 ) -> None:
     write_cut_agents_run(project)

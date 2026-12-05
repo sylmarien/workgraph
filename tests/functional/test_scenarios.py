@@ -315,7 +315,7 @@ END · spent Ns
     )
 
 
-def test_an_outcome_outside_the_schema_fails_the_node_run_and_a_resume_ends_the_run(
+def test_run_fails_the_node_run_on_an_outcome_outside_the_schema_and_a_resume_ends_the_run(
     project: Path, fake_claude: None
 ) -> None:
     """S4: An outcome outside the schema fails `plan#1`, and the resume runs `plan#2` to `END`."""

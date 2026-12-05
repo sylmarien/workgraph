@@ -67,7 +67,7 @@ def test_no_amp_argv_holds_the_stdin_prompt(session: str | None) -> None:
     assert [item for item in argv if "issue #9" in item] == []
 
 
-def test_a_success_result_gives_the_json_of_its_result_text_and_no_cost() -> None:
+def test_workgraph_reads_the_json_of_an_amp_success_result_text_and_no_cost() -> None:
     stdout_lines = [
         build_amp_line(
             "system", subtype="init", session_id="T-1", tools=["Bash", "Read"], agent_mode="medium"
@@ -102,7 +102,7 @@ def test_a_success_result_gives_the_json_of_its_result_text_and_no_cost() -> Non
     [{"result": "I am done."}, {"result": ""}, {"result": None}, {"result": 5}, {}],
     ids=["prose", "empty-string", "none", "number", "no-result-key"],
 )
-def test_a_result_text_without_json_gives_no_structured_output(
+def test_workgraph_reads_no_structured_output_from_an_amp_result_text_without_json(
     result_field: dict[str, object],
 ) -> None:
     stdout_lines = [
@@ -113,7 +113,7 @@ def test_a_result_text_without_json_gives_no_structured_output(
     assert amp.read_result(build_invocation(), stdout_lines) == (None, 0.0)
 
 
-def test_the_last_result_line_decides_the_outcome() -> None:
+def test_workgraph_reads_the_outcome_from_the_last_amp_result_line() -> None:
     stdout_lines = [
         build_amp_line(
             "result",
@@ -137,7 +137,7 @@ def test_the_last_result_line_decides_the_outcome() -> None:
     [{}, {"error": 5}],
     ids=["no-error-key", "error-not-a-string"],
 )
-def test_an_error_result_without_an_error_string_raises_its_subtype(
+def test_workgraph_fails_with_the_subtype_of_an_amp_error_result_without_an_error_string(
     error_fields: dict[str, object],
 ) -> None:
     stdout_lines = [
@@ -149,9 +149,7 @@ def test_an_error_result_without_an_error_string_raises_its_subtype(
     assert failure.value.cost == 0.0
 
 
-def test_output_without_a_result_raises_the_error_of_the_last_system_line_that_carries_one() -> (
-    None
-):
+def test_workgraph_fails_with_the_last_system_error_of_an_amp_stdout_without_a_result() -> None:
     stdout_lines = [
         build_amp_line("system", subtype="error_during_execution", error="first"),
         build_amp_line("system", subtype="error_max_turns", error="fixture system error"),
@@ -165,7 +163,7 @@ def test_output_without_a_result_raises_the_error_of_the_last_system_line_that_c
     assert failure.value.cost == 0.0
 
 
-def test_output_without_a_result_or_a_system_error_holds_no_result_event() -> None:
+def test_workgraph_fails_on_an_amp_stdout_without_a_result_or_a_system_error() -> None:
     stdout_lines = [
         "not json",
         build_amp_line(
@@ -188,7 +186,7 @@ def test_output_without_a_result_or_a_system_error_holds_no_result_event() -> No
     assert failure.value.cost == 0.0
 
 
-def test_the_session_is_the_last_non_empty_session_id() -> None:
+def test_workgraph_reads_the_amp_session_from_the_last_non_empty_session_id() -> None:
     stdout_lines = [
         build_amp_line("system", subtype="init", session_id="T-1"),
         build_amp_line("user", session_id="T-2"),
@@ -198,7 +196,7 @@ def test_the_session_is_the_last_non_empty_session_id() -> None:
     assert amp.read_session(stdout_lines) == "T-2"
 
 
-def test_output_without_a_session_id_names_no_session() -> None:
+def test_workgraph_reads_no_session_from_an_amp_stdout_without_a_session_id() -> None:
     stdout_lines = [
         "not json",
         build_amp_line(
@@ -224,7 +222,7 @@ def build_assistant_line(content: list[dict[str, Any]], parent_tool_use_id: str 
     )
 
 
-def test_the_transcript_renders_text_blocks_tool_calls_sub_agent_rows_and_the_handoff() -> None:
+def test_workgraph_renders_the_amp_text_blocks_tool_calls_sub_agent_rows_and_the_handoff() -> None:
     stdout_lines = [
         build_amp_line(
             "system", subtype="init", session_id="T-1", tools=["Bash", "Read"], agent_mode="medium"
@@ -282,7 +280,9 @@ def test_the_transcript_renders_text_blocks_tool_calls_sub_agent_rows_and_the_ha
     ["text", {"content": "text"}, {"content": None}],
     ids=["message-is-a-string", "content-is-a-string", "content-is-none"],
 )
-def test_an_assistant_line_without_a_content_list_renders_no_row(message: object) -> None:
+def test_workgraph_renders_no_row_for_an_amp_assistant_line_without_a_content_list(
+    message: object,
+) -> None:
     stdout_lines = [
         build_amp_line("assistant", message=message, parent_tool_use_id=None, session_id="T-1")
     ]
@@ -306,7 +306,7 @@ def test_an_assistant_line_without_a_content_list_renders_no_row(message: object
         "tool-call-has-no-name",
     ],
 )
-def test_a_block_of_another_type_or_shape_renders_no_row(block: object) -> None:
+def test_workgraph_renders_no_row_for_an_amp_block_of_another_type_or_shape(block: object) -> None:
     stdout_lines = [
         build_amp_line(
             "assistant",
@@ -375,7 +375,7 @@ def write_sequenced_usage_command(directory: Path, outputs: list[str]) -> list[s
     ],
     ids=["credits-and-estimate", "credits-only", "estimate-only", "estimate-without-cost-line"],
 )
-def test_the_usage_of_a_window_sums_the_credits_and_the_list_price_estimate(
+def test_workgraph_sums_the_credits_and_the_list_price_estimate_of_an_amp_usage_window(
     tmp_path: Path, output: str, cost: float
 ) -> None:
     command = write_usage_command(tmp_path, output)
@@ -389,12 +389,14 @@ def test_the_usage_of_a_window_sums_the_credits_and_the_list_price_estimate(
     ["Usage information is currently unavailable for this thread.", "Thread not found."],
     ids=["unavailable", "no-cost-line"],
 )
-def test_a_report_without_usage_gives_none(tmp_path: Path, output: str) -> None:
+def test_workgraph_reads_no_cost_from_an_amp_usage_report_without_usage(
+    tmp_path: Path, output: str
+) -> None:
     command = write_usage_command(tmp_path, output)
     assert amp.read_usage_cost(build_invocation(), command, "T-1", WINDOW_START, WINDOW_END) is None
 
 
-def test_a_missing_amp_command_gives_none(tmp_path: Path) -> None:
+def test_workgraph_reads_no_cost_when_the_amp_command_is_missing(tmp_path: Path) -> None:
     command = [str(tmp_path / "missing-amp")]
     assert amp.read_usage_cost(build_invocation(), command, "T-1", WINDOW_START, WINDOW_END) is None
 
@@ -414,7 +416,7 @@ def test_the_usage_query_reads_the_data_directory_of_the_node_amp_home(tmp_path:
     assert (tmp_path / "xdg.txt").read_text() == str(tmp_path / "amp-home")
 
 
-def test_a_usage_read_repeats_until_two_reads_agree(tmp_path: Path) -> None:
+def test_workgraph_repeats_the_amp_usage_read_until_two_reads_agree(tmp_path: Path) -> None:
     outputs = ["Cost: $0.01", "Cost: $0.02", "Cost: $0.02"]
     command = write_sequenced_usage_command(tmp_path, outputs)
     cost = amp.read_usage_cost(build_invocation(), command, "T-1", WINDOW_START, WINDOW_END)
@@ -422,7 +424,9 @@ def test_a_usage_read_repeats_until_two_reads_agree(tmp_path: Path) -> None:
     assert (tmp_path / "count.txt").read_text() == "3\n"
 
 
-def test_a_usage_that_keeps_changing_stops_after_the_last_allowed_read(tmp_path: Path) -> None:
+def test_workgraph_stops_reading_an_amp_usage_that_keeps_changing_after_the_last_allowed_read(
+    tmp_path: Path,
+) -> None:
     outputs = [f"Cost: $0.0{read_index}" for read_index in range(1, 7)]
     command = write_sequenced_usage_command(tmp_path, outputs)
     cost = amp.read_usage_cost(build_invocation(), command, "T-1", WINDOW_START, WINDOW_END)

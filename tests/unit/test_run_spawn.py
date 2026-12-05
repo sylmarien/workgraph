@@ -1608,7 +1608,7 @@ def test_an_agent_definition_removed_after_the_load_fails_the_agent_node(
 
 
 @pytest.mark.parametrize("harness", ["claude", "codex", "pi"])
-def test_unspawnable_harness_stops_the_run(
+def test_run_stops_with_a_spawn_failure_when_the_harness_command_is_not_on_path(
     project: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
@@ -1722,7 +1722,7 @@ def test_a_run_input_that_utf8_cannot_encode_is_a_spawn_failure(
         ),
     ],
 )
-def test_each_agent_failure_kind_stops_the_run(
+def test_run_stops_on_each_kind_of_agent_failure(
     project: Path,
     fake_claude: None,
     capsys: pytest.CaptureFixture[str],
@@ -1752,7 +1752,7 @@ def test_each_agent_failure_kind_stops_the_run(
     assert not is_in_progress(Path())
 
 
-def test_an_amp_spawn_whose_usage_is_unavailable_counts_zero_with_a_warning(
+def test_run_counts_zero_cost_with_a_warning_when_the_amp_usage_is_unavailable(
     project: Path, fake_amp: None, capsys: pytest.CaptureFixture[str]
 ) -> None:
     write_workflow(project, "agents", {"defaults.harness": "amp"})
@@ -1769,7 +1769,7 @@ def test_an_amp_spawn_whose_usage_is_unavailable_counts_zero_with_a_warning(
     assert read_project_state()["spent_cost"] == 0.0
 
 
-def test_a_handoff_with_unicode_line_separators_stays_one_handoff(
+def test_run_keeps_a_handoff_with_unicode_line_separators_as_one_handoff(
     project: Path, fake_claude: None, capsys: pytest.CaptureFixture[str]
 ) -> None:
     write_workflow(project, "agents")
@@ -1787,7 +1787,7 @@ def test_a_handoff_with_unicode_line_separators_stays_one_handoff(
     assert find_event(project, "plan#1", "end")["handoff"] == handoff
 
 
-def test_a_result_line_without_a_newline_ends_the_node_run(
+def test_run_ends_the_node_run_on_a_result_line_without_a_newline(
     project: Path, fake_claude: None, capsys: pytest.CaptureFixture[str]
 ) -> None:
     write_workflow(project, "agents")

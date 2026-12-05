@@ -144,9 +144,11 @@ the "what it asks for" part.
 | `text` | A check of a part of a text that workgraph writes, such as a substring or one line, or a raw-text check on structured output that has a parser | finding |
 | `scenario` | One scenario split across tests, or a test missing an observable result of its scenario: exit code, output, or changed fields, and, for a functional test, the exit code and the output of each CLI call | finding |
 | `level` | A functional test whose distinct content is one input or one error case that a single public module function decides | finding |
-| `removed` | The change removes a test that can fail, workgraph still has the behavior that the test asserts, no other test of the same suite asserts it, and the `level` row does not describe the test. Another unit test asserts the behavior when it asserts the same input or error case of the same public module function. Another functional test asserts it when it covers the same usage scenario. | finding |
+| `level` | A unit test of a calling function whose distinct content is one input or one error case that a single public module function decides | finding |
+| `removed` | The change removes a test that can fail, workgraph still has the behavior that the test asserts, no other test of the same suite asserts it, and no `level` row describes the test. Another unit test asserts the behavior when it asserts the same input or error case of the same public module function. Another functional test asserts it when it covers the same usage scenario. | finding |
 | `flaky` | An upper bound on a real duration, synchronization by sleeping, or dependence on the ambient environment: colour, time zone, terminal size, or home | finding |
 | `duplicate` | A second unit test of the same input or error case of the same public module function, or a second functional test of the same usage scenario | suggestion |
+| `name` | A test name or a test comment that states what the system behind a stand-in did, instead of the input that workgraph receives and what workgraph does with it | finding |
 | `name` | A test name that states how, not what | suggestion |
 
 Check: no node checks it, because a script cannot judge test quality.
