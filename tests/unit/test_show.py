@@ -633,28 +633,32 @@ def write_record_with_plan_harness(project: Path, harness: str, plan_stdout: str
     write_record(project, events, {"checks"}, {"plan#1.stdout": plan_stdout})
 
 
-def test_codex_node_run_renders_its_agent_messages(project: Path) -> None:
+def test_show_node_renders_the_agent_messages_of_a_codex_node_run(project: Path) -> None:
     write_record_with_plan_harness(project, "codex", CODEX_STDOUT)
     stdout_text, stderr_text = render_view_lines(show_node(project, "plan#1", False))
     assert read_section(stdout_text, "stdout") == CODEX_TRANSCRIPT
     assert stderr_text == ""
 
 
-def test_pi_node_run_renders_its_assistant_text_and_tool_executions(project: Path) -> None:
+def test_show_node_renders_the_assistant_text_and_tool_executions_of_a_pi_node_run(
+    project: Path,
+) -> None:
     write_record_with_plan_harness(project, "pi", PI_STDOUT)
     stdout_text, stderr_text = render_view_lines(show_node(project, "plan#1", False))
     assert read_section(stdout_text, "stdout") == PI_TRANSCRIPT
     assert stderr_text == ""
 
 
-def test_amp_node_run_renders_its_text_blocks_tool_calls_and_handoff(project: Path) -> None:
+def test_show_node_renders_the_text_blocks_tool_calls_and_handoff_of_an_amp_node_run(
+    project: Path,
+) -> None:
     write_record_with_plan_harness(project, "amp", AMP_STDOUT)
     stdout_text, stderr_text = render_view_lines(show_node(project, "plan#1", False))
     assert read_section(stdout_text, "stdout") == AMP_TRANSCRIPT
     assert stderr_text == ""
 
 
-def test_amp_tool_call_rows_are_bold_on_a_terminal(project: Path) -> None:
+def test_show_node_draws_amp_tool_call_rows_bold_on_a_terminal(project: Path) -> None:
     write_record_with_plan_harness(project, "amp", AMP_STDOUT)
     stdout_text, stderr_text = render_view_lines(show_node(project, "plan#1", False), color=True)
     stdout_section = stdout_text.partition(AMP_COLORED_STDOUT_HEADING)[2].partition(
@@ -678,7 +682,7 @@ def test_raw_prints_the_stdout_file_of_a_codex_pi_or_amp_node_run_unchanged(
     assert stderr_text == ""
 
 
-def test_the_recorded_harness_renders_the_transcript_whatever_the_workflow_file_sets(
+def test_show_node_renders_the_transcript_of_the_recorded_harness_whatever_the_workflow_file_sets(
     project: Path,
 ) -> None:
     write_workflow(project, "observed", {"nodes.plan.harness": "codex"})
@@ -689,7 +693,7 @@ def test_the_recorded_harness_renders_the_transcript_whatever_the_workflow_file_
 
 
 @pytest.mark.parametrize("raw", [False, True], ids=["rendered", "raw"])
-def test_a_claude_node_run_lists_its_permission_denials_between_stderr_and_outcome(
+def test_show_node_lists_the_permission_denials_of_a_claude_node_run_between_stderr_and_outcome(
     project: Path, raw: bool
 ) -> None:
     write_record_with_plan_harness(project, "claude", read_transcript("subagent_claude"))
@@ -706,7 +710,7 @@ def test_a_claude_node_run_lists_its_permission_denials_between_stderr_and_outco
     [("codex", CODEX_STDOUT), ("pi", PI_STDOUT)],
     ids=["codex", "pi"],
 )
-def test_a_codex_or_pi_node_run_prints_no_permission_denials_section(
+def test_show_node_prints_no_permission_denials_section_for_a_codex_or_pi_node_run(
     project: Path, harness: str, plan_stdout: str
 ) -> None:
     write_record_with_plan_harness(project, harness, plan_stdout)

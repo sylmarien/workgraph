@@ -75,7 +75,7 @@ def test_an_invocation_without_a_session_has_no_previous_cost() -> None:
     assert build_invocation(previous_cost=0.2).get_previous_cost("plan-1") == 0.0
 
 
-def test_only_the_json_objects_among_the_lines_are_events() -> None:
+def test_iter_jsonl_events_yields_only_the_json_objects_among_the_lines() -> None:
     lines = ['{"type": "result"}', "not json", "5", "[1]", '"text"', "null"]
     assert list(iter_jsonl_events(lines)) == [{"type": "result"}]
 
@@ -92,7 +92,9 @@ def test_only_the_json_objects_among_the_lines_are_events() -> None:
     ],
     ids=["positive", "zero", "negative", "nan", "infinity", "negative infinity"],
 )
-def test_a_negative_or_non_finite_cost_counts_as_zero(cost: float, expected_cost: float) -> None:
+def test_zero_invalid_cost_returns_zero_for_a_negative_or_non_finite_cost(
+    cost: float, expected_cost: float
+) -> None:
     assert zero_invalid_cost(cost) == pytest.approx(expected_cost)
 
 
@@ -105,7 +107,7 @@ def test_a_negative_or_non_finite_cost_counts_as_zero(cost: float, expected_cost
     ],
     ids=["strings", "no string", "no event"],
 )
-def test_the_last_value_is_the_last_non_empty_string_of_the_key(
+def test_read_last_value_returns_the_last_non_empty_string_of_the_key(
     events: list[dict[str, Any]], expected_value: str | None
 ) -> None:
     assert read_last_value(events, "id") == expected_value
@@ -122,7 +124,7 @@ def test_the_last_value_is_the_last_non_empty_string_of_the_key(
     ],
     ids=["final newline", "no final newline", "empty", "carriage return", "empty line"],
 )
-def test_a_text_splits_at_newlines_only_and_drops_an_empty_last_line(
+def test_split_at_newlines_splits_at_newlines_only_and_drops_an_empty_last_line(
     text: str, expected_lines: list[str]
 ) -> None:
     assert split_at_newlines(text) == expected_lines
@@ -145,13 +147,13 @@ def test_split_lines_returns_one_row_per_line(text: str | None, expected_rows: l
     ],
     ids=["command first", "pattern before url", "non-string value", "no well-known key"],
 )
-def test_a_tool_input_summary_is_its_first_well_known_value_else_its_json(
+def test_summarize_tool_input_returns_the_first_well_known_value_else_the_json(
     tool_input: dict[str, Any], expected_summary: str
 ) -> None:
     assert summarize_tool_input(tool_input) == expected_summary
 
 
-def test_a_long_tool_input_without_a_well_known_key_is_shortened() -> None:
+def test_summarize_tool_input_shortens_a_long_tool_input_without_a_well_known_key() -> None:
     tool_input = {
         "description": "Explore",
         "prompt": "Find the journal writer and name every function that appends an event to the journal file.",
@@ -174,13 +176,15 @@ def test_a_long_tool_input_without_a_well_known_key_is_shortened() -> None:
     ],
     ids=["handoff", "null handoff", "no handoff", "list", "number", "prose"],
 )
-def test_the_narration_is_the_handoff_of_a_json_object_else_the_text(
+def test_read_narration_returns_the_handoff_of_a_json_object_else_the_text(
     agent_message_text: str, expected_narration: str | None
 ) -> None:
     assert read_narration(agent_message_text) == expected_narration
 
 
-def test_assistant_rows_hold_the_rendered_text_and_the_tool_calls_that_are_not_hidden() -> None:
+def test_render_assistant_rows_returns_the_rendered_text_and_the_tool_calls_that_are_not_hidden() -> (
+    None
+):
     line = build_assistant_event(
         build_text_block("Reading."),
         build_tool_use_block("Hidden", command="pwd"),
@@ -208,7 +212,7 @@ def test_assistant_rows_hold_the_rendered_text_and_the_tool_calls_that_are_not_h
         ("amp", None, "~/.local/share/amp"),
     ],
 )
-def test_a_harness_name_selects_the_module_of_its_harness(
+def test_find_harness_returns_the_module_that_the_harness_name_selects(
     harness_name: str, home_variable: str | None, default_home: str
 ) -> None:
     assert home_variable == find_harness(harness_name).HOME_VARIABLE

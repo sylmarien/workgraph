@@ -15,7 +15,7 @@ No test asserts on the content or the existence of a file the repository ships. 
 - A unit test drives a public module function with controlled inputs.
 - A functional test drives the CLI boundary with real files, processes, and deterministic fake agents. It runs the `workgraph` executable of the project environment as a subprocess, one subprocess per CLI call.
 
-A case that a single public module function decides is a unit test of that function: one input, one error case, or one format.
+A case that a single public module function decides is a unit test of that function: one input, one error case, or one format. A unit test of a function that calls it does not repeat the case. It asserts once what the caller does with each result of that function.
 
 A unit test of `src/workgraph/cli.py` calls `cli.main()` once, for one case: one argument error, one output format, or one exit code. A functional test chains several CLI calls.
 
@@ -42,11 +42,13 @@ A new unit test asserts how a public module function behaves for an input or an 
 
 The functional suite shows that workgraph works when someone uses it. A new functional test adds a usage scenario that no other functional test covers.
 
-A change removes a test only when the test cannot fail, when workgraph no longer has the behavior that the test asserts, when another test of the same suite asserts the same behavior, or when the test is a functional test whose distinct content is one input or one error case that a single public module function decides. Another unit test asserts the same behavior when it asserts the same input or error case of the same public module function. Another functional test asserts the same behavior when it covers the same usage scenario.
+A change removes a test only when the test cannot fail, when workgraph no longer has the behavior that the test asserts, when another test of the same suite asserts the same behavior, or when the test is a functional test or a unit test of a calling function whose distinct content is one input or one error case that a single public module function decides. Another unit test asserts the same behavior when it asserts the same input or error case of the same public module function. Another functional test asserts the same behavior when it covers the same usage scenario.
 
 ## Stand-ins
 
 A test replaces only a system boundary.
+
+A stand-in gives workgraph an input. A test with a stand-in shows what workgraph does with that input. It shows nothing about the system that the stand-in replaces.
 
 A test asserts a call count or a call order only on a system boundary.
 
@@ -82,7 +84,7 @@ A unit test of container behavior runs real `podman`. The unit suite needs `podm
 
 Each source module has one unit test file named after it, such as `tests/unit/test_cli.py`. A large module may split its tests by behavior under the same prefix, such as `test_run_gates.py`.
 
-A test name states the behavior that a user or a caller sees.
+A test name states the behavior that a user or a caller sees. The actor of a test name is workgraph or a part of workgraph, such as a command or a function. The name states the input that workgraph receives and what workgraph does with it. It never states what the system behind a stand-in did. A comment in a test follows the same rule.
 
 ## Configuration files
 

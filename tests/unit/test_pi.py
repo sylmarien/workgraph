@@ -115,13 +115,13 @@ PI_SESSION_EVENT = build_pi_session_event("pi-session-1")
         *[f"string then {case_name}" for case_name in MALFORMED_SESSIONS],
     ],
 )
-def test_pi_reads_the_session_of_the_last_session_header(
+def test_workgraph_reads_the_pi_session_from_the_last_session_header(
     stdout_lines: list[str], session: str | None
 ) -> None:
     assert pi.read_session(stdout_lines) == session
 
 
-def test_pi_sums_the_cost_of_every_assistant_message_compaction_and_cache_warm_and_reads_the_last_outcome() -> (
+def test_workgraph_sums_every_pi_message_compaction_and_cache_warm_cost_and_reads_the_last_outcome() -> (
     None
 ):
     stdout_lines = [
@@ -139,7 +139,7 @@ def test_pi_sums_the_cost_of_every_assistant_message_compaction_and_cache_warm_a
     assert cost == pytest.approx(0.4)
 
 
-def test_the_pi_handoff_comes_from_the_last_assistant_message() -> None:
+def test_workgraph_reads_the_pi_handoff_from_the_last_assistant_message() -> None:
     stdout_lines = [
         build_pi_response("done", "Early."),
         build_pi_tool_event("bash", command="ls"),
@@ -151,7 +151,7 @@ def test_the_pi_handoff_comes_from_the_last_assistant_message() -> None:
     )
 
 
-def test_pi_joins_the_text_blocks_of_the_last_assistant_message() -> None:
+def test_workgraph_joins_the_text_blocks_of_the_last_pi_assistant_message() -> None:
     stdout_lines = [build_pi_message_end('{"outcome"', ': "done"}')]
     assert pi.read_result(build_invocation(), stdout_lines) == ({"outcome": "done"}, 0)
 
@@ -171,7 +171,7 @@ def build_message_end_of_content(content: object) -> str:
     ],
     ids=["fenced", "prose", "content not a list", "block not an object", "text not a string"],
 )
-def test_pi_reports_no_structured_output_for_a_last_message_that_is_not_a_json_object(
+def test_workgraph_reads_no_structured_output_from_a_last_pi_message_that_is_not_a_json_object(
     last_message: str,
 ) -> None:
     structured_output, cost = pi.read_result(build_invocation(), [last_message])
@@ -208,7 +208,7 @@ def test_pi_reports_no_structured_output_for_a_last_message_that_is_not_a_json_o
         "400-digit total",
     ],
 )
-def test_pi_counts_a_malformed_cost_total_as_zero(usage: Any) -> None:
+def test_workgraph_counts_a_malformed_pi_cost_total_as_zero(usage: Any) -> None:
     message_end = json.loads(build_pi_message_end('{"outcome": "done"}'))
     message_end["message"]["usage"] = usage
     structured_output, cost = pi.read_result(build_invocation(), [json.dumps(message_end)])
@@ -216,7 +216,7 @@ def test_pi_counts_a_malformed_cost_total_as_zero(usage: Any) -> None:
     assert cost == 0
 
 
-def test_pi_sums_the_finite_costs_around_a_nan_cost_total() -> None:
+def test_workgraph_sums_the_finite_pi_costs_around_a_nan_cost_total() -> None:
     stdout_lines = [
         build_pi_message_end("Working.", cost=0.3),
         build_pi_response("done", cost=float("nan")),
@@ -226,7 +226,7 @@ def test_pi_sums_the_finite_costs_around_a_nan_cost_total() -> None:
     assert cost == pytest.approx(0.3)
 
 
-def test_pi_counts_a_compaction_without_a_result_as_zero() -> None:
+def test_workgraph_counts_a_pi_compaction_without_a_result_as_zero() -> None:
     compaction_event = json.dumps({"type": "compaction_end", "aborted": True})
     stdout_lines = [compaction_event, build_pi_response("done")]
     assert pi.read_result(build_invocation(), stdout_lines) == ({"outcome": "done"}, 0)
@@ -294,7 +294,7 @@ def test_pi_counts_a_compaction_without_a_result_as_zero() -> None:
         "no entry",
     ],
 )
-def test_pi_adds_the_valid_cost_of_an_entry_appended_event_only_for_a_usage_entry(
+def test_workgraph_adds_the_valid_cost_of_a_pi_entry_appended_event_only_for_a_usage_entry(
     entry_appended_line: str, cost: float
 ) -> None:
     stdout_lines = [entry_appended_line, build_pi_response("done", cost=0.2)]
@@ -304,7 +304,7 @@ def test_pi_adds_the_valid_cost_of_an_entry_appended_event_only_for_a_usage_entr
 
 
 @pytest.mark.parametrize("stop_reason", ["error", "aborted"])
-def test_pi_fails_on_a_last_assistant_message_that_stopped_with_an_error(
+def test_workgraph_fails_on_a_last_pi_assistant_message_that_stopped_with_an_error(
     stop_reason: str,
 ) -> None:
     stdout_lines = [
@@ -318,7 +318,7 @@ def test_pi_fails_on_a_last_assistant_message_that_stopped_with_an_error(
     assert failure.value.cost == pytest.approx(0.35)
 
 
-def test_pi_reads_the_outcome_that_follows_a_message_that_stopped_with_an_error() -> None:
+def test_workgraph_reads_the_pi_outcome_that_follows_a_message_that_stopped_with_an_error() -> None:
     stdout_lines = [
         build_pi_message_end("", stop_reason="error", error_message="rate limited"),
         build_pi_response("done"),
@@ -345,7 +345,7 @@ def test_pi_reads_the_outcome_that_follows_a_message_that_stopped_with_an_error(
         "message not an object",
     ],
 )
-def test_pi_fails_on_output_without_an_assistant_message(
+def test_workgraph_fails_on_a_pi_stdout_without_an_assistant_message(
     stdout_lines: list[str], cost: float
 ) -> None:
     with pytest.raises(NodeFailure) as failure:
@@ -354,7 +354,7 @@ def test_pi_fails_on_output_without_an_assistant_message(
     assert failure.value.cost == pytest.approx(cost)
 
 
-def test_pi_reports_no_usage_cost_outside_its_output() -> None:
+def test_workgraph_counts_no_pi_cost_outside_the_stdout() -> None:
     assert (
         pi.read_usage_cost(build_invocation(), ["pi"], "pi-session-1", WINDOW_START, WINDOW_END)
         == 0.0
@@ -372,12 +372,12 @@ PLAN_ROWS = [
 ]
 
 
-def test_pi_renders_the_text_blocks_and_tool_executions_of_a_stream() -> None:
+def test_workgraph_renders_the_text_blocks_and_tool_executions_of_a_pi_stream() -> None:
     rows = pi.render_transcript(read_transcript("plan_pi").splitlines())
     assert read_row_texts_and_styles(rows) == PLAN_ROWS
 
 
-def test_pi_renders_the_rows_of_a_stream_one_line_at_a_time() -> None:
+def test_workgraph_renders_the_rows_of_a_pi_stream_one_line_at_a_time() -> None:
     rows = [
         row
         for line in read_transcript("plan_pi").splitlines()

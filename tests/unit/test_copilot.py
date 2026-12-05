@@ -230,14 +230,14 @@ def test_an_agent_directory_that_cannot_be_written_is_a_spawn_failure(tmp_path: 
     assert failure.value.cost == 0.0
 
 
-def test_the_cost_is_the_checkpoint_total_in_usd() -> None:
+def test_workgraph_reads_the_copilot_cost_from_the_checkpoint_total_in_usd() -> None:
     stdout = [build_checkpoint(15_436_000), DONE_MESSAGE, build_result()]
     output, cost = copilot.read_result(build_invocation(), stdout)
     assert output == {"outcome": "done"}
     assert cost == pytest.approx(0.00015436)
 
 
-def test_the_cost_is_the_last_checkpoint_total() -> None:
+def test_workgraph_reads_the_copilot_cost_from_the_last_checkpoint_total() -> None:
     stdout = [
         build_checkpoint(100_000_000_000),
         build_checkpoint(200_000_000_000),
@@ -252,17 +252,17 @@ def test_the_cost_is_the_last_checkpoint_total() -> None:
 @pytest.mark.parametrize(
     "total", [None, "not a number", 10**400, True, -5, float("nan"), float("inf")]
 )
-def test_an_invalid_checkpoint_total_counts_as_no_cost(total: object) -> None:
+def test_workgraph_counts_an_invalid_copilot_checkpoint_total_as_no_cost(total: object) -> None:
     stdout = [build_checkpoint(total), DONE_MESSAGE, build_result()]
     assert copilot.read_result(build_invocation(), stdout) == ({"outcome": "done"}, 0.0)
 
 
-def test_a_run_without_a_checkpoint_costs_nothing() -> None:
+def test_workgraph_counts_no_cost_for_a_copilot_stdout_without_a_checkpoint() -> None:
     stdout = [DONE_MESSAGE, build_result()]
     assert copilot.read_result(build_invocation(), stdout) == ({"outcome": "done"}, 0.0)
 
 
-def test_a_resumed_spawn_pays_only_what_the_session_grew_by() -> None:
+def test_workgraph_counts_what_the_session_gained_as_the_cost_of_a_resumed_copilot_spawn() -> None:
     invocation = build_invocation(session="sess-1", previous_cost=1.0, agent_node_name="plan")
     stdout = [build_checkpoint(150_000_000_000), DONE_MESSAGE, build_result(session_id="sess-1")]
     output, cost = copilot.read_result(invocation, stdout)
@@ -270,13 +270,15 @@ def test_a_resumed_spawn_pays_only_what_the_session_grew_by() -> None:
     assert cost == pytest.approx(0.5)
 
 
-def test_a_resumed_spawn_costs_nothing_when_the_session_did_not_grow() -> None:
+def test_workgraph_counts_no_cost_for_a_resumed_copilot_spawn_whose_session_gained_nothing() -> (
+    None
+):
     invocation = build_invocation(session="sess-1", previous_cost=3.0)
     stdout = [build_checkpoint(100_000_000_000), DONE_MESSAGE, build_result(session_id="sess-1")]
     assert copilot.read_result(invocation, stdout) == ({"outcome": "done"}, 0.0)
 
 
-def test_the_structured_output_is_the_last_agent_message_as_json() -> None:
+def test_workgraph_reads_the_last_copilot_agent_message_as_the_structured_output() -> None:
     stdout = [
         build_agent_message(""),
         build_agent_message('{"outcome": "done", "handoff": "ship it"}'),
@@ -288,25 +290,27 @@ def test_the_structured_output_is_the_last_agent_message_as_json() -> None:
     )
 
 
-def test_a_message_that_is_not_json_is_no_structured_output() -> None:
+def test_workgraph_reads_no_structured_output_from_a_copilot_message_that_is_not_json() -> None:
     stdout = [build_agent_message("done, I think"), build_result()]
     assert copilot.read_result(build_invocation(), stdout) == (None, 0.0)
 
 
 @pytest.mark.parametrize("content", [None, 5])
-def test_a_message_without_text_is_no_structured_output(content: object) -> None:
+def test_workgraph_reads_no_structured_output_from_a_copilot_message_without_text(
+    content: object,
+) -> None:
     stdout = [build_agent_message(content), build_result()]
     assert copilot.read_result(build_invocation(), stdout) == (None, 0.0)
 
 
-def test_a_run_without_a_result_event_is_a_failure() -> None:
+def test_workgraph_fails_on_a_copilot_stdout_without_a_result_event() -> None:
     with pytest.raises(NodeFailure) as failure:
         copilot.read_result(build_invocation(), [build_agent_message('{"outcome": "done"}')])
     assert str(failure.value) == "node 'plan': agent output holds no result event"
     assert failure.value.cost == 0.0
 
 
-def test_a_nonzero_exit_reports_the_last_session_error() -> None:
+def test_workgraph_fails_with_the_last_session_error_on_a_nonzero_copilot_exit_code() -> None:
     stdout = [
         build_event("session.error", message="first"),
         build_event("session.error", message='Model "x" is not available.'),
@@ -320,7 +324,9 @@ def test_a_nonzero_exit_reports_the_last_session_error() -> None:
     assert failure.value.cost == 0.0
 
 
-def test_a_nonzero_exit_without_a_message_reports_the_exit_code() -> None:
+def test_workgraph_fails_with_the_exit_code_on_a_nonzero_copilot_exit_code_without_a_message() -> (
+    None
+):
     stdout = [build_event("session.error", message=None), build_result(exit_code=3)]
     with pytest.raises(NodeFailure) as failure:
         copilot.read_result(build_invocation(), stdout)
@@ -328,14 +334,14 @@ def test_a_nonzero_exit_without_a_message_reports_the_exit_code() -> None:
     assert failure.value.cost == 0.0
 
 
-def test_a_missing_exit_code_is_a_failure() -> None:
+def test_workgraph_fails_on_a_copilot_result_without_an_exit_code() -> None:
     with pytest.raises(NodeFailure) as failure:
         copilot.read_result(build_invocation(), [build_result(exit_code=None)])
     assert str(failure.value) == "node 'plan': agent reported an error: exit code None"
     assert failure.value.cost == 0.0
 
 
-def test_a_failure_carries_the_cost_of_the_spawn() -> None:
+def test_workgraph_puts_the_cost_of_a_failed_copilot_spawn_in_its_failure() -> None:
     stdout = [build_checkpoint(100_000_000_000), build_result(exit_code=1)]
     with pytest.raises(NodeFailure) as failure:
         copilot.read_result(build_invocation(), stdout)
@@ -343,7 +349,7 @@ def test_a_failure_carries_the_cost_of_the_spawn() -> None:
     assert failure.value.cost == pytest.approx(1.0)
 
 
-def test_a_successful_run_without_an_agent_message_is_a_failure() -> None:
+def test_workgraph_fails_on_a_copilot_stdout_without_an_agent_message() -> None:
     with pytest.raises(NodeFailure) as failure:
         copilot.read_result(build_invocation(), [build_result()])
     assert str(failure.value) == "node 'plan': agent output holds no agent message"
@@ -443,7 +449,7 @@ def test_workgraph_fails_on_a_copilot_error_that_follows_a_wait_timeout_warning(
     assert failure.value.cost == pytest.approx(0.4)
 
 
-def test_the_session_is_the_id_of_the_last_result_event() -> None:
+def test_workgraph_reads_the_copilot_session_from_the_last_result_event() -> None:
     stdout = [build_result(session_id="first"), build_result(session_id="second")]
     assert copilot.read_session(stdout) == "second"
 
@@ -485,20 +491,20 @@ def test_the_session_is_the_id_of_the_last_result_event() -> None:
         "session-id-not-a-string",
     ],
 )
-def test_the_session_is_the_last_result_session_else_the_last_session_start_session(
+def test_workgraph_reads_the_copilot_session_from_the_last_result_else_the_last_session_start(
     stdout_lines: list[str], expected_session: str | None
 ) -> None:
     assert copilot.read_session(stdout_lines) == expected_session
 
 
-def test_copilot_reports_no_usage_cost_outside_its_output() -> None:
+def test_workgraph_counts_no_copilot_cost_outside_the_stdout() -> None:
     assert (
         copilot.read_usage_cost(build_invocation(), ["copilot"], "sess-1", WINDOW_START, WINDOW_END)
         == 0.0
     )
 
 
-def test_the_transcript_renders_the_narration_and_one_row_per_tool_call() -> None:
+def test_workgraph_renders_the_copilot_narration_and_one_row_per_tool_call() -> None:
     stdout = [
         build_event(
             "tool.execution_start",
@@ -524,18 +530,20 @@ def test_the_transcript_renders_the_narration_and_one_row_per_tool_call() -> Non
     ]
 
 
-def test_a_tool_call_without_arguments_renders_an_empty_summary() -> None:
+def test_workgraph_renders_an_empty_summary_for_a_copilot_tool_call_without_arguments() -> None:
     stdout = [build_event("tool.execution_start", toolName="list_bash")]
     assert read_row_texts_and_styles(copilot.render_transcript(stdout)) == [
         ("▸ list_bash: {}", "bold")
     ]
 
 
-def test_an_agent_message_without_a_data_object_renders_no_row() -> None:
+def test_workgraph_renders_no_row_for_a_copilot_agent_message_without_a_data_object() -> None:
     stdout = [json.dumps({"type": "assistant.message", "data": "not an object"}), build_result()]
     assert copilot.render_transcript(stdout) == []
 
 
-def test_an_agent_message_without_a_data_object_gives_no_structured_output() -> None:
+def test_workgraph_reads_no_structured_output_from_a_copilot_message_without_a_data_object() -> (
+    None
+):
     stdout = [json.dumps({"type": "assistant.message", "data": "not an object"}), build_result()]
     assert copilot.read_result(build_invocation(), stdout) == (None, 0.0)

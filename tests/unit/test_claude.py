@@ -179,7 +179,7 @@ CLAUDE_SESSION_EVENT = build_claude_session_event("sess-1")
         *[f"string then {case_name}" for case_name in MALFORMED_SESSIONS],
     ],
 )
-def test_claude_reads_the_session_of_the_last_event_that_carries_one(
+def test_workgraph_reads_the_claude_session_from_the_last_event_that_carries_one(
     stdout_lines: list[str], session: str | None
 ) -> None:
     assert claude.read_session(stdout_lines) == session
@@ -205,14 +205,14 @@ def build_claude_result_line(cost_json: str, session: str, is_error: bool = Fals
     "stdout_lines",
     [[json.dumps({"type": "system", "subtype": "task_summary"})], ["not json"], ["5"], []],
 )
-def test_claude_fails_on_output_without_a_result_event(stdout_lines: list[str]) -> None:
+def test_workgraph_fails_on_a_claude_stdout_without_a_result_event(stdout_lines: list[str]) -> None:
     with pytest.raises(NodeFailure) as failure:
         claude.read_result(build_invocation(), stdout_lines)
     assert str(failure.value) == "node 'plan': agent output holds no result event"
     assert failure.value.cost == 0
 
 
-def test_a_claude_error_result_fails_with_the_cost_it_reports() -> None:
+def test_workgraph_fails_on_a_claude_error_result_with_the_cost_it_holds() -> None:
     error_result = json.dumps(
         {"type": "result", "is_error": True, "total_cost_usd": 0.4, "session_id": "plan-1"}
     )
@@ -253,7 +253,7 @@ PLAN_RESULT = json.dumps(
     ],
     ids=["one result", "no structured output", "last of two results"],
 )
-def test_claude_reads_the_structured_output_and_the_cost_of_the_last_result(
+def test_workgraph_reads_the_structured_output_and_the_cost_of_the_last_claude_result(
     stdout_lines: list[str], expected_output: dict[str, str] | None, expected_cost: float
 ) -> None:
     structured_output, cost = claude.read_result(build_invocation(), stdout_lines)
@@ -377,7 +377,7 @@ def test_workgraph_fails_on_a_claude_error_result_that_follows_a_stopped_agent_t
     [("1.0", "plan-1", 0.6), ("1.0", "plan-2", 1.0), ("0.3", "plan-1", 0.0)],
     ids=["same session", "other session", "cost under the previous cost"],
 )
-def test_a_resumed_claude_spawn_costs_what_its_session_gained(
+def test_workgraph_counts_what_the_session_gained_as_the_cost_of_a_resumed_claude_spawn(
     cost_json: str, session: str, expected_cost: float
 ) -> None:
     invocation = build_invocation(session="plan-1", previous_cost=0.4)
@@ -424,7 +424,7 @@ def test_a_resumed_claude_spawn_costs_what_its_session_gained(
         "list",
     ],
 )
-def test_claude_counts_a_negative_non_finite_or_overflowing_cost_as_zero(
+def test_workgraph_counts_a_negative_non_finite_or_overflowing_claude_cost_as_zero(
     invocation: AgentInvocation, session: str, cost_json: str
 ) -> None:
     structured_output, cost = claude.read_result(
@@ -434,7 +434,7 @@ def test_claude_counts_a_negative_non_finite_or_overflowing_cost_as_zero(
     assert cost == 0
 
 
-def test_a_claude_error_result_with_a_nan_cost_fails_with_zero_cost() -> None:
+def test_workgraph_fails_with_zero_cost_on_a_claude_error_result_with_a_nan_cost() -> None:
     with pytest.raises(NodeFailure) as failure:
         claude.read_result(
             build_invocation(), [build_claude_result_line("NaN", "plan-1", is_error=True)]
@@ -443,7 +443,7 @@ def test_a_claude_error_result_with_a_nan_cost_fails_with_zero_cost() -> None:
     assert failure.value.cost == 0
 
 
-def test_claude_reports_no_usage_cost_outside_its_output() -> None:
+def test_workgraph_counts_no_claude_cost_outside_the_stdout() -> None:
     assert (
         claude.read_usage_cost(build_invocation(), ["claude"], "plan-1", WINDOW_START, WINDOW_END)
         == 0.0
@@ -471,12 +471,12 @@ SUBAGENT_ROWS = [
 ]
 
 
-def test_claude_indents_the_text_and_tool_call_rows_of_a_sub_agent() -> None:
+def test_workgraph_indents_the_text_and_tool_call_rows_of_a_claude_sub_agent() -> None:
     rows = claude.render_transcript(read_transcript("subagent_claude").splitlines())
     assert read_row_texts_and_styles(rows) == SUBAGENT_ROWS
 
 
-def test_claude_renders_the_rows_of_a_sub_agent_one_line_at_a_time() -> None:
+def test_workgraph_renders_the_rows_of_a_claude_sub_agent_one_line_at_a_time() -> None:
     rows = [
         row
         for line in read_transcript("subagent_claude").splitlines()
@@ -485,12 +485,14 @@ def test_claude_renders_the_rows_of_a_sub_agent_one_line_at_a_time() -> None:
     assert rows == SUBAGENT_ROWS
 
 
-def test_claude_renders_the_plan_stream_to_the_plan_transcript() -> None:
+def test_workgraph_renders_the_claude_plan_stream_to_the_plan_transcript() -> None:
     rows = claude.render_transcript(PLAN_STDOUT.splitlines())
     assert "".join(f"{row}\n" for row in rows) == PLAN_TRANSCRIPT
 
 
-def test_claude_lists_the_permission_denials_of_every_result_event_in_stdout_order() -> None:
+def test_workgraph_lists_the_permission_denials_of_every_claude_result_event_in_stdout_order() -> (
+    None
+):
     result_line_without_denials = PLAN_STDOUT.splitlines()[-1]
     lines = [
         build_permission_denials_event("Read", file_path="secret.txt"),
@@ -503,7 +505,7 @@ def test_claude_lists_the_permission_denials_of_every_result_event_in_stdout_ord
     ]
 
 
-def test_claude_lists_every_permission_denial_of_one_result_event_in_list_order() -> None:
+def test_workgraph_lists_every_permission_denial_of_one_claude_result_event_in_list_order() -> None:
     denials = [
         {"tool_name": "Bash", "tool_use_id": "toolu_01", "tool_input": {"command": "git push"}},
         {"tool_name": "Read", "tool_use_id": "toolu_02", "tool_input": {"file_path": "secret.txt"}},
