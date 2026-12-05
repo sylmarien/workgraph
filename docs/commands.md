@@ -192,11 +192,17 @@
   as it arrives.
 
   `--graph` draws the run's path as a vertical chain instead of the event
-  lines: a header `run: <workflow> "<input>" · spent <t> · $<c> · <state>`
-  (`$<c>` only when non-zero), then one row per node run in journal order
-  with its glyph, name, duration, and `$<cost>` for an agent node run, the
-  outcome on an edge row `│ <outcome>`, and fan-outs to the right, one child
-  per row. Glyphs: `◇` ended agent node run, `✓` coded pass, `✗` coded fail
+  lines: one row per node run in journal order with its glyph, name,
+  duration, and `$<cost>` for an agent node run, the outcome on an edge row
+  `│ <outcome>`, and fan-outs to the right, one child per row. Node run rows
+  and gate rows pad their name to the name width: the length of the longest
+  node name of `workflow.toml` in the run record plus 2. A longer node run
+  name of the chain widens the name width to its length. Without
+  `workflow.toml` in the run record, the name width is the length of the
+  longest node run name of the chain. A fanned-out row carries no padding. An
+  empty line follows the chain. The last line is the header line
+  `run: <workflow> "<input>" · spent <t> · $<c> · <state>` (`$<c>` only when
+  non-zero). Glyphs: `◇` ended agent node run, `✓` coded pass, `✗` coded fail
   or failure, `◆` current, `↻` resumed agent node run, in progress or ended,
   `⬡` gate, `┆ <node> → LIMIT` diversion, `⚠` escalation or budget. `⚠` also
   marks the map node run of an escalated fan-out, which has no outcome edge
@@ -212,9 +218,18 @@
   spent time and cost are those of the last event that records them. While a
   process holds the lock, the spent time adds the elapsed time of the node
   run in progress. A record with no such event shows `spent 0s`.
-  `--graph --follow` needs a terminal and redraws the chain in place every
-  0.1 s, the current glyph fading on a 2 s sine period, until the run stops;
-  the last frame shows the final state.
+  `--graph --follow` needs a terminal and does not clear the screen. A row is
+  finished when no later event of the journal changes it. The follow prints
+  each finished row once, as soon as every row above it is finished too. Every
+  0.1 s, it redraws the rows that still change, an empty line, and the header
+  line below the printed rows. The current glyph fades on a 2 s sine period.
+  When the redrawn lines need more rows than the terminal has, the follow
+  shows the first of them and `...` as the last line. A printed row keeps its
+  text, also when a later row widens the name width or moves the fan-out
+  column. The follow ends when the run stops, or at `END` under `--until-end`,
+  and its last frame shows the final state. When the follow ends, also on
+  Ctrl-C or on an error, the terminal and its scrollback hold each row of the
+  graph once and the header line once.
 - `workgraph viz <workflow>` — print the workflow graph. `--unicode`
   (default), `--ascii`, or `--mermaid` for the mermaid source. The unicode and
   ascii styles widen the diagram to the terminal width. `--theme <name>` picks

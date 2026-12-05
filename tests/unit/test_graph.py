@@ -5,7 +5,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from rich.text import Text
 
 from tests.helpers import (
     AT_CHECKS_2_EVENTS,
@@ -20,6 +19,8 @@ from tests.helpers import (
     FALLBACK_EVENT,
     FALLBACK_EVENTS,
     FAN_ESCALATION_EVENTS,
+    GRAPH_AT_CHECKS_2_OUTPUT,
+    GRAPH_CHECKS_2_ENDED_OUTPUT,
     GRAPH_ENDED_OUTPUT,
     IN_PROGRESS_EVENTS,
     INTERRUPTED_EVENTS,
@@ -28,6 +29,7 @@ from tests.helpers import (
     LOCK_FILE,
     PARKED_EVENTS,
     PLAN_2_ENDED_EVENTS,
+    REDRAWS_WITHOUT_A_READ,
     RESUMED_EVENTS,
     RESUMED_EVENTS_AT_PLAN_2,
     UNMATCHED_SESSION_EVENTS,
@@ -41,13 +43,12 @@ from tests.helpers import (
     write_record,
     write_state,
     write_workflow,
+    write_workflow_copy,
 )
 from workgraph.run import RecordError
-from workgraph.view.graph import follow_graph, show_graph
+from workgraph.view.graph import GraphFrame, follow_graph, show_graph
 
-GRAPH_IN_PROGRESS_OUTPUT = """run: observed "issue #5" · spent 1m59s · $1.02 · running checks#2 20s…
-
-◇ plan#1    30s  $0.42
+GRAPH_IN_PROGRESS_OUTPUT = """◇ plan#1    30s  $0.42
 │ done
 ✗ checks#1  1m00s ─────┬ ✓ lint#1  2s  pass
 │ fail                 └ ✗ test#1  1m00s  $0.50  failure
@@ -55,11 +56,11 @@ GRAPH_IN_PROGRESS_OUTPUT = """run: observed "issue #5" · spent 1m59s · $1.02 �
 │ done
 ◆ checks#2  20s… ──────┬ ✓ lint#2  1s  pass
                        └ ◆ test#2  20s…
+
+run: observed "issue #5" · spent 1m59s · $1.02 · running checks#2 20s…
 """
 
-GRAPH_PARKED_OUTPUT = """run: observed "issue #5" · spent 1m39s · $1.02 · parked at ship for 20s: Ship it?
-
-◇ plan#1    30s  $0.42
+GRAPH_PARKED_OUTPUT = """◇ plan#1    30s  $0.42
 │ done
 ✗ checks#1  1m00s ─────┬ ✓ lint#1  2s  pass
 │ fail                 └ ✗ test#1  1m00s  $0.50  failure
@@ -67,18 +68,15 @@ GRAPH_PARKED_OUTPUT = """run: observed "issue #5" · spent 1m39s · $1.02 · par
 │ done
 ┆ checks → LIMIT
 ⬡ ship      parked 20s
+
+run: observed "issue #5" · spent 1m39s · $1.02 · parked at ship for 20s: Ship it?
 """
 
-GRAPH_AT_CHECKS_2_OUTPUT = """run: observed "issue #5" · spent 1m59s · $1.02 · running checks#2 20s…
+# The graph of FAILED_EVENTS with the workflow copy of observed.
+GRAPH_FAILED_PADDED_OUTPUT = """✗ plan#1    30s  $0.42
+✗ failure: node 'plan': agent exited with code 1
 
-◇ plan#1    30s  $0.42
-│ done
-✗ checks#1  1m00s ─────┬ ✓ lint#1  2s  pass
-│ fail                 └ ✗ test#1  1m00s  $0.50  failure
-◇ plan#2    9s  $0.10
-│ done
-◆ checks#2  20s… ──────┬ ◆ lint#2  20s…
-                       └ ◆ test#2  20s…
+run: observed "issue #5" · spent 30s · $0.42 · failure at plan
 """
 
 
@@ -127,12 +125,86 @@ def test_a_run_in_progress_shows_the_current_rows_and_the_running_header(
 def test_a_failed_run_ends_on_the_failure_row(dev_project: Path) -> None:
     write_record(dev_project, FAILED_EVENTS, {"checks"})
     assert render_view_lines(show_graph(dev_project)) == (
-        'run: observed "issue #5" · spent 30s · $0.42 · failure at plan\n'
-        "\n"
         "✗ plan#1  30s  $0.42\n"
-        "✗ failure: node 'plan': agent exited with code 1\n",
+        "✗ failure: node 'plan': agent exited with code 1\n"
+        "\n"
+        'run: observed "issue #5" · spent 30s · $0.42 · failure at plan\n',
         "",
     )
+
+
+# check#1 to check#9 of the loop workflow fail, and check#10 passes into END.
+TEN_CHECK_NODE_RUNS_EVENTS = [
+    build_event("run", 0, workflow="loop", input="issue #5", start="check"),
+    *[
+        journal_event
+        for number in range(1, 10)
+        for journal_event in (
+            build_start_event(f"check#{number}", number - 1, kind="command"),
+            build_end_event(f"check#{number}", number, outcome="fail", target="check", cost=0),
+        )
+    ],
+    build_start_event("check#10", 9, kind="command"),
+    build_end_event("check#10", 10, outcome="pass", target="END", cost=0),
+    build_event("stop", 10, reason="end", node="check", spent_time=10, spent_cost=0),
+]
+
+
+@pytest.mark.parametrize(
+    ("events", "scenario_name", "expected_output"),
+    [
+        (
+            FAILED_EVENTS,
+            "observed",
+            GRAPH_FAILED_PADDED_OUTPUT,
+        ),
+        (
+            TEN_CHECK_NODE_RUNS_EVENTS,
+            "loop",
+            """✗ check#1   1s
+│ fail
+✗ check#2   1s
+│ fail
+✗ check#3   1s
+│ fail
+✗ check#4   1s
+│ fail
+✗ check#5   1s
+│ fail
+✗ check#6   1s
+│ fail
+✗ check#7   1s
+│ fail
+✗ check#8   1s
+│ fail
+✗ check#9   1s
+│ fail
+✓ check#10  1s
+│ pass
+END
+
+run: loop "issue #5" · spent 10s · END
+""",
+        ),
+    ],
+    ids=["a node that has not started", "a longer node run name"],
+)
+def test_show_graph_pads_every_node_run_name_to_the_name_width(
+    project: Path, events: list[dict[str, Any]], scenario_name: str, expected_output: str
+) -> None:
+    run_record = write_record(project, events, set())
+    write_workflow_copy(run_record, scenario_name)
+    assert render_view_lines(show_graph(project)) == (expected_output, "")
+
+
+def test_graph_follow_pads_its_first_frame_to_the_workflow_copy_width(project: Path) -> None:
+    run_record = write_record(project, FAILED_EVENTS, set())
+    write_workflow_copy(run_record, "observed")
+    frame_texts_and_finished_counts = [
+        (render_view_lines(frame.lines)[0], frame.finished_line_count)
+        for frame in follow_graph(project, False)
+    ]
+    assert frame_texts_and_finished_counts == [(GRAPH_FAILED_PADDED_OUTPUT, 2)]
 
 
 def test_an_outcome_named_failure_draws_an_edge_row_and_an_execution_failure_ends_the_chain(
@@ -140,12 +212,12 @@ def test_an_outcome_named_failure_draws_an_edge_row_and_an_execution_failure_end
 ) -> None:
     write_record(dev_project, FAILURE_OUTCOME_EVENTS, set())
     assert render_view_lines(show_graph(dev_project)) == (
-        'run: observed "issue #5" · spent 1m00s · $0.52 · failure at plan\n'
-        "\n"
         "◇ plan#1  30s  $0.42\n"
         "│ failure\n"
         "✗ plan#2  30s  $0.10\n"
-        "✗ failure: node 'plan': agent exited with code 1\n",
+        "✗ failure: node 'plan': agent exited with code 1\n"
+        "\n"
+        'run: observed "issue #5" · spent 1m00s · $0.52 · failure at plan\n',
         "",
     )
 
@@ -186,13 +258,13 @@ def test_each_failure_row_reads_the_message_of_its_own_stop(project: Path) -> No
         set(),
     )
     assert render_view_lines(show_graph(project)) == (
-        """run: broken "input" · spent 0s · failure at check
-
-✗ check#1  0s
+        """✗ check#1  0s
 ✗ failure: node 'check': spawn failure: [Errno 2] No such file or directory: './fixit'
 │ resumed
 ✗ check#2  0s
 ✗ failure: node 'check': spawn failure: [Errno 2] No such file or directory: './fixup'
+
+run: broken "input" · spent 0s · failure at check
 """,
         "",
     )
@@ -208,15 +280,15 @@ def test_an_escalation_ends_on_the_warn_row(dev_project: Path) -> None:
         {"checks"},
     )
     assert render_view_lines(show_graph(dev_project)) == (
-        """run: observed "issue #5" · spent 1m39s · $1.02 · escalation at checks
-
-◇ plan#1    30s  $0.42
+        """◇ plan#1    30s  $0.42
 │ done
 ✗ checks#1  1m00s ─────┬ ✓ lint#1  2s  pass
 │ fail                 └ ✗ test#1  1m00s  $0.50  failure
 ◇ plan#2    9s  $0.10
 │ done
 ⚠ escalation at checks
+
+run: observed "issue #5" · spent 1m39s · $1.02 · escalation at checks
 """,
         "",
     )
@@ -225,9 +297,7 @@ def test_an_escalation_ends_on_the_warn_row(dev_project: Path) -> None:
 def test_a_recorded_interrupt_ends_on_the_warn_row(dev_project: Path) -> None:
     write_record(dev_project, INTERRUPTED_EVENTS, {"checks"})
     assert render_view_lines(show_graph(dev_project)) == (
-        """run: observed "issue #5" · spent 2m39s · $1.50 · interrupted at checks
-
-◇ plan#1    30s  $0.42
+        """◇ plan#1    30s  $0.42
 │ done
 ✗ checks#1  1m00s ─────┬ ✓ lint#1  2s  pass
 │ fail                 └ ✗ test#1  1m00s  $0.50  failure
@@ -236,6 +306,8 @@ def test_a_recorded_interrupt_ends_on_the_warn_row(dev_project: Path) -> None:
 ◇ checks#2  1m00s ─────┬ ✓ lint#2  1s  pass
                        └ ◇ test#2  1m00s
 ⚠ interrupted at checks
+
+run: observed "issue #5" · spent 2m39s · $1.50 · interrupted at checks
 """,
         "",
     )
@@ -256,15 +328,15 @@ def test_an_interrupted_run_names_its_node_and_drops_the_running_durations(
     write_state(dev_project, node="checks", spent_time=99, spent_cost=1.0213)
     (dev_project / LOCK_FILE).touch()
     assert render_view_lines(show_graph(dev_project)) == (
-        """run: observed "issue #5" · spent 1m39s · $1.02 · interrupted at checks
-
-◇ plan#1    30s  $0.42
+        """◇ plan#1    30s  $0.42
 │ done
 ✗ checks#1  1m00s ─────┬ ✓ lint#1  2s  pass
 │ fail                 └ ✗ test#1  1m00s  $0.50  failure
 ◇ plan#2    9s  $0.10
 │ done
 ◆ checks#2   ─────────── ◆ lint#2
+
+run: observed "issue #5" · spent 1m39s · $1.02 · interrupted at checks
 """,
         "",
     )
@@ -273,7 +345,7 @@ def test_an_interrupted_run_names_its_node_and_drops_the_running_durations(
 def test_a_run_interrupted_before_its_state_names_the_start_node(dev_project: Path) -> None:
     write_record(dev_project, PARKED_EVENTS[:1], {"checks"})
     assert render_view_lines(show_graph(dev_project)) == (
-        'run: observed "issue #5" · spent 0s · interrupted at plan\n\n',
+        '\nrun: observed "issue #5" · spent 0s · interrupted at plan\n',
         "",
     )
 
@@ -287,9 +359,7 @@ def test_a_grant_only_resume_draws_a_resumed_edge(dev_project: Path) -> None:
     )
     write_state(dev_project, node="ship", spent_time=99, spent_cost=1.0213)
     assert render_view_lines(show_graph(dev_project)) == (
-        """run: observed "issue #5" · spent 1m39s · $1.02 · interrupted at ship
-
-◇ plan#1    30s  $0.42
+        """◇ plan#1    30s  $0.42
 │ done
 ✗ checks#1  1m00s ─────┬ ✓ lint#1  2s  pass
 │ fail                 └ ✗ test#1  1m00s  $0.50  failure
@@ -298,6 +368,8 @@ def test_a_grant_only_resume_draws_a_resumed_edge(dev_project: Path) -> None:
 ┆ checks → LIMIT
 ⚠ budget at ship
 │ resumed
+
+run: observed "issue #5" · spent 1m39s · $1.02 · interrupted at ship
 """,
         "",
     )
@@ -306,8 +378,6 @@ def test_a_grant_only_resume_draws_a_resumed_edge(dev_project: Path) -> None:
 def test_show_graph_colors_its_rows_on_a_terminal(dev_project: Path) -> None:
     write_record(dev_project, ENDED_EVENTS, {"checks"})
     assert render_view_lines(show_graph(dev_project), color=True) == (
-        'run: observed "issue #5" · spent 1h02m · $2.47 · \x1b[32mEND\x1b[0m\n'
-        "\n"
         "◇ plan#1  \x1b[38;5;248m  30s\x1b[0m\x1b[38;5;248m  $0.42\x1b[0m\n"
         "\x1b[38;5;248m│ \x1b[0mdone\n"
         "\x1b[31m✗ checks#1\x1b[0m\x1b[38;5;248m  1m00s\x1b[0m\x1b[38;5;248m ─────\x1b[0m"
@@ -331,15 +401,15 @@ def test_show_graph_colors_its_rows_on_a_terminal(dev_project: Path) -> None:
         "\x1b[38;5;248m│ \x1b[0m\x1b[32maccept\x1b[0m\n"
         "◇ pr#1    \x1b[38;5;248m  10s\x1b[0m\x1b[38;5;248m  $0.20\x1b[0m\n"
         "\x1b[38;5;248m│ \x1b[0mdone\n"
-        "\x1b[32mEND\x1b[0m\n",
+        "\x1b[32mEND\x1b[0m\n"
+        "\n"
+        'run: observed "issue #5" · spent 1h02m · $2.47 · \x1b[32mEND\x1b[0m\n',
         "",
     )
 
 
 # The graph of FALLBACK_EVENTS.
-GRAPH_FELL_BACK_PARKED_OUTPUT = """run: observed "issue #5" · spent 1m39s · $1.02 · parked at ship for 20s: Ship it?
-
-◇ plan#1    30s  $0.42
+GRAPH_FELL_BACK_PARKED_OUTPUT = """◇ plan#1    30s  $0.42
 │ done
 ✗ checks#1  1m00s ──────────────────────────────┬ ✓ lint#1  2s  pass
 │ fail                                          └ ✗ test#1  1m00s  $0.50  failure
@@ -347,24 +417,26 @@ GRAPH_FELL_BACK_PARKED_OUTPUT = """run: observed "issue #5" · spent 1m39s · $1
 │ done
 ┆ checks → LIMIT
 ⬡ ship      parked 20s
+
+run: observed "issue #5" · spent 1m39s · $1.02 · parked at ship for 20s: Ship it?
 """
 # The graph of RESUMED_EVENTS_AT_PLAN_2 under a held lock.
-GRAPH_RESUMED_AT_PLAN_2_OUTPUT = """run: observed "issue #5" · spent 1m59s · $0.92 · running plan#2 29s…
-
-◇ plan#1    30s  $0.42
+GRAPH_RESUMED_AT_PLAN_2_OUTPUT = """◇ plan#1    30s  $0.42
 │ done
 ✗ checks#1  1m00s ───────────────┬ ✓ lint#1  2s  pass
 │ fail                           └ ✗ test#1  1m00s  $0.50  failure
 ↻ plan#2    29s…  resumed plan#1
+
+run: observed "issue #5" · spent 1m59s · $0.92 · running plan#2 29s…
 """
 # The graph of RESUMED_EVENTS_AT_PLAN_2 and FALLBACK_EVENT under a held lock.
-GRAPH_FELL_BACK_AT_PLAN_2_OUTPUT = """run: observed "issue #5" · spent 1m59s · $0.92 · running plan#2 29s…
-
-◇ plan#1    30s  $0.42
+GRAPH_FELL_BACK_AT_PLAN_2_OUTPUT = """◇ plan#1    30s  $0.42
 │ done
 ✗ checks#1  1m00s ─────────────────────────┬ ✓ lint#1  2s  pass
 │ fail                                     └ ✗ test#1  1m00s  $0.50  failure
 ◆ plan#2    29s…  resumed plan#1  fallback
+
+run: observed "issue #5" · spent 1m59s · $0.92 · running plan#2 29s…
 """
 
 
@@ -373,9 +445,7 @@ GRAPH_FELL_BACK_AT_PLAN_2_OUTPUT = """run: observed "issue #5" · spent 1m59s ·
     [
         (
             RESUMED_EVENTS,
-            """run: observed "issue #5" · spent 1m39s · $1.02 · parked at ship for 20s: Ship it?
-
-◇ plan#1    30s  $0.42
+            """◇ plan#1    30s  $0.42
 │ done
 ✗ checks#1  1m00s ────────────────────┬ ✓ lint#1  2s  pass
 │ fail                                └ ✗ test#1  1m00s  $0.50  failure
@@ -383,6 +453,8 @@ GRAPH_FELL_BACK_AT_PLAN_2_OUTPUT = """run: observed "issue #5" · spent 1m59s ·
 │ done
 ┆ checks → LIMIT
 ⬡ ship      parked 20s
+
+run: observed "issue #5" · spent 1m39s · $1.02 · parked at ship for 20s: Ship it?
 """,
         ),
         (
@@ -391,9 +463,7 @@ GRAPH_FELL_BACK_AT_PLAN_2_OUTPUT = """run: observed "issue #5" · spent 1m59s ·
         ),
         (
             UNMATCHED_SESSION_EVENTS,
-            """run: observed "issue #5" · spent 1m39s · $1.02 · parked at ship for 20s: Ship it?
-
-◇ plan#1    30s  $0.42
+            """◇ plan#1    30s  $0.42
 │ done
 ✗ checks#1  1m00s ────────────────────┬ ✓ lint#1  2s  pass
 │ fail                                └ ✗ test#1  1m00s  $0.50  failure
@@ -401,6 +471,8 @@ GRAPH_FELL_BACK_AT_PLAN_2_OUTPUT = """run: observed "issue #5" · spent 1m59s ·
 │ done
 ┆ checks → LIMIT
 ⬡ ship      parked 20s
+
+run: observed "issue #5" · spent 1m39s · $1.02 · parked at ship for 20s: Ship it?
 """,
         ),
     ],
@@ -445,26 +517,26 @@ def test_a_resumed_node_run_in_progress_draws_its_glyph_and_its_suffix(
     [
         (
             [],
-            """run: observed "issue #5" · spent 1m39s · $0.92 · interrupted at plan
-
-◇ plan#1    30s  $0.42
+            """◇ plan#1    30s  $0.42
 │ done
 ✗ checks#1  1m00s ─────────────┬ ✓ lint#1  2s  pass
 │ fail                         └ ✗ test#1  1m00s  $0.50  failure
 ↻ plan#2    9s  resumed plan#1
 ⚠ interrupted at plan
+
+run: observed "issue #5" · spent 1m39s · $0.92 · interrupted at plan
 """,
         ),
         (
             [FALLBACK_EVENT],
-            """run: observed "issue #5" · spent 1m39s · $0.92 · interrupted at plan
-
-◇ plan#1    30s  $0.42
+            """◇ plan#1    30s  $0.42
 │ done
 ✗ checks#1  1m00s ───────────────────────┬ ✓ lint#1  2s  pass
 │ fail                                   └ ✗ test#1  1m00s  $0.50  failure
 ◇ plan#2    9s  resumed plan#1  fallback
 ⚠ interrupted at plan
+
+run: observed "issue #5" · spent 1m39s · $0.92 · interrupted at plan
 """,
         ),
     ],
@@ -511,14 +583,14 @@ def test_a_resumed_node_run_that_failed_draws_the_failure_glyph(dev_project: Pat
         {"checks"},
     )
     assert render_view_lines(show_graph(dev_project)) == (
-        """run: observed "issue #5" · spent 1m30s · $0.92 · failure at plan
-
-◇ plan#1    30s  $0.42
+        """◇ plan#1    30s  $0.42
 │ done
 ✗ checks#1  1m00s ────────────────────┬ ✓ lint#1  2s  pass
 │ fail                                └ ✗ test#1  1m00s  $0.50  failure
 ✗ plan#2    9s  $0.10  resumed plan#1
 ✗ failure: node 'plan': agent exited with code 1
+
+run: observed "issue #5" · spent 1m30s · $0.92 · failure at plan
 """,
         "",
     )
@@ -539,9 +611,7 @@ def test_a_fanned_out_node_run_carries_its_suffix_before_its_outcome(dev_project
     )
     write_record(dev_project, events, {"checks"})
     assert render_view_lines(show_graph(dev_project)) == (
-        """run: observed "issue #5" · spent 1h02m · $2.47 · END
-
-◇ plan#1    30s  $0.42
+        """◇ plan#1    30s  $0.42
 │ done
 ✗ checks#1  1m00s ─────┬ ✓ lint#1  2s  pass
 │ fail                 └ ✗ test#1  1m00s  $0.50  failure
@@ -559,6 +629,8 @@ def test_a_fanned_out_node_run_carries_its_suffix_before_its_outcome(dev_project
 ◇ pr#1      10s  $0.20
 │ done
 END
+
+run: observed "issue #5" · spent 1h02m · $2.47 · END
 """,
         "",
     )
@@ -567,9 +639,6 @@ END
 def test_the_row_suffix_is_colored_on_a_terminal(dev_project: Path, frozen_clock: None) -> None:
     write_record(dev_project, FALLBACK_EVENTS, {"checks"})
     assert render_view_lines(show_graph(dev_project), color=True) == (
-        'run: observed "issue #5" · spent 1m39s · $1.02 · '
-        "\x1b[1;33mparked at ship for 20s: Ship it?\x1b[0m\n"
-        "\n"
         "◇ plan#1  \x1b[38;5;248m  30s\x1b[0m\x1b[38;5;248m  $0.42\x1b[0m\n"
         "\x1b[38;5;248m│ \x1b[0mdone\n"
         "\x1b[31m✗ checks#1\x1b[0m\x1b[38;5;248m  1m00s\x1b[0m"
@@ -582,7 +651,10 @@ def test_the_row_suffix_is_colored_on_a_terminal(dev_project: Path, frozen_clock
         "\x1b[38;5;248m  resumed plan#1\x1b[0m\x1b[33m  fallback\x1b[0m\n"
         "\x1b[38;5;248m│ \x1b[0mdone\n"
         "\x1b[33m┆ checks → LIMIT\x1b[0m\n"
-        "\x1b[1;33m⬡ ship      parked 20s\x1b[0m\n",
+        "\x1b[1;33m⬡ ship      parked 20s\x1b[0m\n"
+        "\n"
+        'run: observed "issue #5" · spent 1m39s · $1.02 · '
+        "\x1b[1;33mparked at ship for 20s: Ship it?\x1b[0m\n",
         "",
     )
 
@@ -591,11 +663,11 @@ def test_a_fan_out_escalation_draws_the_map_node_run_with_the_warn_glyph(project
     write_workflow(project, "escalating_fan")
     write_record(project, FAN_ESCALATION_EVENTS, {"checks"})
     assert render_view_lines(show_graph(project)) == (
-        'run: escalating_fan "issue #9" · spent 30s · $0.42 · escalation at review\n'
-        "\n"
         "⚠ checks#1  30s ┬ ◇ review#1  30s  $0.42  stale\n"
         "│               └ ✓ lint#1  2s  pass\n"
-        "⚠ escalation at review\n",
+        "⚠ escalation at review\n"
+        "\n"
+        'run: escalating_fan "issue #9" · spent 30s · $0.42 · escalation at review\n',
         "",
     )
 
@@ -606,8 +678,6 @@ def test_a_node_run_cut_by_a_stop_draws_interrupted_rows_and_the_header_counts_i
     write_record(dev_project, CHECKS_2_CUT_EVENTS, {"checks"})
     hold_run_lock(dev_project)
     assert render_view_lines(show_graph(dev_project)) == (
-        'run: observed "issue #5" · spent 1m54s · $1.02 · running checks#3 10s…\n'
-        "\n"
         "◇ plan#1    30s  $0.42\n"
         "│ done\n"
         "✗ checks#1  1m00s ─────┬ ✓ lint#1  2s  pass\n"
@@ -619,7 +689,9 @@ def test_a_node_run_cut_by_a_stop_draws_interrupted_rows_and_the_header_counts_i
         "⚠ interrupted at checks\n"
         "│ resumed\n"
         "◆ checks#3  10s… ──────┬ ◆ lint#3  10s…\n"
-        "                       └ ◆ test#3  10s…\n",
+        "                       └ ◆ test#3  10s…\n"
+        "\n"
+        'run: observed "issue #5" · spent 1m54s · $1.02 · running checks#3 10s…\n',
         "",
     )
 
@@ -630,9 +702,7 @@ def test_a_node_run_cut_by_a_resume_draws_no_duration_and_is_not_listed_as_runni
     write_record(dev_project, CHECKS_2_CUT_BY_RESUME_EVENTS, {"checks"})
     hold_run_lock(dev_project)
     assert render_view_lines(show_graph(dev_project)) == (
-        """run: observed "issue #5" · spent 1m49s · $1.02 · running checks#3 10s…
-
-◇ plan#1    30s  $0.42
+        """◇ plan#1    30s  $0.42
 │ done
 ✗ checks#1  1m00s ─────┬ ✓ lint#1  2s  pass
 │ fail                 └ ✗ test#1  1m00s  $0.50  failure
@@ -643,13 +713,11 @@ def test_a_node_run_cut_by_a_resume_draws_no_duration_and_is_not_listed_as_runni
 │ resumed
 ◆ checks#3  10s… ──────┬ ◆ lint#3  10s…
                        └ ◆ test#3  10s…
+
+run: observed "issue #5" · spent 1m49s · $1.02 · running checks#3 10s…
 """,
         "",
     )
-
-
-# The four sleeps of a follow that redraw the graph between two reads of the journal.
-REDRAWS_WITHOUT_A_READ = [lambda: None] * 4
 
 
 def test_graph_follow_redraws_between_polls_and_ends_on_the_graph_of_the_stopped_run(
@@ -663,21 +731,13 @@ def test_graph_follow_redraws_between_polls_and_ends_on_the_graph_of_the_stopped
     queue_actions(
         *REDRAWS_WITHOUT_A_READ, lambda: append_events(dev_project, *CHECKS_2_ENDED_EVENTS)
     )
-    frame_texts = [render_view_lines(frame)[0] for frame in follow_graph(dev_project, False)]
-    assert frame_texts == [
-        *[GRAPH_AT_CHECKS_2_OUTPUT] * 5,
-        """run: observed "issue #5" · spent 1m41s · $1.77 · END
-
-◇ plan#1    30s  $0.42
-│ done
-✗ checks#1  1m00s ─────┬ ✓ lint#1  2s  pass
-│ fail                 └ ✗ test#1  1m00s  $0.50  failure
-◇ plan#2    9s  $0.10
-│ done
-✓ checks#2  2s ────────┬ ✓ lint#2  1s  pass
-│ pass                 └ ◇ test#2  2s  $0.75  pass
-END
-""",
+    frame_texts_and_finished_counts = [
+        (render_view_lines(frame.lines)[0], frame.finished_line_count)
+        for frame in follow_graph(dev_project, False)
+    ]
+    assert frame_texts_and_finished_counts == [
+        *[(GRAPH_AT_CHECKS_2_OUTPUT, 6)] * 5,
+        (GRAPH_CHECKS_2_ENDED_OUTPUT, 9),
     ]
 
 
@@ -695,9 +755,7 @@ def test_graph_follow_fades_the_current_glyph_between_frames(
         *REDRAWS_WITHOUT_A_READ, lambda: append_events(dev_project, *CHECKS_2_ENDED_EVENTS)
     )
     frames = list(follow_graph(dev_project, False))
-    assert render_view_lines(frames[0], color=True) == (
-        'run: observed "issue #5" · spent 1m59s · $1.02 · \x1b[1mrunning checks#2 20s…\x1b[0m\n'
-        "\n"
+    assert render_view_lines(frames[0].lines, color=True) == (
         "◇ plan#1  \x1b[38;5;248m  30s\x1b[0m\x1b[38;5;248m  $0.42\x1b[0m\n"
         "\x1b[38;5;248m│ \x1b[0mdone\n"
         "\x1b[31m✗ checks#1\x1b[0m\x1b[38;5;248m  1m00s\x1b[0m\x1b[38;5;248m ─────\x1b[0m\x1b[38;5;248m┬ \x1b[0m"
@@ -708,12 +766,12 @@ def test_graph_follow_fades_the_current_glyph_between_frames(
         "\x1b[38;5;248m│ \x1b[0mdone\n"
         "\x1b[1;38;2;175;175;175m◆\x1b[0m\x1b[1m checks#2  20s…\x1b[0m\x1b[38;5;248m ──────\x1b[0m"
         "\x1b[38;5;248m┬ \x1b[0m\x1b[1;38;2;175;175;175m◆\x1b[0m\x1b[1m lint#2  20s…\x1b[0m\n"
-        "                       \x1b[38;5;248m└ \x1b[0m\x1b[1;38;2;175;175;175m◆\x1b[0m\x1b[1m test#2  20s…\x1b[0m\n",
+        "                       \x1b[38;5;248m└ \x1b[0m\x1b[1;38;2;175;175;175m◆\x1b[0m\x1b[1m test#2  20s…\x1b[0m\n"
+        "\n"
+        'run: observed "issue #5" · spent 1m59s · $1.02 · \x1b[1mrunning checks#2 20s…\x1b[0m\n',
         "",
     )
-    assert render_view_lines(frames[1], color=True) == (
-        'run: observed "issue #5" · spent 1m59s · $1.02 · \x1b[1mrunning checks#2 20s…\x1b[0m\n'
-        "\n"
+    assert render_view_lines(frames[1].lines, color=True) == (
         "◇ plan#1  \x1b[38;5;248m  30s\x1b[0m\x1b[38;5;248m  $0.42\x1b[0m\n"
         "\x1b[38;5;248m│ \x1b[0mdone\n"
         "\x1b[31m✗ checks#1\x1b[0m\x1b[38;5;248m  1m00s\x1b[0m\x1b[38;5;248m ─────\x1b[0m\x1b[38;5;248m┬ \x1b[0m"
@@ -724,7 +782,9 @@ def test_graph_follow_fades_the_current_glyph_between_frames(
         "\x1b[38;5;248m│ \x1b[0mdone\n"
         "\x1b[1;38;2;200;200;200m◆\x1b[0m\x1b[1m checks#2  20s…\x1b[0m\x1b[38;5;248m ──────\x1b[0m"
         "\x1b[38;5;248m┬ \x1b[0m\x1b[1;38;2;200;200;200m◆\x1b[0m\x1b[1m lint#2  20s…\x1b[0m\n"
-        "                       \x1b[38;5;248m└ \x1b[0m\x1b[1;38;2;200;200;200m◆\x1b[0m\x1b[1m test#2  20s…\x1b[0m\n",
+        "                       \x1b[38;5;248m└ \x1b[0m\x1b[1;38;2;200;200;200m◆\x1b[0m\x1b[1m test#2  20s…\x1b[0m\n"
+        "\n"
+        'run: observed "issue #5" · spent 1m59s · $1.02 · \x1b[1mrunning checks#2 20s…\x1b[0m\n',
         "",
     )
 
@@ -742,10 +802,14 @@ def test_graph_until_end_follows_through_a_park(
         append_events(dev_project, *ENDED_EVENTS[13:])
 
     queue_actions(*REDRAWS_WITHOUT_A_READ, resume_the_parked_run)
-    frame_texts = [render_view_lines(frame)[0] for frame in follow_graph(dev_project, True)]
-    assert len(frame_texts) == 6
-    assert frame_texts[0] == GRAPH_PARKED_OUTPUT
-    assert frame_texts[5] == GRAPH_ENDED_OUTPUT
+    frame_texts_and_finished_counts = [
+        (render_view_lines(frame.lines)[0], frame.finished_line_count)
+        for frame in follow_graph(dev_project, True)
+    ]
+    assert frame_texts_and_finished_counts == [
+        *[(GRAPH_PARKED_OUTPUT, 7)] * 5,
+        (GRAPH_ENDED_OUTPUT, 18),
+    ]
 
 
 def test_graph_until_end_follows_through_an_interruption(
@@ -758,13 +822,11 @@ def test_graph_until_end_follows_through_an_interruption(
         *REDRAWS_WITHOUT_A_READ,
         lambda: append_events(dev_project, *INTERRUPTED_PR_RESUMED_EVENTS),
     )
-    frame_texts = [render_view_lines(frame)[0] for frame in follow_graph(dev_project, True)]
-    assert len(frame_texts) == 11
+    frames = list(follow_graph(dev_project, True))
+    assert [frame.finished_line_count for frame in frames] == [*[15] * 10, 20]
     assert (
-        frame_texts[-1]
-        == """run: observed "issue #5" · spent 1h02m · $2.47 · END
-
-◇ plan#1    30s  $0.42
+        render_view_lines(frames[-1].lines)[0]
+        == """◇ plan#1    30s  $0.42
 │ done
 ✗ checks#1  1m00s ─────┬ ✓ lint#1  2s  pass
 │ fail                 └ ✗ test#1  1m00s  $0.50  failure
@@ -784,6 +846,8 @@ def test_graph_until_end_follows_through_an_interruption(
 ◇ pr#2      10s  $0.20
 │ done
 END
+
+run: observed "issue #5" · spent 1h02m · $2.47 · END
 """
     )
 
@@ -796,15 +860,13 @@ def test_graph_follow_on_a_run_that_exits_without_a_stop_is_an_error(
 ) -> None:
     write_record(dev_project, AT_CHECKS_2_EVENTS, {"checks"})
     queue_actions(*REDRAWS_WITHOUT_A_READ, hold_run_lock(dev_project))
-    frames: list[list[Text]] = []
+    frames: list[GraphFrame] = []
     with pytest.raises(RecordError) as error:
         frames.extend(follow_graph(dev_project, False))
     assert str(error.value) == "the run stopped without a stop event"
-    assert [render_view_lines(frame)[0] for frame in frames] == [
+    assert [render_view_lines(frame.lines)[0] for frame in frames] == [
         *[GRAPH_AT_CHECKS_2_OUTPUT] * 5,
-        """run: observed "issue #5" · spent 1m39s · $1.02 · interrupted at plan
-
-◇ plan#1    30s  $0.42
+        """◇ plan#1    30s  $0.42
 │ done
 ✗ checks#1  1m00s ─────┬ ✓ lint#1  2s  pass
 │ fail                 └ ✗ test#1  1m00s  $0.50  failure
@@ -812,6 +874,8 @@ def test_graph_follow_on_a_run_that_exits_without_a_stop_is_an_error(
 │ done
 ◆ checks#2   ──────────┬ ◆ lint#2
                        └ ◆ test#2
+
+run: observed "issue #5" · spent 1m39s · $1.02 · interrupted at plan
 """,
     ]
 
@@ -833,19 +897,19 @@ def test_graph_follow_pulses_the_resumed_glyph_until_the_fallback(
         lambda: append_events(dev_project, *RESUMED_EVENTS[10:]),
     )
     frames = list(follow_graph(dev_project, False))
-    frame_texts = [render_view_lines(frame)[0] for frame in frames]
+    frame_texts = [render_view_lines(frame.lines)[0] for frame in frames]
     assert len(frame_texts) == 11
     assert frame_texts[0] == GRAPH_RESUMED_AT_PLAN_2_OUTPUT
-    assert render_view_lines(frames[0], color=True) == (
-        'run: observed "issue #5" · spent 1m59s · $0.92 · \x1b[1mrunning plan#2 29s…\x1b[0m\n'
-        "\n"
+    assert render_view_lines(frames[0].lines, color=True) == (
         "◇ plan#1  \x1b[38;5;248m  30s\x1b[0m\x1b[38;5;248m  $0.42\x1b[0m\n"
         "\x1b[38;5;248m│ \x1b[0mdone\n"
         "\x1b[31m✗ checks#1\x1b[0m\x1b[38;5;248m  1m00s\x1b[0m\x1b[38;5;248m ───────────────\x1b[0m"
         "\x1b[38;5;248m┬ \x1b[0m\x1b[32m✓ lint#1\x1b[0m\x1b[38;5;248m  2s\x1b[0m\x1b[32m  pass\x1b[0m\n"
         "\x1b[38;5;248m│ \x1b[0m\x1b[31mfail\x1b[0m                           \x1b[38;5;248m└ \x1b[0m"
         "\x1b[31m✗ test#1\x1b[0m\x1b[38;5;248m  1m00s\x1b[0m\x1b[38;5;248m  $0.50\x1b[0m\x1b[31m  failure\x1b[0m\n"
-        "\x1b[1;38;2;175;175;175m↻\x1b[0m\x1b[1m plan#2    29s…\x1b[0m\x1b[38;5;248m  resumed plan#1\x1b[0m\n",
+        "\x1b[1;38;2;175;175;175m↻\x1b[0m\x1b[1m plan#2    29s…\x1b[0m\x1b[38;5;248m  resumed plan#1\x1b[0m\n"
+        "\n"
+        'run: observed "issue #5" · spent 1m59s · $0.92 · \x1b[1mrunning plan#2 29s…\x1b[0m\n',
         "",
     )
     assert frame_texts[5] == GRAPH_FELL_BACK_AT_PLAN_2_OUTPUT

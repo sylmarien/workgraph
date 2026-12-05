@@ -2,6 +2,7 @@
 
 import math
 import time
+import tomllib
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -10,7 +11,7 @@ from pathlib import Path
 
 from rich.text import Text
 
-from workgraph.run import GREY, format_duration, parse_node_name
+from workgraph.run import GREY, WORKFLOW_FILE_NAME, format_duration, parse_node_name
 from workgraph.view import show
 from workgraph.view.show import (
     DECISION_STYLE,
@@ -76,24 +77,37 @@ class _Row:
     connects: bool = False
     # A stop row carries no right part, so it may run past the column.
     overruns: bool = False
+    # No later event of the journal changes the row.
+    finished: bool = True
+
+
+@dataclass
+class GraphFrame:
+    """One drawing of the graph: the rows of the chain, an empty line, and the header line."""
+
+    lines: list[Text]
+    # The number of leading lines that are finished rows.
+    finished_line_count: int
 
 
 def show_graph(directory: Path) -> list[Text]:
-    """Render the run's path once: the header line, then the chain."""
-    return _render_graph(wait_for_run_record(directory), pulse=None)
+    """Render the run's path once: the chain, an empty line, then the header line."""
+    record = wait_for_run_record(directory)
+    return _render_graph(record, _read_workflow_name_width(record), pulse=None).lines
 
 
-def follow_graph(directory: Path, until_end: bool) -> Iterator[list[Text]]:
+def follow_graph(directory: Path, until_end: bool) -> Iterator[GraphFrame]:
     """Yield one frame per redraw until the run stops; the last frame shows the final state.
 
     The current glyph fades with the frame count. The journal poll stays at show.POLL_INTERVAL,
     one poll every POLL_INTERVAL / _REDRAW_INTERVAL frames.
     """
     record = wait_for_run_record(directory)
+    workflow_name_width = _read_workflow_name_width(record)
     frame_count = 0
     while True:
         pulse = frame_count * _REDRAW_INTERVAL % _PULSE_PERIOD / _PULSE_PERIOD
-        yield _render_graph(record, pulse)
+        yield _render_graph(record, workflow_name_width, pulse)
         stop_event = record.stop_event
         if stop_event and (stop_event["reason"] == "end" or not until_end):
             return
@@ -105,10 +119,23 @@ def follow_graph(directory: Path, until_end: bool) -> Iterator[list[Text]]:
             record.read_events()
 
 
-def _render_graph(record: RunRecord, pulse: float | None) -> list[Text]:
+def _read_workflow_name_width(record: RunRecord) -> int:
+    """Return the longest node name length of the workflow copy plus 2; 0 without a copy."""
+    try:
+        with (record.run_record / WORKFLOW_FILE_NAME).open("rb") as workflow_file:
+            node_names = tomllib.load(workflow_file)["nodes"]
+    except FileNotFoundError:
+        return 0
+    # The 2 columns hold the `#` and one digit that a node run name adds to its node name.
+    return max(map(len, node_names)) + 2
+
+
+def _render_graph(record: RunRecord, workflow_name_width: int, pulse: float | None) -> GraphFrame:
     chain = _build_chain(record)
     now = record.now
-    return [_render_header(record, chain, now), Text(), *_render_chain(record, chain, now, pulse)]
+    chain_lines, finished_line_count = _render_chain(record, chain, now, pulse, workflow_name_width)
+    lines = [*chain_lines, Text(), _render_header(record, chain, now)]
+    return GraphFrame(lines, finished_line_count)
 
 
 def _build_chain(record: RunRecord) -> list[_ChainEntry]:
@@ -222,11 +249,17 @@ def _format_node_run_duration(node_run: _NodeRun, now: datetime | None) -> str:
 
 
 def _render_chain(
-    record: RunRecord, chain: list[_ChainEntry], now: datetime | None, pulse: float | None
-) -> list[Text]:
-    name_width = max(
-        (len(entry.node_run_name) for entry in chain if isinstance(entry, _NodeRun)), default=0
+    record: RunRecord,
+    chain: list[_ChainEntry],
+    now: datetime | None,
+    pulse: float | None,
+    workflow_name_width: int,
+) -> tuple[list[Text], int]:
+    """Render the chain's lines and count those before the first row that is not finished."""
+    node_run_name_lengths = (
+        len(entry.node_run_name) for entry in chain if isinstance(entry, _NodeRun)
     )
+    name_width = max([workflow_name_width, *node_run_name_lengths])
     rows: list[_Row] = []
     for index, entry in enumerate(chain):
         if isinstance(entry, _NodeRun):
@@ -238,7 +271,10 @@ def _render_chain(
             rows.append(_render_stop(entry, following_entry, name_width))
         else:
             rows.append(_Row(_render_resume(entry)))
-    return _join_columns(rows)
+    finished_line_count = next(
+        (index for index, row in enumerate(rows) if not row.finished), len(rows)
+    )
+    return _join_columns(rows), finished_line_count
 
 
 def _render_node_run(
@@ -256,7 +292,7 @@ def _render_node_run(
     while len(left) < len(right):
         left.append(Text("│", GREY) if node_run.end_time else Text())
     rows = [
-        _Row(left_part, right_part)
+        _Row(left_part, right_part, finished=not node_run.in_progress)
         for left_part, right_part in zip_longest(left, right, fillvalue=Text())
     ]
     if right:
@@ -346,7 +382,14 @@ def _render_edge(label: str, style: str) -> Text:
 def _render_stop(event: Event, following_entry: _ChainEntry | None, name_width: int) -> _Row:
     stop_reason = event["reason"]
     if stop_reason == "gate":
-        return _Row(_render_gate(event, following_entry, name_width))
+        resume_event = (
+            following_entry
+            if isinstance(following_entry, dict) and following_entry["event"] == "resume"
+            else None
+        )
+        return _Row(
+            _render_gate(event, resume_event, name_width), finished=resume_event is not None
+        )
     if stop_reason == "end":
         return _Row(Text(END, "green"))
     if stop_reason == "failure":
@@ -356,16 +399,14 @@ def _render_stop(event: Event, following_entry: _ChainEntry | None, name_width: 
     )
 
 
-def _render_gate(event: Event, following_entry: _ChainEntry | None, name_width: int) -> Text:
+def _render_gate(event: Event, resume_event: Event | None, name_width: int) -> Text:
     """Render the gate: its wait until the resume, or `parked <wait>` while it waits."""
     stop_time = datetime.fromisoformat(event["time"])
-    if isinstance(following_entry, dict) and following_entry["event"] == "resume":
-        waited_seconds = (
-            datetime.fromisoformat(following_entry["time"]) - stop_time
-        ).total_seconds()
+    if resume_event is not None:
+        waited_seconds = (datetime.fromisoformat(resume_event["time"]) - stop_time).total_seconds()
         row = Text(
             f"{_GLYPH_GATE} {event['node'].ljust(name_width)}",
-            DECISION_STYLE[following_entry["decision"]],
+            DECISION_STYLE[resume_event["decision"]],
         )
         return row.append(f"  {format_duration(waited_seconds)}", GREY)
     waited_seconds = (datetime.now(UTC) - stop_time).total_seconds()
