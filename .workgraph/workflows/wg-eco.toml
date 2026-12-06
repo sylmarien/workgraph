@@ -107,11 +107,12 @@ agent = "implement"
 model = "claude-sonnet-5-5"
 effort = "xhigh"
 read = ["design", "plan"]
+store = "reply"
 outcomes = ["done", "blocked", "stale"]
 access = ["system", "claude", "tree-rw", "git-rw", "gitconfig", "github-read", "uv", "podman"]
 
 [nodes.implement.transitions]
-done = "test"
+done = "find-commit"
 blocked = "resolve-dispute"
 stale = "ESCALATE"
 
@@ -121,6 +122,14 @@ gate = "Let implement rule on this dispute?"
 [nodes.resolve-dispute.transitions]
 accept = "implement"
 reject = "implement"
+
+[nodes.find-commit]
+script = "find-commit.py"
+access = ["system", "tree-ro", "git-ro"]
+
+[nodes.find-commit.transitions]
+pass = "test"
+fail = "summary"
 
 [nodes.test]
 command = "sh -c '! git status --porcelain -- \":!.workgraph\" | grep . && uv run ruff check && uv run ruff format --check && uv run mypy && uv run pytest --cov'"
@@ -172,9 +181,10 @@ pass = "pr"
 fail = "review-loop"
 
 # Holds the review limit so the LIMIT diversion carries the review findings.
+# Records the reviewed HEAD for find-commit. It always passes, so implement receives the handoff of review.
 [nodes.review-loop]
-command = "true"
-access = []
+command = "sh -c 'git rev-parse HEAD > .workgraph/run-state/reviewed-head || true'"
+access = ["system", "tree-rw", "git-ro"]
 
 [nodes.review-loop.limits]
 visits = 2
@@ -186,7 +196,8 @@ LIMIT = "summary"
 
 [nodes.spec-review]
 agent = "spec-review"
-read = ["design"]
+read = ["design", "reply"]
+store = "spec-review"
 outcomes = ["pass", "fail", "stale"]
 access = ["system", "claude", "tree-ro", "git-ro", "github-read"]
 
@@ -195,7 +206,8 @@ stale = "ESCALATE"
 
 [nodes.standards-review]
 agent = "standards-review"
-read = ["design"]
+read = ["design", "reply"]
+store = "standards-review"
 outcomes = ["pass", "fail", "stale"]
 access = ["system", "claude", "tree-ro", "git-ro", "github-read"]
 
@@ -204,7 +216,8 @@ stale = "ESCALATE"
 
 [nodes.overengineering-review]
 agent = "overengineering-review"
-read = ["design"]
+read = ["design", "reply"]
+store = "overengineering-review"
 outcomes = ["pass", "fail", "stale"]
 access = ["system", "claude", "tree-ro", "git-ro", "github-read"]
 
@@ -213,7 +226,8 @@ stale = "ESCALATE"
 
 [nodes.test-review]
 agent = "test-review"
-read = ["design"]
+read = ["design", "reply"]
+store = "test-review"
 outcomes = ["pass", "fail", "stale"]
 access = ["system", "claude", "tree-ro", "git-ro", "github-read", "uv", "podman"]
 
@@ -224,6 +238,7 @@ stale = "ESCALATE"
 agent = "summarize-review"
 model = "claude-sonnet-5-5"
 effort = "medium"
+read = ["spec-review", "standards-review", "overengineering-review", "test-review"]
 outcomes = ["done"]
 access = ["claude"]
 
@@ -234,7 +249,7 @@ done = "pr"
 agent = "pr"
 model = "claude-sonnet-5-5"
 effort = "medium"
-read = ["design", "acceptance"]
+read = ["design", "acceptance", "reply"]
 outcomes = ["done"]
 access = ["system", "claude", "tree-ro", "git-rw", "gitconfig", "github-pr"]
 

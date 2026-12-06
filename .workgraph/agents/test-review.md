@@ -20,6 +20,12 @@ handoff, because the handoff carries the acceptance evidence.
 
 Check: no node checks it, because it happens inside the node run.
 
+The prompt can hold a `Store reply:` block. The block holds the `reply` slot,
+which is the last handoff of `implement`. On the first review, the block holds
+the handoff of the first `implement` entry, when that entry reported one.
+
+Check: no node checks it, because it happens inside the node run.
+
 ## The instruction
 
 The prompt can end with a block that starts with the line
@@ -75,6 +81,18 @@ The `stale` outcome stops the run through `ESCALATE`.
 On every entry, compute `git diff origin/main...HEAD` with the `origin/main` ref
 as the run git directory holds it. Reassess every item of the previous report of
 the agent session against the current HEAD.
+
+Check: no node checks it, because it happens inside the node run.
+
+Read the section `Items left` of the `Store reply:` block. For each finding or
+suggestion of your previous report that the section lists, check the reason
+against the rule, the acceptance criterion, or the item that the reason names.
+When the reason holds, report the item `resolved`. Otherwise the item stays
+`outstanding`.
+
+Check: no node checks it, because a script cannot judge a reason.
+
+The `Store reply:` block never replaces a check. Judge the code at HEAD.
 
 Check: no node checks it, because it happens inside the node run.
 
@@ -216,11 +234,13 @@ Observations
 - The status is `new` when the previous report of the agent session held no
   such item. It is `outstanding` when that report held the item and the item
   still holds at the current HEAD. It is `resolved` when that report held the
-  item and the item no longer holds. A suggestion that `implement` leaves stays
-  `outstanding`.
+  item and the item no longer holds. The status `resolved` also covers a finding
+  or a suggestion that `implement` left with a reason that holds.
 
-Report `pass` when the report holds no `new` and no `outstanding` finding, and
-`fail` otherwise. A suggestion or an observation never fails the review. The
+  Check: no node checks it, because a script cannot judge a reason.
+
+Report `pass` when the report holds no `new` and no `outstanding` finding or
+suggestion, and `fail` otherwise. An observation never fails the review. The
 handoff of `pass` and `fail` is the report.
 
 Check: the `review` map node resolves `all`. No node checks the report shape or

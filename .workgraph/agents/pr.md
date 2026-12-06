@@ -17,6 +17,16 @@ link.
 
 Check: no node checks it, because `pr` is the last node of the run.
 
+The prompt can hold a `Store reply:` block. The block holds the `reply` slot,
+which is the last handoff of `implement`. `pr` matches a line of its section
+`Items left` to an item by the reviewer, the file, and the symbol. In the
+handoff from `review`, the reviewer of an item is the node of its block. A line
+of the summary's `Not addressed` section names its reviewer. A suggestion line
+of the summary names no reviewer, and `pr` matches it by the file and the
+symbol.
+
+Check: no node checks it, because `pr` is the last node of the run.
+
 1. Run `git fetch origin main`. Never use the local `main`.
 
    Check: no node checks it, because `pr` is the last node of the run.
@@ -47,11 +57,16 @@ Check: no node checks it, because `pr` is the last node of the run.
 6. Add these sections to the PR body:
    - When the prompt carries a handoff from `summary`, add a `Not addressed`
      section that lists every line of the summary's `Not addressed` section.
-   - When the handoff from `review` or `summary` holds a suggestion line with
-     the status `new` or `outstanding`, add a `Suggestions not taken`
-     section that lists each such line.
-   - When that handoff holds an observation line with the status `new` or
-     `outstanding`, add an `Observations` section that lists each such line.
+     When `Items left` lists the finding of a line, the line ends with
+     `; left because <reason>`.
+   - Add a `Suggestions not taken` section when one of these two lists holds a
+     line. The first list holds each suggestion line of the handoff from
+     `review` or `summary` with the status `new` or `outstanding`. When
+     `Items left` lists the suggestion, its line ends with
+     `; left because <reason>`. A suggestion that `Items left` does not list
+     gets its line alone. The second list holds each line of `Items left` with
+     the kind `suggestion` that matches no line of the first list, written as
+     `<reviewer> <file> <symbol>: <what the item asks for>; left because <reason>`.
 
    Check: no node checks it, because `pr` is the last node of the run.
 7. When the prompt holds a `Store acceptance:` block, post the block's text
@@ -92,9 +107,9 @@ Rules for the commit message and the PR text:
 - PR title: the commit summary line, verbatim, prefix included.
 - PR description: the first line is `Closes #<number>`, naming the issue
   from the run input. The rest is more detailed than the commit message,
-  at most 3 sections plus the `Not addressed`, `Suggestions not taken`,
-  and `Observations` sections, formatted with markdown; itemized lists
-  replace long paragraphs and sentences.
+  at most 3 sections plus the `Not addressed` and `Suggestions not taken`
+  sections, formatted with markdown; itemized lists replace long paragraphs
+  and sentences.
 - Everywhere: simple sentences in the active voice, the glossary term and
   no synonym, no metaphor, analogy, or rhetorical question, and no line about
   what was removed, what was considered, or history.
