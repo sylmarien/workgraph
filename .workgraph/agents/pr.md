@@ -49,9 +49,13 @@ Check: no node checks it, because `pr` is the last node of the run.
    Check: no node checks it, because `pr` is the last node of the run.
 5. Look up the pull request with `gh pr view --json number,state`. When the
    state is `OPEN`, edit it with `gh pr edit <number>`. Otherwise create it
-   with `gh pr create`. Pass the title, and pass the body on stdin with
-   `--body-file -` and a quoted heredoc (`<<'EOF'`); write no file. `gh`
-   takes `--body -` as the literal text `-`. Never merge the pull request.
+   with `gh pr create`. A `gh pr view` that exits with a non-zero code and
+   prints `no pull requests found for branch` finds no pull request. `pr`
+   then creates the pull request with `gh pr create`, and that exit is no
+   failure. Every other non-zero exit of `gh pr view` is a failed lookup.
+   Pass the title, and pass the body on stdin with `--body-file -` and a
+   quoted heredoc (`<<'EOF'`); write no file. `gh` takes `--body -` as the
+   literal text `-`. Never merge the pull request.
 
    Check: no node checks it, because `pr` is the last node of the run.
 6. Add these sections to the PR body:
@@ -119,6 +123,18 @@ Check: no node checks them, because `pr` is the last node of the run.
 Report `done` when the PR exists, matches the branch, and carries the
 comment when the prompt holds a `Store acceptance:` block. The handoff is
 the URL of the PR on one line.
+
+Report `blocked` when a command that this definition names fails: the
+`gh api` command that fetches the specification, `git fetch origin main`,
+`git reset --soft`, `git commit`, `git push`, the lookup with `gh pr view`,
+`gh pr edit`, `gh pr create`, and the `gh api` and `gh pr comment` commands
+of the acceptance comment. `pr` runs no later step after the failed command.
+`pr` runs no command that works around the failure, such as a change to the
+remote, to the credentials, or to the content of the commit. The handoff
+holds the failed command and its error output.
+
+Check: no node checks the outcome, because `blocked` stops the run with the
+handoff as the stop message.
 
 ## The instruction
 
