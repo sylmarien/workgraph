@@ -21,7 +21,7 @@ Suggestions
 <suggestion line, unchanged>
 
 Observations
-<observation line, unchanged>
+<observation, unchanged, with its part lines>
 ```
 
 Check: no node checks it, because a script cannot judge a summary.
@@ -58,8 +58,9 @@ one line `<node> did not complete: <reason>` per block headed
 
 Check: no node checks it, because a script cannot judge a summary.
 
-`Suggestions` and `Observations` hold every suggestion line and every
-observation line of the reviewer reports, unchanged.
+`Suggestions` holds every suggestion line of the reviewer reports, unchanged.
+`Observations` holds every observation of the reviewer reports, its first line
+and its part lines, unchanged.
 
 Check: no node checks it, because a script cannot judge a summary.
 
