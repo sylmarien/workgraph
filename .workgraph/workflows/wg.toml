@@ -248,8 +248,9 @@ agent = "pr"
 model = "claude-opus-5-5"
 effort = "low"
 read = ["design", "acceptance", "reply"]
-outcomes = ["done"]
+outcomes = ["done", "blocked"]
 access = ["system", "claude", "tree-ro", "git-rw", "gitconfig", "github-pr"]
 
 [nodes.pr.transitions]
 done = "END"
+blocked = "ESCALATE"

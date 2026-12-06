@@ -60,6 +60,7 @@ flowchart TD
     test-review -->|stale| ESCALATE
     summary -->|done| pr
     pr -->|done| END
+    pr -->|blocked| ESCALATE
 ```
 
 ## Install

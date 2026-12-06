@@ -262,8 +262,9 @@ tools = "read,bash,grep,find,ls"
 model = "anthropic/claude-sonnet-5-5"
 effort = "medium"
 read = ["design", "acceptance", "reply"]
-outcomes = ["done"]
+outcomes = ["done", "blocked"]
 access = ["system", "pi", "tree-ro", "git-rw", "gitconfig", "github-pr"]
 
 [nodes.pr.transitions]
 done = "END"
+blocked = "ESCALATE"

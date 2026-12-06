@@ -74,7 +74,10 @@ The `pr` node squashes the branch onto `git merge-base origin/main HEAD` and
 pushes it once with `--force-with-lease`. It never rebases, so the pushed tree
 equals the tree that `test`, `acceptance`, and the reviewers checked. No node
 watches CI. The human updates the branch when GitHub reports a conflict with
-`main`.
+`main`. When a command of `pr` fails, such as the push, the lookup, the
+creation or the edit of the pull request, or the acceptance comment, `pr`
+reports `blocked`, which routes to `ESCALATE`. The stop message holds the
+failed command and its error output.
 
 The `implement` node discards every uncommitted change and untracked
 file outside `.workgraph/` on every entry, with the command of `reset-tree`. It
