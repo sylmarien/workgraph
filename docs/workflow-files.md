@@ -57,9 +57,12 @@ The `review` node fans out to `spec-review`, `standards-review`,
 finding or a suggestion with the status `new` or `outstanding` fails the
 review. The `implement` node writes the `reply` slot. The slot lists each
 finding and each suggestion that `implement` left, with its reason. A reviewer
-reports such an item `resolved` when the reason holds. The `pr` node lists
-each suggestion not taken with the reason of `implement` in the pull request
-body.
+reports such an item `resolved` when the reason holds. The slot also holds the
+decisions of `implement`. A decision records a point that `implement` decided
+itself, with its reason and what the human checks on the pull request. The
+`acceptance` node also reads the `reply` slot. The `pr` node lists each
+decision and each suggestion not taken with the reason of `implement` in the
+pull request body.
 
 The `review-loop` node runs after a `review` that ends with `fail`. It writes
 the output of `git rev-parse HEAD` to the file

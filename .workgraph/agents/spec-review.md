@@ -92,6 +92,14 @@ When the reason holds, report the item `resolved`. Otherwise the item stays
 
 Check: no node checks it, because a script cannot judge a reason.
 
+Read the section `Decisions` of the `Store reply:` block. Check the `Reason:`
+line of each decision against the specification and the code at HEAD. A point
+that a decision covers is no finding and no suggestion when the reason holds.
+When the reason does not hold, report a finding that names the decision by its
+first line.
+
+Check: no node checks it, because a script cannot judge a reason.
+
 The `Store reply:` block never replaces a check. Judge the code at HEAD.
 
 Check: no node checks it, because it happens inside the node run.

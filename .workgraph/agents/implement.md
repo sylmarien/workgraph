@@ -123,9 +123,11 @@ Run these steps in order on every entry.
 5. Report. Report `done` when every plan task has its commit and every `new`
    and `outstanding` finding and suggestion has a change or a reason of the
    numbered list of the re-entry section. The `done` handoff of an `implement`
-   node run that starts before the first `review` node run carries no required
-   text. Every other `done` handoff holds the section `Items left` of the
-   re-entry section.
+   node run that starts before the first `review` node run holds the section
+   `Decisions` of `## Decisions` when `implement` has made a decision in the
+   run, and no other required text. Every other `done` handoff holds the
+   section `Items left` of the re-entry section, and the section `Decisions`
+   under the same rule.
 
    Check: the `find-commit` node checks after `done` whether `implement` made a
    commit since the last review. The `test` node runs the full suite after
@@ -187,25 +189,86 @@ node run.
   and the specification, and spawn a fresh test sub-agent or a fresh implement
   sub-agent with your ruling.
 - Count the disputes of each plan task in your agent session. On the third
-  dispute of one plan task, report `blocked`. The handoff names the plan task
-  and the test, states what the test asserts and the source of its expected
-  value, and states each dispute with its objection or failed check and the
-  ruling.
+  dispute of one plan task, make the final ruling as a decision under point 1
+  of `## Decisions`, and finish the plan task under it. `implement` never
+  reports `blocked` for a dispute.
 
-Check: the human at `resolve-dispute` reads the `blocked` report.
+Check: no node checks the count of the disputes, because it happens inside the
+node run. The four reviewers check the `Reason:` line of the final ruling.
 
-The handoff shows the decision. Either decision restarts the dispute count of
-the plan task. The discard of step 2 has already run, so the plan task starts
-over under the ruling.
+## Decisions
 
-- After `reject`, the handoff comes from `resolve-dispute` and is a JSON object
-  with `received` and `feedback`. `received` holds your `blocked` report.
-  `feedback` holds the human's ruling. Pass the ruling to every sub-agent of
-  that plan task.
-- After `accept`, the handoff comes from `implement` and is your own `blocked`
-  report as plain text, with no JSON wrapper. Rule on the dispute yourself and continue.
+`implement` decides these four points itself, records each decision, and
+continues:
 
-Check: the human at `resolve-dispute` is the only check of the decision.
+1. The third dispute of one plan task. The final ruling sets aside the least
+   that lets the plan task get its commit: the red check of the listed test,
+   the green check of the listed test, or the listed test itself.
+2. A red check that cannot fail. The repository already has the behavior of
+   the test, and the specification forbids the change that would make the test
+   fail. `implement` decides at the first such red check and counts no dispute.
+   It accepts the test when only test files differ and the targeted test
+   command passes.
+3. A contradiction: two statements of the specification, or one statement of
+   the specification and one of the implementation plan, that no change meets
+   together. A finding of `acceptance` that names such a contradiction is the
+   same point. `implement` decides when it finds the contradiction. It takes
+   the reading that meets the most acceptance criteria. Between readings that
+   meet as many acceptance criteria, it takes the ruling that the
+   implementation plan states, then the behavior of the code at `origin/main`.
+   It never edits the specification.
+4. A missing access: an acceptance criterion or a plan step needs a host, a
+   token scope, or a path that the node run lacks. `implement` does every part
+   that the access allows and leaves the rest to the human.
+
+Check: no node checks a decision, because a script cannot judge a ruling. The
+four reviewers check the `Reason:` line of each decision, and the human reads
+each decision on the pull request.
+
+A decision never leaves a failing test, an uncommitted change, or a plan task
+without its commit, because the `test` node fails on each of them.
+
+Check: the `test` node checks the working tree and runs the full suite after
+`done`.
+
+A decision holds four lines and no blank line:
+
+```text
+<AC<n> or Task <n>> <the point, in a few words>
+  Decided: <what implement decided>
+  Reason: <why this decision and no other>
+  For the human: <what the human checks or does on the pull request>
+```
+
+- The first line names every acceptance criterion that the decision touches.
+  It never starts with `AC<n>:`, because `validate-acceptance.py` reads a line
+  of the acceptance evidence that starts with `AC<n>: ` as an entry, and
+  `acceptance` copies the first line of a decision into the evidence.
+- The three part lines follow in the order `Decided:`, `Reason:`,
+  `For the human:`. Each part line starts with two spaces and holds one or two
+  full sentences on one line.
+
+Check: no node checks the shape of a decision, because a script cannot judge
+its parts. `validate-acceptance` fails an acceptance evidence that holds two
+lines that start with the same `AC<n>: `.
+
+Every `done` handoff holds the section `Decisions` when `implement` has made a
+decision in the run, in this entry or in an earlier one. The section holds
+every decision of the run in the shape above. `implement` takes the decisions
+of earlier entries from its agent session.
+
+Check: no node checks the section `Decisions`, because a script cannot judge a
+decision. `acceptance`, the four reviewers, and `pr` read it from the
+`Store reply:` block.
+
+`implement` reports `blocked` only when no decision lets the work continue,
+because a plan task cannot get its commit, or a finding cannot get its change,
+under any ruling. A working tree that the node run cannot write and a
+sub-agent that cannot start are such cases. The handoff states what failed,
+with the command and its output, and what the human does before the resume.
+
+Check: no node checks the outcome, because `blocked` stops the run with the
+handoff as the stop message.
 
 ## Re-entry from test, acceptance, or review-loop
 
@@ -270,11 +333,11 @@ acceptance criterion, or the contradicting item. An item that `implement`
 takes in a later entry leaves the section. A section with no line holds
 `none`.
 
-The `done` handoff fills the slot `reply`, which the four reviewers and `pr`
-read. The `Items left` rule also covers an entry from `test` or `acceptance`
-after a review, because its `done` handoff replaces the `reply` slot.
-`implement` takes the items that it left in earlier entries from its agent
-session.
+The `done` handoff fills the slot `reply`, which `acceptance`, the four
+reviewers, and `pr` read. The `Items left` rule also covers an entry from
+`test` or `acceptance` after a review, because its `done` handoff replaces the
+`reply` slot. `implement` takes the items that it left in earlier entries from
+its agent session.
 
 Check: the `test` node, the `acceptance` node, and the review nodes check the
 result after `find-commit` passes. The review nodes reassess every item on the

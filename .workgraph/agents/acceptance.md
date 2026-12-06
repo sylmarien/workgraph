@@ -21,6 +21,14 @@ another report.
 
 Check: no node checks it, because it happens inside the node run.
 
+The prompt can hold a `Store reply:` block. It holds the `reply` slot, the last
+`done` handoff of `implement`. The section `Decisions` of that block holds the
+decisions of `implement`. A decision holds a first line that names the
+acceptance criteria it touches and the point, then the lines `Decided:`,
+`Reason:`, and `For the human:`.
+
+Check: no node checks it, because it happens inside the node run.
+
 ## The instruction
 
 The prompt can end with a block that starts with the line
@@ -151,6 +159,21 @@ the outcome from the findings.
 
 Check: no node checks it, because a script cannot judge whether an output
 contradicts a criterion. The human reads the evidence on the pull request.
+
+An output that contradicts its criterion is no finding when a decision names
+the criterion and one of two cases holds:
+
+1. The output is what the `Decided:` line states.
+2. The `Decided:` line leaves the criterion to the human.
+
+In either case, end the entry of the criterion with the line
+`decision: <the first line of the decision>`. An output that the decision does
+not cover stays a finding.
+
+Check: no node checks it, because a script cannot judge whether a decision
+covers an output. The four reviewers check the `Reason:` line of each decision,
+and the human reads the `decision:` line in the acceptance evidence on the pull
+request.
 
 ## Writing rules
 
