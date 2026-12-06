@@ -1,0 +1,1599 @@
+"""Unit tests of the command-line entry point."""
+
+import contextlib
+import os
+import signal
+from collections.abc import Callable
+from datetime import timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from tests.util.harness_output import (
+    PLAN_STDOUT,
+    PLAN_TRANSCRIPT,
+    build_assistant_event,
+    build_permission_denials_event,
+    build_text_block,
+    build_tool_use_block,
+)
+from tests.util.journal_events import (
+    FROZEN_NOW,
+    append_events,
+    append_output,
+    build_end_event,
+    write_previous_run,
+    write_record,
+    write_state,
+)
+from tests.util.paths import LOCK_FILE, RUN_STATE_DIR, STATE_FILE
+from tests.util.processes import mask_durations
+from tests.util.recorded_journals import (
+    AT_CHECKS_2_EVENTS,
+    CHECKS_2_ENDED_EVENTS,
+    ENDED_EVENTS,
+    FALLBACK_EVENTS,
+    FAN_ESCALATION_EVENTS,
+    GRAPH_AT_CHECKS_2_OUTPUT,
+    GRAPH_CHECKS_2_ENDED_OUTPUT,
+    GRAPH_ENDED_OUTPUT,
+    JOURNAL_ENDED_OUTPUT,
+    PARKED_EVENTS,
+    PLAN_1_NODE_RUN_OUTPUT,
+    PLAN_2_ENDED_EVENTS,
+    REDRAWS_WITHOUT_A_READ,
+    TEST_2_ENDED_EVENTS,
+)
+from tests.util.run_records import (
+    EMPTY_STATE_ERROR,
+    RunLockHolder,
+    build_default_run_records_directory,
+    create_run_record,
+    list_run_records,
+    read_directory_bytes,
+    read_project_state,
+    read_run_state_and_run_records_bytes,
+    write_run_event,
+)
+from tests.util.terminal import PseudoTerminal, replay_terminal_lines, run_on_pty
+from tests.util.workflow_files import (
+    remove_agent,
+    write_user_configuration,
+    write_workflow,
+    write_workflow_text,
+)
+from workgraph.cli import main
+from workgraph.run import is_in_progress
+
+HELP_TEXT = (
+    "usage: workgraph [-h] [--version] [--directory DIRECTORY]\n"
+    "                 {run,resume,status,show-node,show-journal,viz,list-workflows,remove-run-records}\n"
+    "                 ...\n"
+    "\n"
+    "Graph workflow orchestrator.\n"
+    "\n"
+    "positional arguments:\n"
+    "  {run,resume,status,show-node,show-journal,viz,list-workflows,remove-run-records}\n"
+    "    run                 Run a workflow.\n"
+    "    resume              Resume a stopped run, or deliver a decision to a\n"
+    "                        parked one.\n"
+    "    status              Report the state of the run in the directory.\n"
+    "    show-node           Review one node run of the run in the directory.\n"
+    "    show-journal        List the events of the run in the directory.\n"
+    "    viz                 Print a workflow graph.\n"
+    "    list-workflows      List the workflows run resolves, with their labels,\n"
+    "                        paths, and descriptions.\n"
+    "    remove-run-records  Remove the run records whose run started before an\n"
+    "                        age.\n"
+    "\n"
+    "options:\n"
+    "  -h, --help            show this help message and exit\n"
+    "  --version             show program's version number and exit\n"
+    "  --directory DIRECTORY\n"
+    "                        Directory that the run executes in, keeps its run\n"
+    "                        state directory in, and resolves files from first.\n"
+)
+
+MINIMAL_MERMAID = (
+    "flowchart TD\n    check([check])\n    check -->|pass| END\n    check -->|fail| END\n"
+)
+
+
+def build_workflow_file_path(base_directory: Path, workflow_name: str) -> str:
+    """Return the real path of a workflow file written under the base directory."""
+    return os.path.realpath(base_directory / ".workgraph" / "workflows" / f"{workflow_name}.toml")
+
+
+@pytest.fixture
+def minimal_project(project: Path) -> Path:
+    """Write the minimal workflow into the project directory."""
+    write_workflow(project, "minimal")
+    return project
+
+
+@pytest.fixture
+def stopped_project(minimal_project: Path) -> Path:
+    """Write the state of a run of the minimal workflow that stopped at check on a failure."""
+    write_previous_run(minimal_project, "minimal", "check", "failure")
+    return minimal_project
+
+
+@pytest.fixture
+def parked_project(project: Path) -> Path:
+    """Write the state of a run of the gated workflow that parked at approve."""
+    write_workflow(project, "gated")
+    write_previous_run(project, "gated", "approve", "gate")
+    return project
+
+
+def test_no_arguments_prints_the_help_text_and_returns_zero(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert main([]) == 0
+    captured = capsys.readouterr()
+    assert captured.out == HELP_TEXT
+    assert captured.err == ""
+
+
+def test_help_lists_the_commands_and_describes_the_directory_flag(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with pytest.raises(SystemExit) as excinfo:
+        main(["--help"])
+    assert excinfo.value.code == 0
+    captured = capsys.readouterr()
+    assert captured.out == HELP_TEXT
+    assert captured.err == ""
+
+
+def test_resume_help_names_the_units_of_add_time(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as excinfo:
+        main(["resume", "--help"])
+    assert excinfo.value.code == 0
+    captured = capsys.readouterr()
+    assert captured.out == (
+        "usage: workgraph resume [-h] [--decision {accept,reject}]\n"
+        "                        [--feedback FEEDBACK] [--add-time ADD_TIME]\n"
+        "                        [--add-cost ADD_COST] [--instruction INSTRUCTION]\n"
+        "\n"
+        "options:\n"
+        "  -h, --help            show this help message and exit\n"
+        "  --decision {accept,reject}\n"
+        "                        Decision for the gate the run parked at.\n"
+        "  --feedback FEEDBACK   Feedback delivered with a reject.\n"
+        "  --add-time ADD_TIME   Grant the run more time: seconds, or a number with\n"
+        "                        unit s, m, h, or d.\n"
+        "  --add-cost ADD_COST   Grant the run more cost, in USD.\n"
+        "  --instruction INSTRUCTION\n"
+        "                        Instruction delivered to the node run the resume\n"
+        "                        starts.\n"
+    )
+    assert captured.err == ""
+
+
+def test_remove_run_records_help_lists_its_flags(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as excinfo:
+        main(["remove-run-records", "--help"])
+    assert excinfo.value.code == 0
+    captured = capsys.readouterr()
+    assert captured.out == (
+        "usage: workgraph remove-run-records [-h] --older-than OLDER_THAN\n"
+        "                                    [--include-stopped] [--dry-run]\n"
+        "\n"
+        "options:\n"
+        "  -h, --help            show this help message and exit\n"
+        "  --older-than OLDER_THAN\n"
+        "                        Age of the run records to remove: seconds, or a number\n"
+        "                        with unit s, m, h, or d.\n"
+        "  --include-stopped     Also remove the run record of a stopped run.\n"
+        "  --dry-run             Print the run records that the command would remove,\n"
+        "                        and remove none.\n"
+    )
+    assert captured.err == ""
+
+
+def test_nonexistent_directory_is_a_usage_error(
+    minimal_project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    missing_path = str(minimal_project / "ghost")
+    with pytest.raises(SystemExit) as excinfo:
+        main(["--directory", missing_path, "run", "minimal", "input"])
+    assert excinfo.value.code == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err.splitlines()[-1] == (
+        f"workgraph: error: argument --directory: '{missing_path}' is not a directory"
+    )
+
+
+def test_viz_style_flags_are_mutually_exclusive(
+    minimal_project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit) as excinfo:
+        main(["viz", "--unicode", "--mermaid", "minimal"])
+    assert excinfo.value.code == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err.splitlines()[-1] == (
+        "workgraph viz: error: argument --mermaid: not allowed with argument --unicode"
+    )
+
+
+def test_an_unparsable_time_grant_is_a_usage_error(
+    stopped_project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run_state_bytes_before = read_directory_bytes(stopped_project / RUN_STATE_DIR)
+    with pytest.raises(SystemExit) as excinfo:
+        main(["resume", "--add-time", "5x"])
+    assert excinfo.value.code == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err.splitlines()[-1] == (
+        "workgraph resume: error: argument --add-time: invalid duration '5x': "
+        "expected seconds or a number with unit s, m, h, or d"
+    )
+    assert read_directory_bytes(stopped_project / RUN_STATE_DIR) == run_state_bytes_before
+
+
+def test_an_unparsable_cost_grant_is_a_usage_error(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit) as excinfo:
+        main(["resume", "--add-cost", "abc"])
+    assert excinfo.value.code == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err.splitlines()[-1] == (
+        "workgraph resume: error: argument --add-cost: invalid cost 'abc': "
+        "expected a positive USD number"
+    )
+
+
+@pytest.mark.usefixtures("frozen_clock")
+@pytest.mark.parametrize(
+    ("arguments", "error_message"),
+    [
+        (["remove-run-records"], "the following arguments are required: --older-than"),
+        (
+            ["remove-run-records", "--older-than", "30x"],
+            "argument --older-than: invalid duration '30x': "
+            "expected seconds or a number with unit s, m, h, or d",
+        ),
+        (
+            ["remove-run-records", "--older-than", "0"],
+            "argument --older-than: invalid duration '0': must be positive",
+        ),
+    ],
+    ids=["missing", "unknown-unit", "zero"],
+)
+def test_remove_run_records_refuses_a_missing_or_invalid_older_than(
+    project: Path,
+    capsys: pytest.CaptureFixture[str],
+    arguments: list[str],
+    error_message: str,
+) -> None:
+    run_records_directory = build_default_run_records_directory()
+    run_record = create_run_record("20200101T000000Z-x-0a0a", "default", run_records_directory)
+    bytes_before = read_directory_bytes(run_records_directory)
+
+    with pytest.raises(SystemExit) as excinfo:
+        main(arguments)
+
+    assert excinfo.value.code == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err.splitlines()[-1] == (
+        f"workgraph remove-run-records: error: {error_message}"
+    )
+    assert list_run_records(run_records_directory) == [run_record]
+    assert read_directory_bytes(run_records_directory) == bytes_before
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [["viz", "minimal"], ["viz", "--unicode", "minimal"]],
+    ids=["default", "unicode-flag"],
+)
+def test_viz_prints_unicode_box_drawing_by_default_and_with_the_unicode_flag(
+    minimal_project: Path, capsys: pytest.CaptureFixture[str], arguments: list[str]
+) -> None:
+    assert main(arguments) == 0
+    captured = capsys.readouterr()
+    output = captured.out
+    assert not output.isascii()
+    assert "check" in output
+    assert captured.err == ""
+
+
+def test_viz_ascii_prints_ascii_only(
+    minimal_project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["viz", "--ascii", "minimal"]) == 0
+    captured = capsys.readouterr()
+    output = captured.out
+    assert output.isascii()
+    assert "check" in output
+    assert captured.err == ""
+
+
+def test_viz_mermaid_prints_the_mermaid_source(
+    minimal_project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["viz", "--mermaid", "minimal"]) == 0
+    captured = capsys.readouterr()
+    assert captured.out == MINIMAL_MERMAID
+    assert captured.err == ""
+
+
+def test_viz_falls_back_to_the_invocation_level(
+    minimal_project: Path, target_directory: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["--directory", str(target_directory), "viz", "--mermaid", "minimal"]) == 0
+    captured = capsys.readouterr()
+    assert captured.out == MINIMAL_MERMAID
+    assert captured.err == ""
+
+
+def test_viz_of_a_missing_workflow_names_the_three_levels(
+    project: Path, target_directory: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["--directory", str(target_directory), "viz", "missing"]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == (
+        "workflow 'missing' not found in a .workgraph/workflows directory of the target"
+        " directory, the invocation directory, or the home directory\n"
+    )
+
+
+def test_viz_keeps_the_diagram_within_a_narrow_terminal(
+    minimal_project: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("COLUMNS", "12")
+    assert main(["viz", "minimal"]) == 0
+    captured = capsys.readouterr()
+    assert max(len(line) for line in captured.out.splitlines()) <= 12
+    assert captured.err == ""
+
+
+def test_viz_widens_the_diagram_on_a_wide_terminal(
+    minimal_project: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("COLUMNS", "200")
+    assert main(["viz", "minimal"]) == 0
+    captured = capsys.readouterr()
+    assert max(len(line) for line in captured.out.splitlines()) > 12
+    assert captured.err == ""
+
+
+def test_list_workflows_prints_nothing_when_no_level_holds_a_workflow(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["list-workflows"]) == 0
+    captured = capsys.readouterr()
+    assert (captured.out, captured.err) == ("", "")
+
+
+def test_list_workflows_prints_errors_descriptions_and_bare_headers(
+    project: Path, home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow_text(project, "build", "start = \n")
+    write_workflow(
+        project, "described", {"description": "First line.\nSecond line.\n"}, workflow_name="wg"
+    )
+    write_workflow(home, "minimal", workflow_name="wg_codex")
+    write_workflow(home, "minimal", workflow_name="wg-eco")
+    assert main(["list-workflows"]) == 0
+    captured = capsys.readouterr()
+    lines = captured.out.splitlines()
+    assert len(lines) == 7
+    assert lines[0] == f"build  target  {build_workflow_file_path(project, 'build')}"
+    assert lines[1].startswith("    error: build: invalid TOML: ")
+    assert lines[2:] == [
+        f"wg  target  {build_workflow_file_path(project, 'wg')}",
+        "    First line.",
+        "    Second line.",
+        f"wg-eco  home  {build_workflow_file_path(home, 'wg-eco')}",
+        f"wg_codex  home  {build_workflow_file_path(home, 'wg_codex')}",
+    ]
+    assert captured.err == ""
+
+
+def test_list_workflows_strips_blank_lines_around_the_description(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(
+        project,
+        "described",
+        {"description": "\n  \nFirst line.\nSecond line.\n\n"},
+        workflow_name="wg",
+    )
+    assert main(["list-workflows"]) == 0
+    captured = capsys.readouterr()
+    assert captured.out.splitlines() == [
+        f"wg  target  {build_workflow_file_path(project, 'wg')}",
+        "    First line.",
+        "    Second line.",
+    ]
+    assert captured.err == ""
+
+
+def test_list_workflows_prints_only_the_header_for_a_blank_description(
+    project: Path, home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "described", {"description": "  \n\n"}, workflow_name="wg")
+    write_workflow(home, "minimal", workflow_name="wg-eco")
+    assert main(["list-workflows"]) == 0
+    captured = capsys.readouterr()
+    assert captured.out.splitlines() == [
+        f"wg  target  {build_workflow_file_path(project, 'wg')}",
+        f"wg-eco  home  {build_workflow_file_path(home, 'wg-eco')}",
+    ]
+    assert captured.err == ""
+
+
+def test_list_workflows_reports_a_failed_validation_rule_and_returns_zero(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "minimal", {"start": None}, workflow_name="bad")
+    assert main(["list-workflows"]) == 0
+    captured = capsys.readouterr()
+    assert captured.out.splitlines() == [
+        f"bad  target  {build_workflow_file_path(project, 'bad')}",
+        "    error: bad: missing top-level 'start'",
+    ]
+    assert captured.err == ""
+
+
+def test_list_workflows_lists_a_workflow_of_the_current_directory_once_as_target(
+    minimal_project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["list-workflows"]) == 0
+    captured = capsys.readouterr()
+    assert captured.out == (
+        f"minimal  target  {build_workflow_file_path(minimal_project, 'minimal')}\n"
+    )
+    assert captured.err == ""
+
+
+@pytest.mark.parametrize("level_index", [0, 1, 2], ids=["target", "invocation", "home"])
+def test_list_workflows_prints_the_label_and_the_real_path_of_the_file_run_uses(
+    project: Path,
+    home: Path,
+    target_directory: Path,
+    capsys: pytest.CaptureFixture[str],
+    level_index: int,
+) -> None:
+    levels = [
+        ("target", target_directory, "Target description."),
+        ("invocation", project, "Invocation description."),
+        ("home", home, "Home description."),
+    ]
+    for _, base_directory, description in levels[level_index:]:
+        write_workflow(
+            base_directory, "described", {"description": description}, workflow_name="demo"
+        )
+    assert main(["--directory", str(target_directory), "list-workflows"]) == 0
+    captured = capsys.readouterr()
+    label, base_directory, description = levels[level_index]
+    assert captured.out == (
+        f"demo  {label}  {build_workflow_file_path(base_directory, 'demo')}\n    {description}\n"
+    )
+    assert captured.err == ""
+
+
+def test_list_workflows_styles_the_label_and_the_path_on_a_terminal(
+    project: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    write_workflow(project, "described", {"description": "Described."}, workflow_name="wg")
+    monkeypatch.setenv("FORCE_COLOR", "1")
+    assert main(["list-workflows"]) == 0
+    captured = capsys.readouterr()
+    assert captured.out.splitlines() == [
+        f"wg  \x1b[38;5;248mtarget  {build_workflow_file_path(project, 'wg')}\x1b[0m",
+        "    Described.",
+    ]
+    assert captured.err == ""
+
+
+def test_status_without_a_run_exits_with_an_error(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["status"]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == "no run in .\n"
+
+
+def test_status_reports_a_run_in_progress_before_its_first_node_run(
+    project: Path,
+    frozen_clock: None,
+    capsys: pytest.CaptureFixture[str],
+    hold_run_lock: RunLockHolder,
+) -> None:
+    write_state(
+        project, workflow="loop", input="i", node="check", run_record=str(create_run_record())
+    )
+    started = (FROZEN_NOW - timedelta(seconds=3)).isoformat(timespec="seconds")
+    append_events(project, {"event": "run", "time": started, "start": "check"})
+    hold_run_lock(project)
+    assert main(["status"]) == 0
+    captured = capsys.readouterr()
+    assert captured.out == "running check 3s… · spent 0s\n"
+    assert captured.err == ""
+
+
+def test_status_reports_a_run_at_end_without_its_workflow_file(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_state(
+        project,
+        workflow="loop",
+        node="END",
+        run_record=str(create_run_record()),
+        spent_time=3725,
+        spent_cost=0.5,
+    )
+    assert main(["status"]) == 0
+    captured = capsys.readouterr()
+    assert captured.out == "END · spent 1h02m · $0.50\n"
+    assert captured.err == ""
+
+
+def test_status_styles_the_stop_line_on_a_terminal(
+    project: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_state(project, workflow="loop", node="END", run_record=str(create_run_record()))
+    monkeypatch.setenv("FORCE_COLOR", "1")
+    assert main(["status"]) == 0
+    captured = capsys.readouterr()
+    assert captured.out == "\x1b[32mEND\x1b[0m\x1b[38;5;248m · spent 0s\x1b[0m\n"
+    assert captured.err == ""
+
+
+def test_status_prints_the_stop_line_plain_with_no_color(
+    project: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_state(project, workflow="loop", node="END", run_record=str(create_run_record()))
+    monkeypatch.setenv("FORCE_COLOR", "1")
+    monkeypatch.setenv("NO_COLOR", "1")
+    assert main(["status"]) == 0
+    captured = capsys.readouterr()
+    assert captured.out == "END · spent 0s\n"
+    assert captured.err == ""
+
+
+@pytest.mark.parametrize(
+    ("workflow_name", "node_name", "stop_reason", "state_fields", "expected_output"),
+    [
+        (
+            "broken",
+            "check",
+            "failure",
+            {"reason": "node 'check': spawn failure"},
+            "failure at check · spent 0s\nnode 'check': spawn failure\nspent time: 0 s\n",
+        ),
+        (
+            "spin",
+            "spin",
+            "escalation",
+            {"reason": "node 'spin' reached its visit limit of 2 and has no LIMIT transition"},
+            "escalation at spin · spent 0s\n"
+            "node 'spin' reached its visit limit of 2 and has no LIMIT transition\n"
+            "spent time: 0 s\n",
+        ),
+        (
+            "gated",
+            "approve",
+            "gate",
+            {},
+            "parked at approve: Ship it? · spent 0s\nNo review material.\nspent time: 0 s\n",
+        ),
+    ],
+    ids=["failure", "escalation", "gate"],
+)
+def test_status_reports_the_stop_reason(
+    project: Path,
+    capsys: pytest.CaptureFixture[str],
+    workflow_name: str,
+    node_name: str,
+    stop_reason: str,
+    state_fields: dict[str, Any],
+    expected_output: str,
+) -> None:
+    write_workflow(project, workflow_name)
+    write_previous_run(project, workflow_name, node_name, stop_reason, **state_fields)
+    assert main(["status"]) == 0
+    captured = capsys.readouterr()
+    assert captured.out == expected_output
+    assert captured.err == ""
+
+
+def test_status_shows_the_review_material_of_a_parked_run(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "gated_agents")
+    write_previous_run(
+        project, "gated_agents", "approve", "gate", handoff=["plan", "Split the work in two."]
+    )
+    assert main(["status"]) == 0
+    captured = capsys.readouterr()
+    assert captured.out == (
+        "parked at approve: Ship the plan? · spent 0s\n"
+        "Review material from plan:\nSplit the work in two.\nspent time: 0 s\n"
+    )
+    assert captured.err == ""
+
+
+def test_status_reports_an_interrupted_run(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # No held lock and no stop event: the process died between events.
+    write_workflow(project, "loop")
+    LOCK_FILE.touch()
+    write_state(
+        project,
+        workflow="loop",
+        input="i",
+        node="check",
+        spent_time=3725,
+        spent_cost=0.5,
+        run_record=str(create_run_record()),
+    )
+    append_events(project, {"event": "run", "time": "2026-08-30T10:00:00+00:00", "start": "check"})
+    assert main(["status"]) == 0
+    captured = capsys.readouterr()
+    assert captured.out == "interrupted at check · spent 1h02m · $0.50\nspent time: 3725 s\n"
+    assert captured.err == ""
+
+
+def test_status_reports_an_interrupted_run_without_a_journal(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "loop")
+    write_state(
+        project, workflow="loop", input="i", node="check", run_record=str(create_run_record())
+    )
+    assert main(["status"]) == 0
+    captured = capsys.readouterr()
+    assert captured.out == "interrupted at check · spent 0s\nspent time: 0 s\n"
+    assert captured.err == ""
+
+
+def test_status_reports_an_interruption_when_the_journal_holds_no_stop_event(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "loop")
+    write_state(
+        project,
+        workflow="loop",
+        input="i",
+        node="check",
+        stopped="failure",
+        run_record=str(create_run_record()),
+    )
+    append_events(project, {"event": "run", "time": "2026-08-30T10:00:00+00:00", "start": "check"})
+    assert main(["status"]) == 0
+    captured = capsys.readouterr()
+    assert captured.out == "interrupted at check · spent 0s\nspent time: 0 s\n"
+    assert captured.err == ""
+
+
+def test_status_reports_a_handled_interrupt_with_the_spent_time(
+    minimal_project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_previous_run(minimal_project, "minimal", "check", "interrupted", spent_time=1)
+    assert main(["status"]) == 0
+    captured = capsys.readouterr()
+    assert captured.out == "interrupted at check · spent 1s\nspent time: 1 s\n"
+    assert captured.err == ""
+
+
+def test_status_after_a_fan_out_escalation_names_the_escalating_node(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "escalating_fan")
+    write_record(project, FAN_ESCALATION_EVENTS, {"checks"})
+    write_state(
+        project,
+        workflow="escalating_fan",
+        node="checks",
+        reason="Spec changed.",
+        spent_time=30,
+        spent_cost=0.42,
+    )
+    assert main(["status"]) == 0
+    captured = capsys.readouterr()
+    assert captured.out == (
+        "escalation at review · spent 30s · $0.42\nSpec changed.\nspent time: 30 s\n"
+    )
+    assert captured.err == ""
+
+
+def test_status_reports_a_budget_stop_with_the_time_limits(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "soft_with_hard_limit")
+    write_previous_run(
+        project,
+        "soft_with_hard_limit",
+        "wait",
+        "budget",
+        reason="node 'wait': soft time limit of 0.1 s reached",
+        spent_time=0.2,
+    )
+    assert main(["status"]) == 0
+    captured = capsys.readouterr()
+    assert captured.out == (
+        "budget at wait · spent 0s\nnode 'wait': soft time limit of 0.1 s reached\n"
+        "spent time: 0 s\nsoft limit: 0.1 s\nhard limit: 3600 s\n"
+    )
+    assert captured.err == ""
+
+
+def test_status_reports_a_cost_stop_with_the_limits(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "cost_with_time_limit")
+    write_previous_run(
+        project,
+        "cost_with_time_limit",
+        "build",
+        "budget",
+        reason="node 'build': cost limit of 1 USD reached",
+        spent_time=12,
+        spent_cost=1.5,
+        added_cost=0.25,
+    )
+    assert main(["status"]) == 0
+    captured = capsys.readouterr()
+    assert captured.out == (
+        "budget at build · spent 12s · $1.50\nnode 'build': cost limit of 1 USD reached\n"
+        "spent time: 12 s\nsoft limit: 60 s\nspent cost: 1.50 USD\ncost limit: 1.25 USD\n"
+    )
+    assert captured.err == ""
+
+
+def test_status_of_a_parked_run_reports_the_cost_limit_after_a_fallback(
+    dev_project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_record(dev_project, FALLBACK_EVENTS, {"checks"})
+    write_state(dev_project, node="ship", spent_time=3770, spent_cost=2.27)
+    assert main(["status"]) == 0
+    captured = capsys.readouterr()
+    assert captured.out == (
+        "parked at ship: Ship it? · spent 1h02m · $2.27\nNo review material.\n"
+        "spent time: 3770 s\nspent cost: 2.27 USD\ncost limit: 1 USD\n"
+    )
+    assert captured.err == ""
+
+
+def test_a_missing_agent_definition_refuses_status_on_a_stopped_run(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "agents")
+    remove_agent(project, "planner")
+    write_previous_run(project, "agents", "plan", "failure")
+    assert main(["status"]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == (
+        "agents: node 'plan': agent definition 'planner' not found in .workgraph/agents"
+        " of the target directory, the invocation directory, or the home directory\n"
+    )
+
+
+def test_status_honors_the_directory_flag(
+    project: Path, target_directory: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(target_directory, "gated")
+    write_previous_run(target_directory, "gated", "approve", "gate")
+    assert main(["--directory", str(target_directory), "status"]) == 0
+    captured = capsys.readouterr()
+    assert captured.out == (
+        "parked at approve: Ship it? · spent 0s\nNo review material.\nspent time: 0 s\n"
+    )
+    assert captured.err == ""
+
+
+def test_run_prints_a_progress_line_per_node_run_and_the_stop_line(
+    minimal_project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["run", "minimal", "input"]) == 0
+    captured = capsys.readouterr()
+    assert mask_durations(captured.out) == "check: pass\nEND · spent Ns\n"
+    assert captured.err == ""
+
+
+def test_run_of_an_unknown_workflow_exits_with_an_error(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["run", "ghost", "input"]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == (
+        "workflow 'ghost' not found in a .workgraph/workflows directory of the target"
+        " directory, the invocation directory, or the home directory\n"
+    )
+    assert not RUN_STATE_DIR.exists()
+    assert not LOCK_FILE.exists()
+    assert list_run_records() == []
+
+
+def test_run_is_refused_while_a_run_is_in_progress(
+    minimal_project: Path, capsys: pytest.CaptureFixture[str], hold_run_lock: RunLockHolder
+) -> None:
+    hold_run_lock(minimal_project)
+    assert main(["run", "minimal", "input"]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == "a run is already in progress in .\n"
+
+
+def test_run_is_refused_on_a_stopped_run(
+    stopped_project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["run", "minimal", "input"]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == (
+        "a run is stopped at check; resume it, or pass --discard to start a new run\n"
+    )
+
+
+def test_run_with_discard_starts_a_new_run_on_a_stopped_run(
+    stopped_project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["run", "--discard", "minimal", "input"]) == 0
+    captured = capsys.readouterr()
+    assert mask_durations(captured.out) == "check: pass\nEND · spent Ns\n"
+    assert captured.err == ""
+
+
+def test_resume_without_a_run_exits_with_an_error(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["resume"]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == ("no run state at .workgraph/run-state/state.json; nothing to resume\n")
+
+
+def test_resume_runs_a_stopped_run_to_end(
+    stopped_project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["resume"]) == 0
+    captured = capsys.readouterr()
+    assert mask_durations(captured.out) == "check: pass\nEND · spent Ns\n"
+    assert captured.err == ""
+
+
+@pytest.mark.parametrize(
+    ("arguments", "error_line"),
+    [
+        (
+            ["resume", "--decision", "accept"],
+            "the run stopped at node 'check', not at a gate; drop --decision",
+        ),
+        (["resume", "--add-time", "2m"], "the workflow declares no time limit; drop --add-time"),
+        (["resume", "--add-cost", "0.5"], "the workflow declares no cost limit; drop --add-cost"),
+    ],
+    ids=["decision", "add-time", "add-cost"],
+)
+def test_resume_refuses_flags_that_do_not_fit_a_stopped_run(
+    stopped_project: Path,
+    capsys: pytest.CaptureFixture[str],
+    arguments: list[str],
+    error_line: str,
+) -> None:
+    assert main(arguments) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == f"{error_line}\n"
+
+
+@pytest.mark.parametrize(
+    ("arguments", "error_line"),
+    [
+        (
+            ["resume", "--decision", "accept", "--feedback", "Split it."],
+            "--decision accept does not take --feedback",
+        ),
+        (
+            ["resume", "--decision", "accept", "--instruction", "Use tabs."],
+            "the accept transition of gate 'approve' targets END; drop --instruction",
+        ),
+    ],
+    ids=["feedback-with-accept", "instruction-into-end"],
+)
+def test_resume_refuses_flags_that_do_not_fit_a_parked_run(
+    parked_project: Path,
+    capsys: pytest.CaptureFixture[str],
+    arguments: list[str],
+    error_line: str,
+) -> None:
+    assert main(arguments) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == f"{error_line}\n"
+
+
+@pytest.mark.parametrize("command", ["status", "resume"])
+def test_a_malformed_run_state_exits_with_an_error(
+    project: Path, capsys: pytest.CaptureFixture[str], command: str
+) -> None:
+    STATE_FILE.parent.mkdir(parents=True)
+    STATE_FILE.write_text("")
+    assert main([command]) == 1
+    assert capsys.readouterr() == ("", EMPTY_STATE_ERROR)
+
+
+def test_run_with_podman_sandboxing_needs_podman_on_path(
+    minimal_project: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    write_user_configuration(minimal_project, "podman")
+    empty_path_directory = tmp_path / "empty-path"
+    empty_path_directory.mkdir()
+    monkeypatch.setenv("PATH", str(empty_path_directory))
+    assert main(["run", "minimal", "input"]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == 'sandboxing "podman" needs podman on PATH\n'
+
+
+def test_run_with_an_invalid_configuration_file_exits_with_an_error(
+    minimal_project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    configuration_path = write_user_configuration(minimal_project, "unknown_top_level_key")
+    assert main(["run", "minimal", "input"]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == f"{configuration_path}: unknown key 'editor'\n"
+    assert not RUN_STATE_DIR.exists()
+    assert not LOCK_FILE.exists()
+    assert list_run_records() == []
+
+
+def test_resume_with_an_invalid_configuration_file_keeps_the_run_state_and_the_run_records(
+    stopped_project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    configuration_path = write_user_configuration(stopped_project, "unknown_top_level_key")
+    entries_before_resume = read_run_state_and_run_records_bytes()
+    assert main(["resume"]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == f"{configuration_path}: unknown key 'editor'\n"
+    assert read_run_state_and_run_records_bytes() == entries_before_resume
+
+
+@pytest.mark.parametrize(
+    ("workflow_name", "overrides", "exit_code", "expected_output", "expected_error"),
+    [
+        (
+            "broken",
+            None,
+            2,
+            "check: failure\nfailure at check · spent Ns\n",
+            "node 'check': spawn failure: [Errno 2] No such file or directory:"
+            " 'workgraph-no-such-cmd'\n",
+        ),
+        (
+            "spin",
+            {"nodes.spin.transitions.LIMIT": None},
+            3,
+            "spin: pass\nspin: pass\nescalation at spin · spent Ns\n",
+            "node 'spin' reached its visit limit of 2 and has no LIMIT transition\n",
+        ),
+        (
+            "gated",
+            None,
+            4,
+            "check: pass\napprove: parked\nparked at approve: Ship it? · spent Ns\n"
+            "No review material.\n",
+            "",
+        ),
+        (
+            "soft",
+            None,
+            5,
+            "wait: pass\nwait: budget\nbudget at wait · spent Ns\n",
+            "node 'wait': soft time limit of 0.1 s reached\n",
+        ),
+    ],
+    ids=["failure", "escalation", "park", "budget"],
+)
+def test_every_stop_exits_with_its_code_and_ends_on_the_stop_line(
+    project: Path,
+    capsys: pytest.CaptureFixture[str],
+    workflow_name: str,
+    overrides: dict[str, object] | None,
+    exit_code: int,
+    expected_output: str,
+    expected_error: str,
+) -> None:
+    write_workflow(project, workflow_name, overrides)
+    assert main(["run", workflow_name, "input"]) == exit_code
+    captured = capsys.readouterr()
+    assert mask_durations(captured.out) == expected_output
+    assert captured.err == expected_error
+
+
+def test_run_honors_the_directory_flag(
+    project: Path, target_directory: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(target_directory, "minimal")
+    assert main(["--directory", str(target_directory), "run", "minimal", "input"]) == 0
+    captured = capsys.readouterr()
+    assert mask_durations(captured.out) == "check: pass\nEND · spent Ns\n"
+    assert captured.err == ""
+    assert read_project_state(target_directory)["node"] == "END"
+
+
+def test_resume_honors_the_directory_flag(
+    project: Path, target_directory: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["--directory", str(target_directory), "resume"]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == (
+        f"no run state at {target_directory}/.workgraph/run-state/state.json; nothing to resume\n"
+    )
+
+
+def test_show_node_prints_an_ended_agent_node_run(
+    dev_project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_record(dev_project, TEST_2_ENDED_EVENTS, {"checks"})
+    assert main(["show-node", "plan#1"]) == 0
+    captured = capsys.readouterr()
+    assert captured.out == PLAN_1_NODE_RUN_OUTPUT
+    assert captured.err == ""
+
+
+def test_show_node_raw_prints_the_stream_json_file_unchanged(
+    dev_project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    stdout = PLAN_STDOUT + "partial\r\t"
+    write_record(dev_project, TEST_2_ENDED_EVENTS, {"checks"}, {"plan#1.stdout": stdout})
+    assert main(["show-node", "--raw", "plan#1"]) == 0
+    captured = capsys.readouterr()
+    # The stdout section holds the file and one newline that the file lacks.
+    assert captured.out == PLAN_1_NODE_RUN_OUTPUT.replace(PLAN_TRANSCRIPT, stdout + "\n")
+    assert captured.err == ""
+
+
+def test_show_node_follow_prints_the_output_as_it_arrives_then_the_end_and_the_outcome(
+    dev_project: Path,
+    capsys: pytest.CaptureFixture[str],
+    queue_actions: Callable[..., None],
+    hold_run_lock: RunLockHolder,
+) -> None:
+    write_record(dev_project, AT_CHECKS_2_EVENTS, {"checks"})
+    hold_run_lock(dev_project)
+    queue_actions(
+        lambda: append_output(
+            dev_project, "test#2.stdout", build_assistant_event(build_text_block("Testing.")) + "\n"
+        ),
+        lambda: append_output(dev_project, "test#2.stderr", "warn: [x]\n"),
+        lambda: append_output(
+            dev_project,
+            "test#2.stdout",
+            build_assistant_event(build_tool_use_block("Bash", command="pytest")),
+        ),
+        lambda: append_output(
+            dev_project,
+            "test#2.stdout",
+            "\n" + build_permission_denials_event("Bash", command="git push") + "\n",
+            build_end_event(
+                "test#2", 102, outcome="pass", handoff="Green.", map="checks", cost=0.75
+            ),
+        ),
+    )
+    assert main(["show-node", "test", "--follow"]) == 0
+    output, error_output = capsys.readouterr()
+    assert (
+        output
+        == """checks/test#2
+started  2026-08-31T12:01:40+02:00
+
+── input ──
+issue #5
+
+── stdout ──
+Testing.
+▸ Bash: pytest
+
+ended    2026-08-31T12:01:42+02:00  2s
+cost     $0.75
+
+── permission denials ──
+Bash: git push
+
+── outcome ──
+pass
+
+── handoff ──
+Green.
+
+"""
+    )
+    assert error_output == "warn: [x]\n"
+
+
+def test_show_journal_lists_every_event_with_its_local_time(
+    dev_project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_record(dev_project, ENDED_EVENTS, {"checks"})
+    assert main(["show-journal"]) == 0
+    captured = capsys.readouterr()
+    assert captured.out == JOURNAL_ENDED_OUTPUT
+    assert captured.err == ""
+
+
+def test_show_journal_follow_ends_after_the_stop_line(
+    dev_project: Path,
+    capsys: pytest.CaptureFixture[str],
+    queue_actions: Callable[..., None],
+    hold_run_lock: RunLockHolder,
+) -> None:
+    write_record(dev_project, PLAN_2_ENDED_EVENTS, {"checks"})
+    hold_run_lock(dev_project)
+    queue_actions(lambda: append_events(dev_project, *PARKED_EVENTS[11:]))
+    assert main(["show-journal", "--follow"]) == 0
+    captured = capsys.readouterr()
+    assert captured.out == "".join(JOURNAL_ENDED_OUTPUT.splitlines(keepends=True)[:13])
+    assert captured.err == ""
+
+
+def test_show_journal_until_end_follows_through_a_park(
+    dev_project: Path,
+    capsys: pytest.CaptureFixture[str],
+    queue_actions: Callable[..., None],
+    hold_run_lock: RunLockHolder,
+) -> None:
+    write_record(dev_project, PARKED_EVENTS, {"checks"})
+    queue_actions(
+        lambda: hold_run_lock(dev_project),
+        lambda: append_events(dev_project, *ENDED_EVENTS[13:26]),
+        lambda: append_events(dev_project, *ENDED_EVENTS[26:]),
+    )
+    assert main(["show-journal", "--until-end"]) == 0
+    captured = capsys.readouterr()
+    assert captured.out == JOURNAL_ENDED_OUTPUT
+    assert captured.err == ""
+
+
+def test_show_journal_graph_draws_the_chain_with_costs_and_the_header(
+    dev_project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_record(dev_project, ENDED_EVENTS, {"checks"})
+    assert main(["show-journal", "--graph"]) == 0
+    captured = capsys.readouterr()
+    assert captured.out == GRAPH_ENDED_OUTPUT
+    assert "\x1b" not in captured.out
+    assert captured.err == ""
+
+
+@pytest.mark.parametrize("follow_flag", ["--follow", "--until-end"])
+def test_graph_follow_without_a_terminal_is_an_error(
+    dev_project: Path, capsys: pytest.CaptureFixture[str], follow_flag: str
+) -> None:
+    write_record(dev_project, ENDED_EVENTS, {"checks"})
+    assert main(["show-journal", "--graph", follow_flag]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == "--graph --follow needs a terminal\n"
+
+
+def test_graph_follow_without_a_run_writes_nothing_to_the_terminal(
+    project: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    instant_sleep: None,
+) -> None:
+    monkeypatch.setenv("TERM", "xterm-256color")
+    monkeypatch.setenv("COLUMNS", "120")
+    monkeypatch.setenv("LINES", "10")
+    exit_code, terminal_output = run_on_pty(["show-journal", "--graph", "--follow"])
+    assert exit_code == 1
+    assert terminal_output == ""
+    assert capsys.readouterr() == ("", "no run in .\n")
+
+
+def test_graph_follow_on_a_stopped_run_leaves_the_plain_graph_on_the_terminal(
+    dev_project: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TERM", "xterm-256color")
+    monkeypatch.setenv("COLUMNS", "120")
+    monkeypatch.setenv("LINES", "10")
+    write_record(dev_project, ENDED_EVENTS, {"checks"})
+    exit_code, terminal_output = run_on_pty(["show-journal", "--graph", "--follow"])
+    assert exit_code == 0
+    assert replay_terminal_lines(terminal_output, 10) == GRAPH_ENDED_OUTPUT.splitlines()
+    assert capsys.readouterr() == ("", "")
+
+
+# The rows that still change, the empty line, and the header line need 4 rows before the run ends.
+@pytest.mark.usefixtures("frozen_clock")
+@pytest.mark.parametrize(
+    ("terminal_height", "expected_lines_during_follow"),
+    [
+        (8, GRAPH_AT_CHECKS_2_OUTPUT.splitlines()),
+        # The value holds the 6 finished rows, 2 of the 4 other lines, and the ellipsis line.
+        (3, [*GRAPH_AT_CHECKS_2_OUTPUT.splitlines()[:8], "..."]),
+    ],
+)
+def test_graph_follow_leaves_each_row_once_on_the_terminal_and_its_scrollback(
+    dev_project: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    queue_actions: Callable[..., None],
+    hold_run_lock: RunLockHolder,
+    terminal_height: int,
+    expected_lines_during_follow: list[str],
+) -> None:
+    monkeypatch.setenv("TERM", "xterm-256color")
+    monkeypatch.setenv("COLUMNS", "120")
+    monkeypatch.setenv("LINES", str(terminal_height))
+    monkeypatch.setenv("NO_COLOR", "1")
+    write_record(dev_project, AT_CHECKS_2_EVENTS, {"checks"})
+    hold_run_lock(dev_project)
+    pseudo_terminal = PseudoTerminal()
+    outputs_during_follow: list[str] = []
+
+    def read_the_terminal_then_end_the_run() -> None:
+        outputs_during_follow.append(pseudo_terminal.read_output())
+        append_events(dev_project, *CHECKS_2_ENDED_EVENTS)
+
+    queue_actions(*REDRAWS_WITHOUT_A_READ, read_the_terminal_then_end_the_run)
+    exit_code, terminal_output = run_on_pty(
+        ["show-journal", "--graph", "--follow"], pseudo_terminal
+    )
+    assert exit_code == 0
+    *upper_lines, last_line = replay_terminal_lines(outputs_during_follow[0], terminal_height)
+    # The strip removes the spaces that center the ellipsis.
+    assert [*upper_lines, last_line.strip()] == expected_lines_during_follow
+    assert (
+        replay_terminal_lines(terminal_output, terminal_height)
+        == GRAPH_CHECKS_2_ENDED_OUTPUT.splitlines()
+    )
+    assert capsys.readouterr() == ("", "")
+
+
+@pytest.mark.usefixtures("frozen_clock")
+def test_ctrl_c_ends_the_graph_follow_with_its_last_frame_in_full(
+    dev_project: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    queue_actions: Callable[..., None],
+    hold_run_lock: RunLockHolder,
+) -> None:
+    monkeypatch.setenv("TERM", "xterm-256color")
+    monkeypatch.setenv("COLUMNS", "120")
+    monkeypatch.setenv("LINES", "3")
+    monkeypatch.setenv("NO_COLOR", "1")
+    write_record(dev_project, AT_CHECKS_2_EVENTS, {"checks"})
+    hold_run_lock(dev_project)
+    queue_actions(lambda: os.kill(os.getpid(), signal.SIGINT))
+    exit_code, terminal_output = run_on_pty(["show-journal", "--graph", "--follow"])
+    assert exit_code == 130
+    assert replay_terminal_lines(terminal_output, 3) == GRAPH_AT_CHECKS_2_OUTPUT.splitlines()
+    assert capsys.readouterr() == ("", "")
+
+
+def test_a_closed_stdout_ends_the_follow_quietly(
+    dev_project: Path,
+    capsys: pytest.CaptureFixture[str],
+    queue_actions: Callable[..., None],
+    hold_run_lock: RunLockHolder,
+) -> None:
+    write_record(dev_project, AT_CHECKS_2_EVENTS, {"checks"})
+    hold_run_lock(dev_project)
+    read_fd, write_fd = os.pipe()
+
+    def close_the_reader() -> None:
+        os.close(read_fd)
+        append_output(dev_project, "lint#2.stdout", "All checks passed!\n")
+
+    queue_actions(close_the_reader)
+    with (
+        os.fdopen(write_fd, "w") as stdout,
+        contextlib.redirect_stdout(stdout),
+        pytest.raises(SystemExit) as excinfo,
+    ):
+        main(["show-node", "lint#2", "--follow"])
+    assert excinfo.value.code == 1
+    assert capsys.readouterr() == ("", "")
+
+
+def test_ctrl_c_ends_the_follow_silently(
+    dev_project: Path,
+    capsys: pytest.CaptureFixture[str],
+    queue_actions: Callable[..., None],
+    hold_run_lock: RunLockHolder,
+) -> None:
+    write_record(dev_project, PLAN_2_ENDED_EVENTS, {"checks"})
+    hold_run_lock(dev_project)
+    queue_actions(lambda: os.kill(os.getpid(), signal.SIGINT))
+    assert main(["show-journal", "--follow"]) == 130
+    captured = capsys.readouterr()
+    assert captured.out == "".join(JOURNAL_ENDED_OUTPUT.splitlines(keepends=True)[:11])
+    assert captured.err == ""
+
+
+def test_ctrl_c_during_the_start_wait_exits_130(
+    dev_project: Path,
+    capsys: pytest.CaptureFixture[str],
+    queue_actions: Callable[..., None],
+) -> None:
+    queue_actions(lambda: os.kill(os.getpid(), signal.SIGINT))
+    assert main(["show-journal", "--follow"]) == 130
+    assert capsys.readouterr() == ("", "")
+
+
+def test_show_journal_honors_the_directory_flag(
+    project: Path, target_directory: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(target_directory, "observed")
+    write_record(target_directory, ENDED_EVENTS, {"checks"})
+    assert main(["--directory", str(target_directory), "show-journal"]) == 0
+    captured = capsys.readouterr()
+    assert captured.out == JOURNAL_ENDED_OUTPUT
+    assert captured.err == ""
+
+
+def test_show_node_honors_the_directory_flag(
+    project: Path, target_directory: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(target_directory, "observed")
+    write_record(target_directory, TEST_2_ENDED_EVENTS, {"checks"})
+    assert main(["--directory", str(target_directory), "show-node", "plan#1"]) == 0
+    captured = capsys.readouterr()
+    assert captured.out == PLAN_1_NODE_RUN_OUTPUT
+    assert captured.err == ""
+
+
+@pytest.mark.usefixtures("frozen_clock")
+def test_remove_run_records_removes_the_run_records_older_than_the_age_in_every_repository_folder(
+    project: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run_records_directory = tmp_path / "records"
+    write_user_configuration(
+        project, "every_key", {"run_records_directory": str(run_records_directory)}
+    )
+    old_alpha = create_run_record("20260701T000000Z-implement-0a0a", "alpha", run_records_directory)
+    # The run id time is exactly the current time minus 30 days, so the run record is not older.
+    boundary_alpha = create_run_record(
+        "20260801T100200Z-implement-1b1b", "alpha", run_records_directory
+    )
+    recent_alpha = create_run_record(
+        "20260830T000000Z-implement-2c2c", "alpha", run_records_directory
+    )
+    old_beta = create_run_record("20260601T000000Z-fix_bug-3d3d", "beta", run_records_directory)
+    just_before_boundary_beta = create_run_record(
+        "20260731T235959Z-implement-4e4e", "beta", run_records_directory
+    )
+
+    assert main(["remove-run-records", "--older-than", "30d"]) == 0
+
+    captured = capsys.readouterr()
+    assert captured.out == (
+        f"removed {old_alpha}\nremoved {old_beta}\nremoved {just_before_boundary_beta}\n"
+    )
+    assert captured.err == ""
+    assert list_run_records(run_records_directory) == [boundary_alpha, recent_alpha]
+
+
+@pytest.mark.usefixtures("frozen_clock")
+def test_remove_run_records_dry_run_prints_would_remove_and_removes_nothing(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run_records_directory = build_default_run_records_directory()
+    older_first = create_run_record(
+        "20260701T000000Z-implement-0a0a", "default", run_records_directory
+    )
+    older_second = create_run_record(
+        "20260715T120000Z-fix_bug-1b1b", "default", run_records_directory
+    )
+    younger = create_run_record("20260830T000000Z-implement-2c2c", "default", run_records_directory)
+    bytes_before = read_directory_bytes(run_records_directory)
+
+    assert main(["remove-run-records", "--older-than", "30d", "--dry-run"]) == 0
+
+    captured = capsys.readouterr()
+    assert captured.out == f"would remove {older_first}\nwould remove {older_second}\n"
+    assert captured.err == ""
+    assert list_run_records(run_records_directory) == [older_first, older_second, younger]
+    assert read_directory_bytes(run_records_directory) == bytes_before
+
+
+@pytest.mark.usefixtures("project", "frozen_clock")
+@pytest.mark.parametrize(
+    ("extra_arguments", "report_template", "run_record_stays"),
+    [
+        ([], "kept {run_record}: run stopped in {directory}\n", True),
+        (["--include-stopped"], "removed {run_record}\n", False),
+    ],
+    ids=["without-include-stopped", "with-include-stopped"],
+)
+def test_remove_run_records_keeps_a_stopped_run_unless_include_stopped(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    extra_arguments: list[str],
+    report_template: str,
+    run_record_stays: bool,
+) -> None:
+    run_records_directory = build_default_run_records_directory()
+    target_directory = tmp_path / "stopped"
+    run_record = create_run_record(
+        "20260701T000000Z-implement-0a0a", "default", run_records_directory
+    )
+    write_run_event(run_record, target_directory)
+    write_state(target_directory, run_record=str(run_record), node="check")
+    # The process of a stopped run has exited and left its lock file, which no process holds.
+    (target_directory / LOCK_FILE).touch()
+    run_record_bytes = read_directory_bytes(run_record)
+    target_bytes_before = read_directory_bytes(target_directory)
+
+    exit_code = main(["remove-run-records", "--older-than", "30d", *extra_arguments])
+
+    assert exit_code == 0
+    captured = capsys.readouterr()
+    assert captured.out == report_template.format(run_record=run_record, directory=target_directory)
+    assert captured.err == ""
+    if run_record_stays:
+        assert list_run_records(run_records_directory) == [run_record]
+        assert read_directory_bytes(run_record) == run_record_bytes
+    else:
+        assert list_run_records(run_records_directory) == []
+        assert not run_record.exists()
+    assert read_directory_bytes(target_directory) == target_bytes_before
+
+
+@pytest.mark.usefixtures("project", "frozen_clock")
+def test_remove_run_records_reports_a_refused_removal_and_removes_the_other_run_records(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    run_records_directory = build_default_run_records_directory()
+    first = create_run_record("20260701T000000Z-implement-0a0a", "default", run_records_directory)
+    refused = create_run_record("20260702T000000Z-implement-1b1b", "default", run_records_directory)
+    third = create_run_record("20260703T000000Z-implement-2c2c", "default", run_records_directory)
+    (refused / "check#1.stdout").write_text("check output\n")
+    # A run record folder without write permission refuses the removal of the file inside it.
+    refused.chmod(0o555)
+    try:
+        exit_code = main(["remove-run-records", "--older-than", "30d"])
+    finally:
+        refused.chmod(0o755)
+
+    assert exit_code == 1
+    captured = capsys.readouterr()
+    assert captured.out == f"removed {first}\nremoved {third}\n"
+    assert captured.err == f"cannot remove the run record {refused}: Permission denied\n"
+    assert list_run_records(run_records_directory) == [refused]
+    assert (refused / "check#1.stdout").read_text() == "check output\n"
+
+
+@pytest.mark.usefixtures("frozen_clock")
+def test_remove_run_records_with_an_invalid_configuration_file_removes_nothing(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    configuration_path = write_user_configuration(project, "unknown_top_level_key")
+    run_records_directory = build_default_run_records_directory()
+    run_record = create_run_record(
+        "20260701T000000Z-implement-0a0a", "default", run_records_directory
+    )
+    bytes_before = read_directory_bytes(run_records_directory)
+
+    exit_code = main(["remove-run-records", "--older-than", "30d"])
+
+    assert exit_code == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == f"{configuration_path}: unknown key 'editor'\n"
+    assert list_run_records(run_records_directory) == [run_record]
+    assert read_directory_bytes(run_records_directory) == bytes_before
+
+
+@pytest.mark.usefixtures("project", "frozen_clock")
+def test_remove_run_records_reads_the_configuration_files_of_the_directory_flag_without_a_podman_check(
+    home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    target_directory = tmp_path / "target"
+    target_records_directory = tmp_path / "target-records"
+    home_records_directory = tmp_path / "home-records"
+    write_user_configuration(
+        target_directory,
+        "every_key",
+        {"sandboxing": "podman", "run_records_directory": str(target_records_directory)},
+    )
+    write_user_configuration(
+        home, "every_key", {"run_records_directory": str(home_records_directory)}
+    )
+    target_run_record = create_run_record(
+        "20260701T000000Z-implement-0a0a", "default", target_records_directory
+    )
+    home_run_record = create_run_record(
+        "20260701T000000Z-implement-1b1b", "default", home_records_directory
+    )
+    empty_path_directory = tmp_path / "empty-path"
+    empty_path_directory.mkdir()
+    monkeypatch.setenv("PATH", str(empty_path_directory))
+
+    exit_code = main(
+        ["--directory", str(target_directory), "remove-run-records", "--older-than", "1d"]
+    )
+
+    assert exit_code == 0
+    captured = capsys.readouterr()
+    assert captured.out == f"removed {target_run_record}\n"
+    assert captured.err == ""
+    assert list_run_records(target_records_directory) == []
+    assert list_run_records(home_records_directory) == [home_run_record]
+
+
+def test_an_ignored_sigint_still_interrupts(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    previous_handler = signal.signal(signal.SIGINT, signal.SIG_IGN)
+    try:
+        exit_code = main(["status"])
+        handler_after_the_call = signal.getsignal(signal.SIGINT)
+    finally:
+        signal.signal(signal.SIGINT, previous_handler)
+
+    assert exit_code == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == "no run in .\n"
+    assert handler_after_the_call is signal.default_int_handler
+
+
+def test_an_ignored_sighup_stays_ignored(project: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    previous_handler = signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    try:
+        exit_code = main(["status"])
+        handler_after_the_call = signal.getsignal(signal.SIGHUP)
+    finally:
+        signal.signal(signal.SIGHUP, previous_handler)
+
+    assert exit_code == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == "no run in .\n"
+    assert handler_after_the_call is signal.SIG_IGN
+
+
+@pytest.mark.parametrize("signal_name", ["INT", "TERM", "HUP"])
+def test_a_signal_interrupts_the_run_and_releases_the_lock(
+    project: Path, capsys: pytest.CaptureFixture[str], signal_name: str
+) -> None:
+    write_workflow(
+        project,
+        "minimal",
+        {"nodes.check.command": f"sh -c 'kill -{signal_name} $PPID; sleep 10'"},
+    )
+    previous_handler = signal.signal(signal.SIGHUP, signal.SIG_DFL)
+    try:
+        exit_code = main(["run", "minimal", "input"])
+    finally:
+        signal.signal(signal.SIGHUP, previous_handler)
+
+    assert exit_code == 130
+    captured = capsys.readouterr()
+    assert mask_durations(captured.out) == "interrupted at check · spent Ns\n"
+    assert captured.err == ""
+    assert not is_in_progress(project)

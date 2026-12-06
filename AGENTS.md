@@ -77,4 +77,4 @@ A module-level name of `src/workgraph/` is a function, a class, or a constant th
 
 The unit suite alone enforces 100% line and branch coverage, and the functional suite enforces only that its scenarios pass. A functional test runs the `workgraph` executable of the project environment as a subprocess, one subprocess per CLI call.
 
-Unit tests live in `tests/unit/`. Functional tests live in `tests/functional/`. A test imports shared test code from `tests.helpers` only. The test policy is `docs/adr/0002-test-policy.md`.
+Unit tests live in `tests/unit/`, in one folder per source module. Functional tests live in `tests/functional/`. A test imports shared test code from the modules of `tests/util/` only. The test policy is `docs/adr/0002-test-policy.md`.
