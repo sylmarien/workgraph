@@ -180,19 +180,39 @@ Suggestions
 none
 
 Observations
-<status> <file> <symbol>: <what it states>; <rule behind it>
+<status> <file> <symbol>
+  What the code does: <plain sentences>
+  What the reviewer noticed: <plain sentences>
+  Action: <none, or what the human does>. <the reason, in plain sentences>
 ```
 
 - The first line holds `base`, the output of `git merge-base origin/main HEAD`;
   `head`, the output of `git rev-parse HEAD`; and `specification`, the hash of
   the stale comparison.
 - The sections `Findings`, `Suggestions`, and `Observations` follow in that
-  order, separated by one blank line. Each section holds one item per line, or
-  the line `none`.
-- An item line opens with its status. The file and the symbol follow, or the
-  file and the line where no symbol applies. Then come what the item asks for,
-  or what an observation states, and the rule, document, or criterion behind
-  it.
+  order, separated by one blank line. `Findings` and `Suggestions` hold one
+  item per line. `Observations` holds four lines per observation. A section
+  with no item holds the line `none`.
+- A finding line and a suggestion line open with the status. The file and the
+  symbol follow, or the file and the line where no symbol applies. Then come
+  what the item asks for and the rule, document, or criterion behind it.
+- The first line of an observation holds the status, then the file and the
+  symbol, or the file and the line where no symbol applies.
+- Three part lines follow the first line, in this order: `What the code does:`,
+  `What the reviewer noticed:`, and `Action:`. Each part line starts with two
+  spaces and holds full sentences on one line. An observation holds no blank
+  line. A `resolved` observation also holds the three part lines.
+- `What the code does:` states what the code at HEAD does, as a user or a
+  caller of that code sees it. `What the reviewer noticed:` states the point
+  that the reviewer raises about that code.
+- `Action:` opens with `none` when the human who reads the pull request needs
+  to do nothing. Otherwise it opens with what the human does, such as asking
+  for a change before the merge or opening a follow-up issue. A sentence that
+  gives the reason follows.
+- A part line that names a criterion, a specification section, a document, a
+  rule, or a symbol also states its content in plain words. A reader who knows
+  neither the specification nor the codebase can then tell from the observation
+  alone whether to act.
 - The status is `new` when the previous report of the agent session held no
   such item. It is `outstanding` when that report held the item and the item
   still holds at the current HEAD. It is `resolved` when that report held the
