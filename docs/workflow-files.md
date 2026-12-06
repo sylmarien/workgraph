@@ -178,6 +178,14 @@ apply. Under `--permission-mode dontAsk`, Claude denies a tool those
 settings do not pre-approve. Without `web_search`, Codex applies its own
 configuration.
 
+Without `allowed_tools`, Copilot runs the tool calls that read files and the
+shell commands that Copilot recognizes as read-only, such as `git status`.
+Copilot denies every file edit and every other shell command. A denial does
+not fail the spawn. The spawn ends with exit code 0, and the agent reports its
+outcome. With `allowed_tools = "shell(git:*)"`, Copilot runs every `git` shell
+command and still denies `touch`. `copilot help permissions` prints the rule
+syntax.
+
 ## Access
 
 A node declares `access = ["<name>", ...]` to list the catalog names that its

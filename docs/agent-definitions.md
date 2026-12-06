@@ -93,6 +93,8 @@ The run input names a GitHub issue. Read it, implement it, write tests.
   `--allow-tool` flag and its `tools` becomes `--available-tools`, both with
   the value as written. The values use Copilot's tool names and rule syntax,
   such as `bash`, `view`, or `shell(git:*)`.
+  [Harness settings](workflow-files.md#harness-settings) states which tool
+  calls a Copilot agent node runs without `allowed_tools`.
 - Every Copilot spawn receives `COPILOT_TASK_WAIT_TIMEOUT_SECONDS=1800`, the
   background wait limit. Copilot counts the limit as idle waiting after the
   last turn of the main agent, and the count starts over at each turn. On the
