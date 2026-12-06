@@ -20,6 +20,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager, nullcontext, suppress
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 from typing import Any, NamedTuple, NoReturn, cast
 
@@ -1407,12 +1408,41 @@ def _cancel_spawn_at_hard_limit(process: subprocess.Popen[bytes]) -> None:
 
 
 def _cancel_spawns_in_progress() -> None:
-    """Cancel every spawn in progress, then make _spawn refuse new ones until the fan-out ends."""
+    """Cancel every spawn in progress.
+
+    _start_spawn refuses new spawns until the caller clears _SPAWNS_REFUSED.
+    """
     with _SPAWNS_IN_PROGRESS_LOCK:
         _SPAWNS_REFUSED.set()
         spawns_in_progress = list(_SPAWNS_IN_PROGRESS)
     for process in spawns_in_progress:
         _cancel_spawn(process)
+
+
+@contextmanager
+def _open_spawn_thread_pool(max_workers: int) -> Iterator[ThreadPoolExecutor]:
+    """Yield a thread pool that runs spawns; an interrupt cancels them before the pool ends.
+
+    Every thread of the pool starts before the pool yields.
+    The pool clears _SPAWNS_REFUSED when it ends.
+    """
+    try:
+        with ThreadPoolExecutor(max_workers=max_workers) as pool:
+            try:
+                # The pool joins no thread whose start an interrupt cuts: a task that waits for
+                # every start makes each submit start one thread.
+                every_thread_started = threading.Event()
+                try:
+                    for _ in range(max_workers):
+                        pool.submit(every_thread_started.wait)
+                finally:
+                    every_thread_started.set()
+                yield pool
+            except KeyboardInterrupt:
+                _cancel_spawns_in_progress()
+                raise
+    finally:
+        _SPAWNS_REFUSED.clear()
 
 
 def _build_spawn_failure(node_run_name: str, error: Exception | str) -> NodeFailure:
@@ -1439,8 +1469,7 @@ def _start_spawn(
 ) -> subprocess.Popen[bytes]:
     """Open the node run files of the run record and start the command in the target directory.
 
-    It raises KeyboardInterrupt for a refused spawn. It closes each descriptor of pass_fds in
-    workgraph, also when the start fails or workgraph refuses the spawn.
+    It raises KeyboardInterrupt for a refused spawn. The caller closes the descriptors of pass_fds.
     """
     run_record = run_context.run_record
     try:
@@ -1475,9 +1504,42 @@ def _start_spawn(
             )
     except (OSError, ValueError, IndexError) as error:
         raise _build_spawn_failure(node_run_name, error) from error
-    finally:
-        for descriptor in pass_fds:
-            os.close(descriptor)
+    return process
+
+
+def _start_and_wait_for_spawn(
+    run_context: _RunContext,
+    node_run_name: str,
+    command: str | list[str],
+    spent_time: float,
+    env: dict[str, str] | None,
+    prompt: str | None,
+    container_name: str | None,
+    pass_fds: tuple[int, ...],
+    started_spawns: list[subprocess.Popen[bytes]],
+) -> subprocess.Popen[bytes]:
+    """Start the spawn, add it to started_spawns, and wait for it up to the hard limit; see _spawn.
+
+    This function runs in a thread other than the main thread, and it has no interrupt handler.
+    The spawn stays in _SPAWNS_IN_PROGRESS: the caller removes it.
+    """
+    hard_time_limit = run_context.hard_time_limit
+    timeout = None if hard_time_limit is None else hard_time_limit - spent_time
+    process = _start_spawn(
+        run_context, node_run_name, command, env, prompt, container_name, pass_fds
+    )
+    started_spawns.append(process)
+    try:
+        process.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        _cancel_spawn_at_hard_limit(process)
+        if _SPAWNS_REFUSED.is_set():
+            raise KeyboardInterrupt from None
+        raise NodeFailure(
+            f"node '{parse_node_name(node_run_name)}': hard time limit of {hard_time_limit:g} s reached"
+        ) from None
+    if _SPAWNS_REFUSED.is_set():
+        raise KeyboardInterrupt
     return process
 
 
@@ -1495,38 +1557,42 @@ def _spawn(
 
     The command reads the prompt on stdin when _spawn receives one, and no stdin otherwise.
     The command runs in env, which defaults to workgraph's environment.
-    The command receives the descriptors of pass_fds, and workgraph closes them.
+    The command receives the descriptors of pass_fds, and _spawn closes them when it ends.
     A spawn of podman run receives the name of its container, which a cancellation removes with
     podman in env.
     When the spent time reaches the hard limit, _spawn sends SIGINT to the process group of the
     spawn, waits up to _HARD_LIMIT_SIGINT_WAIT_SECONDS for the spawn to exit, and cancels it.
-    An interrupt during the spawn or during this wait cancels the spawn at once, and _spawn raises
+    An interrupt during the start or the wait cancels the spawn before _spawn raises
     KeyboardInterrupt. _spawn also raises KeyboardInterrupt for a spawn that _start_spawn
     refuses, and for a spawn that ends while _SPAWNS_REFUSED is set.
+    When the main thread calls _spawn, a worker thread starts the spawn and waits for it.
     """
-    hard_time_limit = run_context.hard_time_limit
-    timeout = None if hard_time_limit is None else hard_time_limit - spent_time
-    process = _start_spawn(
-        run_context, node_run_name, command, env, prompt, container_name, pass_fds
+    started_spawns: list[subprocess.Popen[bytes]] = []
+    spawn_call = partial(
+        _start_and_wait_for_spawn,
+        run_context,
+        node_run_name,
+        command,
+        spent_time,
+        env,
+        prompt,
+        container_name,
+        pass_fds,
+        started_spawns,
     )
     try:
-        process.wait(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        _cancel_spawn_at_hard_limit(process)
-        if _SPAWNS_REFUSED.is_set():
-            raise KeyboardInterrupt from None
-        raise NodeFailure(
-            f"node '{parse_node_name(node_run_name)}': hard time limit of {hard_time_limit:g} s reached"
-        ) from None
-    except KeyboardInterrupt:
-        _cancel_spawn(process)
-        raise
+        if threading.current_thread() is not threading.main_thread():
+            return spawn_call()
+        with _open_spawn_thread_pool(1) as pool:
+            return pool.submit(spawn_call).result()
     finally:
+        # A spawn that ended stays in _SPAWNS_IN_PROGRESS until here: an interrupt in the main
+        # thread still cancels its process group.
         with _SPAWNS_IN_PROGRESS_LOCK:
-            del _SPAWNS_IN_PROGRESS[process]
-    if _SPAWNS_REFUSED.is_set():
-        raise KeyboardInterrupt
-    return process
+            for process in started_spawns:
+                del _SPAWNS_IN_PROGRESS[process]
+        for descriptor in pass_fds:
+            os.close(descriptor)
 
 
 def _spawn_in_container(
@@ -1900,35 +1966,27 @@ def _run_fan_out(
     fanned_out_delivered_slots: list[dict[str, str]],
 ) -> tuple[tuple[_NodeRunResult, ...], tuple[str, ...]]:
     """Run the fanned-out nodes in parallel and return their node run results and handoff blocks."""
-    try:
-        with ThreadPoolExecutor(max_workers=len(fanned_out_nodes)) as pool:
-            try:
-                fanned_out_futures = [
-                    pool.submit(
-                        _run_fanned_out_node,
-                        run_context,
-                        *fanned_out_node_arguments,
-                        map_name,
-                        handoff,
-                        spent_time,
-                    )
-                    for fanned_out_node_arguments in zip(
-                        fanned_out_nodes,
-                        fanned_out_runs,
-                        fanned_out_sessions,
-                        fanned_out_delivered_slots,
-                        strict=True,
-                    )
-                ]
-                fanned_out_results, handoff_blocks = zip(
-                    *(future.result() for future in fanned_out_futures), strict=True
-                )
-            except KeyboardInterrupt:
-                # Leaving the executor waits for the workers: cancel their spawns first.
-                _cancel_spawns_in_progress()
-                raise
-    finally:
-        _SPAWNS_REFUSED.clear()
+    with _open_spawn_thread_pool(len(fanned_out_nodes)) as pool:
+        fanned_out_futures = [
+            pool.submit(
+                _run_fanned_out_node,
+                run_context,
+                *fanned_out_node_arguments,
+                map_name,
+                handoff,
+                spent_time,
+            )
+            for fanned_out_node_arguments in zip(
+                fanned_out_nodes,
+                fanned_out_runs,
+                fanned_out_sessions,
+                fanned_out_delivered_slots,
+                strict=True,
+            )
+        ]
+        fanned_out_results, handoff_blocks = zip(
+            *(future.result() for future in fanned_out_futures), strict=True
+        )
     return fanned_out_results, handoff_blocks
 
 

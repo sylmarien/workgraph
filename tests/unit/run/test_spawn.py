@@ -2,6 +2,7 @@
 
 import contextlib
 import errno
+import io
 import itertools
 import json
 import os
@@ -12,9 +13,9 @@ import socket
 import subprocess
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -122,6 +123,7 @@ STOPPED_STATES = [
 SPAWN_WITH_A_SLEEPING_CHILD_COMMAND = (
     "sh -c 'echo $$ > spawn.pid; sleep 60 & kill -INT $PPID; wait'"
 )
+START_DELAY_SECONDS = 0.5
 RECORD_SCRIPT_TEXT = (FIXTURES_DIR / "scripts" / "record_script_run.py").read_text()
 RECORD_WAIT_LIMIT_SHELL_COMMAND = (
     'printf %s "${COPILOT_TASK_WAIT_TIMEOUT_SECONDS-unset}" > wait-limit.txt'
@@ -196,12 +198,73 @@ def read_fifo_when_process_group_ends(pid_file: Path, fifo_path: Path) -> None:
     threading.Thread(target=read_fifo, daemon=True).start()
 
 
+def delay_the_end_of_popen(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make the start of each `sh` subprocess last START_DELAY_SECONDS longer than its fork."""
+
+    class PopenWithDelayedEnd(subprocess.Popen[bytes]):
+        def __init__(self, argv: list[str], *arguments: Any, **keyword_arguments: Any) -> None:
+            super().__init__(argv, *arguments, **keyword_arguments)
+            if argv[0] == "sh":
+                time.sleep(START_DELAY_SECONDS)
+
+    monkeypatch.setattr(subprocess, "Popen", PopenWithDelayedEnd)
+
+
+def delay_the_close_of_the_stdout_file(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make the close of each `.stdout` file that Path.open opens for writing last START_DELAY_SECONDS."""
+    open_file = io.open
+
+    class FileWithDelayedClose(io.TextIOWrapper):
+        def close(self) -> None:
+            was_open = not self.closed
+            super().close()
+            if was_open:
+                time.sleep(START_DELAY_SECONDS)
+
+    def open_file_with_delayed_close(
+        file: Path, mode: str = "r", *arguments: Any, **keyword_arguments: Any
+    ) -> Any:
+        opened_file = open_file(file, mode, *arguments, **keyword_arguments)
+        if mode != "w" or not str(file).endswith(".stdout"):
+            return opened_file
+        text_file = cast(io.TextIOWrapper, opened_file)
+        buffer = text_file.detach()
+        return FileWithDelayedClose(buffer, encoding=text_file.encoding, errors=text_file.errors)
+
+    monkeypatch.setattr(io, "open", open_file_with_delayed_close)
+
+
+def interrupt_the_start_of_a_thread(
+    monkeypatch: pytest.MonkeyPatch, interrupted_start: int
+) -> list[threading.Thread]:
+    """Raise SIGINT at the end of one thread start, and return the list that receives each started thread."""
+    start_thread = threading.Thread.start
+    started_threads: list[threading.Thread] = []
+
+    def start_thread_and_interrupt_one_start(thread: threading.Thread) -> None:
+        start_thread(thread)
+        started_threads.append(thread)
+        if len(started_threads) == interrupted_start:
+            signal.raise_signal(signal.SIGINT)
+
+    monkeypatch.setattr(threading.Thread, "start", start_thread_and_interrupt_one_start)
+    return started_threads
+
+
 @pytest.fixture(autouse=True)
 def default_sigint_handler() -> Iterator[None]:
     """Make a real SIGINT raise KeyboardInterrupt during the test."""
     previous_handler = signal.signal(signal.SIGINT, signal.default_int_handler)
     yield
     signal.signal(signal.SIGINT, previous_handler)
+
+
+@pytest.fixture
+def default_sigterm_handler() -> Iterator[None]:
+    """Make a real SIGTERM raise KeyboardInterrupt during the test."""
+    previous_handler = signal.signal(signal.SIGTERM, signal.default_int_handler)
+    yield
+    signal.signal(signal.SIGTERM, previous_handler)
 
 
 def load_command_workflow(project: Path, command: str, access: list[str]) -> WorkflowDefinition:
@@ -1952,6 +2015,150 @@ def test_an_interrupt_kills_the_spawn_when_the_collection_of_its_descendants_fai
     wait_until_process_group_ends(int(spawn_pid_file.read_text()))
 
 
+@pytest.mark.parametrize(
+    "delay",
+    [
+        pytest.param(delay_the_end_of_popen, id="end_of_popen"),
+        pytest.param(delay_the_close_of_the_stdout_file, id="close_of_the_stdout_file"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("workflow_name", "node_key", "stop_node"),
+    [
+        pytest.param("minimal", "nodes.check.command", "check", id="node_run"),
+        pytest.param("fan_of_one", "nodes.lint.command", "checks", id="fanned_out_node_run"),
+    ],
+)
+def test_an_interrupt_during_the_start_of_a_spawn_ends_the_spawn(
+    project: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    pid_files_to_kill: list[Path],
+    delay: Callable[[pytest.MonkeyPatch], None],
+    workflow_name: str,
+    node_key: str,
+    stop_node: str,
+) -> None:
+    write_workflow(project, workflow_name, {node_key: SPAWN_WITH_A_SLEEPING_CHILD_COMMAND})
+    spawn_pid_file = project / "spawn.pid"
+    workflow = load_workflow(workflow_name, Path())
+    pid_files_to_kill.append(spawn_pid_file)
+    delay(monkeypatch)
+    with pytest.raises(KeyboardInterrupt):
+        run_workflow(workflow_name, workflow, "input", Path())
+    assert read_masked_output(capsys) == (f"interrupted at {stop_node} · spent Ns\n", "")
+    assert read_journal_events()[-1] == build_stop_event(
+        "interrupted", stop_node, message=f"node '{stop_node}': interrupted"
+    )
+    assert read_project_state()["stopped"] == "interrupted"
+    wait_until_process_group_ends(int(spawn_pid_file.read_text()))
+
+
+def test_a_sigterm_during_the_start_of_a_spawn_ends_the_spawn(
+    project: Path,
+    default_sigterm_handler: None,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    pid_files_to_kill: list[Path],
+) -> None:
+    write_workflow(
+        project,
+        "minimal",
+        {"nodes.check.command": "sh -c 'echo $$ > spawn.pid; sleep 60 & kill -TERM $PPID; wait'"},
+    )
+    spawn_pid_file = project / "spawn.pid"
+    workflow = load_workflow("minimal", Path())
+    pid_files_to_kill.append(spawn_pid_file)
+    delay_the_end_of_popen(monkeypatch)
+    with pytest.raises(KeyboardInterrupt):
+        run_workflow("minimal", workflow, "input", Path())
+    assert read_masked_output(capsys) == ("interrupted at check · spent Ns\n", "")
+    assert read_journal_events()[-1] == build_stop_event(
+        "interrupted", "check", message="node 'check': interrupted"
+    )
+    assert read_project_state()["stopped"] == "interrupted"
+    wait_until_process_group_ends(int(spawn_pid_file.read_text()))
+
+
+def test_run_starts_its_spawn_after_an_interrupt_during_the_start_of_a_spawn(
+    project: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    pid_files_to_kill: list[Path],
+) -> None:
+    write_workflow(project, "minimal", {"nodes.check.command": SPAWN_WITH_A_SLEEPING_CHILD_COMMAND})
+    spawn_pid_file = project / "spawn.pid"
+    interrupted_workflow = load_workflow("minimal", Path())
+    pid_files_to_kill.append(spawn_pid_file)
+    delay_the_end_of_popen(monkeypatch)
+    with pytest.raises(KeyboardInterrupt):
+        run_workflow("minimal", interrupted_workflow, "input", Path())
+    write_workflow(project, "minimal", {"nodes.check.command": "touch ran"})
+    workflow = load_workflow("minimal", Path())
+    run_workflow("minimal", workflow, "input", Path(), discard_stopped_run=True)
+    assert read_masked_output(capsys) == (
+        "interrupted at check · spent Ns\ncheck: pass\nEND · spent Ns\n",
+        "",
+    )
+    assert (project / "ran").exists()
+    wait_until_process_group_ends(int(spawn_pid_file.read_text()))
+
+
+def test_an_interrupt_ends_the_child_of_a_spawn_that_exits_before_the_cancellation(
+    project: Path, capsys: pytest.CaptureFixture[str], pid_files_to_kill: list[Path]
+) -> None:
+    def raise_keyboard_interrupt_after_the_spawn_exits(signal_number: int, frame: object) -> None:
+        time.sleep(START_DELAY_SECONDS)
+        raise KeyboardInterrupt
+
+    write_workflow(
+        project,
+        "minimal",
+        {"nodes.check.command": "sh -c 'echo $$ > spawn.pid; sleep 60 & kill -INT $PPID'"},
+    )
+    spawn_pid_file = project / "spawn.pid"
+    workflow = load_workflow("minimal", Path())
+    pid_files_to_kill.append(spawn_pid_file)
+    signal.signal(signal.SIGINT, raise_keyboard_interrupt_after_the_spawn_exits)
+    with pytest.raises(KeyboardInterrupt):
+        run_workflow("minimal", workflow, "input", Path())
+    assert read_masked_output(capsys) == ("interrupted at check · spent Ns\n", "")
+    wait_until_process_group_ends(int(spawn_pid_file.read_text()))
+
+
+@pytest.mark.parametrize(
+    ("workflow_name", "node_keys", "stop_node", "interrupted_start"),
+    [
+        pytest.param("minimal", ["nodes.check.command"], "check", 1, id="node_run"),
+        pytest.param(
+            "sleeps",
+            ["nodes.slow.command", "nodes.slower.command"],
+            "checks",
+            2,
+            id="fanned_out_node_runs",
+        ),
+    ],
+)
+def test_run_starts_no_node_command_after_an_interrupt_during_the_start_of_a_thread(
+    project: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    workflow_name: str,
+    node_keys: list[str],
+    stop_node: str,
+    interrupted_start: int,
+) -> None:
+    write_workflow(project, workflow_name, dict.fromkeys(node_keys, "touch ran"))
+    workflow = load_workflow(workflow_name, Path())
+    started_threads = interrupt_the_start_of_a_thread(monkeypatch, interrupted_start)
+    with pytest.raises(KeyboardInterrupt):
+        run_workflow(workflow_name, workflow, "input", Path())
+    for thread in started_threads:
+        thread.join()
+    assert read_masked_output(capsys) == (f"interrupted at {stop_node} · spent Ns\n", "")
+    assert not (project / "ran").exists()
+
+
 def test_an_interrupted_pi_node_run_counts_no_cost(
     project: Path, fake_pi: None, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -2153,6 +2360,27 @@ def test_a_command_node_run_in_a_container_receives_its_variables_and_leaves_no_
     assert read_node_run_file("check#1", "stderr") == ""
     assert list_env_file_memfd_descriptors() == set()
     assert not (RUN_STATE_DIR / "check#1.home").exists()
+
+
+def test_run_leaves_no_env_file_open_after_an_interrupt_during_the_start_of_a_thread(
+    project: Path,
+    home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    remove_project_containers: None,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("WG_HOST_SOURCE", "host source value")
+    write_user_configuration(
+        home, "podman", {"variables": VARIABLE_ENTRY_WITH_A_LITERAL_AND_A_RENAMED_HOST_VARIABLE}
+    )
+    workflow = load_command_workflow(project, "printenv WG_LITERAL WG_RENAMED", ["probe-variables"])
+    started_threads = interrupt_the_start_of_a_thread(monkeypatch, 1)
+    with pytest.raises(KeyboardInterrupt):
+        run_workflow("command_with_access", workflow, "input", Path())
+    for thread in started_threads:
+        thread.join()
+    assert read_masked_output(capsys) == ("interrupted at check · spent Ns\n", "")
+    assert list_env_file_memfd_descriptors() == set()
 
 
 def test_a_run_in_podman_journals_what_it_skips_and_removes_before_its_first_node_run(
