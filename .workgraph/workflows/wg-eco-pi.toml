@@ -119,15 +119,8 @@ access = ["system", "pi", "tree-rw", "git-rw", "gitconfig", "github-read", "uv",
 
 [nodes.implement.transitions]
 done = "find-commit"
-blocked = "resolve-dispute"
+blocked = "ESCALATE"
 stale = "ESCALATE"
-
-[nodes.resolve-dispute]
-gate = "Let implement rule on this dispute?"
-
-[nodes.resolve-dispute.transitions]
-accept = "implement"
-reject = "implement"
 
 [nodes.find-commit]
 script = "find-commit.py"
@@ -152,7 +145,7 @@ fail = "implement"
 [nodes.acceptance]
 agent = "acceptance"
 tools = "read,bash,grep,find,ls"
-read = ["design"]
+read = ["design", "reply"]
 store = "acceptance"
 outcomes = ["pass", "fail", "stale"]
 access = ["system", "pi", "tree-ro", "git-ro", "github-read", "uv", "podman"]
