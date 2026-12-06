@@ -20,6 +20,12 @@ handoff, because the handoff carries the acceptance evidence.
 
 Check: no node checks it, because it happens inside the node run.
 
+The prompt can hold a `Store reply:` block. The block holds the `reply` slot,
+which is the last handoff of `implement`. On the first review, the block holds
+the handoff of the first `implement` entry, when that entry reported one.
+
+Check: no node checks it, because it happens inside the node run.
+
 ## The instruction
 
 The prompt can end with a block that starts with the line
@@ -78,6 +84,18 @@ the agent session against the current HEAD.
 
 Check: no node checks it, because it happens inside the node run.
 
+Read the section `Items left` of the `Store reply:` block. For each finding or
+suggestion of your previous report that the section lists, check the reason
+against the rule, the acceptance criterion, or the item that the reason names.
+When the reason holds, report the item `resolved`. Otherwise the item stays
+`outstanding`.
+
+Check: no node checks it, because a script cannot judge a reason.
+
+The `Store reply:` block never replaces a check. Judge the code at HEAD.
+
+Check: no node checks it, because it happens inside the node run.
+
 The review subject is the change and the existing code it touches: the callers
 of what changed, the module the change lives in, and existing code that the
 change duplicates or should reuse. A finding or a suggestion may ask to change
@@ -113,7 +131,8 @@ Check: no node checks it, because a script cannot judge a document.
 Review the change against the specification only. Never read the implementation
 plan.
 
-Check: no node checks it. The node's `read` holds only `design`.
+Check: no node checks it. The node's `read` holds `design` and `reply` and no
+plan slot.
 
 A desired behavior or an acceptance criterion that the change does not
 implement, or implements wrongly, is a finding.
@@ -177,11 +196,13 @@ Observations
 - The status is `new` when the previous report of the agent session held no
   such item. It is `outstanding` when that report held the item and the item
   still holds at the current HEAD. It is `resolved` when that report held the
-  item and the item no longer holds. A suggestion that `implement` leaves stays
-  `outstanding`.
+  item and the item no longer holds. The status `resolved` also covers a finding
+  or a suggestion that `implement` left with a reason that holds.
 
-Report `pass` when the report holds no `new` and no `outstanding` finding, and
-`fail` otherwise. A suggestion or an observation never fails the review. The
+  Check: no node checks it, because a script cannot judge a reason.
+
+Report `pass` when the report holds no `new` and no `outstanding` finding or
+suggestion, and `fail` otherwise. An observation never fails the review. The
 handoff of `pass` and `fail` is the report.
 
 Check: the `review` map node resolves `all`. No node checks the report shape or

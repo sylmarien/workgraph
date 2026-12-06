@@ -52,9 +52,23 @@ writes nothing inside the repository. The `pr` node posts the acceptance
 evidence as a pull request comment headed `## Acceptance evidence`.
 
 The `review` node fans out to `spec-review`, `standards-review`,
-`overengineering-review`, and `test-review`. Each reviewer reads the `design`
-slot and reports findings, suggestions, and observations. The `pr` node lists
-the suggestions not taken and the observations in the pull request body.
+`overengineering-review`, and `test-review`. Each reviewer reads the slots
+`design` and `reply` and reports findings, suggestions, and observations. A
+finding or a suggestion with the status `new` or `outstanding` fails the
+review. The `implement` node writes the `reply` slot. The slot lists each
+finding and each suggestion that `implement` left, with its reason. A reviewer
+reports such an item `resolved` when the reason holds. The `pr` node lists
+each suggestion not taken with the reason of `implement` in the pull request
+body.
+
+The `review-loop` node runs after a `review` that ends with `fail`. It writes
+the output of `git rev-parse HEAD` to the file
+`.workgraph/run-state/reviewed-head`, and the run goes to `implement`. The
+`find-commit` node runs `find-commit.py` after each `done` of `implement`.
+When the file holds the current HEAD, `implement` made no commit since the
+review, and the run goes to `summary` and then to `pr`. Otherwise the run goes
+to `test`. One run enters `review` at most 3 times: the first entry and 2
+entries after `review-loop`.
 
 The `pr` node squashes the branch onto `git merge-base origin/main HEAD` and
 pushes it once with `--force-with-lease`. It never rebases, so the pushed tree
@@ -241,9 +255,10 @@ nodes, and script nodes. `wg-eco` declares the same access as `wg`, and the
 | `validate-plan` | `system`, `github-read` |
 | `validate-acceptance` | `system`, `tree-ro`, `git-ro`, `github-read` |
 | `implement` | `system`, `claude`, `tree-rw`, `git-rw`, `gitconfig`, `github-read`, `uv`, `podman` |
+| `find-commit` | `system`, `tree-ro`, `git-ro` |
 | `test` | `system`, `tree-rw`, `git-ro`, `uv`, `podman` |
 | `acceptance` | `system`, `claude`, `pi`, `tree-ro`, `git-ro`, `github-read`, `uv`, `podman` |
-| `review-loop` | `[]` |
+| `review-loop` | `system`, `tree-rw`, `git-ro` |
 | `spec-review`, `standards-review`, `overengineering-review` | `system`, `claude`, `tree-ro`, `git-ro`, `github-read` |
 | `test-review` | `system`, `claude`, `tree-ro`, `git-ro`, `github-read`, `uv`, `podman` |
 | `summary` | `claude` |
@@ -410,11 +425,14 @@ value is the file name with its extension, such as `script = "check.sh"`.
 workgraph looks for `scripts/<file name>` in the target level, the invocation
 level, and the home level. The strongest level that holds the file wins.
 workgraph adds no extension.
-This repository holds the scripts `validate-plan.py` and
-`validate-acceptance.py`. Its workflows run `validate-plan.py` at their
-`validate-plan` node to check the plan against the specification. They run
-`validate-acceptance.py` at their `validate-acceptance` node to check the
-entries, the head, and the specification hash of the acceptance evidence.
+This repository holds the scripts `validate-plan.py`,
+`validate-acceptance.py`, and `find-commit.py`. Its
+workflows run `validate-plan.py` at their `validate-plan` node to check the
+plan against the specification. They run `validate-acceptance.py` at their
+`validate-acceptance` node to check the entries, the head, and the
+specification hash of the acceptance evidence. They run `find-commit.py` at
+their `find-commit` node to check whether `implement` made a commit since the
+review.
 
 The loader resolves the script of every script node, fanned-out nodes
 included. It refuses the workflow when the user that runs workgraph cannot

@@ -31,11 +31,13 @@ flowchart TD
     plan -->|stale| ESCALATE
     validate-plan -->|pass| implement
     validate-plan -->|fail| plan
-    implement -->|done| test
+    implement -->|done| find-commit
     implement -->|blocked| resolve-dispute
     implement -->|stale| ESCALATE
     resolve-dispute -->|accept| implement
     resolve-dispute -->|reject| implement
+    find-commit -->|pass| test
+    find-commit -->|fail| summary
     test -->|pass| acceptance
     test -->|fail| implement
     acceptance -->|pass| validate-acceptance
@@ -166,6 +168,7 @@ approve-design: accept
 plan: done
 validate-plan: pass
 implement: done
+find-commit: pass
 test: pass
 acceptance: pass
 validate-acceptance: pass

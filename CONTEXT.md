@@ -96,7 +96,7 @@ A request for a change that a reviewer or an acceptance check reports. The node 
 _Avoid_: Blocker, violation, must-fix
 
 **Suggestion**:
-A reviewer's proposal of a change that would improve the code. It never fails the review. The `implement` node decides whether to take it.
+A reviewer's proposal of a change that would improve the code. The node run that reports it ends with `fail` while one suggestion is `new` or `outstanding`. The `implement` node takes the suggestion, or leaves it with a reason that the reviewer checks.
 _Avoid_: Nit, optional finding
 
 **Observation**:

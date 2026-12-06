@@ -113,18 +113,23 @@ Run these steps in order on every entry.
    run.
 
 4. Work. Run the current task and every later plan task in order, then address
-   the findings of the handoff. The handoff from `plan` holds the plan's link,
-   or the whole plan in a run with no issue, and no finding. `validate-plan`
-   forwards it unchanged.
+   the findings and the suggestions of the handoff. The handoff from `plan`
+   holds the plan's link, or the whole plan in a run with no issue, and no
+   finding. `validate-plan` forwards it unchanged.
 
    Check: no node checks the order of the work, because it happens inside the
    node run.
 
 5. Report. Report `done` when every plan task has its commit and every `new`
-   and `outstanding` finding is addressed. The `done` handoff carries no
-   required text.
+   and `outstanding` finding and suggestion has a change or a reason of the
+   numbered list of the re-entry section. The `done` handoff of an `implement`
+   node run that starts before the first `review` node run carries no required
+   text. Every other `done` handoff holds the section `Items left` of the
+   re-entry section.
 
-   Check: the `test` node runs the full suite after `done`.
+   Check: the `find-commit` node checks after `done` whether `implement` made a
+   commit since the last review. The `test` node runs the full suite after
+   `find-commit` passes.
 
 ## The task cycle
 
@@ -204,8 +209,9 @@ Check: the human at `resolve-dispute` is the only check of the decision.
 
 ## Re-entry from test, acceptance, or review-loop
 
-The handoff from `test`, `acceptance`, or `review` holds findings. Address every
-finding.
+The handoff from `test`, `acceptance`, or `review` holds findings. The handoff
+from `review` also holds suggestions and observations. Address every finding
+and every suggestion.
 
 - A finding that names a missing or wrong behavior gets a task cycle. A
   failing test or a coverage gap in the report of `test` names such a
@@ -214,17 +220,17 @@ finding.
   `acceptance` with the status `new` or `outstanding` names a wrong behavior
   and gets a task cycle. A finding with the status `resolved` gets no change.
 - The handoff from `review` holds one block per reviewer. A reviewer finding
-  with the status `new` or `outstanding` gets a change, as this section states
-  for a finding. A `resolved` finding gets no change.
-- `implement` decides each suggestion and each observation with the status
-  `new` or `outstanding`. It takes the item as it takes a finding, or it leaves
-  the item with no change. A suggestion that `implement` leaves needs no
-  explanation. The reviewer reports it as `outstanding`, and it never fails the
-  review.
+  with the status `new` or `outstanding` gets a change unless a reason of the
+  numbered list below holds. A `resolved` finding gets no change.
+- A suggestion with the status `new` or `outstanding` gets a change, as a
+  finding does, unless a reason of the numbered list below holds. A `resolved`
+  suggestion gets no change.
+- An observation gets no change and needs no reason.
 - A refactor, lint, format, or type finding goes to one fresh sub-agent: the test
   sub-agent for a test file, the implement sub-agent for any other file. Apply
   the finding yourself when the change is a few lines.
-- Commit the change of each finding with a summary that states the change.
+- Commit the change of each finding and each suggestion with a summary that
+  states the change.
 - A finding that a commit on `origin/main..HEAD` already addresses gets no
   change.
 - A failure block of a map node handoff (`<node>: failure`) is not a finding
@@ -232,11 +238,50 @@ finding.
 - The report of `test` is the failure handoff of the command node. Its list of
   uncommitted paths needs no change after the discard.
 
+`implement` leaves a reviewer finding or a suggestion only for one of these
+reasons:
+
+1. A documented repository rule forbids the change: a rule of `AGENTS.md`,
+   `CONTEXT.md`, or a file of `docs/adr/`.
+2. The change makes an acceptance criterion or a desired behavior of the
+   specification fail.
+3. The item contradicts a finding or another suggestion of the same review that
+   `implement` takes.
+
+These statements are no reason:
+
+- The implementation plan places the code elsewhere.
+- The Key interfaces of the specification name another shape and no acceptance
+  criterion depends on it.
+- The specification does not define the case.
+- The file already holds the pattern.
+- The change reaches another file.
+- The change is large.
+
+Every `done` handoff of an `implement` node run that starts after the first
+`review` node run holds a section `Items left`. The section holds one line per
+reviewer finding or suggestion that `implement` has left in the run, in this
+entry or in an earlier one:
+
+`<reviewer> <kind>: <file> <symbol>: <what the item asks for>; left because <reason>`
+
+The kind is `finding` or `suggestion`. The reason names the rule, the
+acceptance criterion, or the contradicting item. An item that `implement`
+takes in a later entry leaves the section. A section with no line holds
+`none`.
+
+The `done` handoff fills the slot `reply`, which the four reviewers and `pr`
+read. The `Items left` rule also covers an entry from `test` or `acceptance`
+after a review, because its `done` handoff replaces the `reply` slot.
+`implement` takes the items that it left in earlier entries from its agent
+session.
+
 Check: the `test` node, the `acceptance` node, and the review nodes check the
-result after `done`. The review nodes reassess every item on the next review.
-No node checks the choice between a task cycle and an inline change, because it
-happens inside the node run. No node checks the decision on a suggestion or an
-observation.
+result after `find-commit` passes. The review nodes reassess every item on the
+next review, and the reviewers check the reason of each item left. No node
+checks the shape of `Items left`, because a script cannot judge a reason. No
+node checks the choice between a task cycle and an inline change, because it
+happens inside the node run.
 
 ## The test sub-agent prompt
 

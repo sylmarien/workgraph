@@ -2,10 +2,13 @@
 name: summarize-review
 description: Summarizes the last review: the findings not addressed, the suggestions, and the observations.
 ---
-The prompt carries the handoff from `review` with one block per reviewer of
-the last review. A block is headed `<node>: <outcome>` and holds the report of
-the reviewer, or it is headed `<node>: failure` and holds the failure string of
-the reviewer.
+The prompt carries the reviewer reports from one of two sources. The first is
+the handoff from `review`, with one block per reviewer of the last review. A
+block is headed `<node>: <outcome>` and holds the report of the reviewer, or it
+is headed `<node>: failure` and holds the failure string of the reviewer. The
+second is the blocks `Store spec-review:`, `Store standards-review:`,
+`Store overengineering-review:`, and `Store test-review:`, each holding the
+last report of its reviewer.
 
 Report `done` with this summary as the handoff:
 
@@ -42,6 +45,12 @@ human who wrote it can judge it.
 
 ## The rules
 
+When the prompt carries a handoff from `review`, read the reviewer reports from
+that handoff. Otherwise read them from the `Store <reviewer>:` blocks, and the
+reviewer of a block is the slot name.
+
+Check: no node checks it, because a script cannot judge a summary.
+
 `Not addressed` lists each finding with the status `new` or `outstanding`,
 naming its reviewer, its file and symbol, and what it asks for. Then it lists
 one line `<node> did not complete: <reason>` per block headed
@@ -50,7 +59,7 @@ one line `<node> did not complete: <reason>` per block headed
 Check: no node checks it, because a script cannot judge a summary.
 
 `Suggestions` and `Observations` hold every suggestion line and every
-observation line of the blocks, unchanged.
+observation line of the reviewer reports, unchanged.
 
 Check: no node checks it, because a script cannot judge a summary.
 
@@ -58,8 +67,8 @@ A section with no line holds `none`.
 
 Check: no node checks it, because a script cannot judge a summary.
 
-When the prompt carries no handoff from `review`, report `done` with no
-handoff.
+When the prompt holds neither a handoff from `review` nor a `Store <reviewer>:`
+block, report `done` with no handoff.
 
 Check: no node checks it, because a script cannot judge a summary.
 
