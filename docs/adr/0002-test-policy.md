@@ -82,7 +82,9 @@ A unit test of container behavior runs real `podman`. The unit suite needs `podm
 
 ## Names
 
-Each source module has one unit test file named after it, such as `tests/unit/test_cli.py`. A large module may split its tests by behavior under the same prefix, such as `test_run_gates.py`.
+Each source module has one folder of unit tests. The folder has the path of the module under `src/workgraph/`, such as `tests/unit/harness/claude/` for `src/workgraph/harness/claude.py`. A folder holds one test file named after the module, such as `tests/unit/cli/test_cli.py`. A large module splits its tests by topic of behavior into several files, such as `tests/unit/run/test_gates.py`.
+
+Shared test code lives in `tests/util/`. Each file of `tests/util/` holds the helpers for one subject, such as `tests/util/podman.py`. The tests of `tests/util/` live in `tests/unit/util/`.
 
 A test name states the behavior that a user or a caller sees. The actor of a test name is workgraph or a part of workgraph, such as a command or a function. The name states the input that workgraph receives and what workgraph does with it. It never states what the system behind a stand-in did. A comment in a test follows the same rule.
 

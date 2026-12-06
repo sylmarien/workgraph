@@ -9,32 +9,34 @@ import signal
 import subprocess
 from pathlib import Path
 
-from tests.helpers import (
-    AGENT_CONTAINER_ACCESS,
+from tests.util.git_repositories import init_repository
+from tests.util.harness_output import (
     OUTCOME_REQUEST_MESSAGE,
-    PODMAN_IMAGE,
     build_amp_response,
     build_codex_response,
     build_copilot_response,
     build_outcome_response,
     build_pi_response,
     find_flag_value,
-    init_repository,
-    list_run_containers,
-    mask_durations,
-    poll_until,
     queue_agent_responses,
     queue_responses,
     read_spawn_argv,
     read_spawn_prompts,
-    run_workgraph,
+)
+from tests.util.podman import (
+    AGENT_CONTAINER_ACCESS,
+    PODMAN_IMAGE,
+    list_run_containers,
     set_up_agent_container_mounts,
+)
+from tests.util.processes import (
+    mask_durations,
+    poll_until,
+    run_workgraph,
     sort_fan_out_lines,
     start_workgraph,
-    write_script,
-    write_user_configuration,
-    write_workflow,
 )
+from tests.util.workflow_files import write_script, write_user_configuration, write_workflow
 
 
 def mask_times_durations_and_run_ids(output: str) -> str:

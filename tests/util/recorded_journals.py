@@ -1,0 +1,338 @@
+"""The prepared journals of the view tests, and the output that the views print for them."""
+
+from tests.util.harness_output import PLAN_TRANSCRIPT
+from tests.util.journal_events import (
+    build_end_event,
+    build_event,
+    build_start_event,
+    read_journal_fixture,
+)
+
+PLAN_1_NODE_RUN_OUTPUT = f"""plan#1
+started  2026-08-31T12:00:01+02:00
+ended    2026-08-31T12:00:31+02:00  30s
+cost     $0.42  spent $0.42
+session  plan-1
+
+── input ──
+issue #5
+
+── stdout ──
+{PLAN_TRANSCRIPT}
+── stderr ──
+(empty)
+
+── permission denials ──
+(none)
+
+── outcome ──
+done → checks
+
+── handoff ──
+Plan.
+Two steps.
+
+"""
+
+
+# A loop through plan and checks, a LIMIT diversion into the ship gate, which parks, a reject
+# with a cost grant, one more loop, an accept, then END.
+ENDED_EVENTS = read_journal_fixture("observed_ended")
+
+
+PARKED_EVENTS = ENDED_EVENTS[:13]
+
+
+PLAN_2_ENDED_EVENTS = PARKED_EVENTS[:11]
+
+
+LIMITED_EVENTS = PARKED_EVENTS[:12]
+
+
+# The escalation stop at checks, after PLAN_2_ENDED_EVENTS.
+ESCALATION_STOP_EVENT = build_event(
+    "stop",
+    100,
+    reason="escalation",
+    node="checks",
+    spent_time=99,
+    spent_cost=1.0213,
+    message="node 'checks' reached its visit limit of 2 and has no LIMIT transition",
+)
+
+
+# The budget stop at ship, after LIMITED_EVENTS.
+BUDGET_STOP_EVENT = build_event(
+    "stop",
+    100,
+    reason="budget",
+    node="ship",
+    spent_time=99,
+    spent_cost=1.0213,
+    message="node 'ship': cost limit of 1 USD reached",
+)
+
+
+JOURNAL_ENDED_OUTPUT = """2026-08-31T12:00:00+02:00  run: observed "issue #5"
+2026-08-31T12:00:01+02:00  plan#1: started
+2026-08-31T12:00:31+02:00  plan#1: done → checks  30s  $0.42
+2026-08-31T12:00:31+02:00  checks#1: started
+2026-08-31T12:00:31+02:00  checks/lint#1: started
+2026-08-31T12:00:31+02:00  checks/test#1: started
+2026-08-31T12:00:33+02:00  checks/lint#1: pass  2s
+2026-08-31T12:01:31+02:00  checks/test#1: failure: node 'test': agent reported an error  1m00s
+2026-08-31T12:01:31+02:00  checks#1: fail → plan  1m00s
+2026-08-31T12:01:31+02:00  plan#2: started
+2026-08-31T12:01:40+02:00  plan#2: done → checks  9s  $0.10
+2026-08-31T12:01:40+02:00  checks: LIMIT → ship
+2026-08-31T12:01:40+02:00  parked at ship: Ship it? · spent 1m39s · $1.02
+2026-08-31T12:03:20+02:00  ship: reject  +$1.00
+2026-08-31T12:03:20+02:00  plan#3: started
+2026-08-31T12:03:50+02:00  plan#3: done → checks  30s  $0.50
+2026-08-31T12:03:50+02:00  checks#2: started
+2026-08-31T12:03:50+02:00  checks/lint#2: started
+2026-08-31T12:03:50+02:00  checks/test#2: started
+2026-08-31T12:03:51+02:00  checks/lint#2: pass  1s
+2026-08-31T13:03:50+02:00  checks/test#2: pass  1h00m  $0.75
+2026-08-31T13:03:50+02:00  checks#2: pass → ship  1h00m
+2026-08-31T13:03:50+02:00  parked at ship: Ship it? · spent 1h02m · $2.27
+2026-08-31T13:06:40+02:00  ship: accept
+2026-08-31T13:06:40+02:00  pr#1: started
+2026-08-31T13:06:50+02:00  pr#1: done → END  10s  $0.20
+2026-08-31T13:06:50+02:00  END · spent 1h02m · $2.47
+"""
+
+
+GRAPH_ENDED_OUTPUT = """◇ plan#1    30s  $0.42
+│ done
+✗ checks#1  1m00s ─────┬ ✓ lint#1  2s  pass
+│ fail                 └ ✗ test#1  1m00s  $0.50  failure
+◇ plan#2    9s  $0.10
+│ done
+┆ checks → LIMIT
+⬡ ship      1m40s
+│ reject
+◇ plan#3    30s  $0.50
+│ done
+✓ checks#2  1h00m ─────┬ ✓ lint#2  1s  pass
+│ pass                 └ ◇ test#2  1h00m  $0.75  pass
+⬡ ship      2m50s
+│ accept
+◇ pr#1      10s  $0.20
+│ done
+END
+
+run: observed "issue #5" · spent 1h02m · $2.47 · END
+"""
+
+
+FAILED_EVENTS = read_journal_fixture("observed_failed")
+
+
+# checks#2 in progress: lint#2 has ended, test#2 is running.
+IN_PROGRESS_EVENTS = read_journal_fixture("observed_in_progress")
+
+
+# The run stopped as interrupted at checks, with the spent amounts of its stop event.
+INTERRUPTED_STOP_EVENT = build_event(
+    "stop",
+    160,
+    reason="interrupted",
+    node="checks",
+    spent_time=159,
+    spent_cost=1.5,
+    message="node 'checks': interrupted",
+)
+
+
+INTERRUPTED_EVENTS = [*IN_PROGRESS_EVENTS, INTERRUPTED_STOP_EVENT]
+
+
+# The plan#2 node run resumed the session of plan#1 and ended with it.
+RESUMED_EVENTS = read_journal_fixture("observed_resumed")
+
+
+# The plan#2 node run resumed a session no end event carries.
+UNMATCHED_SESSION_EVENTS = read_journal_fixture("observed_unmatched_session")
+
+
+# The plan#2 node run resumed the session of plan#1, then fell back to a fresh spawn.
+FALLBACK_EVENTS = read_journal_fixture("observed_fallback")
+
+
+# The run in progress at plan#2, which resumed the session of plan#1.
+RESUMED_EVENTS_AT_PLAN_2 = RESUMED_EVENTS[:10]
+
+
+# The fallback of plan#2 to a fresh spawn, after RESUMED_EVENTS_AT_PLAN_2.
+FALLBACK_EVENT = build_event("fallback", 95, node="plan#2", error="boom")
+
+
+# The plan#1 node run made an outcome request, and the plan#2 node run resumed its session.
+OUTCOME_REQUEST_EVENTS = read_journal_fixture("observed_outcome_request")
+
+
+# The plan#2 node run resumed the session of plan#1, fell back, then made an outcome request.
+PLAN_2_FELL_BACK_AND_REQUESTED_OUTCOME_EVENTS = read_journal_fixture(
+    "observed_plan_2_fell_back_and_requested_outcome"
+)
+
+
+# The run through checks#2, which passes into END.
+TEST_2_ENDED_EVENTS = read_journal_fixture("observed_checks_2_ended")
+
+
+# checks#2 in progress: lint#2 and test#2 are running.
+AT_CHECKS_2_EVENTS = IN_PROGRESS_EVENTS[:-1]
+
+
+# The graph of AT_CHECKS_2_EVENTS under frozen_clock, without a workflow copy.
+GRAPH_AT_CHECKS_2_OUTPUT = """◇ plan#1    30s  $0.42
+│ done
+✗ checks#1  1m00s ─────┬ ✓ lint#1  2s  pass
+│ fail                 └ ✗ test#1  1m00s  $0.50  failure
+◇ plan#2    9s  $0.10
+│ done
+◆ checks#2  20s… ──────┬ ◆ lint#2  20s…
+                       └ ◆ test#2  20s…
+
+run: observed "issue #5" · spent 1m59s · $1.02 · running checks#2 20s…
+"""
+
+
+CHECKS_2_ENDED_EVENTS = [
+    IN_PROGRESS_EVENTS[-1],
+    build_end_event("test#2", 102, outcome="pass", map="checks", cost=0.75),
+    build_end_event(
+        "checks#2", 102, outcome="pass", target="END", cost=0.75, spent_time=101, spent_cost=1.7713
+    ),
+    build_event("stop", 102, reason="end", node="checks", spent_time=101, spent_cost=1.7713),
+]
+
+
+# The graph of AT_CHECKS_2_EVENTS and CHECKS_2_ENDED_EVENTS, without a workflow copy.
+GRAPH_CHECKS_2_ENDED_OUTPUT = """◇ plan#1    30s  $0.42
+│ done
+✗ checks#1  1m00s ─────┬ ✓ lint#1  2s  pass
+│ fail                 └ ✗ test#1  1m00s  $0.50  failure
+◇ plan#2    9s  $0.10
+│ done
+✓ checks#2  2s ────────┬ ✓ lint#2  1s  pass
+│ pass                 └ ◇ test#2  2s  $0.75  pass
+END
+
+run: observed "issue #5" · spent 1m41s · $1.77 · END
+"""
+
+
+# The four sleeps of a follow that redraw the graph between two reads of the journal.
+REDRAWS_WITHOUT_A_READ = [lambda: None] * 4
+
+
+# checks#2 starts at 100 s and an interrupt cuts it at 105 s; a resume starts checks#3 at 110 s.
+CHECKS_2_CUT_EVENTS = [
+    *PLAN_2_ENDED_EVENTS,
+    build_start_event("checks#2", 100, kind="map"),
+    build_start_event("lint#2", 100, kind="command", map="checks"),
+    build_start_event("test#2", 100, kind="agent", harness="claude", map="checks"),
+    build_end_event("lint#2", 101, outcome="pass", map="checks", cost=0),
+    build_event(
+        "stop",
+        105,
+        reason="interrupted",
+        node="checks",
+        spent_time=104,
+        spent_cost=1.0213,
+        message="node 'checks': interrupted",
+    ),
+    build_event("resume", 110),
+    build_start_event("checks#3", 110, kind="map"),
+    build_start_event("lint#3", 110, kind="command", map="checks"),
+    build_start_event("test#3", 110, kind="agent", harness="claude", map="checks"),
+]
+
+
+# The same record without the stop: the resume cuts checks#2.
+CHECKS_2_CUT_BY_RESUME_EVENTS = [event for event in CHECKS_2_CUT_EVENTS if event["event"] != "stop"]
+
+
+# Follows ENDED_EVENTS[:-2]: the run was interrupted during pr#1, then resumed.
+INTERRUPTED_PR_RESUMED_EVENTS = [
+    build_event("resume", 4020),
+    build_start_event("pr#2", 4020, kind="agent", harness="claude"),
+    build_end_event(
+        "pr#2", 4030, outcome="done", target="END", cost=0.2, spent_time=3739, spent_cost=2.4713
+    ),
+    build_event("stop", 4030, reason="end", node="pr", spent_time=3739, spent_cost=2.4713),
+]
+
+
+# checks#1 fans out to review and lint; review reports stale, which routes to ESCALATE.
+FAN_ESCALATION_EVENTS = [
+    build_event("run", 0, workflow="escalating_fan", input="issue #9", start="checks"),
+    build_start_event("checks#1", 1, kind="map"),
+    build_start_event("review#1", 1, kind="agent", harness="claude", map="checks"),
+    build_start_event("lint#1", 1, kind="command", map="checks"),
+    build_end_event("lint#1", 3, outcome="pass", map="checks", cost=0.0),
+    build_end_event(
+        "review#1",
+        31,
+        outcome="stale",
+        handoff="Spec changed.",
+        target="ESCALATE",
+        map="checks",
+        cost=0.42,
+    ),
+    build_end_event(
+        "checks#1",
+        31,
+        escalation="review",
+        handoff="review: stale\nSpec changed.\n\nlint: pass",
+        cost=0.42,
+        spent_time=30.0,
+        spent_cost=0.42,
+    ),
+    build_event(
+        "stop",
+        31,
+        reason="escalation",
+        node="review",
+        spent_time=30.0,
+        spent_cost=0.42,
+        message="Spec changed.",
+    ),
+]
+
+
+# plan#1 ends with an agent outcome named failure, which routes back to plan; plan#2 fails.
+FAILURE_OUTCOME_EVENTS = [
+    build_event("run", 0, workflow="observed", input="issue #5", start="plan"),
+    build_start_event("plan#1", 1, kind="agent", harness="claude"),
+    build_end_event(
+        "plan#1",
+        31,
+        outcome="failure",
+        target="plan",
+        cost=0.42,
+        spent_time=30,
+        spent_cost=0.42,
+    ),
+    build_start_event("plan#2", 31, kind="agent", harness="claude"),
+    build_end_event(
+        "plan#2",
+        61,
+        failure="node 'plan': agent exited with code 1",
+        cost=0.1,
+        spent_time=60,
+        spent_cost=0.52,
+    ),
+    build_event(
+        "stop",
+        61,
+        reason="failure",
+        node="plan",
+        spent_time=60,
+        spent_cost=0.52,
+        message="node 'plan': agent exited with code 1",
+    ),
+]
