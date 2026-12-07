@@ -53,6 +53,30 @@ MILLIONS_OF_TOKENS_USAGE = {
     "cache_write_input_tokens": 1_000_000,
     "output_tokens": 1_000_000,
 }
+RECOVERED_CONNECTION_DROP_STDOUT_LINES = [
+    build_codex_thread_event("01a24d99-6906-7ef1-a35c-95176e830be4"),
+    json.dumps({"type": "turn.started"}),
+    *[
+        json.dumps(
+            {
+                "type": "error",
+                "message": (
+                    f"Reconnecting... {attempt}/5 (stream disconnected before completion: "
+                    "URL error: Proxy connection failed: HTTP CONNECT failed with status 502)"
+                ),
+            }
+        )
+        for attempt in (2, 3, 4)
+    ],
+    build_codex_response("done", "result: pass"),
+    build_codex_usage(
+        input_tokens=13_883,
+        cached_input_tokens=10_624,
+        cache_write_input_tokens=0,
+        output_tokens=23,
+        reasoning_output_tokens=0,
+    ),
+]
 
 
 def read_estimated_result(
@@ -564,39 +588,122 @@ def test_workgraph_counts_what_the_session_gained_as_the_cost_of_a_resumed_codex
             "node 'plan': agent reported an error: boom",
         ),
         (
-            [json.dumps({"type": "error", "message": "boom"})],
-            "node 'plan': agent reported an error: boom",
-        ),
-        (
             [json.dumps({"type": "turn.failed", "error": "boom"})],
-            "node 'plan': agent reported an error: boom",
-        ),
-        (
-            [
-                json.dumps({"type": "error", "message": "first"}),
-                json.dumps({"type": "error", "message": "second"}),
-            ],
-            "node 'plan': agent reported an error: first",
-        ),
-        (
-            [json.dumps({"type": "error", "message": "boom"}), DONE_MESSAGE],
             "node 'plan': agent reported an error: boom",
         ),
         (
             [json.dumps({"type": "turn.failed", "error": None})],
             "node 'plan': agent reported an error: None",
         ),
+        (
+            [
+                json.dumps({"type": "turn.failed", "error": {"message": "first"}}),
+                json.dumps({"type": "turn.failed", "error": {"message": "second"}}),
+            ],
+            "node 'plan': agent reported an error: first",
+        ),
+        (
+            [json.dumps({"type": "turn.failed", "error": {"message": "boom"}}), DONE_MESSAGE],
+            "node 'plan': agent reported an error: boom",
+        ),
+        (
+            [json.dumps({"type": "turn.failed", "message": "top", "error": {"message": "boom"}})],
+            "node 'plan': agent reported an error: boom",
+        ),
     ],
     ids=[
         "turn failed with an error object",
-        "error event",
         "turn failed with an error string",
-        "two error events",
-        "error event then agent message",
         "turn failed with a null error",
+        "two turn failed events",
+        "turn failed then agent message",
+        "turn failed with a top-level message",
     ],
 )
 def test_workgraph_fails_with_the_first_error_message_of_the_codex_stdout(
+    stdout_lines: list[str], expected_message: str
+) -> None:
+    with pytest.raises(NodeFailure) as failure:
+        codex.read_result(build_invocation(), stdout_lines)
+    assert str(failure.value) == expected_message
+    assert failure.value.cost == 0.0
+
+
+@pytest.mark.parametrize(
+    ("session", "stdout_lines", "expected_output", "expected_cost"),
+    [
+        (
+            None,
+            RECOVERED_CONNECTION_DROP_STDOUT_LINES,
+            {"outcome": "done", "handoff": "result: pass"},
+            0.0111485,
+        ),
+        (
+            "01a24d99-6906-7ef1-a35c-95176e830be4",
+            RECOVERED_CONNECTION_DROP_STDOUT_LINES,
+            {"outcome": "done", "handoff": "result: pass"},
+            0.0111485,
+        ),
+        (
+            None,
+            [
+                DONE_MESSAGE,
+                USAGE_EVENT,
+                json.dumps({"type": "error", "message": "Reconnecting... 2/5 (x)"}),
+            ],
+            {"outcome": "done", "handoff": None},
+            0.22,
+        ),
+    ],
+    ids=["fresh", "resumed", "error event after the turn"],
+)
+def test_workgraph_reads_the_outcome_of_a_codex_stdout_with_error_events(
+    session: str | None,
+    stdout_lines: list[str],
+    expected_output: dict[str, Any],
+    expected_cost: float,
+) -> None:
+    invocation = build_invocation(model="gpt-5.4", session=session)
+    structured_output, cost = codex.read_result(invocation, stdout_lines)
+    assert structured_output == expected_output
+    assert cost == pytest.approx(expected_cost)
+
+
+@pytest.mark.parametrize(
+    ("stdout_lines", "expected_message"),
+    [
+        (
+            [
+                build_codex_thread_event("01a24d99-6906-7ef1-a35c-95176e830be4"),
+                json.dumps({"type": "turn.started"}),
+                json.dumps(
+                    {
+                        "type": "error",
+                        "message": "Reconnecting... 2/5 (workspace routing discovery failed)",
+                    }
+                ),
+                json.dumps({"type": "error", "message": "workspace routing discovery failed"}),
+                json.dumps(
+                    {
+                        "type": "turn.failed",
+                        "error": {"message": "workspace routing discovery failed"},
+                    }
+                ),
+            ],
+            "node 'plan': agent reported an error: workspace routing discovery failed",
+        ),
+        (
+            [
+                json.dumps({"type": "error", "message": "Reconnecting... 2/5 (x)"}),
+                json.dumps({"type": "error", "message": "Reconnecting... 3/5 (x)"}),
+                json.dumps({"type": "turn.completed"}),
+            ],
+            "node 'plan': agent output holds no agent message",
+        ),
+    ],
+    ids=["turn failed after error events", "error events without an agent message"],
+)
+def test_workgraph_takes_no_failure_message_from_a_codex_error_event(
     stdout_lines: list[str], expected_message: str
 ) -> None:
     with pytest.raises(NodeFailure) as failure:
