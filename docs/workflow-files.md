@@ -249,10 +249,12 @@ effort = "high"
 arguments = [
   "--skip-git-repo-check", "--sandbox", "workspace-write",
   "-c", 'sandbox_workspace_write.writable_roots=["{run_git_directory}", "{working_tree_git_directory}"]',
+  "-c", "features.unbounded_connection_retries=false",
 ]
 resume_arguments = [
   "--skip-git-repo-check", "-c", 'sandbox_mode="workspace-write"',
   "-c", 'sandbox_workspace_write.writable_roots=["{run_git_directory}", "{working_tree_git_directory}"]',
+  "-c", "features.unbounded_connection_retries=false",
 ]
 
 [nodes.review]
@@ -318,7 +320,7 @@ argument lists, because workgraph passes none of them itself.
 | Harness | Recommended arguments |
 | --- | --- |
 | Claude | `--permission-mode dontAsk`, `--disallowedTools ScheduleWakeup`, and `--settings` with `{"env": {"CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS": "1800000"}}` |
-| Codex | In `arguments`: `--skip-git-repo-check`, `--sandbox workspace-write`, and `-c sandbox_workspace_write.writable_roots=["{run_git_directory}", "{working_tree_git_directory}"]`. In `resume_arguments`: `--skip-git-repo-check`, `-c sandbox_mode="workspace-write"`, and the same `writable_roots` override. |
+| Codex | In `arguments`: `--skip-git-repo-check`, `--sandbox workspace-write`, and `-c sandbox_workspace_write.writable_roots=["{run_git_directory}", "{working_tree_git_directory}"]`. In `resume_arguments`: `--skip-git-repo-check`, `-c sandbox_mode="workspace-write"`, and the same `writable_roots` override. In both lists: `-c features.unbounded_connection_retries=false`. |
 | Pi | None |
 | Copilot | `--no-ask-user` and `--no-auto-update` |
 | Amp | `--no-ide` |

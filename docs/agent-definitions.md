@@ -95,6 +95,13 @@ The run input names a GitHub issue. Read it, implement it, write tests.
   makes `git add` and `git commit` work there. A Codex agent node under
   `workspace-write` whose override names the run git directory can write the
   run git directory, its hooks and its `config` included.
+- workgraph passes no connection retry override to Codex. Without one, Codex
+  retries a dropped connection to the model without a limit, and the spawn
+  does not exit while the network stays down. The recommended override
+  `-c features.unbounded_connection_retries=false`, in `arguments` and in
+  `resume_arguments`, bounds the retries. A connection drop longer than about
+  30 s then fails the Codex node run with `agent exited with code 1`. A
+  shorter connection drop does not fail the node run.
 - Copilot ignores the frontmatter `tools`, because workgraph writes the agent
   file without a `tools` key. workgraph passes no `--allow-tool` and no
   `--available-tools`. The workflow sets the tools of a Copilot node run with
