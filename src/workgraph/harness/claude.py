@@ -9,7 +9,6 @@ from typing import Any
 from rich.text import Text
 
 from workgraph.harness.harness import (
-    BACKGROUND_WAIT_LIMIT_SECONDS,
     AgentInvocation,
     NodeFailure,
     iter_jsonl_events,
@@ -35,12 +34,6 @@ def build_argv(invocation: AgentInvocation) -> Iterator[list[str]]:
             "prompt": agent_definition["prompt"],
         }
     }
-    claude_settings = {
-        "env": {"CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS": str(BACKGROUND_WAIT_LIMIT_SECONDS * 1000)}
-    }
-    # No --bare: bare mode reads no OAuth credentials, so agent nodes cannot
-    # authenticate for subscription users. Accepted cost: hooks and plugins
-    # load on every spawn.
     argv = [
         "claude",
         # -p with no prompt argument reads the prompt from stdin.
@@ -55,24 +48,14 @@ def build_argv(invocation: AgentInvocation) -> Iterator[list[str]]:
         json.dumps(agents),
         "--agent",
         invocation.agent_name,
-        "--permission-mode",
-        "dontAsk",
-        "--disallowedTools",
-        "ScheduleWakeup",
         "--model",
         invocation.model,
         "--effort",
         invocation.effort,
-        # The value bounds the wait for background agents and Monitor watches.
-        "--settings",
-        json.dumps(claude_settings),
     ]
-    allowed_tools = agent_definition.get("tools", invocation.allowed_tools)
-    if allowed_tools is not None:
-        argv += ["--allowedTools", allowed_tools]
     if invocation.session is not None:
-        # The node run continues the session in place.
         argv += ["--resume", invocation.session]
+    argv += invocation.spawn_arguments
     yield argv
 
 

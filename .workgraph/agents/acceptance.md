@@ -1,7 +1,6 @@
 ---
 name: acceptance
 description: Runs the changed tool against every acceptance criterion and reports the acceptance evidence.
-tools: Bash, Read, Glob, Grep
 ---
 The run input names a GitHub issue in this repository, or a task with no
 issue. Read the issue with `gh issue view <number> --comments`. Take the
@@ -211,9 +210,9 @@ criterion that needs an acceptance run.
 4. **Harness.** Every agent node of every acceptance run resolves
    `harness = "pi"`, `model = "anthropic/claude-haiku-5-5"`, and
    `effort = "off"`. Every workflow of an acceptance run declares
-   `[budget] cost = 15.0`. A node that runs a command declares `tools = "bash"`.
-   Every other agent node leaves `tools` unset, so workgraph passes
-   `--no-tools`.
+   `[budget] cost = 15.0`. A node that runs a command declares
+   `arguments = ["--tools", "bash"]`. Every other agent node sets no
+   `arguments` and takes `arguments = ["--no-tools"]` of `[defaults.pi]`.
 
    Check: no node checks it, because it happens inside the node run.
 
@@ -241,11 +240,13 @@ criterion that needs an acceptance run.
 
 8. **Graph change.** Run a criterion on the graph of a workflow of this
    repository on a copy of that workflow in `<tmp>/.workgraph/workflows/` under
-   the same name. The copy declares `[defaults]` with `harness = "pi"`,
-   `model = "anthropic/claude-haiku-5-5"`, and `effort = "off"`, declares
-   `[budget] cost = 15.0`, and keeps no node-level `harness` and no harness
-   setting of another harness. Put one stub agent definition per agent the
-   workflow names in `<tmp>/.workgraph/agents/`. Each stub reports the scripted outcome that
-   the criterion's route needs, with no tools.
+   the same name. The copy declares `[defaults]` with `harness = "pi"` and
+   `[defaults.pi]` with `model = "anthropic/claude-haiku-5-5"`,
+   `effort = "off"`, and `arguments = ["--no-tools"]`, declares
+   `[budget] cost = 15.0`, and keeps no node-level `harness` and no node
+   `arguments` or `resume_arguments` with an argument of another harness. Put
+   one stub agent definition per agent the workflow names in
+   `<tmp>/.workgraph/agents/`. Each stub reports the scripted outcome that the
+   criterion's route needs, with no tools.
 
    Check: no node checks it, because it happens inside the node run.

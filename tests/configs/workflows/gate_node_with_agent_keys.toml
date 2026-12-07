@@ -10,12 +10,11 @@ fail = "END"
 [nodes.approve]
 gate = "Ship it?"
 outcomes = ["pass"]
+harness = "claude"
 model = "opus"
-allowed_tools = "Read"
-sandbox = "read-only"
-web_search = false
-trust = false
-tools = "read"
+effort = "high"
+arguments = ["--verbose"]
+resume_arguments = ["--verbose"]
 
 [nodes.approve.limits]
 visits = 2

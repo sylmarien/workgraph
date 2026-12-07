@@ -2,9 +2,11 @@ start = "checks"
 
 [defaults]
 harness = "claude"
+access = []
+
+[defaults.claude]
 model = "opus"
 effort = "high"
-access = []
 
 [nodes.checks]
 map = ["lint", "review", "smoke"]

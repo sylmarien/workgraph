@@ -71,21 +71,26 @@ def read_argv(invocation: AgentInvocation) -> list[str]:
         return list(argv)
 
 
-def flag_values(argv: list[str], flag: str) -> list[str]:
-    """Return the value after each occurrence of the flag."""
-    return [argv[index + 1] for index, element in enumerate(argv[:-1]) if element == flag]
-
-
-def test_a_fresh_spawn_argv_names_the_agent_and_the_run_settings(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "arguments",
+    [[], ["--no-ask-user", "--allow-tool", "shell(git:*)"]],
+    ids=["empty list", "list with items"],
+)
+def test_a_fresh_copilot_argv_holds_the_arguments_of_workgraph_then_the_fresh_argument_list(
+    tmp_path: Path, arguments: list[str]
+) -> None:
     argv = read_argv(
-        build_invocation(outcomes=["done", "again"], agent_directory=tmp_path / "plan#1.agent")
+        build_invocation(
+            outcomes=["done", "again"],
+            agent_directory=tmp_path / "plan#1.agent",
+            arguments=arguments,
+            resume_arguments=["--resume-item"],
+        )
     )
     assert argv == [
         "copilot",
         "--output-format",
         "json",
-        "--no-ask-user",
-        "--no-auto-update",
         "--add-dir",
         str(tmp_path / "plan#1.agent"),
         "--agent",
@@ -94,6 +99,7 @@ def test_a_fresh_spawn_argv_names_the_agent_and_the_run_settings(tmp_path: Path)
         "mai-code-2-flash",
         "--reasoning-effort",
         "medium",
+        *arguments,
     ]
     agent_file = tmp_path / "plan#1.agent" / ".github" / "agents" / "planner.agent.md"
     assert agent_file.read_text() == build_agent_file_text("Plans the work.")
@@ -105,81 +111,26 @@ def test_the_prompt_is_not_an_argument(tmp_path: Path) -> None:
     assert "-p" not in argv and "--prompt" not in argv
 
 
-def test_allowed_tools_and_tools_pass_their_values_as_they_are(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "resume_arguments",
+    [[], ["--no-ask-user"]],
+    ids=["empty list", "list with items"],
+)
+def test_a_resumed_copilot_argv_holds_the_session_then_the_resume_argument_list(
+    tmp_path: Path, resume_arguments: list[str]
+) -> None:
     argv = read_argv(
         build_invocation(
-            allowed_tools="Bash,Read", tools="bash,view", agent_directory=tmp_path / "x.agent"
+            session="sess-1",
+            agent_directory=tmp_path / "x.agent",
+            arguments=["--fresh-item"],
+            resume_arguments=resume_arguments,
         )
     )
-    assert flag_values(argv, "--allow-tool") == ["Bash,Read"]
-    assert flag_values(argv, "--available-tools") == ["bash,view"]
-
-
-def test_no_tool_setting_adds_no_tool_flag(tmp_path: Path) -> None:
-    argv = read_argv(build_invocation(agent_directory=tmp_path / "x.agent"))
-    assert "--allow-tool" not in argv
-    assert "--available-tools" not in argv
-
-
-@pytest.mark.parametrize(
-    ("session", "expected_argv"),
-    [
-        pytest.param(
-            None,
-            [
-                "copilot",
-                "--output-format",
-                "json",
-                "--no-ask-user",
-                "--no-auto-update",
-                "--add-dir",
-                "plan#1.agent",
-                "--agent",
-                "planner",
-                "--model",
-                "mai-code-2-flash",
-                "--reasoning-effort",
-                "medium",
-            ],
-            id="fresh",
-        ),
-        pytest.param(
-            "sess-1",
-            [
-                "copilot",
-                "--output-format",
-                "json",
-                "--no-ask-user",
-                "--no-auto-update",
-                "--add-dir",
-                "plan#1.agent",
-                "--agent",
-                "planner",
-                "--model",
-                "mai-code-2-flash",
-                "--reasoning-effort",
-                "medium",
-                "--resume=sess-1",
-            ],
-            id="resumed",
-        ),
-    ],
-)
-def test_trust_changes_no_copilot_argv(
-    project: Path, session: str | None, expected_argv: list[str]
-) -> None:
-    assert read_argv(build_invocation(trust=True, session=session)) == expected_argv
-    assert read_argv(build_invocation(trust=False, session=session)) == expected_argv
-
-
-def test_a_resumed_spawn_repeats_the_flags_and_names_the_session(tmp_path: Path) -> None:
-    resumed = read_argv(build_invocation(session="sess-1", agent_directory=tmp_path / "x.agent"))
-    assert resumed == [
+    assert argv == [
         "copilot",
         "--output-format",
         "json",
-        "--no-ask-user",
-        "--no-auto-update",
         "--add-dir",
         str(tmp_path / "x.agent"),
         "--agent",
@@ -189,17 +140,37 @@ def test_a_resumed_spawn_repeats_the_flags_and_names_the_session(tmp_path: Path)
         "--reasoning-effort",
         "medium",
         "--resume=sess-1",
+        *resume_arguments,
     ]
 
 
-def test_the_agent_file_holds_the_prompt_and_the_outcome_schema_without_tools(
+def test_workgraph_leaves_the_frontmatter_tools_out_of_the_copilot_argv_and_the_agent_file(
     tmp_path: Path,
 ) -> None:
-    read_argv(
+    argv = read_argv(
         build_invocation(
-            outcomes=["done", "again"], allowed_tools="Bash", tools="bash", agent_directory=tmp_path
+            outcomes=["done", "again"],
+            agent_definition={
+                "description": "Plans the work.",
+                "prompt": "You are the planner.",
+                "tools": "bash",
+            },
+            agent_directory=tmp_path,
         )
     )
+    assert argv == [
+        "copilot",
+        "--output-format",
+        "json",
+        "--add-dir",
+        str(tmp_path),
+        "--agent",
+        "planner",
+        "--model",
+        "mai-code-2-flash",
+        "--reasoning-effort",
+        "medium",
+    ]
     agent_file = tmp_path / ".github" / "agents" / "planner.agent.md"
     assert agent_file.read_text() == build_agent_file_text("Plans the work.")
 

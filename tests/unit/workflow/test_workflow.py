@@ -3,6 +3,7 @@
 import math
 from dataclasses import astuple
 from pathlib import Path
+from typing import Any
 
 import pytest
 import tomlkit
@@ -56,110 +57,55 @@ def test_every_accepted_harness_loads(project: Path, harness_name: str) -> None:
     assert load_workflow("valid", Path())["defaults"]["harness"] == harness_name
 
 
+def test_a_workflow_loads_with_a_harness_table_for_each_harness(project: Path) -> None:
+    write_workflow(project, "harness_tables")
+    workflow = load_workflow("harness_tables", Path())
+    assert workflow["defaults"] == {
+        "harness": "claude",
+        "access": ["cache"],
+        "claude": {
+            "model": "opus",
+            "effort": "high",
+            "arguments": ["--model", "sonnet", "", '{"a": 1} {other}'],
+            "resume_arguments": [],
+        },
+        "codex": {
+            "model": "gpt-6.2-sol",
+            "effort": "medium",
+            "arguments": ["--skip-git-repo-check"],
+            "resume_arguments": ["-c", 'sandbox_mode="workspace-write"'],
+        },
+        "pi": {
+            "model": "pi-model",
+            "effort": "low",
+            "arguments": ["--no-tools"],
+            "resume_arguments": ["--tools", "bash"],
+        },
+        "copilot": {
+            "model": "copilot-model",
+            "effort": "xhigh",
+            "arguments": ["--no-ask-user"],
+            "resume_arguments": ["--no-auto-update"],
+        },
+        "amp": {
+            "model": "smart",
+            "effort": "high",
+            "arguments": ["--no-ide"],
+            "resume_arguments": ["--no-ide", "--mcp-config", "{}"],
+        },
+    }
+    assert workflow["nodes"]["build"]["arguments"] == ["", '{"b": 2}']
+    assert workflow["nodes"]["build"]["resume_arguments"] == []
+
+
 def test_a_node_selects_a_harness_over_the_default(project: Path) -> None:
-    write_workflow(project, "codex_settings", {"defaults.harness": "claude"})
-    assert load_workflow("codex_settings", Path())["nodes"]["plan"]["harness"] == "codex"
-
-
-@pytest.mark.parametrize("trust", [True, False])
-@pytest.mark.parametrize("on_node", [False, True])
-def test_a_codex_trust_setting_loads_in_defaults_and_on_a_node(
-    project: Path, trust: bool, on_node: bool
-) -> None:
-    if on_node:
-        write_workflow(project, "codex_settings", {"nodes.plan.trust": trust})
-    else:
-        write_workflow(
-            project, "codex_settings", {"defaults.trust": trust, "nodes.plan.trust": None}
-        )
-    workflow = load_workflow("codex_settings", Path())
-    assert (workflow["nodes"]["plan"] if on_node else workflow["defaults"])["trust"] is trust
-
-
-@pytest.mark.parametrize(
-    ("name", "setting", "owners", "harness", "other_settings", "node_overrides"),
-    [
-        ("claude_settings", "allowed_tools", "'claude' or 'copilot'", "codex", (), {}),
-        ("claude_settings", "allowed_tools", "'claude' or 'copilot'", "pi", (), {}),
-        ("claude_settings", "allowed_tools", "'claude' or 'copilot'", "amp", (), {}),
-        ("codex_settings", "sandbox", "'codex'", "claude", ("web_search", "trust"), {}),
-        ("codex_settings", "sandbox", "'codex'", "pi", ("web_search", "trust"), {}),
-        ("codex_settings", "sandbox", "'codex'", "copilot", ("web_search", "trust"), {}),
-        ("codex_settings", "sandbox", "'codex'", "amp", ("web_search", "trust"), {}),
-        ("codex_settings", "web_search", "'codex'", "claude", ("sandbox", "trust"), {}),
-        ("codex_settings", "web_search", "'codex'", "pi", ("sandbox", "trust"), {}),
-        ("codex_settings", "web_search", "'codex'", "copilot", ("sandbox", "trust"), {}),
-        ("codex_settings", "web_search", "'codex'", "amp", ("sandbox", "trust"), {}),
-        ("codex_settings", "trust", "'codex'", "claude", ("sandbox", "web_search"), {}),
-        ("codex_settings", "trust", "'codex'", "pi", ("sandbox", "web_search"), {}),
-        ("codex_settings", "trust", "'codex'", "copilot", ("sandbox", "web_search"), {}),
-        ("codex_settings", "trust", "'codex'", "amp", ("sandbox", "web_search"), {}),
-        ("pi_settings", "tools", "'pi' or 'copilot'", "claude", (), {}),
-        ("pi_settings", "tools", "'pi' or 'copilot'", "codex", (), {}),
-        ("pi_settings", "tools", "'pi' or 'copilot'", "amp", (), {}),
-        pytest.param(
-            "codex_settings",
-            "trust",
-            "'codex'",
-            "copilot",
-            ("sandbox", "web_search"),
-            {"nodes.plan.trust": True},
-            id="trust-true-on-copilot",
-        ),
-    ],
-)
-@pytest.mark.parametrize("harness_on_node", [False, True])
-def test_agent_rejects_another_harness_setting(
-    project: Path,
-    name: str,
-    setting: str,
-    owners: str,
-    harness: str,
-    other_settings: tuple[str, ...],
-    node_overrides: dict[str, object],
-    harness_on_node: bool,
-) -> None:
-    overrides: dict[str, object] = {f"nodes.plan.{other}": None for other in other_settings}
-    overrides |= node_overrides
-    if harness_on_node:
-        overrides["nodes.plan.harness"] = harness
-    else:
-        overrides |= {"defaults.harness": harness, "nodes.plan.harness": None}
-    write_workflow(project, name, overrides)
-    with pytest.raises(WorkflowError) as error:
-        load_workflow(name, Path())
-    assert str(error.value) == (
-        f"{name}: node 'plan': '{setting}' belongs to harness {owners}, "
-        f"but the node uses '{harness}'"
-    )
-
-
-@pytest.mark.parametrize(
-    ("name", "setting", "value", "node_settings"),
-    [
-        ("claude_settings", "allowed_tools", "Bash,Read", ("harness", "allowed_tools")),
-        ("pi_settings", "tools", "bash,view", ("harness", "tools")),
-    ],
-)
-def test_a_copilot_node_takes_the_settings_of_copilot_and_its_owners(
-    project: Path, name: str, setting: str, value: object, node_settings: tuple[str, ...]
-) -> None:
-    overrides: dict[str, object] = {f"nodes.plan.{key}": None for key in node_settings}
-    overrides |= {"defaults.harness": "copilot", f"defaults.{setting}": value}
-    write_workflow(project, name, overrides)
-    workflow = load_workflow(name, Path())
-    settings = resolve_agent_settings(workflow["nodes"]["plan"], workflow["defaults"])
-    assert settings["harness"] == "copilot"
-    assert settings[setting] == value
-
-
-def test_a_trust_default_reaches_no_copilot_node(project: Path) -> None:
-    write_workflow(project, "rework", {"defaults.harness": "copilot", "defaults.trust": True})
-    workflow = load_workflow("rework", Path())
-    assert workflow["defaults"]["trust"] is True
-    settings = resolve_agent_settings(workflow["nodes"]["plan"], workflow["defaults"])
-    assert settings["harness"] == "copilot"
-    assert "trust" not in settings
+    write_workflow(project, "mixed_harnesses")
+    workflow = load_workflow("mixed_harnesses", Path())
+    assert workflow["defaults"]["harness"] == "claude"
+    assert {
+        node_name: node_definition.get("harness")
+        for node_name, node_definition in workflow["nodes"].items()
+    } == {"plan": None, "build": "codex", "review": "pi", "document": "copilot", "ship": "amp"}
 
 
 FAN_MERMAID = """\
@@ -191,13 +137,54 @@ def test_gate_workflow_renders_a_hexagon(project: Path) -> None:
     assert render_mermaid(load_workflow("gated", Path())) == GATED_MERMAID
 
 
-AGENT_KEYS = ("outcomes", "model", "allowed_tools", "sandbox", "web_search", "trust", "tools")
+TOOL_PERMISSION_AND_SANDBOX_VALUES = {
+    "tools": "read",
+    "allowed_tools": "Read",
+    "sandbox": "read-only",
+    "web_search": False,
+    "trust": False,
+}
+# The table of the agents workflow: its label in the message, its override path, and its keys.
+AGENTS_WORKFLOW_TABLES: dict[str, tuple[str, dict[str, Any]]] = {
+    "[defaults]": (
+        "defaults",
+        {"harness": "claude", "access": [], "claude": {"model": "opus", "effort": "high"}},
+    ),
+    **{
+        f"[defaults.{harness_name}]": (
+            f"defaults.{harness_name}",
+            {"model": "opus", "effort": "high"},
+        )
+        for harness_name in ("claude", "codex", "pi", "copilot", "amp")
+    },
+    "node 'plan'": (
+        "nodes.plan",
+        {"agent": "planner", "outcomes": ["done"], "transitions": {"done": "END"}},
+    ),
+}
+
+
+@pytest.mark.parametrize("key", TOOL_PERMISSION_AND_SANDBOX_VALUES)
+@pytest.mark.parametrize("table_label", AGENTS_WORKFLOW_TABLES)
+def test_load_rejects_a_tool_permission_or_sandbox_key_in_defaults_a_harness_table_and_an_agent_node(
+    project: Path, table_label: str, key: str
+) -> None:
+    table_path, table_keys = AGENTS_WORKFLOW_TABLES[table_label]
+    table_with_key = {**table_keys, key: TOOL_PERMISSION_AND_SANDBOX_VALUES[key]}
+    write_workflow(project, "agents", {table_path: table_with_key})
+    with pytest.raises(WorkflowError) as error:
+        load_workflow("agents", Path())
+    assert str(error.value) == f"agents: {table_label}: unknown key '{key}'"
+
+
+AGENT_KEYS = ("outcomes", "harness", "model", "effort", "arguments", "resume_arguments")
 
 
 @pytest.mark.parametrize(
     ("name", "node_name", "kind", "key"),
     [
         *(("command_node_with_agent_keys", "check", "command", key) for key in AGENT_KEYS),
+        *(("script_node_with_agent_keys", "check", "command", key) for key in AGENT_KEYS),
         *(("map_node_with_agent_keys", "checks", "map", key) for key in AGENT_KEYS),
         *(("gate_node_with_agent_keys", "approve", "gate", key) for key in (*AGENT_KEYS, "limits")),
     ],
@@ -282,6 +269,349 @@ def test_resolve_access_takes_the_node_value_over_the_defaults_and_lists_each_na
         )
         == expected_access
     )
+
+
+@pytest.mark.parametrize(
+    ("node_settings", "defaults", "expected_settings"),
+    [
+        pytest.param(
+            {"harness": "claude", "model": "node-model", "effort": "node-effort"},
+            {
+                "harness": "claude",
+                "claude": {"model": "table-model", "effort": "table-effort"},
+            },
+            {
+                "harness": "claude",
+                "model": "node-model",
+                "effort": "node-effort",
+                "arguments": [],
+                "resume_arguments": [],
+            },
+            id="node-values",
+        ),
+        pytest.param(
+            {},
+            {
+                "harness": "claude",
+                "claude": {"model": "table-model", "effort": "table-effort"},
+            },
+            {
+                "harness": "claude",
+                "model": "table-model",
+                "effort": "table-effort",
+                "arguments": [],
+                "resume_arguments": [],
+            },
+            id="harness-table-values",
+        ),
+        pytest.param(
+            {"model": "node-model"},
+            {
+                "harness": "claude",
+                "claude": {"model": "table-model", "effort": "table-effort"},
+            },
+            {
+                "harness": "claude",
+                "model": "node-model",
+                "effort": "table-effort",
+                "arguments": [],
+                "resume_arguments": [],
+            },
+            id="node-model-takes-the-effort-of-the-harness-table",
+        ),
+        pytest.param(
+            {"harness": "codex"},
+            {
+                "harness": "claude",
+                "claude": {"model": "claude-table-model", "effort": "claude-table-effort"},
+                "codex": {"model": "codex-table-model", "effort": "codex-table-effort"},
+            },
+            {
+                "harness": "codex",
+                "model": "codex-table-model",
+                "effort": "codex-table-effort",
+                "arguments": [],
+                "resume_arguments": [],
+            },
+            id="node-harness-selects-its-harness-table",
+        ),
+        pytest.param(
+            {},
+            {
+                "harness": "claude",
+                "codex": {"model": "codex-table-model", "effort": "codex-table-effort"},
+            },
+            {
+                "harness": "claude",
+                "model": None,
+                "effort": None,
+                "arguments": [],
+                "resume_arguments": [],
+            },
+            id="harness-table-of-another-harness-does-not-apply",
+        ),
+        pytest.param(
+            {"harness": "access"},
+            {
+                "harness": "claude",
+                "access": ["cache"],
+                "claude": {"model": "table-model", "effort": "table-effort"},
+            },
+            {
+                "harness": "access",
+                "model": None,
+                "effort": None,
+                "arguments": [],
+                "resume_arguments": [],
+            },
+            id="unsupported-harness-resolves-no-harness-table",
+        ),
+    ],
+)
+def test_resolve_agent_settings_takes_each_key_from_the_node_else_from_the_harness_table_of_its_harness(
+    node_settings: Any, defaults: Any, expected_settings: dict[str, Any]
+) -> None:
+    node_definition = NodeDefinition(agent="planner", outcomes=["done"], transitions={}, limits={})
+    node_definition.update(node_settings)
+    assert resolve_agent_settings(node_definition, defaults) == expected_settings
+
+
+@pytest.mark.parametrize(
+    ("node_settings", "defaults", "expected_settings"),
+    [
+        pytest.param(
+            {
+                "arguments": ["--node-first", "node-value"],
+                "model": "node-model",
+                "effort": "node-effort",
+            },
+            {
+                "harness": "claude",
+                "claude": {
+                    "model": "table-model",
+                    "effort": "table-effort",
+                    "arguments": ["--table-first", "table-value"],
+                },
+            },
+            {
+                "harness": "claude",
+                "model": "node-model",
+                "effort": "node-effort",
+                "arguments": ["--node-first", "node-value"],
+                "resume_arguments": ["--node-first", "node-value"],
+            },
+            id="node-list",
+        ),
+        pytest.param(
+            {"arguments": []},
+            {
+                "harness": "claude",
+                "claude": {
+                    "model": "table-model",
+                    "effort": "table-effort",
+                    "arguments": ["--table-first", "table-value"],
+                },
+            },
+            {
+                "harness": "claude",
+                "model": "table-model",
+                "effort": "table-effort",
+                "arguments": [],
+                "resume_arguments": [],
+            },
+            id="empty-node-list",
+        ),
+        pytest.param(
+            {"resume_arguments": ["--node-resume"], "model": "node-model"},
+            {
+                "harness": "claude",
+                "claude": {
+                    "effort": "table-effort",
+                    "arguments": ["--table-first", "table-value"],
+                    "resume_arguments": ["--table-resume"],
+                },
+            },
+            {
+                "harness": "claude",
+                "model": "node-model",
+                "effort": "table-effort",
+                "arguments": ["--table-first", "table-value"],
+                "resume_arguments": ["--node-resume"],
+            },
+            id="node-resume-list-alone",
+        ),
+        pytest.param(
+            {
+                "arguments": ["--node-fresh"],
+                "resume_arguments": ["--node-resume"],
+                "effort": "node-effort",
+            },
+            {
+                "harness": "claude",
+                "claude": {
+                    "model": "table-model",
+                    "effort": "table-effort",
+                    "arguments": ["--table-fresh"],
+                    "resume_arguments": ["--table-resume"],
+                },
+            },
+            {
+                "harness": "claude",
+                "model": "table-model",
+                "effort": "node-effort",
+                "arguments": ["--node-fresh"],
+                "resume_arguments": ["--node-resume"],
+            },
+            id="node-resume-list",
+        ),
+        pytest.param(
+            {"arguments": ["--node-fresh"]},
+            {
+                "harness": "claude",
+                "claude": {
+                    "arguments": ["--table-fresh"],
+                    "resume_arguments": ["--table-resume"],
+                },
+            },
+            {
+                "harness": "claude",
+                "model": None,
+                "effort": None,
+                "arguments": ["--node-fresh"],
+                "resume_arguments": ["--node-fresh"],
+            },
+            id="node-fresh-list-over-harness-table-resume-list",
+        ),
+        pytest.param(
+            {},
+            {
+                "harness": "claude",
+                "claude": {
+                    "model": "table-model",
+                    "effort": "table-effort",
+                    "arguments": ["--table-fresh"],
+                    "resume_arguments": ["--table-resume"],
+                },
+            },
+            {
+                "harness": "claude",
+                "model": "table-model",
+                "effort": "table-effort",
+                "arguments": ["--table-fresh"],
+                "resume_arguments": ["--table-resume"],
+            },
+            id="harness-table-resume-list",
+        ),
+        pytest.param(
+            {},
+            {
+                "harness": "claude",
+                "claude": {"model": "table-model", "arguments": ["--table-fresh"]},
+                "codex": {
+                    "model": "codex-table-model",
+                    "effort": "codex-table-effort",
+                    "arguments": ["--codex-fresh"],
+                    "resume_arguments": ["--codex-resume"],
+                },
+            },
+            {
+                "harness": "claude",
+                "model": "table-model",
+                "effort": None,
+                "arguments": ["--table-fresh"],
+                "resume_arguments": ["--table-fresh"],
+            },
+            id="harness-table-fresh-list",
+        ),
+        pytest.param(
+            {
+                "arguments": ["--node-fresh"],
+                "resume_arguments": [],
+                "effort": "node-effort",
+            },
+            {
+                "harness": "claude",
+                "claude": {
+                    "model": "table-model",
+                    "arguments": ["--table-fresh"],
+                    "resume_arguments": ["--table-resume"],
+                },
+            },
+            {
+                "harness": "claude",
+                "model": "table-model",
+                "effort": "node-effort",
+                "arguments": ["--node-fresh"],
+                "resume_arguments": [],
+            },
+            id="empty-node-resume-list",
+        ),
+        pytest.param(
+            {"arguments": []},
+            {
+                "harness": "claude",
+                "claude": {
+                    "arguments": ["--table-fresh"],
+                    "resume_arguments": ["--table-resume"],
+                },
+            },
+            {
+                "harness": "claude",
+                "model": None,
+                "effort": None,
+                "arguments": [],
+                "resume_arguments": [],
+            },
+            id="empty-node-fresh-list-over-harness-table-resume-list",
+        ),
+        pytest.param(
+            {},
+            {
+                "harness": "claude",
+                "claude": {
+                    "effort": "table-effort",
+                    "arguments": ["--table-fresh"],
+                    "resume_arguments": [],
+                },
+            },
+            {
+                "harness": "claude",
+                "model": None,
+                "effort": "table-effort",
+                "arguments": ["--table-fresh"],
+                "resume_arguments": [],
+            },
+            id="empty-harness-table-resume-list",
+        ),
+        pytest.param(
+            {},
+            {
+                "harness": "claude",
+                "claude": {"model": "table-model", "effort": "table-effort"},
+                "codex": {
+                    "model": "codex-table-model",
+                    "effort": "codex-table-effort",
+                    "arguments": ["--codex-fresh"],
+                    "resume_arguments": ["--codex-resume"],
+                },
+            },
+            {
+                "harness": "claude",
+                "model": "table-model",
+                "effort": "table-effort",
+                "arguments": [],
+                "resume_arguments": [],
+            },
+            id="no-list",
+        ),
+    ],
+)
+def test_resolve_agent_settings_takes_the_fresh_and_the_resume_argument_list_from_the_first_list_that_is_set(
+    node_settings: Any, defaults: Any, expected_settings: dict[str, Any]
+) -> None:
+    node_definition = NodeDefinition(agent="planner", outcomes=["done"], transitions={}, limits={})
+    node_definition.update(node_settings)
+    assert resolve_agent_settings(node_definition, defaults) == expected_settings
 
 
 START_DECLARED_SECOND_MERMAID = """\
@@ -678,6 +1008,9 @@ PASS_AND_FAIL_TO_END = {"pass": "END", "fail": "END"}
 MISSING_SCRIPT_MESSAGE = (
     f"'script': script 'ghost' not found in .workgraph/scripts {LEVELS_MESSAGE}"
 )
+CLAUDE_TABLE = {"model": "opus", "effort": "high"}
+PLAN_NODE = {"agent": "planner", "outcomes": ["done"], "transitions": {"done": "END"}}
+VALUES_THAT_ARE_NOT_A_LIST_OF_STRINGS = ("--x", ["--x", 1], [["--x"]])
 
 INVALID_WORKFLOWS = [
     pytest.param(
@@ -861,9 +1194,27 @@ INVALID_WORKFLOWS = [
     ),
     pytest.param(
         "agents",
-        {"defaults.effort": None},
-        "node 'plan': 'effort' is set neither on the node nor in [defaults]",
-        id="unresolved-setting",
+        {"defaults.claude.model": None},
+        "node 'plan': 'model' is set neither on the node nor in [defaults.claude]",
+        id="unresolved-model",
+    ),
+    pytest.param(
+        "agents",
+        {"defaults.claude.effort": None},
+        "node 'plan': 'effort' is set neither on the node nor in [defaults.claude]",
+        id="unresolved-effort",
+    ),
+    pytest.param(
+        "agent_then_command",
+        {"defaults.harness": "codex"},
+        "node 'review': 'model' is set neither on the node nor in [defaults.codex]",
+        id="model-only-in-another-harness-table",
+    ),
+    pytest.param(
+        "agents",
+        {"defaults.harness": None},
+        "node 'plan': 'harness' is set neither on the node nor in [defaults]",
+        id="unresolved-harness",
     ),
     pytest.param(
         "agents",
@@ -871,6 +1222,13 @@ INVALID_WORKFLOWS = [
         "node 'plan': harness 'bogus' is not supported; accepted: "
         "'claude', 'codex', 'pi', 'copilot', 'amp'",
         id="unsupported-harness",
+    ),
+    pytest.param(
+        "agents",
+        {"defaults.harness": "access"},
+        "node 'plan': harness 'access' is not supported; accepted: "
+        "'claude', 'codex', 'pi', 'copilot', 'amp'",
+        id="harness-named-like-a-defaults-key",
     ),
     pytest.param(
         "minimal",
@@ -1099,11 +1457,58 @@ INVALID_WORKFLOWS = [
         "[defaults]: unknown key 'timeout'",
         id="unknown-defaults-key",
     ),
+    *(
+        pytest.param(
+            "agents",
+            {"defaults": {"harness": "claude", key: "opus", "claude": CLAUDE_TABLE}},
+            f"[defaults]: unknown key '{key}'",
+            id=f"{key}-in-defaults",
+        )
+        for key in ("model", "effort")
+    ),
     pytest.param(
         "agents",
-        {"defaults.model": 1},
-        "[defaults]: 'model' must be a string",
-        id="non-string-default-model",
+        {"defaults": {"harness": "claude", "claude": CLAUDE_TABLE, "bogus": CLAUDE_TABLE}},
+        "[defaults]: unknown key 'bogus'",
+        id="unknown-harness-table",
+    ),
+    pytest.param(
+        "agents",
+        {"defaults.claude": "opus"},
+        "[defaults]: 'claude' must be a table",
+        id="scalar-harness-table",
+    ),
+    pytest.param(
+        "agents",
+        {"defaults.claude": {**CLAUDE_TABLE, "timeout": 5}},
+        "[defaults.claude]: unknown key 'timeout'",
+        id="unknown-harness-table-key",
+    ),
+    pytest.param(
+        "agents",
+        {"defaults.claude.model": 1},
+        "[defaults.claude]: 'model' must be a string",
+        id="non-string-harness-table-model",
+    ),
+    *(
+        pytest.param(
+            "agents",
+            {"defaults.claude": {**CLAUDE_TABLE, key: value}},
+            f"[defaults.claude]: '{key}' must be a list of strings",
+            id=f"{key}-{value!r}-in-harness-table",
+        )
+        for key in ("arguments", "resume_arguments")
+        for value in VALUES_THAT_ARE_NOT_A_LIST_OF_STRINGS
+    ),
+    *(
+        pytest.param(
+            "agents",
+            {"nodes.plan": {**PLAN_NODE, key: value}},
+            f"node 'plan': '{key}' must be a list of strings",
+            id=f"{key}-{value!r}-on-node",
+        )
+        for key in ("arguments", "resume_arguments")
+        for value in VALUES_THAT_ARE_NOT_A_LIST_OF_STRINGS
     ),
     pytest.param(
         "agents",
@@ -1121,22 +1526,10 @@ INVALID_WORKFLOWS = [
         for outcomes in ("done", ["done", 1], ["done", ""], ["done", "done"], [["done"]])
     ),
     pytest.param(
-        "claude_settings",
-        {"nodes.plan.model": 1},
+        "agents",
+        {"nodes.plan": {**PLAN_NODE, "model": 1}},
         "node 'plan': 'model' must be a string",
         id="non-string-node-model",
-    ),
-    pytest.param(
-        "codex_settings",
-        {"defaults.trust": "true"},
-        "[defaults]: 'trust' must be a boolean",
-        id="string-default-trust",
-    ),
-    pytest.param(
-        "codex_settings",
-        {"nodes.plan.trust": "true"},
-        "node 'plan': 'trust' must be a boolean",
-        id="string-node-trust",
     ),
     *(
         pytest.param(

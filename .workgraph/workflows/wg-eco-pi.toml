@@ -9,12 +9,15 @@ start = "claim"
 
 [defaults]
 harness = "pi"
+
+[defaults.pi]
 model = "anthropic/claude-opus-5-5"
 effort = "high"
+arguments = ["--no-tools"]
 
 [nodes.claim]
 agent = "claim"
-tools = "read,bash,grep,find,ls"
+arguments = ["--tools", "read,bash,grep,find,ls"]
 model = "anthropic/claude-sonnet-5-5"
 effort = "low"
 outcomes = ["done", "blocked"]
@@ -26,7 +29,7 @@ blocked = "ESCALATE"
 
 [nodes.dispatch]
 agent = "dispatch"
-tools = "read,bash,grep,find,ls"
+arguments = ["--tools", "read,bash,grep,find,ls"]
 model = "anthropic/claude-sonnet-5-5"
 effort = "medium"
 outcomes = ["defect", "change"]
@@ -38,7 +41,7 @@ change = "design"
 
 [nodes.diagnose]
 agent = "diagnose"
-tools = "read,bash,edit,write,grep,find,ls"
+arguments = ["--tools", "read,bash,edit,write,grep,find,ls"]
 effort = "xhigh"
 outcomes = ["done", "blocked"]
 access = ["system", "pi", "tree-rw", "git-ro", "github-issues", "uv", "podman"]
@@ -65,7 +68,7 @@ fail = "design"
 
 [nodes.design]
 agent = "design"
-tools = "read,bash,grep,find,ls"
+arguments = ["--tools", "read,bash,grep,find,ls"]
 effort = "xhigh"
 store = "design"
 outcomes = ["done"]
@@ -83,7 +86,7 @@ reject = "design"
 
 [nodes.plan]
 agent = "plan"
-tools = "read,bash,grep,find,ls"
+arguments = ["--tools", "read,bash,grep,find,ls"]
 effort = "xhigh"
 store = "plan"
 read = ["design"]
@@ -109,7 +112,7 @@ fail = "plan"
 
 [nodes.implement]
 agent = "implement"
-tools = "read,bash,edit,write,grep,find,ls"
+arguments = ["--tools", "read,bash,edit,write,grep,find,ls"]
 model = "anthropic/claude-sonnet-5-5"
 effort = "xhigh"
 read = ["design", "plan"]
@@ -144,7 +147,7 @@ fail = "implement"
 
 [nodes.acceptance]
 agent = "acceptance"
-tools = "read,bash,grep,find,ls"
+arguments = ["--tools", "read,bash,grep,find,ls"]
 read = ["design", "reply"]
 store = "acceptance"
 outcomes = ["pass", "fail", "stale"]
@@ -196,7 +199,7 @@ LIMIT = "summary"
 
 [nodes.spec-review]
 agent = "spec-review"
-tools = "read,bash,grep,find,ls"
+arguments = ["--tools", "read,bash,grep,find,ls"]
 read = ["design", "reply"]
 store = "spec-review"
 outcomes = ["pass", "fail", "stale"]
@@ -207,7 +210,7 @@ stale = "ESCALATE"
 
 [nodes.standards-review]
 agent = "standards-review"
-tools = "read,bash,grep,find,ls"
+arguments = ["--tools", "read,bash,grep,find,ls"]
 read = ["design", "reply"]
 store = "standards-review"
 outcomes = ["pass", "fail", "stale"]
@@ -218,7 +221,7 @@ stale = "ESCALATE"
 
 [nodes.overengineering-review]
 agent = "overengineering-review"
-tools = "read,bash,grep,find,ls"
+arguments = ["--tools", "read,bash,grep,find,ls"]
 read = ["design", "reply"]
 store = "overengineering-review"
 outcomes = ["pass", "fail", "stale"]
@@ -229,7 +232,7 @@ stale = "ESCALATE"
 
 [nodes.test-review]
 agent = "test-review"
-tools = "read,bash,grep,find,ls"
+arguments = ["--tools", "read,bash,grep,find,ls"]
 read = ["design", "reply"]
 store = "test-review"
 outcomes = ["pass", "fail", "stale"]
@@ -251,7 +254,7 @@ done = "pr"
 
 [nodes.pr]
 agent = "pr"
-tools = "read,bash,grep,find,ls"
+arguments = ["--tools", "read,bash,grep,find,ls"]
 model = "anthropic/claude-sonnet-5-5"
 effort = "medium"
 read = ["design", "acceptance", "reply"]

@@ -29,9 +29,9 @@ SPAWN_VARIABLES: dict[str, str] = {}
 def build_argv(invocation: AgentInvocation) -> Iterator[list[str]]:
     """Yield the argv that runs the agent through the Pi CLI.
 
-    A resumed spawn passes every flag of a fresh one, because Pi rebuilds the system prompt
-    from the flags on every run. Pi reads the prompt from stdin and trims its leading and
-    trailing whitespace.
+    The argv holds the arguments of workgraph, then `--session` on a resumed spawn, then the
+    items of the argument list of the spawn. Pi reads the prompt from stdin and trims its
+    leading and trailing whitespace.
     """
     argv = [
         "pi",
@@ -45,10 +45,10 @@ def build_argv(invocation: AgentInvocation) -> Iterator[list[str]]:
         invocation.agent_definition["prompt"],
         "--append-system-prompt",
         OUTCOME_INSTRUCTION + json.dumps(invocation.outcome_schema),
-        *(["--no-tools"] if invocation.tools is None else ["--tools", invocation.tools]),
     ]
     if invocation.session is not None:
         argv += ["--session", invocation.session]
+    argv += invocation.spawn_arguments
     yield argv
 
 

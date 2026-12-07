@@ -6,6 +6,8 @@ time_soft = 60
 
 [defaults]
 harness = "claude"
+
+[defaults.claude]
 model = "opus"
 effort = "high"
 

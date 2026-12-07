@@ -22,13 +22,47 @@ graph:
 - `wg-eco-opus` declares the same graph and models as `wg-eco`, except that
   `implement` runs on Opus at `high`.
 - `wg-eco-pi` declares the same graph and models as `wg-eco`, with every agent
-  node on Pi. Each Pi node names its tools in `tools`: `diagnose` and
-  `implement` get `read,bash,edit,write,grep,find,ls`, the other agent nodes
-  get `read,bash,grep,find,ls`, and `summary` gets no tools. Each Pi node
-  declares the `pi` access group instead of `claude`, and the models carry the
-  `anthropic/` provider prefix. The `implement` sub-agents run on the model and
-  effort of `implement` in `wg-eco-pi`, Sonnet at `xhigh`, which the agent
-  definition states.
+  node on Pi. Each Pi node declares the `pi` access group instead of `claude`,
+  and the models carry the `anthropic/` provider prefix. The `implement`
+  sub-agents run on the model and effort of `implement` in `wg-eco-pi`, Sonnet
+  at `xhigh`, which the agent definition states.
+- `wg-amp` declares the same graph as `wg`, with every agent node on Amp. It
+  runs every agent node on Sonnet 5.5 at `medium` effort.
+
+`acceptance-run` declares another graph. It runs an agent node, a command node,
+a gate node, and a map node of two agent nodes on Pi with Haiku 5.5.
+
+Each of the six workflows sets the `model` and the `effort` in the
+[harness table](#harness-tables-and-argument-lists) of its harness. A node sets
+its own `model` or `effort` where it differs from the table. The workflows pass
+the tools and the permissions of their agent nodes in argument lists:
+
+- `wg`, `wg-eco`, and `wg-eco-opus` set these `arguments` in
+  `[defaults.claude]`: `--permission-mode dontAsk`,
+  `--disallowedTools ScheduleWakeup`, and `--settings` with
+  `{"env": {"CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS": "1800000"}}`. Each agent
+  node except `summary` sets `arguments` with these three arguments and
+  `--allowedTools` with the tools of its agent: `Bash` for `claim`,
+  `Bash, Read, Edit, Write, Glob, Grep` for `diagnose`,
+  `Bash, Read, Edit, Write, Glob, Grep, Agent` for `implement`, and
+  `Bash, Read, Glob, Grep` for the other agent nodes. The `summary` node sets no
+  `arguments`, so it takes the list of the harness table and passes no
+  `--allowedTools`.
+- `wg-eco-pi` and `acceptance-run` set `arguments = ["--no-tools"]` in
+  `[defaults.pi]`. In `wg-eco-pi`, each agent node except `summary` sets
+  `arguments = ["--tools", "<tools>"]`: `<tools>` is
+  `read,bash,edit,write,grep,find,ls` for `diagnose` and `implement`, and
+  `read,bash,grep,find,ls` for the other agent nodes. The `summary` node takes
+  the list of the harness table and runs with no tools. In `acceptance-run`,
+  the `verify` node sets `arguments = ["--tools", "bash"]`, and the other agent
+  nodes run with no tools.
+- `wg-amp` sets `arguments = ["--no-ide"]` in `[defaults.amp]`, and no node
+  sets `arguments`.
+- A node list replaces the list of the harness table, so each node list of
+  `wg`, `wg-eco`, and `wg-eco-opus` repeats the three arguments of the harness
+  table.
+- No workflow sets `resume_arguments`, so a resumed spawn takes the same items
+  as a fresh spawn.
 
 The `claim` node runs first in `wg`, `wg-eco`, `wg-eco-opus`, `wg-eco-pi`, and
 `wg-amp`. When the run input names an issue without an assignee, it assigns the
@@ -98,8 +132,10 @@ below uses two nodes.
 description = "Implements a change."  # optional free text for list-workflows
 start = "implement"          # entry node, required
 
-[defaults]                   # per-node settings, overridable on each agent node
+[defaults]                   # the harness and the harness tables, overridable on each agent node
 harness = "claude"           # "claude", "codex", "pi", "copilot", or "amp"
+
+[defaults.claude]            # the harness table of Claude
 model = "sonnet"
 effort = "medium"
 
@@ -145,69 +181,209 @@ reject = "implement"
 
 A command node may declare `script = "<file name>"` in place of `command`.
 
-## Harness settings
+## Harness tables and argument lists
 
-An agent node can declare these settings or inherit them from `[defaults]`:
+A harness table is the table `[defaults.<harness>]` of one harness:
+`[defaults.claude]`, `[defaults.codex]`, `[defaults.pi]`, `[defaults.copilot]`,
+or `[defaults.amp]`. It holds the `model`, the `effort`, and the argument lists
+of that harness. `[defaults]` holds `harness`, `access`, and the harness
+tables. Each harness table is optional, and each key of a harness table is
+optional.
 
-| Setting | Harness | Argument | When unset |
-| --- | --- | --- | --- |
-| `allowed_tools` | Claude | `--allowedTools <string>` | No flag |
-| `allowed_tools` | Copilot | `--allow-tool <string>` | No flag |
-| `sandbox` | Codex | `--sandbox <string>`; under `workspace-write` also `-c sandbox_workspace_write.writable_roots=[<run git directory>]`; in a linked worktree the override is `[<run git directory>, <working tree git directory>]`, and the second writable root makes `git add` and `git commit` work there | `--sandbox workspace-write` and the `writable_roots` override |
-| `web_search` | Codex | `false` or `"disabled"`: `-c web_search="disabled"`, then `-c apps.connector_openai_search_service.enabled=false`; `true`: `-c web_search="live"`; a table: `-c tools.web_search=<TOML inline table>`; any other value: `-c web_search=<TOML value>` | No override |
-| `trust` | Codex | `--trust` when `true` | No flag |
-| `tools` | Pi | `--tools <string>` | `--no-tools` |
-| `tools` | Copilot | `--available-tools <string>` | No flag |
+An agent node resolves its settings in this way:
 
-The node's value overrides `[defaults]`. The agent definition's `tools`
-overrides `allowed_tools`; it does not apply to Pi, Copilot, or Amp. workgraph passes strings
-unchanged. For `web_search`, workgraph passes `false` as the mode `"disabled"`,
-`true` as the mode `"live"`, a table on `tools.web_search`, and any other value
-on `web_search`, serialized as TOML. `web_search = false` and
-`web_search = "disabled"` also disable the search app of the ChatGPT account.
-Another mode keeps the search app. Codex validates the `web_search` value, and
-a value that Codex rejects fails the node run. The harness validates the other
-values. Under `workspace-write`, when the target directory is in a git
-repository, workgraph passes
-`-c sandbox_workspace_write.writable_roots=[<run git directory>]` on a fresh
-and on a resumed spawn. The run git directory is the common git directory of
-the repository, `<repository>/.git`, also for a linked worktree. When the
-target directory is in a linked worktree, the override names a second
-writable root, the working tree git directory
-`<repository>/.git/worktrees/<name>`:
-`-c sandbox_workspace_write.writable_roots=[<run git directory>, <working tree git directory>]`.
-The second writable root makes `git add` and `git commit` work in a linked
-worktree. A Codex agent node under `workspace-write` can write the run git
-directory, its hooks and its `config` included.
+- `harness` is the `harness` of the node, else the `harness` of `[defaults]`.
+- `model`, `effort`, `arguments`, and `resume_arguments` are the value of the
+  node, else the value of the harness table of the node's harness. The harness
+  table of another harness does not apply to the node.
+- `model` and `effort` must resolve from the node or from the harness table of
+  its harness. The load fails otherwise.
+- An argument list that neither the node nor the harness table sets is empty.
 
-A node can declare only settings owned by its resolved harness. A setting
-in `[defaults]` applies only to nodes of its owning harness. A workflow can
-therefore set `allowed_tools`, `sandbox`, and `tools` together in `[defaults]`
-for Claude, Codex, Pi, and Copilot nodes. Amp owns no harness setting: an Amp
-node declares none, and no `[defaults]` harness setting applies to it.
-Command, map, and gate nodes cannot declare harness settings.
+The workflow file sets no harness command. The `[harnesses]` table of the
+[configuration files](configuration.md#harnesses) sets it.
+
+`arguments` and `resume_arguments` are argument lists. Each is a list of
+strings, and each item is one argument.
+
+- `arguments` is the argument list of a fresh spawn. `resume_arguments` is the
+  argument list of a resumed spawn.
+- A node list replaces the list of the harness table. A node cannot add items
+  to the list of the harness table, so a node that needs an item of the table
+  list repeats it.
+- A fresh spawn takes the `arguments` of the node, else the `arguments` of the
+  harness table.
+- A resumed spawn takes the first list that is set among these four, in this
+  order: the `resume_arguments` of the node, the `arguments` of the node, the
+  `resume_arguments` of the harness table, and the `arguments` of the harness
+  table. The `arguments` of the node therefore win over the `resume_arguments`
+  of the harness table.
+- An empty list counts as set, and the lists after it in the order do not
+  apply. A node with `resume_arguments = []` gives its resumed spawn no item.
+  Without any of the four lists, a resumed spawn takes no item.
+- workgraph passes no tool argument, no permission argument, no Codex sandbox
+  argument, no web search override, and no `--trust` of its own. The author
+  passes them in the argument lists, with the names and the syntax of the
+  harness of the node. A node without them runs with the default tools and
+  permissions of its harness.
+
+This excerpt of a workflow file holds a harness table for Claude and for Codex
+and a node that sets its own `arguments`:
 
 ```toml
 [defaults]
-harness = "codex"
-model = "gpt-5.6-sol"
+harness = "claude"
+
+[defaults.claude]
+model = "claude-opus-5-5"
 effort = "high"
-sandbox = "read-only"
-web_search = false
+arguments = [
+  "--permission-mode", "dontAsk",
+  "--disallowedTools", "ScheduleWakeup",
+  "--settings", '{"env": {"CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS": "1800000"}}',
+]
+
+[defaults.codex]
+model = "gpt-6.2-sol"
+effort = "high"
+arguments = [
+  "--skip-git-repo-check", "--sandbox", "workspace-write",
+  "-c", 'sandbox_workspace_write.writable_roots=["{run_git_directory}", "{working_tree_git_directory}"]',
+]
+resume_arguments = [
+  "--skip-git-repo-check", "-c", 'sandbox_mode="workspace-write"',
+  "-c", 'sandbox_workspace_write.writable_roots=["{run_git_directory}", "{working_tree_git_directory}"]',
+]
+
+[nodes.review]
+agent = "spec-review"
+arguments = ["--permission-mode", "dontAsk", "--allowedTools", "Bash, Read, Glob, Grep"]
 ```
 
-Without `allowed_tools` or definition `tools`, Claude's permission settings
-apply. Under `--permission-mode dontAsk`, Claude denies a tool those
-settings do not pre-approve. Without `web_search`, Codex applies its own
-configuration.
+- The node `review` takes the model and the effort of `[defaults.claude]`. Its
+  `arguments` replace the Claude list of the harness table, so a spawn of
+  `review` passes `--permission-mode dontAsk` and `--allowedTools`, and passes
+  neither `--disallowedTools` nor `--settings`.
+- A Codex node that sets no list passes the `arguments` of `[defaults.codex]`
+  on a fresh spawn and its `resume_arguments` on a resumed spawn.
+- The items `{run_git_directory}` and `{working_tree_git_directory}` are
+  [path placeholders](#path-placeholders). workgraph replaces them with the run
+  git directory and the working tree git directory.
 
-Without `allowed_tools`, Copilot runs the tool calls that read files and the
-shell commands that Copilot recognizes as read-only, such as `git status`.
-Copilot denies every file edit and every other shell command. A denial does
-not fail the spawn. The spawn ends with exit code 0, and the agent reports its
-outcome. With `allowed_tools = "shell(git:*)"`, Copilot runs every `git` shell
-command and still denies `touch`. `copilot help permissions` prints the rule
-syntax.
+Without `--allowedTools` in the argument lists, Claude's permission settings
+apply. Under `--permission-mode dontAsk`, Claude denies a tool those settings do
+not pre-approve.
+
+Without `--allow-tool` in the argument lists, Copilot runs the tool calls that
+read files and the shell commands that Copilot recognizes as read-only, such as
+`git status`. Copilot denies every file edit and every other shell command. A
+denial does not fail the spawn. The spawn ends with exit code 0, and the agent
+reports its outcome. With the items `--allow-tool` and `shell(git:*)` in
+`arguments`, Copilot runs every `git` shell command and still denies `touch`.
+`copilot help permissions` prints the rule syntax.
+
+A Codex node whose argument list passes the `writable_roots` override with the
+`{run_git_directory}` path placeholder can write the run git directory, its
+hooks and its `config` included. A Codex node whose list passes the
+`{working_tree_git_directory}` path placeholder in that override can run
+`git add` and `git commit` in a linked worktree.
+
+## The argv of a spawn
+
+`<items>` is the argument list of the spawn, after the replacement of the path
+placeholders. A fresh spawn takes its `arguments` list, and a resumed spawn
+takes the list that the resume rule gives. The harness command of the
+[configuration files](configuration.md#harnesses) replaces the first argv item.
+
+| Harness | Fresh spawn | Resumed spawn |
+| --- | --- | --- |
+| Claude | `claude -p --output-format stream-json --verbose --forward-subagent-text --json-schema <schema> --agents <agents JSON> --agent <agent> --model <model> --effort <effort> <items>` | The fresh argv with `--resume <session>` before `<items>` |
+| Codex | `codex exec --json --model <model> -c model_reasoning_effort=<effort> -c developer_instructions=<prompt> --output-schema <path> <items> -` | `codex exec -C . resume <session>`, then the fresh argv after `exec` |
+| Pi | `pi --mode json --model <model> --thinking <effort> --system-prompt <prompt> --append-system-prompt <instruction> <items>` | The fresh argv with `--session <session>` before `<items>` |
+| Copilot | `copilot --output-format json --add-dir <agent directory> --agent <agent> --model <model> --reasoning-effort <effort> <items>` | The fresh argv with `--resume=<session>` before `<items>` |
+| Amp | `amp --execute=<message> --stream-json --no-archive-after-execute --mode <model> <items>`, with `--effort <effort>` before `<items>` when the model holds `/` | `amp threads continue <session> --execute=<outcome instruction> --stream-json <items>` |
+
+- workgraph appends the items after its own arguments, in list order. A Codex
+  spawn passes the items before its last argument `-`, which makes Codex read
+  the prompt from stdin.
+- workgraph checks nothing in an item. It does not check whether an item
+  repeats or contradicts an argument that workgraph passes itself. The argv
+  holds such an item unchanged.
+- An author must not pass the arguments of the table above, because workgraph
+  passes them itself.
+
+The arguments below are highly recommended. A workflow passes them in its
+argument lists, because workgraph passes none of them itself.
+
+| Harness | Recommended arguments |
+| --- | --- |
+| Claude | `--permission-mode dontAsk`, `--disallowedTools ScheduleWakeup`, and `--settings` with `{"env": {"CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS": "1800000"}}` |
+| Codex | In `arguments`: `--skip-git-repo-check`, `--sandbox workspace-write`, and `-c sandbox_workspace_write.writable_roots=["{run_git_directory}", "{working_tree_git_directory}"]`. In `resume_arguments`: `--skip-git-repo-check`, `-c sandbox_mode="workspace-write"`, and the same `writable_roots` override. |
+| Pi | None |
+| Copilot | `--no-ask-user` and `--no-auto-update` |
+| Amp | `--no-ide` |
+
+[Agent definitions](agent-definitions.md) describes the effect of the Claude
+arguments on background work.
+
+`codex exec resume` accepts no `--sandbox`. A resumed Codex spawn that receives
+`--sandbox` exits with a non-zero code, so the node run makes a
+[fallback](#agent-sessions). A Codex workflow therefore sets the sandbox of a
+resumed spawn with `-c sandbox_mode="workspace-write"` in `resume_arguments`.
+A Codex node that sets `arguments` with `--sandbox` and no `resume_arguments`
+passes `--sandbox` on a resumed spawn too, because its `arguments` win over the
+`resume_arguments` of the harness table.
+
+## Path placeholders
+
+A path placeholder is a text in an item of an argument list that workgraph
+replaces with the absolute path of a git directory.
+
+| Path placeholder | Replaced with |
+| --- | --- |
+| `{run_git_directory}` | the absolute path of the run git directory |
+| `{working_tree_git_directory}` | the absolute path of the working tree git directory |
+
+- workgraph replaces every occurrence of the exact text in an item, also when
+  an item holds the text more than once.
+- The rest of the item stays unchanged, other braces included, because an item
+  can hold JSON or a TOML value.
+- The path placeholders work in the argument lists of every harness, in a node
+  list and in a harness table list, for a fresh spawn and for a resumed spawn.
+
+In a linked worktree, the item
+`{"a": "{run_git_directory}", "b": "{working_tree_git_directory}"} {other}`
+becomes
+`{"a": "<repository>/.git", "b": "<repository>/.git/worktrees/<name>"} {other}`.
+The text `{other}` is no path placeholder, so it stays.
+
+Two limits apply:
+
+- workgraph inserts the path as it is. A path that holds a `"` therefore breaks
+  a TOML value in an item, such as the `writable_roots` override.
+- Outside a linked worktree, the run git directory and the working tree git
+  directory are the same directory, so the two path placeholders give the same
+  path.
+
+A path placeholder has no value when the target directory is in no git
+repository. Before the first node run, `workgraph run` and `workgraph resume`
+check the argument lists of the agent nodes:
+
+- The check reads the argument list of a fresh spawn, then the argument list of
+  a resumed spawn, of every agent node, in the order of the workflow file.
+- When such a list holds a path placeholder without a value, the command prints
+  `<workflow>: node '<node>': '<placeholder>' has no value, because the target directory is in no git repository`
+  on stderr and exits with code 1.
+- The message names the first such node in the order of the workflow file. It
+  names the first such path placeholder of the fresh list of that node, in item
+  order and then in text order inside an item, else the first such path
+  placeholder of its resume list.
+- `run` exits before it creates the run record.
+- `resume` exits before it appends the resume event. The journal holds no new
+  resume event, and the state file stays unchanged.
+- The check reads only the lists that an agent node takes. A list of a harness
+  table that no agent node takes causes no failure, also when it holds a path
+  placeholder.
 
 ## Access
 
@@ -290,8 +466,10 @@ node run's session is resumed too.
   spawn, and the fresh spawn of a fallback. The block is the line
   `Instruction from the human:`, then the text on the next lines, after one
   blank line.
-- Every setting of a fresh spawn applies: the model, the effort, the outcome
-  schema, and the harness settings. Claude resumes with `--resume <session>`
+- A resumed spawn takes the argument list of a resumed spawn, which the resume
+  rule gives. The outcome request takes the same list.
+- Every setting of a fresh spawn applies: the model, the effort, and the
+  outcome schema. Claude resumes with `--resume <session>`
   and passes the agent definition again. The session keeps the definition of
   its first spawn, so an edited definition takes effect in a fresh session
   only. Codex runs
@@ -301,23 +479,18 @@ node run's session is resumed too.
   definition. The agent session holds the prompt of its first spawn until Codex
   compacts it. At a compaction, Codex rebuilds the agent session with the prompt
   of the current spawn. An edited agent definition therefore takes effect in a
-  resumed Codex agent session at its next compaction. Codex passes
-  `-c sandbox_mode=<value>` because `codex exec resume` has no `--sandbox`
-  flag, then `-c developer_instructions=<prompt>`, then
-  `-c sandbox_workspace_write.writable_roots=[<run git directory>]` under
-  `workspace-write`. In a linked worktree, the override names the working tree
-  git directory as a second writable root, which makes `git add` and
-  `git commit` work there. Outside a git repository, a resumed spawn under
-  `workspace-write` passes `-c sandbox_workspace_write.writable_roots=[]`. A
-  fresh spawn outside a git repository passes no override. The writable roots of
-  the user's Codex configuration therefore apply to the fresh spawn and not to
-  the resumed spawn. Pi resumes with
-  `--session <session>` and passes every flag of a fresh spawn again,
-  `--system-prompt` included. Copilot resumes with `--resume=<session>` and
-  passes every flag of a fresh spawn again, `--agent` and `--add-dir` included.
+  resumed Codex agent session at its next compaction. A resumed Codex spawn
+  passes the argument list of a resumed spawn, and it passes no sandbox and no
+  writable roots of workgraph. `codex exec resume` has no `--sandbox`, so the
+  argument list of a resumed spawn sets the sandbox with
+  `-c sandbox_mode=<value>`. Pi passes the arguments of workgraph of a fresh
+  spawn again, `--system-prompt` included, then `--session <session>`, then the
+  argument list of a resumed spawn. Copilot passes the arguments of workgraph of
+  a fresh spawn again, `--agent` and `--add-dir` included, then
+  `--resume=<session>`, then the argument list of a resumed spawn.
   Amp resumes with `amp threads continue <session>` and passes the outcome
-  instruction alone in `--execute=<message>`, with `--stream-json` and
-  `--no-ide`. It passes no `--mode`, no `--effort`, and no
+  instruction alone in `--execute=<message>`, with `--stream-json`, then the
+  argument list of a resumed spawn. It passes no `--mode`, no `--effort`, and no
   `--no-archive-after-execute`, because the agent session keeps the agent
   prompt, the model, and the effort of its fresh spawn. A fresh Amp spawn
   passes `--no-archive-after-execute`, which keeps the agent session
@@ -373,6 +546,8 @@ blocks, the handoff, then the instruction block.
 
 - The entry, the resumed spawn, and the fallback are one node run and one
   visit. The resumed spawn's cost and time count toward the run.
+- The fresh spawn of the fallback takes the argument list of a fresh spawn, as
+  the first spawn of the node run does.
 - The `fallback` event carries `node`, the node run name, and `error`, the
   exit message of the resumed spawn.
 - Before the fresh spawn, workgraph renames the resumed spawn's output files
@@ -404,7 +579,8 @@ instruction block:
 > ended. Then report your outcome.
 
 - The outcome request applies to every harness and to fanned-out agent node
-  runs. It passes the arguments and the settings of a resumed spawn.
+  runs. It takes the argument list of a resumed spawn and passes the settings
+  of a resumed spawn.
 - The node run keeps its name and counts one visit. A node run makes one
   outcome request at most. A later node run of the same node makes its own.
 - The cost of the node run is the sum of the costs of its spawns, also when the
@@ -717,12 +893,19 @@ Rules, all validated at load time:
   `inf`, and a number too large for a float.
 - Each table accepts a closed set of keys. The loader refuses an unknown key:
   - top level: `description`, `start`, `defaults`, `nodes`, `budget`;
-  - `[defaults]`: `harness`, `model`, `effort`, `allowed_tools`, `sandbox`,
-    `web_search`, `trust`, `tools`, `access`;
+  - `[defaults]`: `harness`, `access`, `claude`, `codex`, `pi`, `copilot`,
+    `amp`;
+  - a harness table, `[defaults.<harness>]`: `model`, `effort`, `arguments`,
+    `resume_arguments`;
   - a node: `agent`, `command`, `script`, `map`, `gate`, `outcomes`, `store`, `read`,
-    `transitions`, `limits`, `resolve`, and the nine keys of `[defaults]`;
+    `transitions`, `limits`, `resolve`, `harness`, `model`, `effort`,
+    `arguments`, `resume_arguments`, `access`;
   - `limits`: `visits`, `reset`;
   - `[budget]`: `time_soft`, `time_hard`, `cost`.
+
+  `[defaults]` holds no `model` and no `effort`. No key set above holds
+  `allowed_tools`, `sandbox`, `web_search`, `trust`, or `tools`. Each of these
+  keys fails with the unknown key message of its table.
 
   The keys of `transitions` are open. Each must be an outcome of the node or
   `LIMIT`. On a fanned-out node, each must be an outcome of the node.
@@ -731,16 +914,34 @@ Rules, all validated at load time:
   | Field | Accepted value |
   | --- | --- |
   | `start`, `agent`, `command`, `script`, `gate` | non-empty string |
-  | `description`, `resolve`, `harness`, `model`, `effort`, `allowed_tools`, `sandbox`, `tools`, `limits.reset` | string |
-  | `nodes`, `nodes.<node>`, `defaults`, `limits`, `transitions` | table |
+  | `description`, `resolve`, `harness`, `model`, `effort`, `limits.reset` | string |
+  | `nodes`, `nodes.<node>`, `defaults`, `defaults.<harness>`, `limits`, `transitions` | table |
   | `outcomes`, `map` | non-empty list of distinct non-empty strings |
   | `store` | non-empty string of ASCII letters, digits, `_`, and `-` |
   | `read` | non-empty list of distinct non-empty strings of ASCII letters, digits, `_`, and `-` |
   | `access` | list of non-empty strings of ASCII letters, digits, `_`, and `-` |
+  | `arguments`, `resume_arguments` | list of strings: the empty list, an empty string item, and an item that holds braces load |
   | `transitions.<key>` | string |
   | `limits.visits` | integer of at least 1, not a boolean |
-  | `web_search` | any TOML value |
-  | `trust` | boolean |
+
+- The loader refuses the workflow with one of these messages for the harness
+  tables, the argument lists, and the agent settings:
+  - `<workflow>: [defaults]: unknown key '<key>'`, also for `[defaults.<name>]`
+    with a name that is not a harness name
+  - `<workflow>: [defaults]: '<harness>' must be a table`
+  - `<workflow>: [defaults.<harness>]: unknown key '<key>'`
+  - `<workflow>: [defaults.<harness>]: '<key>' must be a list of strings`, for
+    `arguments` and `resume_arguments`
+  - `<workflow>: node '<node>': unknown key '<key>'`
+  - `<workflow>: node '<node>': '<key>' must be a list of strings`, for
+    `arguments` and `resume_arguments`
+  - `<workflow>: node '<node>': 'harness' is set neither on the node nor in [defaults]`
+  - `<workflow>: node '<node>': harness '<harness>' is not supported; accepted: 'claude', 'codex', 'pi', 'copilot', 'amp'`
+  - `<workflow>: node '<node>': '<key>' is set neither on the node nor in [defaults.<harness>]`,
+    for `model` and `effort`
+  - `<workflow>: node '<node>': a <kind> node cannot declare '<key>'`, for
+    `harness`, `model`, `effort`, `arguments`, and `resume_arguments` on a
+    command, script, map, or gate node
 
 - A node declares exactly one of `agent`, `command`, `script`, `map`, or
   `gate`. A node with `script` is a command node.
@@ -750,9 +951,12 @@ Rules, all validated at load time:
   missing.
 - The loader refuses the workflow when the user that runs workgraph cannot
   execute the script file of a script node.
-- An agent node declares a non-empty `outcomes` list; `harness`, `model`, and
-  `effort` must each resolve from the node or `[defaults]`. `harness` is
-  `claude`, `codex`, `pi`, `copilot`, or `amp`.
+- An agent node declares a non-empty `outcomes` list. `harness` must resolve
+  from the node or `[defaults]`, and it is `claude`, `codex`, `pi`, `copilot`,
+  or `amp`. `model` and `effort` must each resolve from the node or from the
+  harness table of its harness; the harness table of another harness does not
+  resolve them. The agent settings are `harness`, `model`, `effort`,
+  `arguments`, and `resume_arguments`.
 - A command node has the fixed outcomes `pass` and `fail`. It declares no
   `outcomes`, no `store`, and no agent settings.
 - A map node also has the fixed outcomes `pass` and `fail`, resolved with

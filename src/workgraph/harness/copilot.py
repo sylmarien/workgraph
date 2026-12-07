@@ -32,8 +32,8 @@ _NANO_AIU_PER_USD = 1e11
 def _write_agent_file(invocation: AgentInvocation) -> None:
     """Write the agent file that `--agent` loads from the agent directory.
 
-    The file holds the agent prompt and the outcome instruction. It carries no tool list, so the
-    workflow settings alone decide the tools of a Copilot node run.
+    The file holds the agent prompt and the outcome instruction. It carries no tool list. The
+    argument lists of the workflow alone decide the tools of a Copilot node run.
     """
     agents_directory = invocation.agent_directory / ".github" / "agents"
     agent_name = invocation.agent_name
@@ -50,8 +50,8 @@ def _write_agent_file(invocation: AgentInvocation) -> None:
 def build_argv(invocation: AgentInvocation) -> Iterator[list[str]]:
     """Yield the argv that runs the agent through the Copilot CLI.
 
-    The prompt arrives on stdin without `-p`, because `-p` takes a prompt argument. A resumed
-    spawn passes every flag of a fresh one and the session it continues.
+    The argv holds the arguments of workgraph, then `--resume` on a resumed spawn, then the items
+    of the argument list of the spawn. The prompt arrives on stdin and the argv holds no `-p`.
     """
     try:
         _write_agent_file(invocation)
@@ -61,8 +61,6 @@ def build_argv(invocation: AgentInvocation) -> Iterator[list[str]]:
         "copilot",
         "--output-format",
         "json",
-        "--no-ask-user",
-        "--no-auto-update",
         "--add-dir",
         str(invocation.agent_directory),
         "--agent",
@@ -72,12 +70,9 @@ def build_argv(invocation: AgentInvocation) -> Iterator[list[str]]:
         "--reasoning-effort",
         invocation.effort,
     ]
-    if invocation.allowed_tools is not None:
-        argv += ["--allow-tool", invocation.allowed_tools]
-    if invocation.tools is not None:
-        argv += ["--available-tools", invocation.tools]
     if invocation.session is not None:
         argv.append(f"--resume={invocation.session}")
+    argv += invocation.spawn_arguments
     yield argv
 
 

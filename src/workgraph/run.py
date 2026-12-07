@@ -75,6 +75,7 @@ from workgraph.workflow import (
     LIMIT,
     NodeDefinition,
     WorkflowDefinition,
+    WorkflowError,
     describe_missing_agent_definition,
     find_agent_definition_file,
     find_node_kind,
@@ -109,6 +110,11 @@ _OUTCOME_REQUEST_MESSAGE = (
     "Check the state of your work, and complete it when it is not complete. "
     "Wait until all your background work has ended. Then report your outcome."
 )
+_PATH_PLACEHOLDER_READERS: dict[str, Callable[[Path], Path | None]] = {
+    "{run_git_directory}": read_run_git_directory,
+    "{working_tree_git_directory}": read_working_tree_git_directory,
+}
+_PATH_PLACEHOLDER_PATTERN = re.compile("|".join(map(re.escape, _PATH_PLACEHOLDER_READERS)))
 
 # Secondary text style.
 GREY = "grey66"
@@ -209,6 +215,8 @@ def run_workflow(
 ) -> None:
     """Run the workflow from its start node until END or a stop.
 
+    A path placeholder without a value in an argument list of an agent node raises WorkflowError
+    before the configuration files are read.
     Reads the configuration files of the target, invocation, and home levels, then takes the
     lock on _LOCK_FILE in directory and holds it for the whole run;
     one run per directory. Inside the lock, a run wipes the run state directory when the
@@ -226,6 +234,7 @@ def run_workflow(
     the first node run and after each node run.
     Prints one progress line per node run and ends on the stop line.
     """
+    _check_path_placeholders(workflow_name, workflow, directory)
     state: dict[str, Any] = {
         "workflow": workflow_name,
         "input": run_input,
@@ -580,6 +589,8 @@ def resume_run(
     same. A failed build of a prepared mount raises SandboxingError before the resume event.
     The resume appends to the run record that the state names. resume_run raises
     NothingToResume when that run record is not a directory, before it loads the workflow.
+    A path placeholder without a value in an argument list of an agent node raises
+    WorkflowError right after the workflow loads, before any write.
     Right before the resume event, the resume replaces the copy of the workflow file in the
     run record.
     """
@@ -590,6 +601,7 @@ def resume_run(
         if not run_record.is_dir():
             raise NothingToResume(f"no run record at {run_record}; nothing to resume")
         workflow = load_workflow(state["workflow"], directory)
+        _check_path_placeholders(state["workflow"], workflow, directory)
         current_node = state["node"]
         stop_reason = state.get("stopped")
         _check_decision(current_node, stop_reason == "gate", decision, feedback)
@@ -2172,6 +2184,52 @@ def _read_spawn_cost(
     )
 
 
+def _check_path_placeholders(
+    workflow_name: str, workflow: WorkflowDefinition, directory: Path
+) -> None:
+    """Raise WorkflowError for the first path placeholder without a value in the argument lists of an agent node.
+
+    It reads the fresh list, then the resume list, of each agent node in the order of the workflow file.
+    """
+    path_placeholder_values = _read_path_placeholder_values(directory)
+    for node_name, node_definition in workflow["nodes"].items():
+        if "agent" not in node_definition:
+            continue
+        settings = resolve_agent_settings(node_definition, workflow["defaults"])
+        for argument in [*settings["arguments"], *settings["resume_arguments"]]:
+            for path_placeholder in _PATH_PLACEHOLDER_PATTERN.findall(argument):
+                if path_placeholder not in path_placeholder_values:
+                    raise WorkflowError(
+                        f"{workflow_name}: node '{node_name}': '{path_placeholder}' has no value,"
+                        " because the target directory is in no git repository"
+                    )
+
+
+def _read_path_placeholder_values(directory: Path) -> dict[str, str]:
+    """Return the absolute path of each path placeholder whose git directory the directory has."""
+    git_directories = {
+        path_placeholder: read_git_directory(directory)
+        for path_placeholder, read_git_directory in _PATH_PLACEHOLDER_READERS.items()
+    }
+    return {
+        path_placeholder: str(git_directory)
+        for path_placeholder, git_directory in git_directories.items()
+        if git_directory is not None
+    }
+
+
+def _replace_path_placeholders(
+    arguments: list[str], path_placeholder_values: dict[str, str]
+) -> list[str]:
+    """Replace every occurrence of each path placeholder that has a value in each argument."""
+    return [
+        _PATH_PLACEHOLDER_PATTERN.sub(
+            lambda match: path_placeholder_values.get(match[0], match[0]), argument
+        )
+        for argument in arguments
+    ]
+
+
 def _build_agent_invocation(
     agent_node_name: str,
     agent_definition: dict[str, str],
@@ -2183,8 +2241,7 @@ def _build_agent_invocation(
     resumed_session: str | None,
     outcome_schema_path: Path,
     agent_directory: Path,
-    run_git_directory: Path | None,
-    working_tree_git_directory: Path | None,
+    path_placeholder_values: dict[str, str],
     home_mount_source: Path | None,
 ) -> AgentInvocation:
     """Build the invocation of an agent node run, with the cost its resumed session already holds."""
@@ -2205,19 +2262,16 @@ def _build_agent_invocation(
         outcomes=node_definition["outcomes"],
         outcome_schema_path=outcome_schema_path,
         agent_directory=agent_directory,
-        allowed_tools=settings.get("allowed_tools"),
-        sandbox=settings.get("sandbox", "workspace-write"),
-        web_search=settings.get("web_search"),
-        trust=settings.get("trust", False),
-        tools=settings.get("tools"),
+        arguments=_replace_path_placeholders(settings["arguments"], path_placeholder_values),
+        resume_arguments=_replace_path_placeholders(
+            settings["resume_arguments"], path_placeholder_values
+        ),
         session=resumed_session,
         previous_cost=(
             state.get("session_costs", {}).get(agent_node_name, 0.0)
             if resumed_session is not None
             else 0.0
         ),
-        run_git_directory=run_git_directory,
-        working_tree_git_directory=working_tree_git_directory,
         home_mount_source=home_mount_source,
     )
 
@@ -2452,8 +2506,7 @@ def _run_agent(
         resumed_session,
         _build_run_state_file_path(run_context.directory, node_run_name, "schema.json").absolute(),
         _build_run_state_file_path(run_context.directory, node_run_name, "agent").absolute(),
-        read_run_git_directory(run_context.directory),
-        read_working_tree_git_directory(run_context.directory),
+        _read_path_placeholder_values(run_context.directory),
         find_home_mount_source(
             run_context.user_configuration,
             resolve_access(node_definition, run_context.workflow["defaults"]),

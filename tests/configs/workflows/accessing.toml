@@ -2,9 +2,11 @@ start = "plan"
 
 [defaults]
 harness = "claude"
+access = ["cache", "cache", "data"]
+
+[defaults.claude]
 model = "opus"
 effort = "high"
-access = ["cache", "cache", "data"]
 
 [nodes.plan]
 agent = "planner"

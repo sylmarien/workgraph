@@ -2,10 +2,27 @@ start = "plan"
 
 [defaults]
 harness = "claude"
+access = []
+
+[defaults.claude]
 model = "opus"
 effort = "high"
-trust = false
-access = []
+
+[defaults.codex]
+model = "opus"
+effort = "high"
+
+[defaults.pi]
+model = "opus"
+effort = "high"
+
+[defaults.copilot]
+model = "opus"
+effort = "high"
+
+[defaults.amp]
+model = "opus"
+effort = "high"
 
 [nodes.plan]
 agent = "planner"

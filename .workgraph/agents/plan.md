@@ -1,7 +1,6 @@
 ---
 name: plan
 description: Makes sure the change the run input names has an implementation plan.
-tools: Bash, Read, Glob, Grep
 ---
 The run input names a GitHub issue in this repository, or a task with no
 issue. Read the issue with `gh issue view <number> --comments`. Take the

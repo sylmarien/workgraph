@@ -75,6 +75,40 @@ def test_an_invocation_without_a_session_has_no_previous_cost() -> None:
     assert build_invocation(previous_cost=0.2).get_previous_cost("plan-1") == 0.0
 
 
+@pytest.mark.parametrize(
+    ("session", "argument_lists", "expected_arguments"),
+    [
+        (
+            None,
+            {"arguments": ["--fresh-item"], "resume_arguments": ["--resume-item"]},
+            ["--fresh-item"],
+        ),
+        (
+            "sess-1",
+            {"arguments": ["--fresh-item"], "resume_arguments": ["--resume-item"]},
+            ["--resume-item"],
+        ),
+        ("sess-1", {"arguments": ["--fresh-item"], "resume_arguments": []}, []),
+        (None, {"arguments": [], "resume_arguments": ["--resume-item"]}, []),
+        ("sess-1", {}, []),
+        (None, {}, []),
+    ],
+    ids=[
+        "fresh spawn",
+        "resumed spawn",
+        "resumed spawn with an empty resume list",
+        "fresh spawn with an empty fresh list",
+        "resumed spawn with no list",
+        "fresh spawn with no list",
+    ],
+)
+def test_the_spawn_arguments_of_an_invocation_are_its_resume_argument_list_with_a_session_and_its_fresh_argument_list_without(  # noqa: E501
+    session: str | None, argument_lists: dict[str, list[str]], expected_arguments: list[str]
+) -> None:
+    invocation = build_invocation(session=session, **argument_lists)
+    assert invocation.spawn_arguments == expected_arguments
+
+
 def test_iter_jsonl_events_yields_only_the_json_objects_among_the_lines() -> None:
     lines = ['{"type": "result"}', "not json", "5", "[1]", '"text"', "null"]
     assert list(iter_jsonl_events(lines)) == [{"type": "result"}]

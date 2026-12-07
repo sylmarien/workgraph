@@ -995,6 +995,10 @@ AMP_API_KEY = { source = "WG_AMP_API_KEY" }
   the spawns that share that directory.
 - A home mount at `~/.claude` leaves `~/.claude.json` in the home directory of
   the node run. workgraph deletes the home directory after the node run.
+- workgraph passes no tool argument on any harness. The
+  [argument lists](workflow-files.md#harness-tables-and-argument-lists) of the
+  workflow set the tools and the Codex sandbox of a node run. A node run
+  without them runs with the default tools and permissions of its harness.
 - workgraph sets no constraint on the tools of an Amp node run, so sandboxing
   `"podman"` is the only containment of an Amp node run.
 - workgraph records no sandboxing mode in the state or the run record. A `resume` under

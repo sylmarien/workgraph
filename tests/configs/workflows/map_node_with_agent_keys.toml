@@ -4,12 +4,11 @@ start = "checks"
 map = ["lint", "typecheck"]
 resolve = "all"
 outcomes = ["pass"]
+harness = "claude"
 model = "opus"
-allowed_tools = "Read"
-sandbox = "read-only"
-web_search = false
-trust = false
-tools = "read"
+effort = "high"
+arguments = ["--verbose"]
+resume_arguments = ["--verbose"]
 
 [nodes.checks.transitions]
 pass = "END"

@@ -6,7 +6,7 @@ import os
 import textwrap
 from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from contextlib import AbstractContextManager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Protocol
@@ -54,18 +54,13 @@ class AgentInvocation:
     outcome_schema_path: Path
     # The absolute path of the run state directory folder where the node run writes its agent files.
     agent_directory: Path
-    allowed_tools: str | None = None
-    sandbox: str = "workspace-write"
-    web_search: Any = None
-    trust: bool = False
-    tools: str | None = None
+    # The argument list of a fresh spawn.
+    arguments: list[str] = field(default_factory=list)
+    # The argument list of a resumed spawn.
+    resume_arguments: list[str] = field(default_factory=list)
     # The agent session to resume; None spawns a fresh session.
     session: str | None = None
     previous_cost: float = 0.0
-    # The absolute path of the run git directory, or None outside a git repository.
-    run_git_directory: Path | None = None
-    # The absolute path of the working tree git directory, or None outside a git repository.
-    working_tree_git_directory: Path | None = None
     # The source of the home mount of the node's harness with sandboxing "podman"; None with "none".
     home_mount_source: Path | None = None
 
@@ -74,6 +69,11 @@ class AgentInvocation:
         if spawn_session is not None and spawn_session == self.session:
             return self.previous_cost
         return 0.0
+
+    @property
+    def spawn_arguments(self) -> list[str]:
+        """The argument list of the spawn: the resume argument list with a session, else the fresh one."""
+        return self.arguments if self.session is None else self.resume_arguments
 
     @property
     def outcome_schema(self) -> dict[str, Any]:
@@ -108,6 +108,8 @@ class Harness(Protocol):
 
         The first item of the argv is the harness name, which the spawn replaces with the harness command.
         The argv holds no prompt; the spawn delivers `invocation.prompt` on stdin.
+        The items of `invocation.spawn_arguments` follow the arguments of workgraph, in list order,
+        before the last argument `-` of Codex.
         """
 
     def read_result(

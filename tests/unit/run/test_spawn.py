@@ -2625,7 +2625,7 @@ def test_a_codex_agent_node_run_in_a_container_reads_its_outcome_schema_and_cann
         "agents",
         {
             "defaults.harness": "codex",
-            "defaults.model": "gpt-5.6-sol",
+            "defaults.codex.model": "gpt-5.6-sol",
             "defaults.access": AGENT_CONTAINER_ACCESS,
         },
     )

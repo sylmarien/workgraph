@@ -43,32 +43,33 @@ def build_argv(invocation: AgentInvocation) -> Iterator[list[str]]:
 
     Amp puts the prompt on stdin before the `--execute` message in one user message.
     `--no-archive-after-execute` keeps the agent session resumable.
+    A fresh spawn adds `--effort` when the model holds `/`.
     A resumed spawn keeps the agent prompt, the model, and the effort of its agent session.
+    Both spawns end with the items of `invocation.spawn_arguments`.
     """
     outcome_instruction = f"{OUTCOME_INSTRUCTION}{json.dumps(invocation.outcome_schema)}"
     if invocation.session is not None:
-        yield [
+        argv = [
             "amp",
             "threads",
             "continue",
             invocation.session,
             f"--execute={outcome_instruction}",
             "--stream-json",
-            "--no-ide",
         ]
-        return
-    message = f"{invocation.agent_definition['prompt']}\n\n{outcome_instruction}"
-    argv = [
-        "amp",
-        f"--execute={message}",
-        "--stream-json",
-        "--no-ide",
-        "--no-archive-after-execute",
-        "--mode",
-        invocation.model,
-    ]
-    if "/" in invocation.model:
-        argv += ["--effort", invocation.effort]
+    else:
+        message = f"{invocation.agent_definition['prompt']}\n\n{outcome_instruction}"
+        argv = [
+            "amp",
+            f"--execute={message}",
+            "--stream-json",
+            "--no-archive-after-execute",
+            "--mode",
+            invocation.model,
+        ]
+        if "/" in invocation.model:
+            argv += ["--effort", invocation.effort]
+    argv += invocation.spawn_arguments
     yield argv
 
 

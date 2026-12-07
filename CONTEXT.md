@@ -130,9 +130,17 @@ _Avoid_: Global config, settings file
 **Harness**:
 The runtime that executes an agent: `claude` (Claude Code), `codex` (the Codex CLI), `pi` (Pi), `copilot` (the GitHub Copilot CLI), or `amp` (the Amp CLI), selected by the `harness` setting. Claude reports the cost of a node run; Codex reports token usage, from which workgraph estimates the cost. Pi reports the cost of each model call, and workgraph sums them. Copilot reports the session cost in AI credits, and workgraph converts it to USD. Amp reports no cost in its output, so workgraph adds the Amp credits and the list-price estimate that `amp threads usage` reports for each spawn's time window.
 
-**Harness setting**:
-An agent setting that one harness owns: `allowed_tools` (Claude and Copilot), `sandbox`, `web_search`, and `trust` (Codex), `tools` (Pi and Copilot). A node declares it directly or inherits it from `[defaults]`. A node cannot declare a harness setting of another harness; a `[defaults]` harness setting applies only to nodes of its harness. The agent definition's `tools` overrides `allowed_tools`.
-_Avoid_: Tool setting, permission, capability
+**Harness table**:
+The table `[defaults.<harness>]` of a workflow file, one for each harness. It holds the `model`, the `effort`, and the argument lists of that harness. An agent node takes each of them from its own value, else from the harness table of its harness. The harness table of another harness does not apply to it.
+_Avoid_: Harness settings, harness defaults
+
+**Argument list**:
+A list of strings that a node or a harness table sets as `arguments` for a fresh spawn or as `resume_arguments` for a resumed spawn. Each item is one argument that workgraph appends to the argv of the spawn. A node list replaces the list of the harness table. A resumed spawn takes the first list that is set among the node `resume_arguments`, the node `arguments`, the table `resume_arguments`, and the table `arguments`; an empty list counts as set.
+_Avoid_: Flags, extra arguments
+
+**Path placeholder**:
+The text `{run_git_directory}` or `{working_tree_git_directory}` in an item of an argument list. workgraph replaces every occurrence of it in the item with the absolute path of the run git directory or of the working tree git directory, and leaves the rest of the item unchanged.
+_Avoid_: Template variable, argument variable
 
 **Harness command**:
 The executable and the leading arguments that every spawn of a harness runs before the harness arguments. The configuration files set it under `[harnesses]`. It defaults to the harness name.
@@ -143,7 +151,7 @@ workgraph's isolation of every spawn of a run, selected by `sandboxing` in the c
 _Avoid_: Sandbox, containerization
 
 **Codex sandbox**:
-The isolation Codex applies to its own commands, set by the Codex harness setting `sandbox`. It nests inside sandboxing.
+The isolation Codex applies to its own commands, set by `--sandbox` in the argument list of a fresh spawn and by `-c sandbox_mode` in the argument list of a resumed spawn. It nests inside sandboxing.
 _Avoid_: Sandbox
 
 **Catalog**:

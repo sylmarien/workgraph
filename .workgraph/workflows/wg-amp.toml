@@ -8,8 +8,11 @@ start = "claim"
 
 [defaults]
 harness = "amp"
+
+[defaults.amp]
 model = "anthropic/claude-sonnet-5-5"
 effort = "medium"
+arguments = ["--no-ide"]
 
 [nodes.claim]
 agent = "claim"

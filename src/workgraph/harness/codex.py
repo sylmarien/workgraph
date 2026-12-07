@@ -23,8 +23,6 @@ from workgraph.harness.harness import (
 HOME_VARIABLE = "CODEX_HOME"
 DEFAULT_HOME = "~/.codex"
 SPAWN_VARIABLES: dict[str, str] = {}
-# The search app of the ChatGPT account: `SEARCH_CONNECTOR` in codex-rs/codex-mcp/src/model_search.rs of Codex.
-_SEARCH_CONNECTOR_ID = "connector_openai_search_service"
 
 # USD per million tokens: uncached input, cached input, cache write, output.
 # A Pro model offers no cached input discount, so its cached rate is its input rate.
@@ -83,54 +81,6 @@ def _format_toml_value(value: Any) -> str:
     return str(tomlkit.item(wrapper["value"]).as_string())
 
 
-def _build_session_dependent_argv(invocation: AgentInvocation) -> list[str]:
-    """Return the Codex sandbox and developer instructions argv elements of a spawn."""
-    # Every spawn passes the prompt of the agent definition as developer instructions. A resumed
-    # spawn passes the Codex sandbox as `-c sandbox_mode` because `codex exec resume` has no
-    # `--sandbox` flag.
-    developer_instructions = (
-        f"developer_instructions={_format_toml_value(invocation.agent_definition['prompt'])}"
-    )
-    if invocation.session is None:
-        return ["--sandbox", invocation.sandbox, "-c", developer_instructions]
-    sandbox_mode = f"sandbox_mode={_format_toml_value(invocation.sandbox)}"
-    return ["-c", sandbox_mode, "-c", developer_instructions]
-
-
-def _build_writable_roots_argv(invocation: AgentInvocation) -> list[str]:
-    """Return the `-c` override that makes the run git directory and the working tree git
-    directory writable, the empty override for a resumed spawn without a run git
-    directory, or nothing."""
-    if invocation.sandbox != "workspace-write":
-        return []
-    if invocation.run_git_directory is None:
-        if invocation.session is None:
-            return []
-        return ["-c", "sandbox_workspace_write.writable_roots=[]"]
-    git_directories = [invocation.run_git_directory]
-    if invocation.working_tree_git_directory not in (None, invocation.run_git_directory):
-        git_directories.append(invocation.working_tree_git_directory)
-    writable_roots = ", ".join(
-        _format_toml_value(str(git_directory)) for git_directory in git_directories
-    )
-    return ["-c", f"sandbox_workspace_write.writable_roots=[{writable_roots}]"]
-
-
-def _build_web_search_argv(invocation: AgentInvocation) -> list[str]:
-    """Return the `-c` overrides of the web search setting, or nothing without the setting."""
-    web_search = invocation.web_search
-    if web_search is None:
-        return []
-    if isinstance(web_search, dict):
-        return ["-c", f"tools.web_search={_format_toml_value(web_search)}"]
-    if isinstance(web_search, bool):
-        web_search = "live" if web_search else "disabled"
-    mode_argv = ["-c", f"web_search={_format_toml_value(web_search)}"]
-    if web_search == "disabled":
-        return [*mode_argv, "-c", f"apps.{_SEARCH_CONNECTOR_ID}.enabled=false"]
-    return mode_argv
-
-
 @contextmanager
 def build_argv(invocation: AgentInvocation) -> Iterator[list[str]]:
     """Yield the argv that runs the agent through the Codex CLI.
@@ -145,28 +95,25 @@ def build_argv(invocation: AgentInvocation) -> Iterator[list[str]]:
         )
     except OSError as error:
         raise NodeFailure(f"node '{invocation.agent_node_name}': spawn failure: {error}") from error
-    argv = [
+    yield [
         "codex",
         "exec",
         # `-C .` makes the directory where the spawn starts the working directory of the
         # resumed agent session.
         *([] if session is None else ["-C", ".", "resume", session]),
         "--json",
-        # The target directory of a run is any directory; codex exec refuses a non-git one.
-        "--skip-git-repo-check",
         "--model",
         invocation.model,
         "-c",
         f"model_reasoning_effort={_format_toml_value(invocation.effort)}",
-        *_build_session_dependent_argv(invocation),
-        *_build_writable_roots_argv(invocation),
+        "-c",
+        f"developer_instructions={_format_toml_value(invocation.agent_definition['prompt'])}",
         "--output-schema",
         str(invocation.outcome_schema_path),
-        *_build_web_search_argv(invocation),
-        *(["--trust"] if invocation.trust else []),
+        *invocation.spawn_arguments,
+        # The prompt `-` makes Codex read the prompt from stdin.
+        "-",
     ]
-    # The prompt `-` makes Codex read the prompt from stdin.
-    yield [*argv, "-"]
 
 
 def _read_auth_mode(home_mount_source: Path | None) -> str:

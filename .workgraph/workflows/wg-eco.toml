@@ -9,11 +9,24 @@ start = "claim"
 
 [defaults]
 harness = "claude"
+
+[defaults.claude]
 model = "claude-opus-5-5"
 effort = "high"
+arguments = [
+  "--permission-mode", "dontAsk",
+  "--disallowedTools", "ScheduleWakeup",
+  "--settings", '{"env": {"CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS": "1800000"}}',
+]
 
 [nodes.claim]
 agent = "claim"
+arguments = [
+  "--permission-mode", "dontAsk",
+  "--disallowedTools", "ScheduleWakeup",
+  "--settings", '{"env": {"CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS": "1800000"}}',
+  "--allowedTools", "Bash",
+]
 model = "claude-sonnet-5-5"
 effort = "low"
 outcomes = ["done", "blocked"]
@@ -25,6 +38,12 @@ blocked = "ESCALATE"
 
 [nodes.dispatch]
 agent = "dispatch"
+arguments = [
+  "--permission-mode", "dontAsk",
+  "--disallowedTools", "ScheduleWakeup",
+  "--settings", '{"env": {"CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS": "1800000"}}',
+  "--allowedTools", "Bash, Read, Glob, Grep",
+]
 model = "claude-sonnet-5-5"
 effort = "medium"
 outcomes = ["defect", "change"]
@@ -36,6 +55,12 @@ change = "design"
 
 [nodes.diagnose]
 agent = "diagnose"
+arguments = [
+  "--permission-mode", "dontAsk",
+  "--disallowedTools", "ScheduleWakeup",
+  "--settings", '{"env": {"CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS": "1800000"}}',
+  "--allowedTools", "Bash, Read, Edit, Write, Glob, Grep",
+]
 effort = "xhigh"
 outcomes = ["done", "blocked"]
 access = ["system", "claude", "tree-rw", "git-ro", "github-issues", "uv", "podman"]
@@ -62,6 +87,12 @@ fail = "design"
 
 [nodes.design]
 agent = "design"
+arguments = [
+  "--permission-mode", "dontAsk",
+  "--disallowedTools", "ScheduleWakeup",
+  "--settings", '{"env": {"CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS": "1800000"}}',
+  "--allowedTools", "Bash, Read, Glob, Grep",
+]
 effort = "xhigh"
 store = "design"
 outcomes = ["done"]
@@ -79,6 +110,12 @@ reject = "design"
 
 [nodes.plan]
 agent = "plan"
+arguments = [
+  "--permission-mode", "dontAsk",
+  "--disallowedTools", "ScheduleWakeup",
+  "--settings", '{"env": {"CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS": "1800000"}}',
+  "--allowedTools", "Bash, Read, Glob, Grep",
+]
 effort = "xhigh"
 store = "plan"
 read = ["design"]
@@ -104,6 +141,12 @@ fail = "plan"
 
 [nodes.implement]
 agent = "implement"
+arguments = [
+  "--permission-mode", "dontAsk",
+  "--disallowedTools", "ScheduleWakeup",
+  "--settings", '{"env": {"CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS": "1800000"}}',
+  "--allowedTools", "Bash, Read, Edit, Write, Glob, Grep, Agent",
+]
 model = "claude-sonnet-5-5"
 effort = "xhigh"
 read = ["design", "plan"]
@@ -138,6 +181,12 @@ fail = "implement"
 
 [nodes.acceptance]
 agent = "acceptance"
+arguments = [
+  "--permission-mode", "dontAsk",
+  "--disallowedTools", "ScheduleWakeup",
+  "--settings", '{"env": {"CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS": "1800000"}}',
+  "--allowedTools", "Bash, Read, Glob, Grep",
+]
 read = ["design", "reply"]
 store = "acceptance"
 outcomes = ["pass", "fail", "stale"]
@@ -189,6 +238,12 @@ LIMIT = "summary"
 
 [nodes.spec-review]
 agent = "spec-review"
+arguments = [
+  "--permission-mode", "dontAsk",
+  "--disallowedTools", "ScheduleWakeup",
+  "--settings", '{"env": {"CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS": "1800000"}}',
+  "--allowedTools", "Bash, Read, Glob, Grep",
+]
 read = ["design", "reply"]
 store = "spec-review"
 outcomes = ["pass", "fail", "stale"]
@@ -199,6 +254,12 @@ stale = "ESCALATE"
 
 [nodes.standards-review]
 agent = "standards-review"
+arguments = [
+  "--permission-mode", "dontAsk",
+  "--disallowedTools", "ScheduleWakeup",
+  "--settings", '{"env": {"CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS": "1800000"}}',
+  "--allowedTools", "Bash, Read, Glob, Grep",
+]
 read = ["design", "reply"]
 store = "standards-review"
 outcomes = ["pass", "fail", "stale"]
@@ -209,6 +270,12 @@ stale = "ESCALATE"
 
 [nodes.overengineering-review]
 agent = "overengineering-review"
+arguments = [
+  "--permission-mode", "dontAsk",
+  "--disallowedTools", "ScheduleWakeup",
+  "--settings", '{"env": {"CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS": "1800000"}}',
+  "--allowedTools", "Bash, Read, Glob, Grep",
+]
 read = ["design", "reply"]
 store = "overengineering-review"
 outcomes = ["pass", "fail", "stale"]
@@ -219,6 +286,12 @@ stale = "ESCALATE"
 
 [nodes.test-review]
 agent = "test-review"
+arguments = [
+  "--permission-mode", "dontAsk",
+  "--disallowedTools", "ScheduleWakeup",
+  "--settings", '{"env": {"CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS": "1800000"}}',
+  "--allowedTools", "Bash, Read, Glob, Grep",
+]
 read = ["design", "reply"]
 store = "test-review"
 outcomes = ["pass", "fail", "stale"]
@@ -240,6 +313,12 @@ done = "pr"
 
 [nodes.pr]
 agent = "pr"
+arguments = [
+  "--permission-mode", "dontAsk",
+  "--disallowedTools", "ScheduleWakeup",
+  "--settings", '{"env": {"CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS": "1800000"}}',
+  "--allowedTools", "Bash, Read, Glob, Grep",
+]
 model = "claude-sonnet-5-5"
 effort = "medium"
 read = ["design", "acceptance", "reply"]

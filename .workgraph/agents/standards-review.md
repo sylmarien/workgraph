@@ -1,7 +1,6 @@
 ---
 name: standards-review
 description: Reviews the change against the documented repository standards and the smell rules.
-tools: Bash, Read, Glob, Grep
 ---
 The run input names a GitHub issue in this repository, or a task with no
 issue. Read the issue with `gh issue view <number> --comments`. Take the
