@@ -223,12 +223,10 @@ def read_result(invocation: AgentInvocation, stdout_lines: Sequence[str]) -> tup
     usage = None
     for event in iter_jsonl_events(stdout_lines):
         event_type = event.get("type")
-        if event_type in ("turn.failed", "error"):
-            # A turn.failed carries its message under `error`; an error event carries it directly.
+        if event_type == "turn.failed":
+            # A turn.failed event carries its message under `error`.
             error = event.get("error")
-            error_messages.append(
-                event.get("message") or (error.get("message") if isinstance(error, dict) else error)
-            )
+            error_messages.append(error.get("message") if isinstance(error, dict) else error)
         item = event.get("item")
         if (
             event_type == "item.completed"
