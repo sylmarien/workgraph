@@ -2,6 +2,104 @@
 
 <!-- version list -->
 
+## v5.1.0 (2026-12-07)
+
+### Bug Fixes
+
+- Cancel a spawn that an interrupt cuts during its start
+  ([`4eb775b`](https://github.com/sylmarien/workgraph/commit/4eb775bfde497a99cf6fe7d75895d6a731950eed))
+
+- Cover each harness module with its own unit test file
+  ([`8a1e546`](https://github.com/sylmarien/workgraph/commit/8a1e546dcc1978278bef026daa0d13bec0ceaf05))
+
+- Cut every fanned-out node run whose spawn ends during the cancellation
+  ([`d004c65`](https://github.com/sylmarien/workgraph/commit/d004c6537a569c8fc5e3e34036e991da841bb5d3))
+
+- Document the tool calls a Copilot agent node runs without allowed_tools
+  ([`af1f2aa`](https://github.com/sylmarien/workgraph/commit/af1f2aa445819b4b9f4c9d6c4fbebd64ec09da4d))
+
+- Drive workflow.py and user_configuration.py through public functions in unit tests
+  ([`1df3683`](https://github.com/sylmarien/workgraph/commit/1df3683208ab758a3997923760f9fd5bfd3ac758))
+
+- Fail a Codex node run on turn.failed only
+  ([`557a11a`](https://github.com/sylmarien/workgraph/commit/557a11ae6678186ffc71889f2c19385732b6713b))
+
+- Make private the module-level names that only their own module uses
+  ([`a8ab365`](https://github.com/sylmarien/workgraph/commit/a8ab3652aeea5163b413a36a85324846863fe0a1))
+
+- Move the tests of remove_run_records to unit tests and test validation and git
+  ([`f4c0855`](https://github.com/sylmarien/workgraph/commit/f4c085514f11d6b7c6b663d43c480dd4546e4ad6))
+
+- Replace the functional tests of resume and the instruction with unit tests
+  ([`8192cf7`](https://github.com/sylmarien/workgraph/commit/8192cf781ef5096f746bc2945e43d2fa5f64d44f))
+
+- Run each functional scenario through the workgraph executable
+  ([`5592c7a`](https://github.com/sylmarien/workgraph/commit/5592c7a1c057f2f235e7191a4d53a50de8865698))
+
+- State each reviewer observation on three labeled lines
+  ([`697211c`](https://github.com/sylmarien/workgraph/commit/697211c86babd2b614a2b3d2a59df89536e6ebc9))
+
+- State the actor of a test name and the level of a unit test in the test policy and the pipeline
+  ([`9142c46`](https://github.com/sylmarien/workgraph/commit/9142c4638873e1fda8b4e045072da02e09e91810))
+
+- State the rules for new tests in the test policy and the pipeline
+  ([`5f13f75`](https://github.com/sylmarien/workgraph/commit/5f13f751775342c9d849bf0b1a4fceb033da752a))
+
+- State the settled test policy in ADR 0002
+  ([`85365d3`](https://github.com/sylmarien/workgraph/commit/85365d30286ea73396ae58db0dfac288948ddddc))
+
+- Test show.py and graph.py through their public functions in unit tests
+  ([`bbbf1d0`](https://github.com/sylmarien/workgraph/commit/bbbf1d024d7a092e70dd87583071827574c4c54b))
+
+- Test the CLI through main() in tests/unit/test_cli.py
+  ([`d8b6f7e`](https://github.com/sylmarien/workgraph/commit/d8b6f7ebf3474f529bc3e5e1f79af5a4d3661e9f))
+
+- Test the sandboxing package through its public functions
+  ([`b4b8b78`](https://github.com/sylmarien/workgraph/commit/b4b8b780068d228ec65c01e4413e4f9d8b1183f9))
+
+- Test the spawn, the run record, and cancellation of run.py through run_workflow
+  ([`d6da83c`](https://github.com/sylmarien/workgraph/commit/d6da83ce6a0526972851507d197bfbf5ed655c9f))
+
+- Test the store, the handoff, and the map nodes as unit tests
+  ([`f138b8c`](https://github.com/sylmarien/workgraph/commit/f138b8cb06de7cc4aea84b37070d5f855237cdcd))
+
+- Test visit limits, time budgets, and cost budgets with unit tests
+  ([`e9b9248`](https://github.com/sylmarien/workgraph/commit/e9b92483606074b45e3d586b8d089b233262df79))
+
+- Unit test gates, routing, and escalation of a run
+  ([`2a84d21`](https://github.com/sylmarien/workgraph/commit/2a84d213a94f319c850e819123857e9844f08824))
+
+### Documentation
+
+- The refine label, its body sections, and its Agent value
+  ([`3602658`](https://github.com/sylmarien/workgraph/commit/36026581d6eab51077681c807cfa73e92ea6dd13))
+
+### Features
+
+- Add the wg-eco-opus workflow that runs implement on Opus
+  ([`8dac444`](https://github.com/sylmarien/workgraph/commit/8dac444a6a01c3757f7b4154f2975bba573242f8))
+
+- Fail the review on a suggestion and end at summary when implement makes no commit
+  ([`3b46dac`](https://github.com/sylmarien/workgraph/commit/3b46dac6654b9656dcadcbbe2f6468a5fb3dbba9))
+
+- Let implement decide four points itself and route blocked to ESCALATE
+  ([`23c40d5`](https://github.com/sylmarien/workgraph/commit/23c40d58a8c0a38fb81f6736cbe8e4d8bb77b5f6))
+
+- Print each finished row of the graph follow once
+  ([`3b5f5f9`](https://github.com/sylmarien/workgraph/commit/3b5f5f9af1af51dcfc6cc033dae3a6b96efe9b6c))
+
+- Request the outcome once after a spawn that reports none
+  ([`3a1bfc5`](https://github.com/sylmarien/workgraph/commit/3a1bfc5af180ba6f16194a5121ed11b0c14d5c2a))
+
+- Route a failed command of the pr node to ESCALATE
+  ([`e219fa0`](https://github.com/sylmarien/workgraph/commit/e219fa02cebdd18c3432d675366fb655fcf3e41b))
+
+### Refactoring
+
+- Give each source module a folder of unit tests and split the test helpers by subject
+  ([`7ccc0ff`](https://github.com/sylmarien/workgraph/commit/7ccc0ff813f168e200bbc62b672bfb7a7de4274d))
+
+
 ## v5.0.0 (2026-11-30)
 
 ### Bug Fixes
