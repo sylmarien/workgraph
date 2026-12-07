@@ -10,6 +10,7 @@ from tests.util.harness_output import (
     OUTCOME_REQUEST_MESSAGE,
     build_amp_line,
     build_amp_response,
+    build_argument_lists_claude_argv,
     build_codex_event,
     build_codex_response,
     build_codex_thread_event,
@@ -436,6 +437,102 @@ def test_an_outcome_request_follows_the_fresh_spawn_of_a_fallback(
     assert state["spent_cost"] == 1.0
     assert state["sessions"] == {"plan": "s2"}
     assert state["session_costs"] == {"plan": 0.8}
+
+
+def test_the_outcome_request_takes_the_resume_argument_list_and_the_fallback_takes_the_fresh_argument_list(
+    project: Path, fake_claude: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    workflow = write_and_load_workflow(project, "argument_lists")
+    fallback_events = [
+        {"type": "system", "subtype": "init", "session_id": "s2"},
+        {"type": "result", "session_id": "s2"},
+    ]
+    queue_responses(
+        project,
+        build_outcome_response("rework", "Again.", session="s1"),
+        '{"type": "system", "subtype": "init", "session_id": "s1"}\tEXIT1',
+        "\t".join(json.dumps(event) for event in fallback_events),
+        build_outcome_response("done", "h", session="s2"),
+        build_outcome_response("done"),
+    )
+    run_workflow("argument_lists", workflow, "issue #9", Path())
+    assert read_masked_output(capsys) == (
+        "plan: rework\nplan: done\nbuild: done\nEND · spent Ns\n",
+        "",
+    )
+    plan_argv = build_argument_lists_claude_argv("plan")
+    build_argv = build_argument_lists_claude_argv("build")
+    assert read_spawn_argv(project) == [
+        [*plan_argv, "--fresh-item"],
+        [*plan_argv, "--resume", "s1", "--resume-item"],
+        [*plan_argv, "--fresh-item"],
+        [*plan_argv, "--resume", "s2", "--resume-item"],
+        [*build_argv, "--build-item"],
+    ]
+    assert read_journal_events()[1:] == [
+        {"event": "start", "node": "plan#1", "kind": "agent", "harness": "claude", "handoff": None},
+        {
+            "event": "end",
+            "node": "plan#1",
+            "outcome": "rework",
+            "handoff": "Again.",
+            "target": "plan",
+            "map": None,
+            "cost": 0,
+            "session": "s1",
+            "spent_time": ANY_SPENT_SECONDS,
+            "spent_cost": 0,
+        },
+        {
+            "event": "start",
+            "node": "plan#2",
+            "kind": "agent",
+            "harness": "claude",
+            "handoff": {"source": "plan", "text": "Again."},
+            "session": "s1",
+        },
+        {"event": "fallback", "node": "plan#2", "error": "node 'plan': agent exited with code 1"},
+        {
+            "event": "outcome_request",
+            "node": "plan#2",
+            "error": REWORK_NO_OUTCOME_MESSAGE,
+            "session": "s2",
+        },
+        {
+            "event": "end",
+            "node": "plan#2",
+            "outcome": "done",
+            "handoff": "h",
+            "target": "build",
+            "map": None,
+            "cost": 0,
+            "session": "s2",
+            "spent_time": ANY_SPENT_SECONDS,
+            "spent_cost": 0,
+        },
+        {
+            "event": "start",
+            "node": "build#1",
+            "kind": "agent",
+            "harness": "claude",
+            "handoff": {"source": "plan", "text": "h"},
+        },
+        {
+            "event": "end",
+            "node": "build#1",
+            "outcome": "done",
+            "handoff": None,
+            "target": "END",
+            "map": None,
+            "cost": 0,
+            "spent_time": ANY_SPENT_SECONDS,
+            "spent_cost": 0,
+        },
+        build_stop_event("end", "build"),
+    ]
+    state = read_project_state()
+    assert state["visits"] == {"plan": 2, "build": 1}
+    assert state["sessions"] == {"plan": "s2"}
 
 
 def test_the_outcome_request_starts_with_the_time_of_the_earlier_spawns_spent(

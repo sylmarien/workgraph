@@ -3,7 +3,6 @@ and the transcript, called without a run."""
 
 import json
 import tomllib
-from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -97,19 +96,6 @@ def test_no_codex_argv_holds_the_prompt_or_a_separator(project: Path, session: s
     assert "--" not in argv
 
 
-def test_a_fresh_codex_argv_names_no_session_and_no_working_directory(project: Path) -> None:
-    with codex.build_argv(build_invocation()) as fresh_argv:
-        pass
-    assert fresh_argv[:3] == ["codex", "exec", "--json"]
-    assert "-C" not in fresh_argv
-
-
-def test_a_codex_argv_ends_with_the_stdin_prompt_argument(project: Path) -> None:
-    with codex.build_argv(build_invocation()) as argv:
-        pass
-    assert argv[-1] == "-"
-
-
 def test_workgraph_writes_the_strict_codex_schema_to_the_invocation_path_and_leaves_it(
     tmp_path: Path,
 ) -> None:
@@ -133,286 +119,13 @@ def test_a_codex_schema_path_in_a_missing_directory_is_a_spawn_failure(tmp_path:
     assert failure.value.cost == 0.0
 
 
-def test_a_resumed_codex_argv_names_the_session_and_overrides_the_sandbox(project: Path) -> None:
-    invocation = build_invocation(session="session-1", sandbox="read-only", web_search=True)
-    with codex.build_argv(invocation) as resumed_argv:
-        pass
-    schema = json.loads((project / "plan#1.schema.json").read_text())
-    assert resumed_argv[:7] == ["codex", "exec", "-C", ".", "resume", "session-1", "--json"]
-    assert "--skip-git-repo-check" in resumed_argv
-    assert "--sandbox" not in resumed_argv
-    assert find_flag_value(resumed_argv, "--model") == "opus"
-    assert find_config_overrides(resumed_argv) == [
-        'model_reasoning_effort="high"',
-        'sandbox_mode="read-only"',
-        'developer_instructions="You are the planner."',
-        'web_search="live"',
-    ]
-    assert resumed_argv[-1] == "-"
-    assert schema["required"] == ["outcome", "handoff"]
-    assert schema["additionalProperties"] is False
-
-
-@pytest.mark.parametrize("session", [None, "sess-1"], ids=["fresh", "resumed"])
 @pytest.mark.parametrize(
-    ("web_search", "expected_overrides"),
-    [
-        (None, []),
-        (
-            False,
-            [
-                "-c",
-                'web_search="disabled"',
-                "-c",
-                "apps.connector_openai_search_service.enabled=false",
-            ],
-        ),
-        (
-            "disabled",
-            [
-                "-c",
-                'web_search="disabled"',
-                "-c",
-                "apps.connector_openai_search_service.enabled=false",
-            ],
-        ),
-        (True, ["-c", 'web_search="live"']),
-        ("cached", ["-c", 'web_search="cached"']),
-    ],
-    ids=["unset", "false", "disabled-string", "true", "cached-string"],
+    "arguments",
+    [[], ["--skip-git-repo-check", "--sandbox", "workspace-write"]],
+    ids=["empty list", "list with items"],
 )
-def test_a_codex_argv_places_the_web_search_overrides_after_the_output_schema(
-    project: Path, session: str | None, web_search: Any, expected_overrides: list[str]
-) -> None:
-    with codex.build_argv(build_invocation(session=session, web_search=web_search)) as argv:
-        pass
-    assert argv[argv.index("--output-schema") + 2 : -1] == expected_overrides
-
-
-@pytest.mark.parametrize(
-    ("session", "expected_untrusted_argv", "expected_trusted_argv"),
-    [
-        pytest.param(
-            None,
-            [
-                "codex",
-                "exec",
-                "--json",
-                "--skip-git-repo-check",
-                "--model",
-                "opus",
-                "-c",
-                'model_reasoning_effort="high"',
-                "--sandbox",
-                "workspace-write",
-                "-c",
-                'developer_instructions="You are the planner."',
-                "--output-schema",
-                "plan#1.schema.json",
-                "-c",
-                'web_search="live"',
-                "-",
-            ],
-            [
-                "codex",
-                "exec",
-                "--json",
-                "--skip-git-repo-check",
-                "--model",
-                "opus",
-                "-c",
-                'model_reasoning_effort="high"',
-                "--sandbox",
-                "workspace-write",
-                "-c",
-                'developer_instructions="You are the planner."',
-                "--output-schema",
-                "plan#1.schema.json",
-                "-c",
-                'web_search="live"',
-                "--trust",
-                "-",
-            ],
-            id="fresh",
-        ),
-        pytest.param(
-            "sess-1",
-            [
-                "codex",
-                "exec",
-                "-C",
-                ".",
-                "resume",
-                "sess-1",
-                "--json",
-                "--skip-git-repo-check",
-                "--model",
-                "opus",
-                "-c",
-                'model_reasoning_effort="high"',
-                "-c",
-                'sandbox_mode="workspace-write"',
-                "-c",
-                'developer_instructions="You are the planner."',
-                "-c",
-                "sandbox_workspace_write.writable_roots=[]",
-                "--output-schema",
-                "plan#1.schema.json",
-                "-c",
-                'web_search="live"',
-                "-",
-            ],
-            [
-                "codex",
-                "exec",
-                "-C",
-                ".",
-                "resume",
-                "sess-1",
-                "--json",
-                "--skip-git-repo-check",
-                "--model",
-                "opus",
-                "-c",
-                'model_reasoning_effort="high"',
-                "-c",
-                'sandbox_mode="workspace-write"',
-                "-c",
-                'developer_instructions="You are the planner."',
-                "-c",
-                "sandbox_workspace_write.writable_roots=[]",
-                "--output-schema",
-                "plan#1.schema.json",
-                "-c",
-                'web_search="live"',
-                "--trust",
-                "-",
-            ],
-            id="resumed",
-        ),
-    ],
-)
-def test_trust_adds_only_the_trust_flag_to_a_codex_argv(
-    project: Path,
-    session: str | None,
-    expected_untrusted_argv: list[str],
-    expected_trusted_argv: list[str],
-) -> None:
-    argvs = []
-    for trust_fields in ({}, {"trust": False}, {"trust": True}):
-        invocation = build_invocation(session=session, web_search=True, **trust_fields)
-        with codex.build_argv(invocation) as argv:
-            argvs.append(argv)
-    assert argvs == [expected_untrusted_argv, expected_untrusted_argv, expected_trusted_argv]
-
-
-@pytest.mark.parametrize("session", [None, "sess-1"], ids=["fresh", "resumed"])
-def test_a_codex_argv_in_a_linked_worktree_makes_both_git_directories_writable(
-    project: Path, session: str | None
-) -> None:
-    invocation = build_invocation(
-        run_git_directory=Path("/repo/.git"),
-        working_tree_git_directory=Path("/repo/.git/worktrees/linked"),
-        session=session,
-    )
-    with codex.build_argv(invocation) as argv:
-        pass
-    schema_index = argv.index("--output-schema")
-    assert argv[schema_index - 2 : schema_index] == [
-        "-c",
-        'sandbox_workspace_write.writable_roots=["/repo/.git", "/repo/.git/worktrees/linked"]',
-    ]
-    assert [arg for arg in argv if arg.startswith("sandbox_workspace_write.")] == [
-        'sandbox_workspace_write.writable_roots=["/repo/.git", "/repo/.git/worktrees/linked"]'
-    ]
-
-
-@pytest.mark.parametrize("session", [None, "sess-1"], ids=["fresh", "resumed"])
-@pytest.mark.parametrize(
-    "working_tree_git_directory",
-    [Path("/repo/.git"), None],
-    ids=["equal-git-directories", "no-working-tree-git-directory"],
-)
-def test_a_codex_argv_under_workspace_write_makes_the_run_git_directory_writable(
-    project: Path, session: str | None, working_tree_git_directory: Path | None
-) -> None:
-    invocation = build_invocation(
-        run_git_directory=Path("/repo/.git"),
-        working_tree_git_directory=working_tree_git_directory,
-        session=session,
-    )
-    with codex.build_argv(invocation) as argv:
-        pass
-    schema_index = argv.index("--output-schema")
-    assert argv[schema_index - 2 : schema_index] == [
-        "-c",
-        'sandbox_workspace_write.writable_roots=["/repo/.git"]',
-    ]
-    assert [arg for arg in argv if arg.startswith("sandbox_workspace_write.")] == [
-        'sandbox_workspace_write.writable_roots=["/repo/.git"]'
-    ]
-
-
-@pytest.mark.parametrize(
-    "working_tree_git_directory",
-    [None, Path("/repo/.git/worktrees/linked")],
-    ids=["no-working-tree-git-directory", "working-tree-git-directory"],
-)
-def test_only_a_resumed_codex_argv_outside_a_repository_holds_the_empty_writable_roots_override(
-    project: Path, working_tree_git_directory: Path | None
-) -> None:
-    invocation = build_invocation(
-        sandbox="workspace-write",
-        run_git_directory=None,
-        working_tree_git_directory=working_tree_git_directory,
-    )
-    with codex.build_argv(invocation) as fresh_argv:
-        pass
-    with codex.build_argv(replace(invocation, session="sess-1")) as resumed_argv:
-        pass
-    assert [arg for arg in fresh_argv if "sandbox_workspace_write" in arg] == []
-    schema_index = resumed_argv.index("--output-schema")
-    assert resumed_argv[schema_index - 2 : schema_index] == [
-        "-c",
-        "sandbox_workspace_write.writable_roots=[]",
-    ]
-    assert [arg for arg in resumed_argv if arg.startswith("sandbox_workspace_write.")] == [
-        "sandbox_workspace_write.writable_roots=[]"
-    ]
-
-
-@pytest.mark.parametrize("session", [None, "sess-1"], ids=["fresh", "resumed"])
-@pytest.mark.parametrize("sandbox", ["read-only", "danger-full-access"])
-@pytest.mark.parametrize(
-    "run_git_directory",
-    [Path("/repo/.git"), None],
-    ids=["in-a-repository", "outside-a-repository"],
-)
-@pytest.mark.parametrize(
-    "working_tree_git_directory",
-    [None, Path("/repo/.git/worktrees/linked")],
-    ids=["no-working-tree-git-directory", "working-tree-git-directory"],
-)
-def test_a_codex_argv_holds_no_writable_root_under_another_sandbox(
-    project: Path,
-    sandbox: str,
-    run_git_directory: Path | None,
-    working_tree_git_directory: Path | None,
-    session: str | None,
-) -> None:
-    invocation = build_invocation(
-        sandbox=sandbox,
-        run_git_directory=run_git_directory,
-        working_tree_git_directory=working_tree_git_directory,
-        session=session,
-    )
-    with codex.build_argv(invocation) as argv:
-        pass
-    assert [arg for arg in argv if "sandbox_workspace_write" in arg] == []
-
-
-def test_a_fresh_codex_argv_holds_the_model_the_effort_the_sandbox_and_the_schema_path(
-    tmp_path: Path,
+def test_a_fresh_codex_argv_holds_the_arguments_of_workgraph_then_the_fresh_argument_list_before_the_stdin_prompt(
+    tmp_path: Path, arguments: list[str]
 ) -> None:
     schema_path = tmp_path / "plan#1.schema.json"
     invocation = build_invocation(
@@ -424,6 +137,8 @@ def test_a_fresh_codex_argv_holds_the_model_the_effort_the_sandbox_and_the_schem
             "tools": "Read, Grep",
         },
         outcome_schema_path=schema_path,
+        arguments=arguments,
+        resume_arguments=["--resume-item"],
     )
     with codex.build_argv(invocation) as argv:
         pass
@@ -431,17 +146,15 @@ def test_a_fresh_codex_argv_holds_the_model_the_effort_the_sandbox_and_the_schem
         "codex",
         "exec",
         "--json",
-        "--skip-git-repo-check",
         "--model",
         "gpt-5",
         "-c",
         'model_reasoning_effort="high"',
-        "--sandbox",
-        "workspace-write",
         "-c",
         'developer_instructions="You are the planner."',
         "--output-schema",
         str(schema_path),
+        *arguments,
         "-",
     ]
     assert json.loads(schema_path.read_text()) == {
@@ -458,12 +171,43 @@ def test_a_fresh_codex_argv_holds_the_model_the_effort_the_sandbox_and_the_schem
     }
 
 
-@pytest.mark.parametrize("sandbox", ["read-only", "", "future-sandbox"])
-def test_codex_sandbox_passes_through(project: Path, sandbox: str) -> None:
-    with codex.build_argv(build_invocation(sandbox=sandbox)) as argv:
+@pytest.mark.parametrize(
+    "resume_arguments",
+    [[], ["--skip-git-repo-check", "-c", 'sandbox_mode="workspace-write"']],
+    ids=["empty list", "list with items"],
+)
+def test_a_resumed_codex_argv_holds_the_session_then_the_resume_argument_list_before_the_stdin_prompt(
+    tmp_path: Path, resume_arguments: list[str]
+) -> None:
+    schema_path = tmp_path / "plan#1.schema.json"
+    invocation = build_invocation(
+        model="gpt-5",
+        session="session-1",
+        outcome_schema_path=schema_path,
+        arguments=["--fresh-item"],
+        resume_arguments=resume_arguments,
+    )
+    with codex.build_argv(invocation) as argv:
         pass
-    assert argv.count("--sandbox") == 1
-    assert find_flag_value(argv, "--sandbox") == sandbox
+    assert argv == [
+        "codex",
+        "exec",
+        "-C",
+        ".",
+        "resume",
+        "session-1",
+        "--json",
+        "--model",
+        "gpt-5",
+        "-c",
+        'model_reasoning_effort="high"',
+        "-c",
+        'developer_instructions="You are the planner."',
+        "--output-schema",
+        str(schema_path),
+        *resume_arguments,
+        "-",
+    ]
 
 
 def test_codex_developer_instructions_survive_toml_parsing(project: Path) -> None:
@@ -480,57 +224,6 @@ def test_codex_developer_instructions_survive_toml_parsing(project: Path) -> Non
     assert tomllib.loads(override) == {
         "developer_instructions": 'You are the planner.\nUse "quotes" and é.'
     }
-
-
-@pytest.mark.parametrize("session", [None, "sess-1"], ids=["fresh", "resumed"])
-def test_a_codex_argv_passes_a_web_search_table_as_one_tools_web_search_override(
-    project: Path, session: str | None
-) -> None:
-    invocation = build_invocation(
-        session=session, web_search={"mode": "future", "options": {"enabled": False}}
-    )
-    with codex.build_argv(invocation) as argv:
-        pass
-    [flag, override] = argv[argv.index("--output-schema") + 2 : -1]
-    assert flag == "-c"
-    assert tomllib.loads(override) == {
-        "tools": {"web_search": {"mode": "future", "options": {"enabled": False}}}
-    }
-    assert [
-        value
-        for value in find_config_overrides(argv)
-        if value.startswith(("web_search=", "tools.web_search=", "apps."))
-    ] == [override]
-
-
-@pytest.mark.parametrize(
-    "web_search_toml",
-    [
-        '"future mode 😀"',
-        '""',
-        '"false"',
-        "42",
-        "1.25",
-        "inf",
-        "2026-09-05",
-        "12:34:56",
-        "2026-09-05T12:34:56Z",
-        '[false, "cached"]',
-        '[{mode = "future"}]',
-    ],
-)
-def test_codex_web_search_passes_another_value_as_toml_on_the_web_search_key(
-    project: Path, web_search_toml: str
-) -> None:
-    web_search = tomllib.loads(f"value = {web_search_toml}")["value"]
-    with codex.build_argv(build_invocation(web_search=web_search)) as argv:
-        pass
-    config_overrides = find_config_overrides(argv)
-    [override] = [value for value in config_overrides if value.startswith("web_search=")]
-    assert tomllib.loads(override) == {"web_search": web_search}
-    assert [
-        value for value in config_overrides if value.startswith(("tools.web_search=", "apps."))
-    ] == []
 
 
 def test_workgraph_estimates_the_cost_of_a_codex_spawn_from_its_usage() -> None:

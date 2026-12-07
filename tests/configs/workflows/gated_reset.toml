@@ -2,9 +2,11 @@ start = "check"
 
 [defaults]
 harness = "claude"
+access = []
+
+[defaults.claude]
 model = "opus"
 effort = "high"
-access = []
 
 [nodes.check]
 command = "true"

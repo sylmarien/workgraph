@@ -2,6 +2,24 @@ start = "plan"
 
 [defaults]
 harness = "claude"
+
+[defaults.claude]
+model = "opus"
+effort = "high"
+
+[defaults.codex]
+model = "opus"
+effort = "high"
+
+[defaults.pi]
+model = "opus"
+effort = "high"
+
+[defaults.copilot]
+model = "opus"
+effort = "high"
+
+[defaults.amp]
 model = "opus"
 effort = "high"
 

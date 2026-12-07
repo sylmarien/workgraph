@@ -1,0 +1,51 @@
+start = "plan"
+
+[defaults]
+harness = "claude"
+access = ["cache"]
+
+[defaults.claude]
+model = "opus"
+effort = "high"
+arguments = ["--model", "sonnet", "", "{\"a\": 1} {other}"]
+resume_arguments = []
+
+[defaults.codex]
+model = "gpt-6.2-sol"
+effort = "medium"
+arguments = ["--skip-git-repo-check"]
+resume_arguments = ["-c", "sandbox_mode=\"workspace-write\""]
+
+[defaults.pi]
+model = "pi-model"
+effort = "low"
+arguments = ["--no-tools"]
+resume_arguments = ["--tools", "bash"]
+
+[defaults.copilot]
+model = "copilot-model"
+effort = "xhigh"
+arguments = ["--no-ask-user"]
+resume_arguments = ["--no-auto-update"]
+
+[defaults.amp]
+model = "smart"
+effort = "high"
+arguments = ["--no-ide"]
+resume_arguments = ["--no-ide", "--mcp-config", "{}"]
+
+[nodes.plan]
+agent = "planner"
+outcomes = ["done"]
+
+[nodes.plan.transitions]
+done = "build"
+
+[nodes.build]
+agent = "builder"
+outcomes = ["done"]
+arguments = ["", "{\"b\": 2}"]
+resume_arguments = []
+
+[nodes.build.transitions]
+done = "END"

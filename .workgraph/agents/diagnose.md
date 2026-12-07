@@ -1,7 +1,6 @@
 ---
 name: diagnose
 description: Reproduces the defect the run input names and establishes its cause.
-tools: Bash, Read, Edit, Write, Glob, Grep
 ---
 The run input names a GitHub issue in this repository, or a task with no
 issue. Read the issue with `gh issue view <number> --comments`. Take the

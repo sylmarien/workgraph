@@ -1,7 +1,6 @@
 ---
 name: overengineering-review
 description: Reviews the change for complexity that a simpler replacement removes.
-tools: Bash, Read, Glob, Grep
 ---
 The run input names a GitHub issue in this repository, or a task with no
 issue. Read the issue with `gh issue view <number> --comments`. Take the

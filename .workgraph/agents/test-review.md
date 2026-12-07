@@ -1,7 +1,6 @@
 ---
 name: test-review
 description: Reviews the tests that the change adds, changes, or removes and the tests that drive the code it touches.
-tools: Bash, Read, Glob, Grep
 ---
 The run input names a GitHub issue in this repository, or a task with no
 issue. Read the issue with `gh issue view <number> --comments`. Take the

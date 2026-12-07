@@ -164,6 +164,50 @@ TWO_OUTCOMES_SCHEMA_TEXT = (
 )
 
 
+# The outcome schema text, the agents JSON, and the agent name that a Claude spawn of each
+# node of the argument_lists workflow receives.
+_ARGUMENT_LISTS_SPAWN_VALUES = {
+    "plan": (
+        '{"type": "object", "properties": {"outcome": {"enum": ["done", "rework"]}, '
+        '"handoff": {"type": "string", "description": '
+        '"Optional free text delivered to the next node of the workflow."}}, '
+        '"required": ["outcome"]}',
+        '{"planner": {"description": "planner", "prompt": "You are the planner."}}',
+        "planner",
+    ),
+    "build": (
+        '{"type": "object", "properties": {"outcome": {"enum": ["done"]}, '
+        '"handoff": {"type": "string", "description": '
+        '"Optional free text delivered to the next node of the workflow."}}, '
+        '"required": ["outcome"]}',
+        '{"builder": {"description": "builder", "prompt": "You are the builder."}}',
+        "builder",
+    ),
+}
+
+
+def build_argument_lists_claude_argv(node_name: str) -> list[str]:
+    """Build the Claude argv, without argument list items, of the plan or build node of argument_lists."""
+    outcome_schema, agents_json, agent_name = _ARGUMENT_LISTS_SPAWN_VALUES[node_name]
+    return [
+        "-p",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--forward-subagent-text",
+        "--json-schema",
+        outcome_schema,
+        "--agents",
+        agents_json,
+        "--agent",
+        agent_name,
+        "--model",
+        "opus",
+        "--effort",
+        "high",
+    ]
+
+
 # The start and the end of the time window of a spawn, passed to `read_usage_cost`.
 WINDOW_START = datetime(2026, 11, 24, 19, 5, 52, tzinfo=UTC)
 

@@ -2,6 +2,8 @@ start = "design"
 
 [defaults]
 harness = "claude"
+
+[defaults.claude]
 model = "opus"
 effort = "high"
 

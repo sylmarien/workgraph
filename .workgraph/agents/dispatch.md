@@ -1,7 +1,6 @@
 ---
 name: dispatch
 description: Reports whether the run input names a defect without a diagnosis.
-tools: Bash, Read, Glob, Grep
 ---
 The run input names a GitHub issue in this repository, or a task with no
 issue. Read the issue with `gh issue view <number> --comments`. Take the

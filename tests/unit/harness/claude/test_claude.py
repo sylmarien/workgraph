@@ -23,13 +23,21 @@ from tests.util.harness_output import (
 from workgraph.harness import claude
 from workgraph.harness.harness import AgentInvocation, NodeFailure
 
-build_invocation = partial(
-    build_agent_invocation, model="opus", effort="high", allowed_tools="Read, Grep"
+build_invocation = partial(build_agent_invocation, model="opus", effort="high")
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [[], ["--permission-mode", "dontAsk", "--allowedTools", "Read, Grep"]],
+    ids=["empty list", "list with items"],
 )
-
-
-def test_a_fresh_claude_argv_holds_the_agent_the_settings_and_the_outcome_schema() -> None:
-    with claude.build_argv(build_invocation(outcomes=["done", "again"])) as argv:
+def test_a_fresh_claude_argv_holds_the_arguments_of_workgraph_then_the_fresh_argument_list(
+    arguments: list[str],
+) -> None:
+    invocation = build_invocation(
+        outcomes=["done", "again"], arguments=arguments, resume_arguments=["--resume-item"]
+    )
+    with claude.build_argv(invocation) as argv:
         pass
     assert argv == [
         "claude",
@@ -44,41 +52,12 @@ def test_a_fresh_claude_argv_holds_the_agent_the_settings_and_the_outcome_schema
         '{"planner": {"description": "Plans the work.", "prompt": "You are the planner."}}',
         "--agent",
         "planner",
-        "--permission-mode",
-        "dontAsk",
-        "--disallowedTools",
-        "ScheduleWakeup",
         "--model",
         "opus",
         "--effort",
         "high",
-        "--settings",
-        '{"env": {"CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS": "1800000"}}',
-        "--allowedTools",
-        "Read, Grep",
+        *arguments,
     ]
-
-
-@pytest.mark.parametrize(
-    ("definition_tools", "allowed_tools", "expected_allowed_tools"),
-    [
-        ("Read, Grep", "Bash(echo *)", "Read, Grep"),
-        ("", "Read", ""),
-        (None, "", ""),
-        (None, "Read, BogusTool", "Read, BogusTool"),
-    ],
-)
-def test_the_tools_of_the_agent_definition_replace_the_allowed_tools(
-    definition_tools: str | None, allowed_tools: str, expected_allowed_tools: str
-) -> None:
-    agent_definition = {"description": "Plans the work.", "prompt": "You are the planner."}
-    if definition_tools is not None:
-        agent_definition["tools"] = definition_tools
-    invocation = build_invocation(allowed_tools=allowed_tools, agent_definition=agent_definition)
-    with claude.build_argv(invocation) as argv:
-        pass
-    assert argv.count("--allowedTools") == 1
-    assert find_flag_value(argv, "--allowedTools") == expected_allowed_tools
 
 
 @pytest.mark.parametrize("session", [None, "sess-1"], ids=["fresh", "resumed"])
@@ -90,11 +69,23 @@ def test_no_claude_argv_holds_the_prompt_or_a_separator(session: str | None) -> 
     assert "--" not in argv
 
 
-def test_a_resumed_claude_argv_names_the_session_and_keeps_every_fresh_flag() -> None:
-    invocation = build_invocation(outcomes=["done", "again"], session="sess-1")
-    with claude.build_argv(invocation) as resumed_argv:
+@pytest.mark.parametrize(
+    "resume_arguments",
+    [[], ["--permission-mode", "dontAsk"]],
+    ids=["empty list", "list with items"],
+)
+def test_a_resumed_claude_argv_holds_the_session_then_the_resume_argument_list(
+    resume_arguments: list[str],
+) -> None:
+    invocation = build_invocation(
+        outcomes=["done", "again"],
+        session="sess-1",
+        arguments=["--fresh-item"],
+        resume_arguments=resume_arguments,
+    )
+    with claude.build_argv(invocation) as argv:
         pass
-    assert resumed_argv == [
+    assert argv == [
         "claude",
         "-p",
         "--output-format",
@@ -107,30 +98,127 @@ def test_a_resumed_claude_argv_names_the_session_and_keeps_every_fresh_flag() ->
         '{"planner": {"description": "Plans the work.", "prompt": "You are the planner."}}',
         "--agent",
         "planner",
-        "--permission-mode",
-        "dontAsk",
-        "--disallowedTools",
-        "ScheduleWakeup",
         "--model",
         "opus",
         "--effort",
         "high",
-        "--settings",
-        '{"env": {"CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS": "1800000"}}',
-        "--allowedTools",
-        "Read, Grep",
         "--resume",
         "sess-1",
+        *resume_arguments,
     ]
 
 
-@pytest.mark.parametrize("session", [None, "sess-1"], ids=["fresh", "resumed"])
-def test_a_claude_argv_without_allowed_tools_holds_no_allowed_tools_flag(
-    session: str | None,
+@pytest.mark.parametrize(
+    "definition_tools", ["Read, Grep", ""], ids=["tools value", "empty tools value"]
+)
+@pytest.mark.parametrize(
+    ("session", "expected_session_items"),
+    [(None, []), ("sess-1", ["--resume", "sess-1"])],
+    ids=["fresh", "resumed"],
+)
+def test_a_claude_argv_ignores_the_tools_of_the_agent_definition(
+    session: str | None, expected_session_items: list[str], definition_tools: str
 ) -> None:
-    with claude.build_argv(build_invocation(session=session, allowed_tools=None)) as argv:
+    invocation = build_invocation(
+        outcomes=["done", "again"],
+        session=session,
+        agent_definition={
+            "description": "Plans the work.",
+            "prompt": "You are the planner.",
+            "tools": definition_tools,
+        },
+    )
+    with claude.build_argv(invocation) as argv:
         pass
-    assert "--allowedTools" not in argv
+    assert argv == [
+        "claude",
+        "-p",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--forward-subagent-text",
+        "--json-schema",
+        TWO_OUTCOMES_SCHEMA_TEXT,
+        "--agents",
+        '{"planner": {"description": "Plans the work.", "prompt": "You are the planner."}}',
+        "--agent",
+        "planner",
+        "--model",
+        "opus",
+        "--effort",
+        "high",
+        *expected_session_items,
+    ]
+
+
+@pytest.mark.parametrize(
+    ("session", "list_name", "expected_session_items"),
+    [(None, "arguments", []), ("sess-1", "resume_arguments", ["--resume", "sess-1"])],
+    ids=["fresh", "resumed"],
+)
+def test_a_claude_argv_holds_an_item_that_repeats_an_argument_of_workgraph_unchanged(
+    session: str | None, list_name: str, expected_session_items: list[str]
+) -> None:
+    items = ["--model", "sonnet"]
+    invocation = build_invocation(outcomes=["done", "again"], session=session, **{list_name: items})
+    with claude.build_argv(invocation) as argv:
+        pass
+    assert argv == [
+        "claude",
+        "-p",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--forward-subagent-text",
+        "--json-schema",
+        TWO_OUTCOMES_SCHEMA_TEXT,
+        "--agents",
+        '{"planner": {"description": "Plans the work.", "prompt": "You are the planner."}}',
+        "--agent",
+        "planner",
+        "--model",
+        "opus",
+        "--effort",
+        "high",
+        *expected_session_items,
+        "--model",
+        "sonnet",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("session", "list_name", "expected_session_items"),
+    [(None, "arguments", []), ("sess-1", "resume_arguments", ["--resume", "sess-1"])],
+    ids=["fresh", "resumed"],
+)
+def test_a_claude_argv_holds_an_empty_item_and_an_item_with_braces_unchanged(
+    session: str | None, list_name: str, expected_session_items: list[str]
+) -> None:
+    items = ["", '{"a": 1} {other}']
+    invocation = build_invocation(outcomes=["done", "again"], session=session, **{list_name: items})
+    with claude.build_argv(invocation) as argv:
+        pass
+    assert argv == [
+        "claude",
+        "-p",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--forward-subagent-text",
+        "--json-schema",
+        TWO_OUTCOMES_SCHEMA_TEXT,
+        "--agents",
+        '{"planner": {"description": "Plans the work.", "prompt": "You are the planner."}}',
+        "--agent",
+        "planner",
+        "--model",
+        "opus",
+        "--effort",
+        "high",
+        *expected_session_items,
+        "",
+        '{"a": 1} {other}',
+    ]
 
 
 @pytest.mark.parametrize(

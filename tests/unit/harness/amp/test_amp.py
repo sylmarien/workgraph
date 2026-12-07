@@ -28,36 +28,87 @@ def read_argv(invocation: AgentInvocation) -> list[str]:
         return list(argv)
 
 
-def test_a_fresh_spawn_passes_the_agent_prompt_and_the_outcome_instruction_in_execute() -> None:
-    argv = read_argv(build_invocation(model="medium", outcomes=["done", "again"]))
+@pytest.mark.parametrize(
+    "arguments",
+    [[], ["--no-ide"]],
+    ids=["empty list", "list with items"],
+)
+def test_a_fresh_amp_argv_holds_the_arguments_of_workgraph_then_the_fresh_argument_list(
+    arguments: list[str],
+) -> None:
+    argv = read_argv(
+        build_invocation(
+            model="medium",
+            outcomes=["done", "again"],
+            agent_definition={
+                "description": "Plans the work.",
+                "prompt": "You are the planner.",
+                "tools": "Read, Grep",
+            },
+            arguments=arguments,
+            resume_arguments=["--resume-item"],
+        )
+    )
     assert argv == [
         "amp",
         "--execute=You are the planner.\n\n" + OUTCOME_INSTRUCTION_TEXT + TWO_OUTCOMES_SCHEMA_TEXT,
         "--stream-json",
-        "--no-ide",
         "--no-archive-after-execute",
         "--mode",
         "medium",
+        *arguments,
     ]
 
 
-def test_a_fresh_spawn_of_a_provider_model_passes_the_effort() -> None:
-    argv = read_argv(build_invocation(model="openai/gpt-6-astra", effort="xhigh"))
-    assert argv[-4:] == ["--mode", "openai/gpt-6-astra", "--effort", "xhigh"]
-
-
-def test_a_resumed_spawn_continues_the_agent_session_with_the_outcome_instruction_alone() -> None:
-    invocation = build_invocation(
-        session="T-1", model="openai/gpt-6-astra", outcomes=["done", "again"]
+def test_a_fresh_amp_argv_of_a_provider_model_holds_the_effort_before_the_fresh_argument_list() -> (
+    None
+):
+    argv = read_argv(
+        build_invocation(
+            model="openai/gpt-6-astra",
+            effort="xhigh",
+            outcomes=["done", "again"],
+            arguments=["--no-ide"],
+        )
     )
-    assert read_argv(invocation) == [
+    assert argv == [
+        "amp",
+        "--execute=You are the planner.\n\n" + OUTCOME_INSTRUCTION_TEXT + TWO_OUTCOMES_SCHEMA_TEXT,
+        "--stream-json",
+        "--no-archive-after-execute",
+        "--mode",
+        "openai/gpt-6-astra",
+        "--effort",
+        "xhigh",
+        "--no-ide",
+    ]
+
+
+@pytest.mark.parametrize(
+    "resume_arguments",
+    [[], ["--no-ide"]],
+    ids=["empty list", "list with items"],
+)
+def test_a_resumed_amp_argv_continues_the_agent_session_with_the_outcome_instruction_then_the_resume_argument_list(
+    resume_arguments: list[str],
+) -> None:
+    argv = read_argv(
+        build_invocation(
+            session="T-1",
+            model="openai/gpt-6-astra",
+            outcomes=["done", "again"],
+            arguments=["--fresh-item"],
+            resume_arguments=resume_arguments,
+        )
+    )
+    assert argv == [
         "amp",
         "threads",
         "continue",
         "T-1",
         "--execute=" + OUTCOME_INSTRUCTION_TEXT + TWO_OUTCOMES_SCHEMA_TEXT,
         "--stream-json",
-        "--no-ide",
+        *resume_arguments,
     ]
 
 

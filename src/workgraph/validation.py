@@ -48,6 +48,10 @@ def _is_non_empty_string_list(value: object) -> TypeGuard[list[str]]:
     return isinstance(value, list) and len(value) > 0 and all(map(_is_non_empty_string, value))
 
 
+def _is_string_list(value: object) -> bool:
+    return isinstance(value, list) and all(isinstance(item, str) for item in value)
+
+
 def _is_name_list(value: object) -> bool:
     return _is_non_empty_string_list(value) and len(set(value)) == len(value)
 
@@ -151,6 +155,7 @@ _SHAPE_CHECKS: dict[str, Callable[[object], bool]] = {
     "a non-empty string": _is_non_empty_string,
     "a non-empty question": _is_non_empty_string,
     "a table": lambda value: isinstance(value, dict),
+    "a list of strings": _is_string_list,
     NAME_LIST_SHAPE: _is_name_list,
     HARNESS_COMMAND_SHAPE: _is_harness_command,
     ASCII_NAME_SHAPE: is_ascii_name,

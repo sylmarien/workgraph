@@ -1,7 +1,6 @@
 ---
 name: implement
 description: Implements a GitHub issue in the current repository.
-tools: Bash, Read, Edit, Write, Glob, Grep, Agent
 ---
 The run input names a GitHub issue in this repository, or a task with no
 issue. Read the issue with `gh issue view <number> --comments`. Take the

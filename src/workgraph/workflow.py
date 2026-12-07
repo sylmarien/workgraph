@@ -22,29 +22,22 @@ END = "END"
 LIMIT = "LIMIT"
 ESCALATE = "ESCALATE"
 _RESERVED_NAMES = frozenset({END, LIMIT, ESCALATE})
-_AGENT_SETTINGS = ("harness", "model", "effort")
-_HARNESS_SETTINGS = {
-    "allowed_tools": ("claude", "copilot"),
-    "sandbox": ("codex",),
-    "web_search": ("codex",),
-    "trust": ("codex",),
-    "tools": ("pi", "copilot"),
-}
+_AGENT_SETTINGS = ("harness", "model", "effort", "arguments", "resume_arguments")
 _NODE_KINDS = ("agent", "command", "script", "map", "gate")
 _TIME_KEYS = ("time_soft", "time_hard")
 _BUDGET_KEYS = (*_TIME_KEYS, "cost")
 _DURATION_PATTERN = re.compile(r"(\d+(?:\.\d+)?)([smhd]?)")
 _DURATION_UNITS = {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}
-_SETTING_SHAPES = {
-    "harness": "a string",
+_HARNESS_TABLE_SHAPES = {
     "model": "a string",
     "effort": "a string",
-    "allowed_tools": "a string",
-    "sandbox": "a string",
-    "tools": "a string",
-    "web_search": "any value",
-    "trust": "a boolean",
+    "arguments": "a list of strings",
+    "resume_arguments": "a list of strings",
+}
+_DEFAULTS_SHAPES = {
+    "harness": "a string",
     "access": ACCESS_SHAPE,
+    **dict.fromkeys(HARNESS_NAMES, "a table"),
 }
 _TOP_LEVEL_SHAPES = {
     "description": "a string",
@@ -65,7 +58,9 @@ _NODE_SHAPES = {
     "transitions": "a table",
     "limits": "a table",
     "resolve": "a string",
-    **_SETTING_SHAPES,
+    "harness": "a string",
+    **_HARNESS_TABLE_SHAPES,
+    "access": ACCESS_SHAPE,
 }
 _LIMITS_SHAPES = {"visits": "an integer of at least 1", "reset": "a string"}
 
@@ -74,17 +69,31 @@ class WorkflowError(Exception):
     """A workflow failed to load or validate."""
 
 
-class _AgentSettings(TypedDict, total=False):
-    """The agent settings, the harness settings, and the access of [defaults] or of a node."""
+class _HarnessTable(TypedDict, total=False):
+    """The model, the effort, and the argument lists of one harness: [defaults.<harness>]."""
 
-    harness: str
     model: str
     effort: str
-    allowed_tools: str
-    sandbox: str
-    tools: str
-    web_search: object
-    trust: bool
+    arguments: list[str]
+    resume_arguments: list[str]
+
+
+class _Defaults(TypedDict, total=False):
+    """The [defaults] table: the harness, the access, and a harness table for each harness."""
+
+    harness: str
+    access: list[str]
+    claude: _HarnessTable
+    codex: _HarnessTable
+    pi: _HarnessTable
+    copilot: _HarnessTable
+    amp: _HarnessTable
+
+
+class _AgentSettings(_HarnessTable, total=False):
+    """The harness, the access, and the harness table keys of a node."""
+
+    harness: str
     access: list[str]
 
 
@@ -125,7 +134,7 @@ class WorkflowDefinition(TypedDict):
 
     description: NotRequired[str]
     start: str
-    defaults: _AgentSettings
+    defaults: _Defaults
     nodes: dict[str, NodeDefinition]
     budget: _Budget
     path: str
@@ -199,20 +208,40 @@ def _convert_to_float_or_infinity(number: float) -> float:
         return math.inf if number > 0 else -math.inf
 
 
-def resolve_agent_settings(
-    node_definition: NodeDefinition, defaults: _AgentSettings
-) -> dict[str, Any]:
-    """Return the agent settings of a node: its own value, else the default."""
-    settings = {key: node_definition.get(key, defaults.get(key)) for key in _AGENT_SETTINGS}
-    settings.update(
-        (key, node_definition.get(key, defaults.get(key)))
-        for key, owners in _HARNESS_SETTINGS.items()
-        if settings["harness"] in owners and (key in node_definition or key in defaults)
+def resolve_agent_settings(node_definition: NodeDefinition, defaults: _Defaults) -> dict[str, Any]:
+    """Return the harness, the model, the effort, and the two argument lists of a node.
+
+    The harness is the node value, else the default. The other keys are the node value, else the
+    value of the harness table of that harness; the resume list is the first list set among the
+    node resume list, the node list, the table resume list, and the table list. A model or an
+    effort that does not resolve is None, and a list that is not set is [].
+    """
+    harness = node_definition.get("harness", defaults.get("harness"))
+    harness_table = (
+        cast(_HarnessTable, defaults.get(harness, {})) if harness in HARNESS_NAMES else {}
     )
-    return settings
+    return {
+        "harness": harness,
+        "model": node_definition.get("model", harness_table.get("model")),
+        "effort": node_definition.get("effort", harness_table.get("effort")),
+        "arguments": _find_first_list(
+            node_definition.get("arguments"), harness_table.get("arguments")
+        ),
+        "resume_arguments": _find_first_list(
+            node_definition.get("resume_arguments"),
+            node_definition.get("arguments"),
+            harness_table.get("resume_arguments"),
+            harness_table.get("arguments"),
+        ),
+    }
 
 
-def resolve_access(node_definition: NodeDefinition, defaults: _AgentSettings) -> list[str]:
+def _find_first_list(*candidates: list[str] | None) -> list[str]:
+    """Return the first candidate that is not None, an empty list included, else []."""
+    return next((candidate for candidate in candidates if candidate is not None), [])
+
+
+def resolve_access(node_definition: NodeDefinition, defaults: _Defaults) -> list[str]:
     """Return the access names of a node: its own list, else the default, each name once."""
     return list(dict.fromkeys(node_definition.get("access", defaults.get("access", []))))
 
@@ -323,12 +352,15 @@ def _validate_shapes(workflow_name: str, workflow: dict[str, Any]) -> None:
     validate_table(
         prefix, nodes, dict.fromkeys(nodes, "a table"), "nodes.", error_type=WorkflowError
     )
-    validate_table(
-        f"{prefix}[defaults]: ",
-        workflow.get("defaults", {}),
-        _SETTING_SHAPES,
-        error_type=WorkflowError,
-    )
+    defaults = workflow.get("defaults", {})
+    validate_table(f"{prefix}[defaults]: ", defaults, _DEFAULTS_SHAPES, error_type=WorkflowError)
+    for harness_name in HARNESS_NAMES:
+        validate_table(
+            f"{prefix}[defaults.{harness_name}]: ",
+            defaults.get(harness_name, {}),
+            _HARNESS_TABLE_SHAPES,
+            error_type=WorkflowError,
+        )
     if "budget" in workflow:
         workflow["budget"] = _validate_budget(workflow_name, workflow["budget"])
     for node_name, node_definition in nodes.items():
@@ -499,7 +531,7 @@ def _validate_non_agent_node(
         fail(f"a {kind} node cannot declare 'read'")
     if kind in ("map", "gate") and "access" in node_definition:
         fail(f"a {kind} node cannot declare 'access'")
-    for setting in (*_AGENT_SETTINGS, *_HARNESS_SETTINGS):
+    for setting in _AGENT_SETTINGS:
         if setting in node_definition:
             fail(f"a {kind} node cannot declare '{setting}'")
     if kind == "map" and node_definition.get("resolve") not in ("any", "all"):
@@ -511,7 +543,7 @@ def _validate_non_agent_node(
 
 def _validate_agent_node(
     node_definition: NodeDefinition,
-    defaults: _AgentSettings,
+    defaults: _Defaults,
     fail: Callable[[str], NoReturn],
 ) -> list[str]:
     """Check an agent node and return its outcomes."""
@@ -522,17 +554,15 @@ def _validate_agent_node(
         if outcome in _RESERVED_NAMES:
             fail(f"'{outcome}' is reserved and cannot name an outcome")
     settings = resolve_agent_settings(node_definition, defaults)
-    for setting in _AGENT_SETTINGS:
-        if settings[setting] is None:
-            fail(f"'{setting}' is set neither on the node nor in [defaults]")
     harness = settings["harness"]
+    if harness is None:
+        fail("'harness' is set neither on the node nor in [defaults]")
     if harness not in HARNESS_NAMES:
         accepted = ", ".join(repr(name) for name in HARNESS_NAMES)
         fail(f"harness '{harness}' is not supported; accepted: {accepted}")
-    for setting, owners in _HARNESS_SETTINGS.items():
-        if setting in node_definition and harness not in owners:
-            belonging = " or ".join(f"'{owner}'" for owner in owners)
-            fail(f"'{setting}' belongs to harness {belonging}, but the node uses '{harness}'")
+    for setting in ("model", "effort"):
+        if settings[setting] is None:
+            fail(f"'{setting}' is set neither on the node nor in [defaults.{harness}]")
     return outcomes
 
 
@@ -595,7 +625,7 @@ def _validate_reset_and_transitions(
 def _validate_node(
     workflow_name: str,
     nodes: dict[str, NodeDefinition],
-    defaults: _AgentSettings,
+    defaults: _Defaults,
     fanned_out_by: dict[str, str],
     node_name: str,
     node_definition: NodeDefinition,

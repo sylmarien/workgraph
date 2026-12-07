@@ -1,0 +1,14 @@
+start = "check"
+
+[nodes.check]
+script = "probe.sh"
+outcomes = ["pass"]
+harness = "claude"
+model = "opus"
+effort = "high"
+arguments = ["--verbose"]
+resume_arguments = ["--verbose"]
+
+[nodes.check.transitions]
+pass = "END"
+fail = "END"

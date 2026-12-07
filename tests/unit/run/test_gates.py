@@ -1006,8 +1006,8 @@ def test_directory_takes_the_workflow_the_agent_definition_and_the_script_from_t
 ) -> None:
     levels: list[tuple[str, Path, dict[str, object] | None]] = [
         ("target", target_directory, None),
-        ("invocation", project, {"defaults.model": "sonnet"}),
-        ("home", home, {"defaults.model": "haiku"}),
+        ("invocation", project, {"defaults.claude.model": "sonnet"}),
+        ("home", home, {"defaults.claude.model": "haiku"}),
     ]
     for level, base_directory, overrides in levels:
         write_workflow(base_directory, "agent_then_script", overrides, workflow_name="demo")

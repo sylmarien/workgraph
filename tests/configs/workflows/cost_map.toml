@@ -5,6 +5,8 @@ cost = 1.0
 
 [defaults]
 harness = "claude"
+
+[defaults.claude]
 model = "opus"
 effort = "high"
 

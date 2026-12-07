@@ -3,8 +3,11 @@ start = "report"
 
 [defaults]
 harness = "pi"
+
+[defaults.pi]
 model = "anthropic/claude-haiku-5-5"
 effort = "off"
+arguments = ["--no-tools"]
 
 [budget]
 cost = 15.0
@@ -44,5 +47,5 @@ outcomes = ["pass", "fail"]
 
 [nodes.verify]
 agent = "run-one-command"
-tools = "bash"
+arguments = ["--tools", "bash"]
 outcomes = ["pass", "fail"]

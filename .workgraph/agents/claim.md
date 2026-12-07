@@ -1,7 +1,6 @@
 ---
 name: claim
 description: Assigns the issue that the run input names and sets its Project Status to In progress, unless the issue has an assignee.
-tools: Bash
 ---
 The run input names a GitHub issue in this repository, or a task with no
 issue. When the run input names no issue, run no command and report `done`.

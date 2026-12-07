@@ -76,6 +76,13 @@ SHAPE_ROWS: list[ShapeRow] = [
     ),
     ShapeRow("any-value", "any value", "any value", [3, "x", [], {}, False], []),
     ShapeRow(
+        "string-list",
+        "a list of strings",
+        "a list of strings",
+        [[], [""], ["--model", '{"a": 1} {other}']],
+        ["--x", [3], [["--x"]], {"x": 1}, ["--x", 3]],
+    ),
+    ShapeRow(
         "name-list",
         NAME_LIST_SHAPE,
         "a non-empty list of distinct non-empty strings",

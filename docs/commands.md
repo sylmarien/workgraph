@@ -9,6 +9,12 @@
   makes `run` refuse the same way, with the
   `malformed run state at <path>: <reason>` line. A refused `run` creates no
   run record. `--discard` wipes the run state directory and starts a new run.
+  Before it reads the configuration files, `run` checks the argument lists of
+  the agent nodes. When the directory is in no git repository and such a list
+  holds a [path placeholder](workflow-files.md#path-placeholders), `run` prints
+  `<workflow>: node '<node>': '<placeholder>' has no value, because the target directory is in no git repository`
+  on stderr, exits 1, and creates no run record. The run state directory stays
+  unchanged.
   `run` reads the
   [configuration files](configuration.md) of the target level, the invocation
   level, and the home level before it takes the lock.
@@ -29,7 +35,13 @@
   one, and a resume without the option keeps it. `resume` refuses
   `--instruction` when the transition of the decision targets `END`: it prints
   `the <decision> transition of gate '<gate>' targets END; drop --instruction`
-  on stderr, exits 1, and changes nothing. `resume` reads the
+  on stderr, exits 1, and changes nothing. After `resume` loads the workflow, it
+  checks the argument lists of the agent nodes. When the directory is in no git
+  repository and such a list holds a
+  [path placeholder](workflow-files.md#path-placeholders), `resume` prints
+  `<workflow>: node '<node>': '<placeholder>' has no value, because the target directory is in no git repository`
+  on stderr, exits 1, and changes nothing: the journal holds no resume event,
+  and the state file stays unchanged. `resume` reads the
   [configuration files](configuration.md) of the target level, the invocation
   level, and the home level before it takes the lock.
   With sandboxing `"podman"`, `resume` applies the podman check before the
@@ -431,9 +443,10 @@ The line is colored on a terminal and plain when piped. Exit codes:
 
 - `0` — the run reached `END`.
 - `1` — usage error, invalid workflow, an invalid
-  [configuration file](configuration.md#validation), a run already
-  in progress, a stopped run in the directory, nothing to resume, or a
-  malformed run state.
+  [configuration file](configuration.md#validation), a
+  [path placeholder](workflow-files.md#path-placeholders) without a value, a
+  run already in progress, a stopped run in the directory, nothing to resume,
+  or a malformed run state.
 - `2` — failure: a node run ended without an outcome. The error names the
   node and the failure kind.
 - `3` — escalation: a node hit its visit limit and has no `LIMIT` transition,

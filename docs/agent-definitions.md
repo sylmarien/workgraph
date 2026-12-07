@@ -9,7 +9,6 @@ the same format. The file carries no workflow contract.
 ---
 name: implement
 description: Implements a GitHub issue in the current repository.
-tools: Bash, Read, Edit, Write, Glob, Grep
 ---
 The run input names a GitHub issue. Read it, implement it, write tests.
 ```
@@ -35,22 +34,31 @@ The run input names a GitHub issue. Read it, implement it, write tests.
 - Every agent definition of this repository carries the section
   `## The instruction`. It tells the agent to follow the instruction over the
   rest of its prompt, including the directions of the agent definition.
-- `tools` becomes Claude's `--allowedTools` and overrides the workflow's
-  `allowed_tools`. Without either setting, workgraph passes no
-  `--allowedTools`. Claude agents run with `--permission-mode dontAsk`;
-  Claude denies tools its permission settings do not pre-approve.
-- Claude agent nodes run with background work on. On a fresh and on a resumed
-  spawn, workgraph passes `--disallowedTools ScheduleWakeup` and `--settings`
-  with `{"env": {"CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS": "1800000"}}`.
+- workgraph ignores the frontmatter `tools` on every harness and writes no
+  message about it. The
+  [argument lists](workflow-files.md#harness-tables-and-argument-lists) of the
+  workflow set the tools of an agent node.
+- workgraph passes no tool argument and no permission argument to Claude. The
+  workflow passes `--allowedTools` in its argument lists, with the tool names
+  as the next item. The recommended argument `--permission-mode dontAsk` makes
+  Claude deny a tool that its permission settings do not pre-approve. Without
+  `--allowedTools`, the permission settings of Claude apply.
+- A Claude agent node runs with background work on. The recommended arguments
+  `--disallowedTools ScheduleWakeup` and `--settings` with
+  `{"env": {"CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS": "1800000"}}` go in the
+  argument lists of the workflow, in the list of a fresh spawn and in the list
+  of a resumed spawn.
   - Claude Code runs an `Agent` call in the background unless the model passes
     `run_in_background` false. It runs a `Bash` call in the background when the
     call passes `run_in_background` true.
-  - A Claude agent can call the Monitor tool. It cannot call `ScheduleWakeup`,
-    because a pending wakeup keeps a `claude -p` spawn running past the
-    background wait limit.
-  - The background wait limit is 1800 s. Claude Code stops the background
-    agents and the Monitor watches that still run 1800 s after the last turn of
-    the main agent. The count starts over at each turn.
+  - A Claude agent can call the Monitor tool. With
+    `--disallowedTools ScheduleWakeup`, it cannot call `ScheduleWakeup`. A
+    pending wakeup keeps a `claude -p` spawn running past the background wait
+    limit.
+  - With the `--settings` value, the background wait limit is 1800 s. Claude
+    Code stops the background agents and the Monitor watches that still run
+    1800 s after the last turn of the main agent. The count starts over at each
+    turn.
   - Claude Code makes the model report an outcome at the end of each turn. It
     writes the last `result` event after the background work ends, and
     workgraph reads the outcome from that event.
@@ -64,37 +72,37 @@ The run input names a GitHub issue. Read it, implement it, write tests.
     `timeout` that the model passes. No variable shortens it.
   - An agent that acts before the notice of a sub-agent arrives acts on the
     state before that sub-agent ended.
-- Codex takes its restrictions from the workflow's `sandbox` and
-  `web_search` harness settings. Without `sandbox`, workgraph passes
-  `--sandbox workspace-write`. `web_search = false` disables the web
-  search tool of Codex and the search app of the ChatGPT account. Another
-  mode keeps the search app. Without `web_search`, Codex applies its own
-  web search configuration.
+- workgraph passes no sandbox argument, no writable roots override, no web
+  search override, and no `--trust` to Codex. The
+  [argument lists](workflow-files.md#harness-tables-and-argument-lists) of the
+  workflow set the Codex sandbox, the writable roots, the web search, and
+  `--trust`. The recommended arguments of Codex are in
+  [The argv of a spawn](workflow-files.md#the-argv-of-a-spawn). Without a
+  sandbox argument, the sandbox settings of Codex apply. Without a web search
+  override, Codex applies its own web search configuration.
 - A Codex agent node loads the project `.codex/config.toml` and its MCP
-  servers only in a trusted target directory. With `trust = true`, workgraph
-  passes `--trust` on a fresh and on a resumed spawn. `--trust` saves trust
-  for the repository root of the target directory in `~/.codex/config.toml`,
-  and the entry persists after the run. Trust allows the project MCP commands
-  outside the Codex sandbox.
-- Under `workspace-write`, when the target directory is in a git repository,
-  workgraph passes
-  `-c sandbox_workspace_write.writable_roots=[<run git directory>]` on a
-  fresh and on a resumed spawn. The run git directory is the common git
-  directory of the repository, `<repository>/.git`, also for a linked
-  worktree. When the target directory is in a linked worktree, the override
-  names a second writable root, the working tree git directory
-  `<repository>/.git/worktrees/<name>`:
-  `-c sandbox_workspace_write.writable_roots=[<run git directory>, <working tree git directory>]`.
-  The second writable root makes `git add` and `git commit` work in a linked
-  worktree. A Codex agent node under `workspace-write` can write the run git
-  directory, its hooks and its `config` included.
+  servers only in a trusted target directory. A workflow that lists `--trust`
+  in `arguments` and in `resume_arguments` passes it on a fresh and on a
+  resumed spawn. `--trust` saves trust for the repository root of the target
+  directory in `~/.codex/config.toml`, and the entry persists after the run.
+  Trust allows the project MCP commands outside the Codex sandbox.
+- The recommended `writable_roots` override of a Codex agent node names the
+  [path placeholders](workflow-files.md#path-placeholders):
+  `-c sandbox_workspace_write.writable_roots=["{run_git_directory}", "{working_tree_git_directory}"]`.
+  The run git directory is the common git directory of the repository,
+  `<repository>/.git`, also for a linked worktree. In a linked worktree, the
+  working tree git directory is `<repository>/.git/worktrees/<name>`, and it
+  makes `git add` and `git commit` work there. A Codex agent node under
+  `workspace-write` whose override names the run git directory can write the
+  run git directory, its hooks and its `config` included.
 - Copilot ignores the frontmatter `tools`, because workgraph writes the agent
-  file without a `tools` key. The workflow's `allowed_tools` becomes one
-  `--allow-tool` flag and its `tools` becomes `--available-tools`, both with
-  the value as written. The values use Copilot's tool names and rule syntax,
-  such as `bash`, `view`, or `shell(git:*)`.
-  [Harness settings](workflow-files.md#harness-settings) states which tool
-  calls a Copilot agent node runs without `allowed_tools`.
+  file without a `tools` key. workgraph passes no `--allow-tool` and no
+  `--available-tools`. The workflow sets the tools of a Copilot node run with
+  `--allow-tool` and `--available-tools` in its
+  [argument lists](workflow-files.md#harness-tables-and-argument-lists). The
+  values use Copilot's tool names and rule syntax, such as `bash`, `view`, or
+  `shell(git:*)`. The same section states which tool calls a Copilot agent
+  node runs without `--allow-tool`.
 - Every Copilot spawn receives `COPILOT_TASK_WAIT_TIMEOUT_SECONDS=1800`, the
   background wait limit. Copilot counts the limit as idle waiting after the
   last turn of the main agent, and the count starts over at each turn. On the
@@ -122,16 +130,22 @@ The run input names a GitHub issue. Read it, implement it, write tests.
      worktrees of the repository.
   5. The same choice in a linked worktree saves the folder of the main
      working tree.
-- Pi ignores the frontmatter `tools` and `description`. The workflow's
-  `tools` harness setting becomes `--tools`. Without it, workgraph passes
-  `--no-tools`. Pi tools run with the caller's permissions. Isolation is a
-  container or a Pi extension that the user installs.
-- Amp ignores the frontmatter `tools` and `description`.
+- Pi ignores the frontmatter `tools` and `description`. workgraph passes no
+  `--tools` and no `--no-tools`. The workflow sets the tools of a Pi node run
+  with `--tools` or `--no-tools` in its
+  [argument lists](workflow-files.md#harness-tables-and-argument-lists). A Pi
+  node run without them runs with the default tools of Pi. Pi tools run with
+  the caller's permissions. Isolation is a container or a Pi extension that
+  the user installs.
+- Amp ignores the frontmatter `tools` and `description`. workgraph passes no
+  `--no-ide` to Amp. The recommended argument `--no-ide` goes in the
+  [argument lists](workflow-files.md#harness-tables-and-argument-lists) of the
+  workflow, in the list of a fresh spawn and in the list of a resumed spawn.
 - workgraph sets no constraint on the tools of an Amp node run, and Amp runs
   tools without asking. Amp's permission rules are deprecated and Amp removes
   them on November 29, 2026, so workgraph does not depend on them.
   Sandboxing `"podman"` is the only containment of an Amp node run.
-- The workflow's `model` and `effort` always apply; frontmatter never
+- The `model` and `effort` of an agent node always apply; frontmatter never
   overrides them. They map to Claude's `--model` and `--effort`, to
   Codex's `--model` and `model_reasoning_effort`, to Pi's `--model` and
   `--thinking`, to Copilot's `--model` and `--reasoning-effort`, and to Amp's
@@ -139,10 +153,11 @@ The run input names a GitHub issue. Read it, implement it, write tests.
   `model` is a `provider/name` model; under any other mode, the mode decides
   the effort. A resumed Amp spawn passes neither flag, because the agent
   session keeps its model and effort. Amp accepts a model only when the active
-  model provider connection maps it. workgraph
-  checks neither `model`, `effort`, nor `tools` at load. Pi warns on stderr and continues on an invalid thinking level or an
-  unknown model id under a known provider. Pi runs with no tools on an
-  unknown tool name. Pi exits 1 on an unknown provider.
+  model provider connection maps it. workgraph checks neither `model`,
+  `effort`, nor an item of an argument list at load. Pi warns on stderr and
+  continues on an invalid thinking level or an unknown model id under a known
+  provider. Pi runs with no tools on an unknown tool name in `--tools`. Pi exits 1 on an
+  unknown provider.
 - workgraph requires the agent to report an outcome from the node's
   `outcomes` via an injected JSON schema. The schema goes to Claude as
   `--json-schema`, to Codex as `--output-schema` with the run state directory

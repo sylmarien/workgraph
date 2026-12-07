@@ -20,7 +20,6 @@ from tests.util.harness_output import (
     build_pi_response,
     build_pi_session_event,
     build_pi_tool_event,
-    find_flag_value,
     read_row_texts_and_styles,
     read_transcript,
 )
@@ -39,8 +38,25 @@ def test_no_pi_argv_holds_the_prompt_or_a_separator(session: str | None) -> None
     assert "--" not in argv
 
 
-def test_a_fresh_pi_argv_carries_the_definition_body_and_the_outcome_instruction() -> None:
-    with pi.build_argv(build_invocation(outcomes=["done", "again"])) as argv:
+@pytest.mark.parametrize(
+    "arguments",
+    [[], ["--tools", "read,bash"]],
+    ids=["empty list", "list with items"],
+)
+def test_a_fresh_pi_argv_holds_the_arguments_of_workgraph_then_the_fresh_argument_list(
+    arguments: list[str],
+) -> None:
+    invocation = build_invocation(
+        outcomes=["done", "again"],
+        agent_definition={
+            "description": "Plans the work.",
+            "prompt": "You are the planner.",
+            "tools": "Read, Grep",
+        },
+        arguments=arguments,
+        resume_arguments=["--resume-item"],
+    )
+    with pi.build_argv(invocation) as argv:
         pass
     assert argv == [
         "pi",
@@ -54,21 +70,25 @@ def test_a_fresh_pi_argv_carries_the_definition_body_and_the_outcome_instruction
         "You are the planner.",
         "--append-system-prompt",
         OUTCOME_INSTRUCTION_TEXT + TWO_OUTCOMES_SCHEMA_TEXT,
-        "--no-tools",
+        *arguments,
     ]
 
 
-@pytest.mark.parametrize("tools", ["bash", "read,grep", ""])
-def test_a_pi_argv_with_tools_carries_them_once_in_place_of_no_tools(tools: str) -> None:
-    with pi.build_argv(build_invocation(tools=tools)) as argv:
-        pass
-    assert argv.count("--tools") == 1
-    assert find_flag_value(argv, "--tools") == tools
-    assert "--no-tools" not in argv
-
-
-def test_a_resumed_pi_argv_names_the_session_and_keeps_every_fresh_flag() -> None:
-    with pi.build_argv(build_invocation(outcomes=["done", "again"], session="sess-1")) as argv:
+@pytest.mark.parametrize(
+    "resume_arguments",
+    [[], ["--no-tools"]],
+    ids=["empty list", "list with items"],
+)
+def test_a_resumed_pi_argv_holds_the_session_then_the_resume_argument_list(
+    resume_arguments: list[str],
+) -> None:
+    invocation = build_invocation(
+        outcomes=["done", "again"],
+        session="sess-1",
+        arguments=["--fresh-item"],
+        resume_arguments=resume_arguments,
+    )
+    with pi.build_argv(invocation) as argv:
         pass
     assert argv == [
         "pi",
@@ -82,9 +102,9 @@ def test_a_resumed_pi_argv_names_the_session_and_keeps_every_fresh_flag() -> Non
         "You are the planner.",
         "--append-system-prompt",
         OUTCOME_INSTRUCTION_TEXT + TWO_OUTCOMES_SCHEMA_TEXT,
-        "--no-tools",
         "--session",
         "sess-1",
+        *resume_arguments,
     ]
 
 
