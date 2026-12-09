@@ -52,7 +52,7 @@ A commit summary and a PR title may start with a Conventional Commits prefix, su
 
 A PR title matches the commit summary. When the PR has several commits, write a new summary that respects the same restrictions as a commit summary.
 
-A PR description may have sections when they help. Three sections is the usual maximum. A fourth section is acceptable when a caveat must be made clear. A PR description never exceeds 30 lines. That number is a hard maximum, not a target.
+A PR description may have sections when they help. Three sections is the usual maximum. A fourth section is acceptable when a caveat must be made clear. A PR description never exceeds 50 lines. That number is a hard maximum, not a target.
 
 ## Coding standards
 
