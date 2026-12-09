@@ -52,6 +52,7 @@ from tests.util.podman import (
 )
 from tests.util.processes import (
     mask_durations,
+    poll_until,
     read_masked_output,
     send_signal_when_every_file_exists,
     wait_until_process_group_ends,
@@ -67,6 +68,7 @@ from tests.util.run_records import (
     read_directory_bytes,
     read_journal_events,
     read_node_run_file,
+    read_project_journal_events,
     read_project_state,
     read_run_state_and_run_records_bytes,
 )
@@ -198,16 +200,57 @@ def read_fifo_when_process_group_ends(pid_file: Path, fifo_path: Path) -> None:
     threading.Thread(target=read_fifo, daemon=True).start()
 
 
-def delay_the_end_of_popen(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Make the start of each `sh` subprocess last START_DELAY_SECONDS longer than its fork."""
+def run_after_each_sh_process_start(
+    monkeypatch: pytest.MonkeyPatch, action: Callable[[int], None]
+) -> None:
+    """Call the action with the PID of each `sh` subprocess, in the thread that starts it."""
 
-    class PopenWithDelayedEnd(subprocess.Popen[bytes]):
+    class PopenWithActionAfterStart(subprocess.Popen[bytes]):
         def __init__(self, argv: list[str], *arguments: Any, **keyword_arguments: Any) -> None:
             super().__init__(argv, *arguments, **keyword_arguments)
             if argv[0] == "sh":
-                time.sleep(START_DELAY_SECONDS)
+                action(self.pid)
 
-    monkeypatch.setattr(subprocess, "Popen", PopenWithDelayedEnd)
+    monkeypatch.setattr(subprocess, "Popen", PopenWithActionAfterStart)
+
+
+def delay_the_end_of_popen(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make the start of each `sh` subprocess last START_DELAY_SECONDS longer than its fork."""
+    run_after_each_sh_process_start(monkeypatch, lambda pid: time.sleep(START_DELAY_SECONDS))
+
+
+def signal_the_thread_that_starts_each_sh_process(
+    monkeypatch: pytest.MonkeyPatch,
+    signal_number: signal.Signals,
+    pid_file: Path,
+    ended_node_run_name: str | None = None,
+) -> None:
+    """Send the signal to each thread that starts an `sh` subprocess, after the start.
+
+    Before the signal, write the PID of the subprocess to pid_file. With ended_node_run_name, a new
+    thread waits for the end event of that node run and sends the signal.
+    """
+
+    def has_node_run_ended() -> bool:
+        return any(
+            event["node"] == ended_node_run_name
+            for event in read_project_journal_events(Path(), "end")
+        )
+
+    def signal_thread(thread_id: int) -> None:
+        if ended_node_run_name is not None:
+            poll_until(has_node_run_ended)
+        signal.pthread_kill(thread_id, signal_number)
+
+    def write_pid_and_signal_thread(pid: int) -> None:
+        pid_file.write_text(str(pid))
+        thread_id = threading.get_ident()
+        if ended_node_run_name is None:
+            signal_thread(thread_id)
+        else:
+            threading.Thread(target=signal_thread, args=(thread_id,), daemon=True).start()
+
+    run_after_each_sh_process_start(monkeypatch, write_pid_and_signal_thread)
 
 
 def delay_the_close_of_the_stdout_file(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2075,6 +2118,85 @@ def test_a_sigterm_during_the_start_of_a_spawn_ends_the_spawn(
     assert read_masked_output(capsys) == ("interrupted at check · spent Ns\n", "")
     assert read_journal_events()[-1] == build_stop_event(
         "interrupted", "check", message="node 'check': interrupted"
+    )
+    assert read_project_state()["stopped"] == "interrupted"
+    wait_until_process_group_ends(int(spawn_pid_file.read_text()))
+
+
+@pytest.mark.parametrize(
+    "signal_number",
+    [pytest.param(signal.SIGINT, id="sigint"), pytest.param(signal.SIGTERM, id="sigterm")],
+)
+@pytest.mark.parametrize(
+    ("workflow_name", "node_key", "stop_node"),
+    [
+        pytest.param("minimal", "nodes.check.command", "check", id="node_run"),
+        pytest.param("fan_of_one", "nodes.lint.command", "checks", id="fanned_out_node_run"),
+    ],
+)
+def test_a_signal_to_the_thread_that_starts_the_spawn_ends_the_spawn(
+    project: Path,
+    default_sigterm_handler: None,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    pid_files_to_kill: list[Path],
+    signal_number: signal.Signals,
+    workflow_name: str,
+    node_key: str,
+    stop_node: str,
+) -> None:
+    write_workflow(project, workflow_name, {node_key: "sh -c 'sleep 60 & wait'"})
+    spawn_pid_file = project / "spawn.pid"
+    workflow = load_workflow(workflow_name, Path())
+    pid_files_to_kill.append(spawn_pid_file)
+    signal_the_thread_that_starts_each_sh_process(monkeypatch, signal_number, spawn_pid_file)
+    with pytest.raises(KeyboardInterrupt) as error_info:
+        run_workflow(workflow_name, workflow, "input", Path())
+    # The context holds the failure of pytest-timeout when the main thread acts on the signal only
+    # after the timeout wakes it.
+    if isinstance(error_info.value.__context__, pytest.fail.Exception):
+        raise error_info.value.__context__
+    assert read_masked_output(capsys) == (f"interrupted at {stop_node} · spent Ns\n", "")
+    assert read_journal_events()[-1] == build_stop_event(
+        "interrupted", stop_node, message=f"node '{stop_node}': interrupted"
+    )
+    assert read_project_state()["stopped"] == "interrupted"
+    wait_until_process_group_ends(int(spawn_pid_file.read_text()))
+
+
+@pytest.mark.parametrize(
+    "signal_number",
+    [pytest.param(signal.SIGINT, id="sigint"), pytest.param(signal.SIGTERM, id="sigterm")],
+)
+def test_a_fan_out_with_an_ended_node_run_ends_the_other_spawn_on_a_signal_to_its_spawn_thread(
+    project: Path,
+    default_sigterm_handler: None,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    pid_files_to_kill: list[Path],
+    signal_number: signal.Signals,
+) -> None:
+    write_workflow(project, "fan", {"nodes.typecheck.command": "sh -c 'sleep 60 & wait'"})
+    spawn_pid_file = project / "spawn.pid"
+    workflow = load_workflow("fan", Path())
+    pid_files_to_kill.append(spawn_pid_file)
+    signal_the_thread_that_starts_each_sh_process(
+        monkeypatch, signal_number, spawn_pid_file, "lint#1"
+    )
+    with pytest.raises(KeyboardInterrupt) as error_info:
+        run_workflow("fan", workflow, "input", Path())
+    # The context holds the failure of pytest-timeout when the main thread acts on the signal only
+    # after the timeout wakes it.
+    if isinstance(error_info.value.__context__, pytest.fail.Exception):
+        raise error_info.value.__context__
+    assert read_masked_output(capsys) == (
+        "checks/lint: pass\ninterrupted at checks · spent Ns\n",
+        "",
+    )
+    end_events = read_project_journal_events(project, "end")
+    assert [(event["node"], event["outcome"]) for event in end_events] == [("lint#1", "pass")]
+    assert read_journal_events()[-1] == build_stop_event(
+        "interrupted", "checks", message="node 'checks': interrupted"
     )
     assert read_project_state()["stopped"] == "interrupted"
     wait_until_process_group_ends(int(spawn_pid_file.read_text()))
