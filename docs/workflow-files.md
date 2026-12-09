@@ -336,6 +336,12 @@ A Codex node that sets `arguments` with `--sandbox` and no `resume_arguments`
 passes `--sandbox` on a resumed spawn too, because its `arguments` win over the
 `resume_arguments` of the harness table.
 
+From Codex 0.175.0, `-c` and `--config` take only a key of the legacy list of
+Codex. Codex fails the spawn on any other key, a nested key included, also
+without `--strict-config`, with the error `unknown configuration field`. Such a
+key goes in the `config.toml` of the [Codex home](configuration.md#mounts), or
+in the profile file that `--profile` names.
+
 ## Path placeholders
 
 A path placeholder is a text in an item of an argument list that workgraph
