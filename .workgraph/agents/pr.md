@@ -59,7 +59,8 @@ Check: no node checks it, because `pr` is the last node of the run.
    Check: no node checks it, because `pr` is the last node of the run.
 6. Add these sections to the PR body:
    - When the section `Decisions` of the `Store reply:` block holds a decision,
-     add a `Decisions` section directly after the `Closes #<number>` line.
+     add a `Decisions` section directly after the sections that describe the
+     change.
      Write each decision as one list item that holds its first line, with its
      `Decided:`, `Reason:`, and `For the human:` lines as nested list items in
      that order. Change no word of a decision.
@@ -115,9 +116,10 @@ Rules for the commit message and the PR text:
 - PR title: the commit summary line, verbatim, prefix included.
 - PR description: the first line is `Closes #<number>`, naming the issue
   from the run input. The rest is more detailed than the commit message,
-  at most 3 sections plus the `Decisions`, `Not addressed`, and
-  `Suggestions not taken` sections, formatted with markdown; itemized lists
-  replace long paragraphs and sentences.
+  at most 3 sections that describe the change, then the `Decisions`,
+  `Not addressed`, and `Suggestions not taken` sections in that order,
+  formatted with markdown; itemized lists replace long paragraphs and
+  sentences.
 - Everywhere: simple sentences in the active voice, the glossary term and
   no synonym, no metaphor, analogy, or rhetorical question, and no line about
   what was removed, what was considered, or history.
