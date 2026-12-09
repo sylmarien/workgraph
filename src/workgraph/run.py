@@ -3,6 +3,7 @@
 import fcntl
 import json
 import os
+import queue
 import re
 import secrets
 import shlex
@@ -16,7 +17,7 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable, Iterator, Sequence
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager, nullcontext, suppress
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
@@ -95,6 +96,7 @@ _LOCK_FILE = Path(".workgraph") / "run.lock"
 _LOCK_RETRY_TIMEOUT_SECONDS = 1.0
 _LOCK_RETRY_INTERVAL_SECONDS = 0.05
 _HARD_LIMIT_SIGINT_WAIT_SECONDS = 5.0
+_FUTURE_WAIT_INTERVAL_SECONDS: float = 0.05
 _COMMAND_HANDOFF_OUTPUT_LINE_LIMIT = 100
 # The parts of the stderr line of catatonit, the init process of a container.
 _CATATONIT_LINE_PREFIX = "ERROR (catatonit:"
@@ -1457,6 +1459,18 @@ def _open_spawn_thread_pool(max_workers: int) -> Iterator[ThreadPoolExecutor]:
         _SPAWNS_REFUSED.clear()
 
 
+def _wait_for_futures(futures: Sequence[Future[Any]]) -> None:
+    """Wait until every future is done, and raise no exception of a future."""
+    done_futures: queue.SimpleQueue[Future[Any]] = queue.SimpleQueue()
+    for future in futures:
+        future.add_done_callback(done_futures.put)
+    pending_count = len(futures)
+    while pending_count:
+        with suppress(queue.Empty):
+            done_futures.get(timeout=_FUTURE_WAIT_INTERVAL_SECONDS)
+            pending_count -= 1
+
+
 def _build_spawn_failure(node_run_name: str, error: Exception | str) -> NodeFailure:
     """Return the failure of a node run whose command cannot start."""
     return NodeFailure(f"node '{parse_node_name(node_run_name)}': spawn failure: {error}")
@@ -1577,7 +1591,8 @@ def _spawn(
     An interrupt during the start or the wait cancels the spawn before _spawn raises
     KeyboardInterrupt. _spawn also raises KeyboardInterrupt for a spawn that _start_spawn
     refuses, and for a spawn that ends while _SPAWNS_REFUSED is set.
-    When the main thread calls _spawn, a worker thread starts the spawn and waits for it.
+    When the main thread calls _spawn, a spawn thread starts the spawn and waits for it, and the
+    main thread waits for the spawn thread with _wait_for_futures.
     """
     started_spawns: list[subprocess.Popen[bytes]] = []
     spawn_call = partial(
@@ -1596,7 +1611,9 @@ def _spawn(
         if threading.current_thread() is not threading.main_thread():
             return spawn_call()
         with _open_spawn_thread_pool(1) as pool:
-            return pool.submit(spawn_call).result()
+            spawn_future = pool.submit(spawn_call)
+            _wait_for_futures([spawn_future])
+            return spawn_future.result()
     finally:
         # A spawn that ended stays in _SPAWNS_IN_PROGRESS until here: an interrupt in the main
         # thread still cancels its process group.
@@ -1996,6 +2013,7 @@ def _run_fan_out(
                 strict=True,
             )
         ]
+        _wait_for_futures(fanned_out_futures)
         fanned_out_results, handoff_blocks = zip(
             *(future.result() for future in fanned_out_futures), strict=True
         )
