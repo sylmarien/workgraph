@@ -46,13 +46,13 @@ These describe what is in the code. They do not describe what was removed, what 
 
 Keep code comments as succinct as possible. A single sentence is usually enough.
 
-A commit message has a one-line summary. At most one or two short paragraphs follow when the summary needs more detail. A commit message never exceeds 15 lines. That number is a hard maximum, not a target. Most commits do not need more than the summary.
+A commit message has a one-line summary. At most one or two short paragraphs follow when the summary needs more detail. A commit message never exceeds 150 words. That number is a hard maximum, not a target. Most commits do not need more than the summary.
 
 A commit summary and a PR title may start with a Conventional Commits prefix, such as `fix:`, `feat:`, or `feat!:`. The text after the prefix follows the writing rules.
 
 A PR title matches the commit summary. When the PR has several commits, write a new summary that respects the same restrictions as a commit summary.
 
-A PR description may have sections when they help. Three sections is the usual maximum. A fourth section is acceptable when a caveat must be made clear. A PR description never exceeds 50 lines. That number is a hard maximum, not a target.
+A PR description may have sections when they help. Three sections is the usual maximum. A fourth section is acceptable when a caveat must be made clear. A PR description never exceeds 300 words. That number is a hard maximum, not a target. The limit does not count text that the description copies word for word, such as the `Decisions` section that the `pr` node copies.
 
 ## Coding standards
 
