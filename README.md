@@ -119,12 +119,11 @@ same version. See the
 Without the plugin:
 
 ```sh
-git ls-remote --refs --tags --sort=-v:refname ssh://git@github.com/sylmarien/workgraph.git 'v*'
-uv tool install git+ssh://git@github.com/sylmarien/workgraph.git@<tag>
+uv tool install workgraph-cli
 ```
 
-`<tag>` is the tag on the first line of the output of the first command,
-after `refs/tags/`. The same two commands upgrade the CLI.
+`uv tool upgrade workgraph-cli` upgrades the CLI. A CLI that an earlier
+version installed from Git needs `uv tool uninstall workgraph` first.
 Requires Python 3.12+. An agent node additionally requires the CLI of its
 harness on `PATH`: `claude` for `harness = "claude"`, `codex` for
 `harness = "codex"`, `pi` for `harness = "pi"`, `copilot` for
