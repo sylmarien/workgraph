@@ -28,6 +28,7 @@ dev = [
     "pytest>=8.4",
     "pytest-cov>=6.2",
     "pytest-timeout>=2.4",
+    "pytest-xdist>=3.8",
     "python-semantic-release>=10.6.2",
     "ruff>=0.12",
 ]
@@ -52,7 +53,7 @@ files = ["src", "tests"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "--cov-report=term-missing"
+addopts = "--cov-report=term-missing -n 4"
 timeout = 30
 
 [tool.coverage.run]

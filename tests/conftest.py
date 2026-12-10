@@ -1,7 +1,7 @@
 """Fixtures of both test suites.
 
-They set the environment, the projects, the clock, the run locks, the queued actions, podman,
-stdin, the fake executables, and git.
+They set the environment, the SIGINT handler, the projects, the clock, the run locks, the queued
+actions, podman, stdin, the fake executables, and git.
 """
 
 import contextlib
@@ -9,6 +9,7 @@ import fcntl
 import os
 import pwd
 import shutil
+import signal
 import socket
 import subprocess
 import tempfile
@@ -63,6 +64,14 @@ def fixed_environment(
     yield
     monkeypatch.undo()
     time.tzset()
+
+
+@pytest.fixture(autouse=True)
+def default_sigint_handler() -> Iterator[None]:
+    """Make a real SIGINT raise KeyboardInterrupt during the test, then restore the previous handler."""
+    previous_handler = signal.signal(signal.SIGINT, signal.default_int_handler)
+    yield
+    signal.signal(signal.SIGINT, previous_handler)
 
 
 @pytest.fixture

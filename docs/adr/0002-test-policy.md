@@ -96,6 +96,8 @@ A test reads each workflow file and configuration file from `tests/configs/`. Ov
 
 The unit suite alone enforces 100% line and branch coverage. The functional suite enforces only that its scenarios pass.
 
+pytest runs both suites in 4 worker processes. The floor applies to the coverage data that `pytest-cov` combines from the workers.
+
 Coverage is a floor. Full coverage does not show that the tests are sufficient.
 
 ## Code that no public function reaches

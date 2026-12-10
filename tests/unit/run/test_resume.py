@@ -2,8 +2,6 @@
 
 import json
 import shutil
-import signal
-from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -137,14 +135,6 @@ def assert_rejected_fan_out_parks_after_checks(masked_stdout: str) -> None:
         "",
         "review: pass",
     ]
-
-
-@pytest.fixture
-def default_sigint_handler() -> Iterator[None]:
-    """Raise KeyboardInterrupt on SIGINT during the test, then restore the previous handler."""
-    previous_handler = signal.signal(signal.SIGINT, signal.default_int_handler)
-    yield
-    signal.signal(signal.SIGINT, previous_handler)
 
 
 PLAN_1_SESSION_EVENT_STDOUT: bytes = build_claude_session_event("plan-1").encode() + b"\n"
@@ -875,7 +865,6 @@ def test_run_stores_the_previous_session_cost_plus_the_cost_of_a_resumed_spawn_w
 def test_an_interrupted_node_run_stores_the_agent_session_its_stdout_names(
     project: Path,
     fake_claude: None,
-    default_sigint_handler: None,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     queue_responses(project, "\t".join([build_claude_session_event("plan-1"), "INTERRUPT"]))
@@ -891,7 +880,6 @@ def test_an_interrupted_node_run_stores_the_agent_session_its_stdout_names(
 def test_a_fresh_node_run_cut_before_its_stdout_names_an_agent_session_stores_none(
     project: Path,
     fake_claude: None,
-    default_sigint_handler: None,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     queue_responses(project, "INTERRUPT")
@@ -904,7 +892,6 @@ def test_a_fresh_node_run_cut_before_its_stdout_names_an_agent_session_stores_no
 def test_a_node_run_cut_before_its_stdout_names_an_agent_session_stores_the_resumed_one(
     project: Path,
     fake_claude: None,
-    default_sigint_handler: None,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     queue_responses(
@@ -931,7 +918,6 @@ def test_a_node_run_cut_before_its_stdout_names_an_agent_session_stores_the_resu
 def test_an_interruption_keeps_the_session_cost_only_of_the_resumed_agent_session(
     project: Path,
     fake_claude: None,
-    default_sigint_handler: None,
     capsys: pytest.CaptureFixture[str],
     interrupted_session: str,
     stored_session_cost: float,
@@ -955,7 +941,6 @@ def test_an_interruption_keeps_the_session_cost_only_of_the_resumed_agent_sessio
 def test_an_interruption_during_an_outcome_request_stores_the_session_it_resumed(
     project: Path,
     fake_copilot: None,
-    default_sigint_handler: None,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     workflow = write_and_load_workflow(project, "agents", {"defaults.harness": "copilot"})
@@ -1009,7 +994,6 @@ def test_an_interruption_during_an_outcome_request_stores_the_session_it_resumed
 def test_an_interruption_during_an_outcome_request_after_a_fallback_stores_the_fresh_agent_session(
     project: Path,
     fake_copilot: None,
-    default_sigint_handler: None,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     workflow = write_and_load_workflow(project, "rework", {"defaults.harness": "copilot"})
@@ -1540,7 +1524,6 @@ def test_a_cut_fanned_out_agent_node_run_is_resumed_and_a_command_runs_as_before
 def test_an_interrupted_fan_out_stores_no_agent_session(
     project: Path,
     fake_claude: None,
-    default_sigint_handler: None,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     write_lint_only_fan_agents_workflow(project)

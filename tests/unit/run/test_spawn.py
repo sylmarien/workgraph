@@ -294,14 +294,6 @@ def interrupt_the_start_of_a_thread(
     return started_threads
 
 
-@pytest.fixture(autouse=True)
-def default_sigint_handler() -> Iterator[None]:
-    """Make a real SIGINT raise KeyboardInterrupt during the test."""
-    previous_handler = signal.signal(signal.SIGINT, signal.default_int_handler)
-    yield
-    signal.signal(signal.SIGINT, previous_handler)
-
-
 @pytest.fixture
 def default_sigterm_handler() -> Iterator[None]:
     """Make a real SIGTERM raise KeyboardInterrupt during the test."""
