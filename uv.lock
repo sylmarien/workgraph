@@ -1037,7 +1037,7 @@ wheels = [
 ]
 
 [[package]]
-name = "workgraph"
+name = "workgraph-cli"
 version = "5.1.0"
 source = { editable = "." }
 dependencies = [
