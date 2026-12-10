@@ -2,6 +2,59 @@
 
 <!-- version list -->
 
+## v6.0.0 (2026-12-10)
+
+### Bug Fixes
+
+- Act on a signal that a spawn thread receives
+  ([`11e3dac`](https://github.com/sylmarien/workgraph/commit/11e3dac9972e67068627f1f53a59fa01bc6023fe))
+
+- Allow 50 lines in a PR description
+  ([`455ac16`](https://github.com/sylmarien/workgraph/commit/455ac1642d72bafcf4e6bad5225f16da3a9f2fca))
+
+- Document the legacy configuration keys of a Codex -c item
+  ([`f66a124`](https://github.com/sylmarien/workgraph/commit/f66a1247c7dff01fe1c780cc12b841fd6e316bc8))
+
+- Limit a commit message and a PR description by words
+  ([`6290ead`](https://github.com/sylmarien/workgraph/commit/6290ead2c4b546788b05463aea366aeb285860a9))
+
+- Push the release commit with a GitHub App token
+  ([`fccbd88`](https://github.com/sylmarien/workgraph/commit/fccbd88379ccefc02bc62dd29e52c10f23557b96))
+
+- Put the Decisions section after the change sections of a PR description
+  ([`aa655ec`](https://github.com/sylmarien/workgraph/commit/aa655ec2ecc17ba65afb18de088a1eaf95893995))
+
+- Run pytest in 4 worker processes
+  ([`740dab8`](https://github.com/sylmarien/workgraph/commit/740dab85815bcdbf7d1731e678840006e0ebeacc))
+
+- Run the release job in the release environment
+  ([`1735918`](https://github.com/sylmarien/workgraph/commit/1735918665b2741ccd00fd3ef8cb46fe57f0d4b2))
+
+### Build System
+
+- **deps**: Bump certifi from 2026.7.22 to 2026.10.18
+  ([`2823abf`](https://github.com/sylmarien/workgraph/commit/2823abf686ac7d2813e108145a0a1b05e666f2d7))
+
+- **deps**: Bump the uv group across 1 directory with 2 updates
+  ([`f603836`](https://github.com/sylmarien/workgraph/commit/f603836765ac5203eb0a670c2146e60eaa98e207))
+
+### Documentation
+
+- Recommend the Codex argument that bounds connection retries
+  ([`2b96f1f`](https://github.com/sylmarien/workgraph/commit/2b96f1fdb59b16884909c6b2e6aadc81454e8cd0))
+
+### Features
+
+- Pass workflow argument lists to the harness of each agent node
+  ([`99aae99`](https://github.com/sylmarien/workgraph/commit/99aae9959ea1ae21fc63bc02bbbe3fbde18f6838))
+
+- Publish releases to PyPI as workgraph-cli
+  ([`ce3d28a`](https://github.com/sylmarien/workgraph/commit/ce3d28aef6a9f7a25c9debdba3906722a1628761))
+
+- Remove the install and update skills
+  ([`68fed4d`](https://github.com/sylmarien/workgraph/commit/68fed4dbb770e71daadcc17836d9deed01a03801))
+
+
 ## v5.1.0 (2026-12-07)
 
 ### Bug Fixes
