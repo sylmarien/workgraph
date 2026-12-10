@@ -4,7 +4,6 @@ import os
 import select
 import signal
 import threading
-from collections.abc import Iterator
 from contextlib import suppress
 from pathlib import Path
 from typing import Any
@@ -71,14 +70,6 @@ def wait_until_process_ends(process_id: int) -> None:
         return
     select.select([process_fd], [], [])
     os.close(process_fd)
-
-
-@pytest.fixture
-def default_sigint_handler() -> Iterator[None]:
-    """Make SIGINT raise KeyboardInterrupt in the test process, then restore the previous handler."""
-    previous_handler = signal.signal(signal.SIGINT, signal.default_int_handler)
-    yield
-    signal.signal(signal.SIGINT, previous_handler)
 
 
 @pytest.mark.parametrize(
@@ -458,7 +449,7 @@ def test_resume_adds_to_the_stored_spent_time(
 
 
 def test_an_interrupt_adds_the_time_of_the_cut_node_run_to_the_spent_time(
-    project: Path, default_sigint_handler: None, capsys: pytest.CaptureFixture[str]
+    project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     workflow = write_and_load_workflow(
         project, "soft", {"nodes.wait.command": "sh -c 'sleep 0.2; kill -INT $PPID; sleep 60'"}
@@ -590,7 +581,7 @@ def test_the_hard_limit_kills_a_descendant_outside_the_process_group_of_a_spawn_
 
 
 def test_an_interrupt_during_the_sigint_wait_at_the_hard_limit_cuts_the_node_run(
-    project: Path, default_sigint_handler: None, capsys: pytest.CaptureFixture[str]
+    project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     workflow = write_and_load_workflow(
         project,
@@ -663,7 +654,7 @@ def test_fanned_out_node_run_cut_by_the_hard_limit_fails_and_the_run_stops_befor
 
 
 def test_an_interrupt_during_the_sigint_wait_at_the_hard_limit_cuts_every_fanned_out_node_run(
-    project: Path, default_sigint_handler: None, capsys: pytest.CaptureFixture[str]
+    project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     workflow = write_and_load_workflow(
         project,
