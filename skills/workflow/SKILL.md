@@ -5,7 +5,8 @@ description: >
   /workflow in Claude Code or $workflow in Codex with a workflow name,
   an optional directory, and run input.
 ---
-If `workgraph` is not on `PATH`, run the plugin's `install` skill first.
+If `workgraph` is not on `PATH`, tell the user to install it with
+`uv tool install workgraph-cli` and stop.
 
 Arguments: the first is the workflow name. If the second names an existing
 directory, pass it as `--directory`. Everything remaining is the run input,

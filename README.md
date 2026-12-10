@@ -80,8 +80,6 @@ resumes and after END. `/workflow-wt-orca` creates an Orca worktree and
 starts a `claude` agent there that runs `/workflow-orca` with the same
 workflow name and run input. It takes no directory argument and creates
 nothing outside Orca.
-The plugin's `install` skill installs the CLI with `uv`, and its `update`
-skill upgrades it. Both check that `uv` is on `PATH` and install nothing else.
 
 In a sandboxed Claude Code session, the workflow skill runs `workgraph` outside
 the sandbox.
@@ -105,7 +103,7 @@ In a sandboxed Codex session, the workflow skill requests permission to run
 `workgraph` outside the sandbox. You may need to allow the `workgraph`
 command in your [Codex command rules](https://learn.chatgpt.com/docs/agent-configuration/rules)
 and restart Codex.
-The plugin shares the `install`, `update`, `workflow`, `workflow-orca`,
+The plugin shares the `workflow`, `workflow-orca`,
 `workflow-tmux`, `workflow-view`, and `workflow-wt-orca` skills with the Claude Code plugin. The workflows of this repository run nodes on the Claude harness, so they
 require `claude` and `uv` on `PATH` in Codex too.
 
@@ -116,7 +114,7 @@ The `release.yml` workflow updates both manifests and the CLI to the
 same version. See the
 [Codex packaging documentation](https://developers.openai.com/plugins/build/plugins).
 
-Without the plugin:
+The plugin does not install the CLI. Install it from PyPI:
 
 ```sh
 uv tool install workgraph-cli
