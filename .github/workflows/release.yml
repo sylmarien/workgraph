@@ -43,5 +43,6 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.release-app-token.outputs.token }}
       # semantic-release builds dist/ only when it creates a release.
+      # The action uploads dist/ with Trusted Publishing and adds a provenance attestation to each file.
       - if: hashFiles('dist/*') != ''
-        run: uv publish
+        uses: pypa/gh-action-pypi-publish@release/v1
