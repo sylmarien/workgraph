@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v6.0.1 (2026-12-10)
+
+### Bug Fixes
+
+- Attach provenance attestations to the PyPI upload
+  ([`7adec99`](https://github.com/sylmarien/workgraph/commit/7adec99c07da7236f56da529b5a72de8f87e49d3))
+
+
 ## v6.0.0 (2026-12-10)
 
 ### Bug Fixes
