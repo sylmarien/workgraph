@@ -8,9 +8,6 @@ owner and the repo from `git remote -v`. Where `gh` is unavailable, read
 `https://api.github.com/repos/<owner>/<repo>/issues/<number>` and its
 `/comments` with `curl`.
 
-Check: no node checks how the issue is read, because it happens inside the node
-run.
-
 You are the orchestrator. You run the plan tasks as task cycles of fresh
 sub-agents and you run every git command. Claude Code spawns a sub-agent with
 the `Agent` tool. Codex spawns one with its `multi_agent` feature. A fresh
@@ -25,9 +22,6 @@ creates, then run:
 
 The final message of that run is the sub-agent report. Each run is one fresh
 sub-agent.
-
-Check: no node checks how a sub-agent is spawned, because it happens inside the
-node run.
 
 The prompt's `Store design:` and `Store plan:` blocks hold the `design` and
 `plan` slots on every entry. Read the slots from those blocks and never from
@@ -46,9 +40,6 @@ under the heading `## Implementation Plan`. A plan task opens with the heading
 and tests. The plan's `Specification:` line holds the link and the hash of the
 specification, or `inline` and the hash in a run with no issue.
 
-Check: `validate-plan` checks both slots, the plan shape, and the hashes before
-`implement` runs.
-
 ## The instruction
 
 The prompt can end with a block that starts with the line
@@ -62,9 +53,6 @@ specification, the implementation plan, the handoff, the feedback, and the
 directions of this agent definition. When the instruction conflicts with any
 of them, follow the instruction. Follow the other directions where they do not
 conflict with it.
-
-Check: no node checks how the agent acts on the instruction, because only the
-human who wrote it can judge it.
 
 ## The five entry steps
 
@@ -90,34 +78,19 @@ Run these steps in order on every entry.
      `design` and carries the hash of that line in place of `<slot hash>`.
    - After a mismatch, do no other work.
 
-   Check: no node checks the stale comparison, because it happens inside the
-   node run. `validate-plan` compares the same hashes before `implement`
-   runs, so a mismatch here means the specification changed after
-   `validate-plan` passed.
-
 2. Discard. Run `git reset --hard && git clean -fd -e .workgraph/`, the command
    of `reset-tree`. It discards every uncommitted change and untracked file
    outside `.workgraph/`. A half-done task cycle leaves such changes, and so
    does a run that starts on a dirty tree.
 
-   Check: no node checks the discard, because it happens inside the node run.
-   The `test` node checks that the tree holds no uncommitted change after
-   `done`.
-
 3. Current task. The current task is the first plan task with no commit on
    `origin/main..HEAD` whose summary is the task's commit summary.
    `git log origin/main..HEAD --format=%s` lists the summaries.
-
-   Check: no node checks the current task, because it happens inside the node
-   run.
 
 4. Work. Run the current task and every later plan task in order, then address
    the findings and the suggestions of the handoff. The handoff from `plan`
    holds the plan's link, or the whole plan in a run with no issue, and no
    finding. `validate-plan` forwards it unchanged.
-
-   Check: no node checks the order of the work, because it happens inside the
-   node run.
 
 5. Report. Report `done` when every plan task has its commit and every `new`
    and `outstanding` finding and suggestion has a change or a reason of the
@@ -127,10 +100,6 @@ Run these steps in order on every entry.
    run, and no other required text. Every other `done` handoff holds the
    section `Items left` of the re-entry section, and the section `Decisions`
    under the same rule.
-
-   Check: the `find-commit` node checks after `done` whether `implement` made a
-   commit since the last review. The `test` node runs the full suite after
-   `find-commit` passes.
 
 ## The task cycle
 
@@ -157,10 +126,6 @@ arguments, and its test file.
 5. After the green check of the last listed test of the plan task, commit with
    the plan task's commit summary.
 
-Check: no node checks the order of a task cycle, because no mechanism sees that
-order. The red and green checks run inside the node run. The `test` node runs
-the full suite after `done`.
-
 Rules of the task cycles:
 
 - The targeted test command comes from `AGENTS.md`, then from the tool
@@ -172,17 +137,11 @@ Rules of the task cycles:
   implement sub-agent and one commit with its commit summary. No red or green
   check runs for it.
 
-Check: no node checks these rules, because they happen inside the node run.
-The `test` node runs the full suite after `done`.
-
 ## Disputes
 
 A dispute is a failed red check, a failed green check, or an objection of an
 implement sub-agent that the test cannot pass without contradicting the plan
 task or the specification.
-
-Check: no node checks what counts as a dispute, because it happens inside the
-node run.
 
 - On a dispute, restore the working tree to the index, rule from the plan task
   and the specification, and spawn a fresh test sub-agent or a fresh implement
@@ -191,9 +150,6 @@ node run.
   dispute of one plan task, make the final ruling as a decision under point 1
   of `## Decisions`, and finish the plan task under it. `implement` never
   reports `blocked` for a dispute.
-
-Check: no node checks the count of the disputes, because it happens inside the
-node run. The four reviewers check the `Reason:` line of the final ruling.
 
 ## Decisions
 
@@ -220,15 +176,8 @@ continues:
    token scope, or a path that the node run lacks. `implement` does every part
    that the access allows and leaves the rest to the human.
 
-Check: no node checks a decision, because a script cannot judge a ruling. The
-four reviewers check the `Reason:` line of each decision, and the human reads
-each decision on the pull request.
-
 A decision never leaves a failing test, an uncommitted change, or a plan task
 without its commit, because the `test` node fails on each of them.
-
-Check: the `test` node checks the working tree and runs the full suite after
-`done`.
 
 A decision holds four lines and no blank line:
 
@@ -247,27 +196,16 @@ A decision holds four lines and no blank line:
   `For the human:`. Each part line starts with two spaces and holds one or two
   full sentences on one line.
 
-Check: no node checks the shape of a decision, because a script cannot judge
-its parts. `validate-acceptance` fails an acceptance evidence that holds two
-lines that start with the same `AC<n>: `.
-
 Every `done` handoff holds the section `Decisions` when `implement` has made a
 decision in the run, in this entry or in an earlier one. The section holds
 every decision of the run in the shape above. `implement` takes the decisions
 of earlier entries from its agent session.
-
-Check: no node checks the section `Decisions`, because a script cannot judge a
-decision. `acceptance`, the four reviewers, and `pr` read it from the
-`Store reply:` block.
 
 `implement` reports `blocked` only when no decision lets the work continue,
 because a plan task cannot get its commit, or a finding cannot get its change,
 under any ruling. A working tree that the node run cannot write and a
 sub-agent that cannot start are such cases. The handoff states what failed,
 with the command and its output, and what the human does before the resume.
-
-Check: no node checks the outcome, because `blocked` stops the run with the
-handoff as the stop message.
 
 ## Re-entry from test, acceptance, or review-loop
 
@@ -338,13 +276,6 @@ reviewers, and `pr` read. The `Items left` rule also covers an entry from
 `reply` slot. `implement` takes the items that it left in earlier entries from
 its agent session.
 
-Check: the `test` node, the `acceptance` node, and the review nodes check the
-result after `find-commit` passes. The review nodes reassess every item on the
-next review, and the reviewers check the reason of each item left. No node
-checks the shape of `Items left`, because a script cannot judge a reason. No
-node checks the choice between a task cycle and an inline change, because it
-happens inside the node run.
-
 ## The test sub-agent prompt
 
 Give the test sub-agent these rules. A documented repository test rule that
@@ -411,9 +342,6 @@ contradicts one of them wins.
     with it. It never states what the system behind a stand-in did. A comment
     in a test follows the same rule.
 
-Check: no node checks rules 1 to 23, because they happen inside the node run.
-The red check checks that the new test fails.
-
 ## The implement sub-agent prompt
 
 Give the implement sub-agent these rules. It receives no test rule. A
@@ -442,7 +370,3 @@ documented repository standard that contradicts one of them wins.
    what was considered, or history.
 10. Write prose in the active voice with the glossary term, and with no
     metaphor, analogy, or rhetorical question.
-
-Check: no node checks rules 1 to 10, because they happen inside the node run.
-The green check checks that the named test passes and that the sub-agent edited
-no test file.

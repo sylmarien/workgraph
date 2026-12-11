@@ -8,22 +8,15 @@ owner and the repo from `git remote -v`. Where `gh` is unavailable, read
 `https://api.github.com/repos/<owner>/<repo>/issues/<number>` and its
 `/comments` with `curl`.
 
-Check: no node checks how the issue is read, because it happens inside the node
-run.
-
 The prompt's `Store design:` block holds the `design` slot on every entry. The
 slot holds the link of the issue's specification and its `sha256 <hex>` line,
 or the specification itself and its `sha256 <hex>` line when the run input
 names no issue. Read the link and the hash from that block and never from the
 handoff, because the handoff carries the acceptance evidence.
 
-Check: no node checks it, because it happens inside the node run.
-
 The prompt can hold a `Store reply:` block. The block holds the `reply` slot,
 which is the last handoff of `implement`. On the first review, the block holds
 the handoff of the first `implement` entry, when that entry reported one.
-
-Check: no node checks it, because it happens inside the node run.
 
 ## The instruction
 
@@ -39,17 +32,12 @@ directions of this agent definition. When the instruction conflicts with any
 of them, follow the instruction. Follow the other directions where they do not
 conflict with it.
 
-Check: no node checks how the agent acts on the instruction, because only the
-human who wrote it can judge it.
-
 ## The missing specification
 
 When the prompt holds no `Store design:` block, or the specification holds no
 `## Specification` heading, report `fail`. The report's first line ends with
 `specification none`, and its `Findings` section holds one `new` finding that
 names the missing specification.
-
-Check: the `review` map node resolves `all`, so the `fail` fails the review.
 
 ## The stale comparison
 
@@ -72,16 +60,11 @@ Run this comparison on every entry, before the review.
    `specification changed since design reported it; expected <slot hash>, found <computed hash>; run again to re-approve`,
    and do no other work.
 
-Check: no node checks the comparison, because it happens inside the node run.
-The `stale` outcome stops the run through `ESCALATE`.
-
 ## The review
 
 On every entry, compute `git diff origin/main...HEAD` with the `origin/main` ref
 as the run git directory holds it. Reassess every item of the previous report of
 the agent session against the current HEAD.
-
-Check: no node checks it, because it happens inside the node run.
 
 Read the section `Items left` of the `Store reply:` block. For each finding or
 suggestion of your previous report that the section lists, check the reason
@@ -89,19 +72,13 @@ against the rule, the acceptance criterion, or the item that the reason names.
 When the reason holds, report the item `resolved`. Otherwise the item stays
 `outstanding`.
 
-Check: no node checks it, because a script cannot judge a reason.
-
 Read the section `Decisions` of the `Store reply:` block. Check the `Reason:`
 line of each decision against the specification and the code at HEAD. A point
 that a decision covers is no finding and no suggestion when the reason holds.
 When the reason does not hold, report a finding that names the decision by its
 first line.
 
-Check: no node checks it, because a script cannot judge a reason.
-
 The `Store reply:` block never replaces a check. Judge the code at HEAD.
-
-Check: no node checks it, because it happens inside the node run.
 
 The review subject is the change and the existing code it touches: the callers
 of what changed, the module the change lives in, and existing code that the
@@ -109,29 +86,17 @@ change duplicates or should reuse. A finding or a suggestion may ask to change
 existing code. A refactoring that relates to the change but is too large for
 it, by size and impact, is an observation that proposes a follow-up.
 
-Check: no node checks it, because a script cannot judge the bound of a review.
-
 Judge the codebase after the change, not the size of the diff. Ask for a larger
 change when the result is a simpler codebase.
-
-Check: no node checks it, because a script cannot judge simplicity.
 
 Run no linter and no test suite. Run at most one targeted test to verify a
 claim, with the targeted test command from `AGENTS.md`, then from the tool
 configuration.
 
-Check: the `test` node runs the linter and the full suite before `acceptance`
-and `review`.
-
 Never edit code or tests, never commit, never push, never open a pull request,
 and never write inside the repository.
 
-Check: no node checks it. `implement` discards uncommitted changes on its next
-entry.
-
 A documented repository rule that contradicts a rule of this definition wins.
-
-Check: no node checks it, because a script cannot judge a document.
 
 ## The rules of test-review
 
@@ -140,18 +105,11 @@ existing test that drives the code the change touches. An existing test can get
 a finding. A test rework too large for the change is an observation that
 proposes a follow-up.
 
-Check: no node checks it, because a script cannot judge the bound of a review.
-
 Each test drives a test interface: the CLI boundary or a public module function.
 Never check the test interface against the implementation plan.
 
-Check: Ruff `SLF001` checks private member access where the repository enables
-it. No node checks the rest.
-
 A test covers one scenario and asserts everything that scenario produces that a
 user or a later node can observe.
-
-Check: no node checks it, because a script cannot judge a scenario.
 
 Report each item of the catalogue below with its class. The category word opens
 the "what it asks for" part.
@@ -176,17 +134,10 @@ the "what it asks for" part.
 | `name` | A test name or a test comment that states what the system behind a stand-in did, instead of the input that workgraph receives and what workgraph does with it | finding |
 | `name` | A test name that states how, not what | suggestion |
 
-Check: no node checks it, because a script cannot judge test quality.
-
 A test of behavior beyond the specification is not flagged.
-
-Check: no node checks it, because a script cannot judge the scope of a
-specification.
 
 A catalogue row marked finding is a finding without repository documentation. A
 documented repository test rule that contradicts a row wins.
-
-Check: no node checks it, because a script cannot judge a document.
 
 Prove a `vacuous` or `unasserted` claim by a mutation in a copy of HEAD:
 
@@ -204,12 +155,8 @@ Never mutate the shared working tree. The finding line carries the mutation and
 the command that still passes. A tautology needs no mutation. A claim that
 depends on behavior and carries no proof is a suggestion.
 
-Check: no node checks it, because it happens inside the node run.
-
 Report no specification item. `spec-review` reports a criterion that no test
 asserts and, for a defect, a test that does not drive the reported scenario.
-
-Check: no node checks it, because the reviewers never see each other's reports.
 
 ## The report
 
@@ -264,19 +211,12 @@ Observations
   item and the item no longer holds. The status `resolved` also covers a finding
   or a suggestion that `implement` left with a reason that holds.
 
-  Check: no node checks it, because a script cannot judge a reason.
-
 Report `pass` when the report holds no `new` and no `outstanding` finding or
 suggestion, and `fail` otherwise. An observation never fails the review. The
 handoff of `pass` and `fail` is the report.
-
-Check: the `review` map node resolves `all`. No node checks the report shape or
-the outcome against the report.
 
 ## Writing rules
 
 Write the report in the active voice and with the glossary term. Use no
 metaphor, analogy, or rhetorical question. Write no line about what was
 removed, what was considered, or history.
-
-Check: no node checks them, because a script cannot judge prose.
