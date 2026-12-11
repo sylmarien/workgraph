@@ -33,16 +33,24 @@ build_invocation = partial(build_agent_invocation, model="opus", effort="high")
 
 
 @pytest.mark.parametrize(
-    ("arguments", "expected_cost"),
-    [(("boom",), 0.0), (("boom", 0.4), 0.4)],
-    ids=["without cost", "with cost"],
+    ("arguments", "keyword_arguments", "expected_cost", "expected_agent_error_message"),
+    [
+        (("boom",), {}, 0.0, None),
+        (("boom", 0.4), {}, 0.4, None),
+        (("boom", 0.4), {"agent_error_message": "M"}, 0.4, "M"),
+    ],
+    ids=["without cost", "with cost", "with agent error message"],
 )
-def test_a_node_failure_carries_its_message_its_cost_and_no_session(
-    arguments: tuple[Any, ...], expected_cost: float
+def test_a_node_failure_carries_its_message_its_cost_its_agent_error_message_and_no_session(
+    arguments: tuple[Any, ...],
+    keyword_arguments: dict[str, Any],
+    expected_cost: float,
+    expected_agent_error_message: str | None,
 ) -> None:
-    failure = NodeFailure(*arguments)
+    failure = NodeFailure(*arguments, **keyword_arguments)
     assert str(failure) == "boom"
     assert failure.cost == pytest.approx(expected_cost)
+    assert failure.agent_error_message == expected_agent_error_message
     assert failure.session is None
 
 

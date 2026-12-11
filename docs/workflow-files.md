@@ -571,6 +571,27 @@ blocks, the handoff, then the instruction block.
 - Only a non-zero exit of a resumed spawn causes a fallback. A first entry
   that exits non-zero, a spawn failure, a hard time limit, and a fresh spawn
   that exits non-zero after a fallback are node failures.
+- A first spawn, or the fresh spawn of a fallback, that exits non-zero fails the
+  node run with `node '<node>': agent exited with code <n>: <message>` when the
+  harness reads an error message of the agent from the output, else with
+  `node '<node>': agent exited with code <n>`. The `error` of the `fallback`
+  event holds no error message of the agent.
+- The suffix `: <message>` appears for every harness that reads an error message
+  of the agent from the output:
+  - Copilot, when the `exitCode` of the last `result` event is not 0, reads the
+    `message` of the last `session.error` event whose `message` is a string.
+  - Codex reads the `message` of the `error` object of the first `turn.failed`
+    event, or that `error` when it is a string.
+  - Pi reads the `errorMessage` of the last assistant `message_end` when its
+    `stopReason` is `error` or `aborted`.
+  - Amp reads the `error` of the last `result` line when its `is_error` is true,
+    or its `subtype` when that `error` is not a string. Without a `result` line,
+    Amp reads the `error` of the last `system` line that holds a non-empty
+    string `error`.
+  - Claude reads none.
+- An observed case is a Copilot spawn that writes the `session.error` message
+  `400 The response was filtered due to the prompt triggering the content management policy.`
+  and exits with code 1.
 
 When the first spawn, or the fresh spawn of a fallback, exits with code 0,
 reports no outcome of the node, and names an agent session in its stdout, the
@@ -602,6 +623,8 @@ instruction block:
   `session`, the agent session that the outcome request resumes.
 - An outcome request that reports no outcome fails the node run with that
   message. An outcome request that exits non-zero fails the node run with
+  `node '<node>': agent exited with code <n>: <message>` when the harness reads
+  an error message of the agent from the output, else with
   `node '<node>': agent exited with code <n>`, and it causes no fallback.
 - A spawn that exits with code 0, reports no outcome, and names no agent session
   fails the node run with the `reported no outcome` message, with no outcome

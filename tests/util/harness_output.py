@@ -103,7 +103,7 @@ def build_pi_message_end(
     *texts: str,
     cost: object = None,
     stop_reason: str = "stop",
-    error_message: str | None = None,
+    error_message: object = None,
     role: str = "assistant",
 ) -> str:
     """Build a fake Pi message_end with one text block per text."""
@@ -260,6 +260,16 @@ def build_copilot_response(outcome: str, handoff: str | None = None, nano_aiu: i
         {"type": "result", "sessionId": "copilot-session-1", "exitCode": 0},
     ]
     return "\t".join(json.dumps(event) for event in events)
+
+
+def build_copilot_error_response(message: str, nano_aiu: int = 0) -> str:
+    """Build a fake Copilot spawn that checkpoints the nano AI units, reports the error, and exits 1."""
+    events = [
+        {"type": "session.usage_checkpoint", "data": {"totalNanoAiu": nano_aiu}},
+        {"type": "session.error", "data": {"message": message}},
+        {"type": "result", "sessionId": "copilot-session-1", "exitCode": 1},
+    ]
+    return "\t".join([*(json.dumps(event) for event in events), "EXIT1"])
 
 
 def build_pi_response(outcome: str, handoff: str | None = None, cost: object = None) -> str:

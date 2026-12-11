@@ -14,6 +14,7 @@ from tests.util.harness_output import (
     build_codex_event,
     build_codex_response,
     build_codex_thread_event,
+    build_copilot_error_response,
     build_copilot_response,
     build_outcome_response,
     build_pi_message_end,
@@ -346,6 +347,61 @@ def test_an_outcome_request_that_exits_non_zero_fails_the_node_run_without_a_fal
     assert state["spent_cost"] == 0.5
     assert state["sessions"] == {"plan": "s1"}
     assert state["session_costs"] == {"plan": 0.5}
+
+
+def test_an_outcome_request_that_exits_non_zero_fails_the_node_run_with_the_agent_error_message(
+    project: Path, fake_copilot: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    workflow = write_and_load_workflow(project, "agents", {"defaults.harness": "copilot"})
+    no_outcome_events = [
+        {"type": "assistant.message", "data": {"content": "Still working."}},
+        {"type": "result", "sessionId": "copilot-session-1", "exitCode": 0},
+    ]
+    queue_responses(
+        project,
+        "\t".join(json.dumps(event) for event in no_outcome_events),
+        build_copilot_error_response(
+            "400 The response was filtered due to the prompt triggering the content management"
+            " policy."
+        ),
+    )
+    failure_message = (
+        "node 'plan': agent exited with code 1: 400 The response was filtered due to the prompt"
+        " triggering the content management policy."
+    )
+    with pytest.raises(NodeFailure) as error_info:
+        run_workflow("agents", workflow, "issue #9", Path())
+    assert str(error_info.value) == failure_message
+    assert read_masked_output(capsys) == ("plan: failure\nfailure at plan · spent Ns\n", "")
+    assert read_spawn_prompts(project, "copilot") == ["issue #9", OUTCOME_REQUEST_MESSAGE]
+    assert read_journal_events()[2:] == [
+        {
+            "event": "outcome_request",
+            "node": "plan#1",
+            "error": NO_OUTCOME_MESSAGE,
+            "session": "copilot-session-1",
+        },
+        {
+            "event": "end",
+            "node": "plan#1",
+            "failure": failure_message,
+            "handoff": None,
+            "target": None,
+            "map": None,
+            "cost": 0,
+            "session": "copilot-session-1",
+            "spent_time": ANY_SPENT_SECONDS,
+            "spent_cost": 0,
+        },
+        build_stop_event("failure", "plan", message=failure_message),
+    ]
+    state = read_project_state()
+    assert state["stopped"] == "failure"
+    assert state["reason"] == failure_message
+    assert state["visits"] == {"plan": 1}
+    assert state["spent_cost"] == 0
+    assert state["sessions"] == {"plan": "copilot-session-1"}
+    assert state["session_costs"] == {"plan": 0}
 
 
 def test_an_outcome_request_follows_the_fresh_spawn_of_a_fallback(

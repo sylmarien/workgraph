@@ -336,6 +336,26 @@ def test_workgraph_fails_on_a_last_pi_assistant_message_that_stopped_with_an_err
         pi.read_result(build_invocation(), stdout_lines)
     assert str(failure.value) == "node 'plan': agent reported an error: rate limited"
     assert failure.value.cost == pytest.approx(0.35)
+    assert failure.value.agent_error_message == "rate limited"
+
+
+@pytest.mark.parametrize(
+    ("error_message", "failure_text"),
+    [
+        (None, "node 'plan': agent reported an error: None"),
+        (5, "node 'plan': agent reported an error: 5"),
+    ],
+    ids=["no error message", "error message not a string"],
+)
+def test_workgraph_fails_without_an_agent_error_message_on_a_pi_error_stop_without_a_string_error_message(
+    error_message: object, failure_text: str
+) -> None:
+    stdout_lines = [build_pi_message_end("", stop_reason="error", error_message=error_message)]
+    with pytest.raises(NodeFailure) as failure:
+        pi.read_result(build_invocation(), stdout_lines)
+    assert str(failure.value) == failure_text
+    assert failure.value.cost == 0
+    assert failure.value.agent_error_message is None
 
 
 def test_workgraph_reads_the_pi_outcome_that_follows_a_message_that_stopped_with_an_error() -> None:

@@ -123,9 +123,11 @@ def read_result(invocation: AgentInvocation, stdout_lines: Sequence[str]) -> tup
         )
     last_message = assistant_messages[-1]
     if last_message.get("stopReason") in ("error", "aborted"):
+        error_message = last_message.get("errorMessage")
         raise NodeFailure(
-            f"node '{agent_node_name}': agent reported an error: {last_message.get('errorMessage')}",
+            f"node '{agent_node_name}': agent reported an error: {error_message}",
             cost,
+            error_message if isinstance(error_message, str) else None,
         )
     try:
         structured_output = json.loads("".join(_read_text_blocks(last_message)))

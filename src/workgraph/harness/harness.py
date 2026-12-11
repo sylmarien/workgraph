@@ -31,10 +31,14 @@ BACKGROUND_WAIT_LIMIT_SECONDS: int = 1800
 class NodeFailure(Exception):
     """A node run ended without an outcome; the run stops."""
 
-    def __init__(self, message: str, cost: float = 0.0) -> None:
+    def __init__(
+        self, message: str, cost: float = 0.0, agent_error_message: str | None = None
+    ) -> None:
         super().__init__(message)
         # The cost the harness reported before the failure, so the run still counts it.
         self.cost = cost
+        # The error message of the agent that the harness read from the output.
+        self.agent_error_message = agent_error_message
         # The agent session the failed node run ended with, so a re-entry resumes it.
         self.session: str | None = None
 
@@ -119,7 +123,9 @@ class Harness(Protocol):
 
         read_result raises NodeFailure when the output holds no result or the agent reported
         an error; the failure carries the cost. The cost is finite and 0 or more, both in the
-        returned tuple and in every NodeFailure.
+        returned tuple and in every NodeFailure. A NodeFailure for an error that the agent
+        reported carries the message in agent_error_message when the harness reads it from the
+        output as a string; every other NodeFailure carries None.
         """
 
     def read_usage_cost(

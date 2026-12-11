@@ -190,8 +190,11 @@ def read_result(invocation: AgentInvocation, stdout_lines: Sequence[str]) -> tup
         - invocation.get_previous_cost(read_session(stdout_lines)),
     )
     if error_messages:
+        error_message = error_messages[0]
         raise NodeFailure(
-            f"node '{agent_node_name}': agent reported an error: {error_messages[0]}", cost
+            f"node '{agent_node_name}': agent reported an error: {error_message}",
+            cost,
+            error_message if isinstance(error_message, str) else None,
         )
     if last_agent_message is None:
         raise NodeFailure(f"node '{agent_node_name}': agent output holds no agent message", cost)
