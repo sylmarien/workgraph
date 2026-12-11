@@ -332,7 +332,32 @@ arguments on background work.
 resumed spawn with `-c sandbox_mode="workspace-write"` in `resume_arguments`.
 A Codex node that sets `arguments` with `--sandbox` and no `resume_arguments`
 passes `--sandbox` on a resumed spawn too, because its `arguments` win over the
-`resume_arguments` of the harness table.
+`resume_arguments` of the harness table. `codex exec resume` accepts no
+`--approve-for-me`. A resumed Codex spawn that receives `--approve-for-me` exits
+with a non-zero code, and the node run makes a fallback.
+
+A resumed Codex spawn keeps the automatic review of its agent session without
+`--approve-for-me`. It does not keep the Codex sandbox of `--approve-for-me`. It
+runs with the `read-only` Codex sandbox unless its argument list sets the Codex
+sandbox. A Codex node that passes `--approve-for-me` in `arguments` therefore
+sets `resume_arguments` without `--approve-for-me` and with
+`-c sandbox_mode="workspace-write"`. Its resumed spawn then has the automatic
+review and the Codex sandbox of its fresh spawn. The node table of such a node
+holds these two argument lists:
+
+```toml
+arguments = ["--approve-for-me"]
+resume_arguments = ["-c", 'sandbox_mode="workspace-write"']
+```
+
+In two other setups, the resumed spawn of such a node does not get the settings
+of its fresh spawn:
+
+- Without `resume_arguments`, the node passes `--approve-for-me` on a resumed
+  spawn, because its `arguments` win over the `resume_arguments` of the harness
+  table. The node run makes a fallback.
+- With `resume_arguments = []`, the resumed spawn runs with the automatic review
+  and the `read-only` Codex sandbox.
 
 From Codex 0.175.0, `-c` and `--config` take only a key of the legacy list of
 Codex. Codex fails the spawn on any other key, a nested key included, also
