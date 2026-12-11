@@ -2140,14 +2140,22 @@ def _record_outcome_request(
     )
 
 
+def _read_output_cost_and_agent_error_message(
+    harness: Harness, invocation: AgentInvocation, stdout_lines: Sequence[str]
+) -> tuple[float, str | None]:
+    """Return what the spawn spent and the agent error message of its output, or None."""
+    try:
+        return harness.read_result(invocation, stdout_lines)[1], None
+    except NodeFailure as read_failure:
+        return read_failure.cost, read_failure.agent_error_message
+
+
 def _read_output_cost(
     harness: Harness, invocation: AgentInvocation, run_record: Path, node_run_name: str
 ) -> float:
     """Return what the spawn spent, whether or not its output holds a result."""
-    try:
-        return harness.read_result(invocation, _read_stdout_lines(run_record, node_run_name))[1]
-    except NodeFailure as read_failure:
-        return read_failure.cost
+    stdout_lines = _read_stdout_lines(run_record, node_run_name)
+    return _read_output_cost_and_agent_error_message(harness, invocation, stdout_lines)[0]
 
 
 def _read_usage_cost(
@@ -2452,16 +2460,19 @@ def _read_outcome_and_handoff(
     """Return the outcome, the handoff, the cost, and the agent session of a finished spawn.
 
     The returned cost includes the cost of the earlier spawns, and the cost of a NodeFailure
-    excludes it. A spawn that exits with code 0 and reports no outcome raises _NoOutcomeFailure,
-    which carries the session that the output names.
+    excludes it. The failure of a spawn that exits with a non-zero code ends with the agent error
+    message when the harness reads one. A spawn that exits with code 0 and reports no outcome
+    raises _NoOutcomeFailure, which carries the session that the output names.
     """
-    if exit_code != 0:
-        raise NodeFailure(
-            f"node '{invocation.agent_node_name}': agent exited with code {exit_code}",
-            _read_output_cost(harness, invocation, run_context.run_record, node_run_name)
-            + spawn_usage_cost,
-        )
     stdout_lines = _read_stdout_lines(run_context.run_record, node_run_name)
+    if exit_code != 0:
+        output_cost, agent_error_message = _read_output_cost_and_agent_error_message(
+            harness, invocation, stdout_lines
+        )
+        exit_message = f"node '{invocation.agent_node_name}': agent exited with code {exit_code}"
+        if agent_error_message is not None:
+            exit_message += f": {agent_error_message}"
+        raise NodeFailure(exit_message, output_cost + spawn_usage_cost)
     try:
         structured_output, cost = harness.read_result(invocation, stdout_lines)
     except NodeFailure as error:

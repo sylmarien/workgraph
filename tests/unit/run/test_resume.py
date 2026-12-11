@@ -12,6 +12,8 @@ from tests.util.harness_output import (
     FALLBACK_RESPONSES,
     OUTCOME_REQUEST_MESSAGE,
     build_claude_session_event,
+    build_copilot_error_response,
+    build_copilot_response,
     build_outcome_response,
     find_flag_value,
     queue_agent_responses,
@@ -31,6 +33,7 @@ from tests.util.journal_events import (
 from tests.util.paths import RUN_STATE_DIR, STATE_FILE
 from tests.util.processes import mask_durations, read_masked_output
 from tests.util.run_records import (
+    ANY_SPENT_SECONDS,
     AtLeastSeconds,
     build_stop_event,
     find_event,
@@ -828,6 +831,54 @@ def test_a_failed_fresh_spawn_after_a_fallback_stops_the_run(
     ]
     assert "session" not in find_event(project, "plan#2", "end")
     assert read_project_state(project).get("sessions", {}) == {}
+
+
+def test_the_fallback_event_omits_the_agent_error_message_that_the_failure_of_the_fresh_spawn_carries(
+    project: Path, fake_copilot: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    error_response = build_copilot_error_response(
+        "400 The response was filtered due to the prompt triggering the content management policy."
+    )
+    queue_responses(
+        project, build_copilot_response("rework", "Again."), error_response, error_response
+    )
+    failure_message = (
+        "node 'plan': agent exited with code 1: 400 The response was filtered due to the prompt"
+        " triggering the content management policy."
+    )
+    workflow = write_and_load_workflow(project, "rework", {"defaults.harness": "copilot"})
+    with pytest.raises(NodeFailure) as raised:
+        run_workflow("rework", workflow, "input", project)
+    assert str(raised.value) == failure_message
+    assert read_masked_output(capsys) == (
+        "plan: rework\nplan: failure\nfailure at plan · spent Ns\n",
+        "",
+    )
+    assert [
+        [argument for argument in argv if argument.startswith("--resume")]
+        for argv in read_spawn_argv(project, "copilot")
+    ] == [[], ["--resume=copilot-session-1"], []]
+    assert read_journal_events(project)[4:] == [
+        {"event": "fallback", "node": "plan#2", "error": "node 'plan': agent exited with code 1"},
+        {
+            "event": "end",
+            "node": "plan#2",
+            "failure": failure_message,
+            "handoff": None,
+            "target": None,
+            "map": None,
+            "cost": 0,
+            "session": "copilot-session-1",
+            "spent_time": ANY_SPENT_SECONDS,
+            "spent_cost": 0,
+        },
+        build_stop_event("failure", "plan", message=failure_message),
+    ]
+    state = read_project_state(project)
+    assert state["stopped"] == "failure"
+    assert state["reason"] == failure_message
+    assert state["visits"] == {"plan": 2}
+    assert state["sessions"] == {"plan": "copilot-session-1"}
 
 
 def test_a_failed_node_run_stores_the_agent_session_its_stdout_names(

@@ -274,19 +274,22 @@ def test_workgraph_counts_what_the_session_gained_as_the_cost_of_a_resumed_codex
 
 
 @pytest.mark.parametrize(
-    ("stdout_lines", "expected_message"),
+    ("stdout_lines", "expected_message", "expected_agent_error_message"),
     [
         (
             [json.dumps({"type": "turn.failed", "error": {"message": "boom"}})],
             "node 'plan': agent reported an error: boom",
+            "boom",
         ),
         (
             [json.dumps({"type": "turn.failed", "error": "boom"})],
             "node 'plan': agent reported an error: boom",
+            "boom",
         ),
         (
             [json.dumps({"type": "turn.failed", "error": None})],
             "node 'plan': agent reported an error: None",
+            None,
         ),
         (
             [
@@ -294,14 +297,27 @@ def test_workgraph_counts_what_the_session_gained_as_the_cost_of_a_resumed_codex
                 json.dumps({"type": "turn.failed", "error": {"message": "second"}}),
             ],
             "node 'plan': agent reported an error: first",
+            "first",
         ),
         (
             [json.dumps({"type": "turn.failed", "error": {"message": "boom"}}), DONE_MESSAGE],
             "node 'plan': agent reported an error: boom",
+            "boom",
         ),
         (
             [json.dumps({"type": "turn.failed", "message": "top", "error": {"message": "boom"}})],
             "node 'plan': agent reported an error: boom",
+            "boom",
+        ),
+        (
+            [json.dumps({"type": "turn.failed", "error": {}})],
+            "node 'plan': agent reported an error: None",
+            None,
+        ),
+        (
+            [json.dumps({"type": "turn.failed", "error": {"message": 5}})],
+            "node 'plan': agent reported an error: 5",
+            None,
         ),
     ],
     ids=[
@@ -311,14 +327,17 @@ def test_workgraph_counts_what_the_session_gained_as_the_cost_of_a_resumed_codex
         "two turn failed events",
         "turn failed then agent message",
         "turn failed with a top-level message",
+        "turn failed with an error object without a message",
+        "turn failed with a number message",
     ],
 )
 def test_workgraph_fails_with_the_first_error_message_of_the_codex_stdout(
-    stdout_lines: list[str], expected_message: str
+    stdout_lines: list[str], expected_message: str, expected_agent_error_message: str | None
 ) -> None:
     with pytest.raises(NodeFailure) as failure:
         codex.read_result(build_invocation(), stdout_lines)
     assert str(failure.value) == expected_message
+    assert failure.value.agent_error_message == expected_agent_error_message
     assert failure.value.cost == 0.0
 
 

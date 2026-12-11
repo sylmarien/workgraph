@@ -25,6 +25,7 @@ from tests.util.harness_output import (
     HARNESS_DONE_RESPONSES,
     build_amp_response,
     build_codex_response,
+    build_copilot_error_response,
     build_copilot_response,
     build_outcome_response,
     build_pi_message_end,
@@ -1823,6 +1824,13 @@ def test_a_run_input_that_utf8_cannot_encode_is_a_spawn_failure(
             {"plan": "s1"},
             id="error-result",
         ),
+        pytest.param(
+            json.dumps({"type": "result", "is_error": True, "session_id": "s1"}) + "\tEXIT1",
+            "node 'plan': agent exited with code 1",
+            "",
+            {"plan": "s1"},
+            id="exit-code-error-result",
+        ),
     ],
 )
 def test_run_stops_on_each_kind_of_agent_failure(
@@ -1853,6 +1861,53 @@ def test_run_stops_on_each_kind_of_agent_failure(
     assert "fallback" not in journal_event_names
     assert "outcome_request" not in journal_event_names
     assert not is_in_progress(Path())
+
+
+def test_run_appends_the_agent_error_message_to_the_failure_of_a_spawn_that_exits_non_zero(
+    project: Path, fake_copilot: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "agents", {"defaults.harness": "copilot"})
+    write_agent(project, "planner", PLANNER_DEFINITION)
+    queue_responses(
+        project,
+        build_copilot_error_response(
+            "400 The response was filtered due to the prompt triggering the content management"
+            " policy.",
+            nano_aiu=40_000_000_000,
+        ),
+    )
+    workflow = load_workflow("agents", Path())
+    with pytest.raises(NodeFailure) as error_info:
+        run_workflow("agents", workflow, "input", Path())
+    failure_message = (
+        "node 'plan': agent exited with code 1: 400 The response was filtered due to the prompt"
+        " triggering the content management policy."
+    )
+    assert str(error_info.value) == failure_message
+    assert read_masked_output(capsys) == (
+        "plan: failure\nfailure at plan · spent Ns · $0.40\n",
+        "",
+    )
+    assert read_journal_events()[2:] == [
+        {
+            "event": "end",
+            "node": "plan#1",
+            "failure": failure_message,
+            "handoff": None,
+            "target": None,
+            "map": None,
+            "cost": 0.4,
+            "session": "copilot-session-1",
+            "spent_time": ANY_SPENT_SECONDS,
+            "spent_cost": 0.4,
+        },
+        build_stop_event("failure", "plan", 0.4, message=failure_message),
+    ]
+    state = read_project_state()
+    assert state["stopped"] == "failure"
+    assert state["reason"] == failure_message
+    assert state["visits"] == {"plan": 1}
+    assert state["sessions"] == {"plan": "copilot-session-1"}
 
 
 def test_run_counts_zero_cost_with_a_warning_when_the_amp_usage_is_unavailable(

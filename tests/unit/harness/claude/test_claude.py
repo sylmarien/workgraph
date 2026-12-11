@@ -308,6 +308,7 @@ def test_workgraph_fails_on_a_claude_error_result_with_the_cost_it_holds() -> No
         claude.read_result(build_invocation(), [error_result])
     assert str(failure.value) == "node 'plan': agent reported an error"
     assert failure.value.cost == pytest.approx(0.4)
+    assert failure.value.agent_error_message is None
 
 
 PLAN_RESULT = json.dumps(

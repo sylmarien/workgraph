@@ -292,6 +292,7 @@ def test_workgraph_fails_with_the_last_session_error_on_a_nonzero_copilot_exit_c
     assert (
         str(failure.value) == "node 'plan': agent reported an error: Model \"x\" is not available."
     )
+    assert failure.value.agent_error_message == 'Model "x" is not available.'
     assert failure.value.cost == 0.0
 
 
@@ -302,6 +303,7 @@ def test_workgraph_fails_with_the_exit_code_on_a_nonzero_copilot_exit_code_witho
     with pytest.raises(NodeFailure) as failure:
         copilot.read_result(build_invocation(), stdout)
     assert str(failure.value) == "node 'plan': agent reported an error: exit code 3"
+    assert failure.value.agent_error_message is None
     assert failure.value.cost == 0.0
 
 

@@ -103,13 +103,13 @@ def _read_total_cost(events: list[dict[str, Any]]) -> float:
         return 0.0
 
 
-def _read_error_message(events: list[dict[str, Any]], exit_code: object) -> str:
-    """Return the message of the last session error, else the exit code."""
+def _read_error_message(events: list[dict[str, Any]]) -> str | None:
+    """Return the message of the last session error that has a string one, else None."""
     messages = [
         _read_data(event).get("message") for event in events if event.get("type") == "session.error"
     ]
     strings = [message for message in messages if isinstance(message, str)]
-    return strings[-1] if strings else f"exit code {exit_code}"
+    return strings[-1] if strings else None
 
 
 def _read_agent_ids(events: list[dict[str, Any]], *event_types: str) -> set[str]:
@@ -149,8 +149,13 @@ def read_result(invocation: AgentInvocation, stdout_lines: Sequence[str]) -> tup
         raise NodeFailure(f"node '{agent_node_name}': agent output holds no result event", cost)
     exit_code = result_events[-1].get("exitCode")
     if exit_code != 0:
-        message = _read_error_message(events, exit_code)
-        raise NodeFailure(f"node '{agent_node_name}': agent reported an error: {message}", cost)
+        agent_error_message = _read_error_message(events)
+        reason = f"exit code {exit_code}" if agent_error_message is None else agent_error_message
+        raise NodeFailure(
+            f"node '{agent_node_name}': agent reported an error: {reason}",
+            cost,
+            agent_error_message,
+        )
     agent_messages = [event for event in events if event.get("type") == "assistant.message"]
     if not agent_messages:
         raise NodeFailure(f"node '{agent_node_name}': agent output holds no agent message", cost)

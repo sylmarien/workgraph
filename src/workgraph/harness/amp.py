@@ -85,14 +85,18 @@ def read_result(invocation: AgentInvocation, stdout_lines: Sequence[str]) -> tup
                 f"node '{invocation.agent_node_name}': agent output holds no result event"
             )
         raise NodeFailure(
-            f"node '{invocation.agent_node_name}': agent reported an error: {system_error}"
+            f"node '{invocation.agent_node_name}': agent reported an error: {system_error}",
+            agent_error_message=system_error,
         )
     last_result = result_events[-1]
     if last_result.get("is_error"):
         error = last_result.get("error")
         if not isinstance(error, str):
             error = last_result.get("subtype")
-        raise NodeFailure(f"node '{invocation.agent_node_name}': agent reported an error: {error}")
+        raise NodeFailure(
+            f"node '{invocation.agent_node_name}': agent reported an error: {error}",
+            agent_error_message=error if isinstance(error, str) else None,
+        )
     try:
         structured_output = json.loads(last_result.get("result", ""))
     except (json.JSONDecodeError, TypeError):

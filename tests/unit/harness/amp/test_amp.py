@@ -181,6 +181,7 @@ def test_workgraph_reads_the_outcome_from_the_last_amp_result_line() -> None:
         amp.read_result(build_invocation(), stdout_lines)
     assert str(failure.value) == "node 'plan': agent reported an error: fixture error"
     assert failure.value.cost == 0.0
+    assert failure.value.agent_error_message == "fixture error"
 
 
 @pytest.mark.parametrize(
@@ -198,6 +199,28 @@ def test_workgraph_fails_with_the_subtype_of_an_amp_error_result_without_an_erro
         amp.read_result(build_invocation(), stdout_lines)
     assert str(failure.value) == "node 'plan': agent reported an error: error_max_turns"
     assert failure.value.cost == 0.0
+    assert failure.value.agent_error_message == "error_max_turns"
+
+
+@pytest.mark.parametrize(
+    ("result_fields", "reported_value"),
+    [
+        ({}, "None"),
+        ({"error": 5}, "None"),
+        ({"subtype": 7}, "7"),
+        ({"error": 5, "subtype": 7}, "7"),
+    ],
+    ids=["no-error-or-subtype", "error-not-a-string", "subtype-not-a-string", "neither-a-string"],
+)
+def test_workgraph_fails_without_an_agent_error_message_on_an_amp_error_result_without_an_error_or_a_subtype_string(
+    result_fields: dict[str, object], reported_value: str
+) -> None:
+    stdout_lines = [build_amp_line("result", is_error=True, **result_fields)]
+    with pytest.raises(NodeFailure) as failure:
+        amp.read_result(build_invocation(), stdout_lines)
+    assert str(failure.value) == f"node 'plan': agent reported an error: {reported_value}"
+    assert failure.value.cost == 0.0
+    assert failure.value.agent_error_message is None
 
 
 def test_workgraph_fails_with_the_last_system_error_of_an_amp_stdout_without_a_result() -> None:
@@ -212,6 +235,7 @@ def test_workgraph_fails_with_the_last_system_error_of_an_amp_stdout_without_a_r
         amp.read_result(build_invocation(), stdout_lines)
     assert str(failure.value) == "node 'plan': agent reported an error: fixture system error"
     assert failure.value.cost == 0.0
+    assert failure.value.agent_error_message == "fixture system error"
 
 
 def test_workgraph_fails_on_an_amp_stdout_without_a_result_or_a_system_error() -> None:
