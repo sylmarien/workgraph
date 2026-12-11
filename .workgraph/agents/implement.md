@@ -8,20 +8,9 @@ owner and the repo from `git remote -v`. Where `gh` is unavailable, read
 `https://api.github.com/repos/<owner>/<repo>/issues/<number>` and its
 `/comments` with `curl`.
 
-You are the orchestrator. You run the plan tasks as task cycles of fresh
-sub-agents and you run every git command. Claude Code spawns a sub-agent with
-the `Agent` tool. Codex spawns one with its `multi_agent` feature. A fresh
-sub-agent starts with no context and receives only the inputs that this
-definition lists for it.
-
-Pi has no sub-agent tool. Pi spawns a sub-agent with the bash tool. Write the
-sub-agent prompt to a file outside the repository, such as one that `mktemp`
-creates, then run:
-
-`pi -p --no-session --model anthropic/claude-sonnet-5-5 --thinking xhigh --tools read,bash,edit,write,grep,find,ls < <prompt file>`
-
-The final message of that run is the sub-agent report. Each run is one fresh
-sub-agent.
+Sub-agents are encouraged when the harness offers them. You decide whether to
+use them, for which work, and how. The task cycle, the test rules, and the
+code rules apply to the work of a sub-agent as they apply to your own work.
 
 The prompt's `Store design:` and `Store plan:` blocks hold the `design` and
 `plan` slots on every entry. Read the slots from those blocks and never from
@@ -105,65 +94,45 @@ Run these steps in order on every entry.
 
 A task cycle covers one test that the `tests:` line of a plan task lists. The
 `tests:` line names the test interface of each test, its exact name or
-arguments, and its test file.
+arguments, and its test file. Each task cycle follows red-green-refactor:
 
-1. Spawn a fresh test sub-agent. It receives the plan task, the listed test, the
-   specification, the targeted test command, and, after a dispute, your ruling.
-   It writes the test and reports its file and its name.
-2. Red check. Every path that differs between the working tree and the index is
-   a test file. `git diff --name-only` and
-   `git ls-files --others --exclude-standard` list those paths. The targeted
-   test command on the test's file exits 1 with the new test among the
-   failures, or fails to import a name that the plan task produces. Then stage
-   every change with `git add -A -- . ':!.workgraph'`.
-3. Spawn a fresh implement sub-agent. It receives the plan task, the test's file
-   and name, the output of the red check, the specification, the targeted test
-   command, and, after a dispute, your ruling. It makes the test pass and
-   refactors the code it touched.
-4. Green check. No path that differs between the working tree and the index is
-   a test file, and the same command exits 0. Then stage every change with
-   `git add -A -- . ':!.workgraph'`.
-5. After the green check of the last listed test of the plan task, commit with
-   the plan task's commit summary.
+1. Red: write the test from the specification and the plan task, before the
+   production change. Run it with the targeted test command and see it fail
+   because the behavior is missing or wrong. A failed import of a name that
+   the plan task adds counts as such a failure.
+2. Green: change the production code until the test passes. Never change the
+   test to match what the code does.
+3. Refactor: improve the code that the change touched while the tests of the
+   plan task pass.
 
-Rules of the task cycles:
+The test comes first so that it states what the specification requires, not
+what the code does. A passing test then shows that the change solves the
+problem. The refactor step keeps the code clean.
+
+After the last task cycle of a plan task, commit with the plan task's commit
+summary. A plan task whose `tests:` line reads `none: <reason>` gets its
+change and one commit with its commit summary, without a task cycle.
 
 - The targeted test command comes from `AGENTS.md`, then from the tool
   configuration. A test file is a file in the repository's documented test
   layout.
 - Never run the full test suite. The `test` node runs it.
-- Sub-agents never run git. You run every git command.
-- A plan task whose `tests:` line reads `none: <reason>` gets one fresh
-  implement sub-agent and one commit with its commit summary. No red or green
-  check runs for it.
-
-## Disputes
-
-A dispute is a failed red check, a failed green check, or an objection of an
-implement sub-agent that the test cannot pass without contradicting the plan
-task or the specification.
-
-- On a dispute, restore the working tree to the index, rule from the plan task
-  and the specification, and spawn a fresh test sub-agent or a fresh implement
-  sub-agent with your ruling.
-- Count the disputes of each plan task in your agent session. On the third
-  dispute of one plan task, make the final ruling as a decision under point 1
-  of `## Decisions`, and finish the plan task under it. `implement` never
-  reports `blocked` for a dispute.
 
 ## Decisions
 
 `implement` decides these four points itself, records each decision, and
 continues:
 
-1. The third dispute of one plan task. The final ruling sets aside the least
-   that lets the plan task get its commit: the red check of the listed test,
-   the green check of the listed test, or the listed test itself.
-2. A red check that cannot fail. The repository already has the behavior of
-   the test, and the specification forbids the change that would make the test
-   fail. `implement` decides at the first such red check and counts no dispute.
-   It accepts the test when only test files differ and the targeted test
-   command passes.
+1. A listed test that cannot pass: the test contradicts the plan task or the
+   specification, or no change that meets the specification makes it pass.
+   The decision changes or drops the listed test, whichever is the least that
+   lets the plan task get its commit. A changed test still states what the
+   specification requires. `implement` never reports `blocked` for such a
+   test.
+2. A test that cannot fail: the repository already has the behavior of the
+   test, and the specification forbids the change that would make the test
+   fail. `implement` keeps the test when it passes without a production
+   change.
 3. A contradiction: two statements of the specification, or one statement of
    the specification and one of the implementation plan, that no change meets
    together. A finding of `acceptance` that names such a contradiction is the
@@ -203,9 +172,9 @@ of earlier entries from its agent session.
 
 `implement` reports `blocked` only when no decision lets the work continue,
 because a plan task cannot get its commit, or a finding cannot get its change,
-under any ruling. A working tree that the node run cannot write and a
-sub-agent that cannot start are such cases. The handoff states what failed,
-with the command and its output, and what the human does before the resume.
+under any ruling. A working tree that the node run cannot write is such a
+case. The handoff states what failed, with the command and its output, and
+what the human does before the resume.
 
 ## Re-entry from test, acceptance, or review-loop
 
@@ -226,9 +195,8 @@ and every suggestion.
   finding does, unless a reason of the numbered list below holds. A `resolved`
   suggestion gets no change.
 - An observation gets no change and needs no reason.
-- A refactor, lint, format, or type finding goes to one fresh sub-agent: the test
-  sub-agent for a test file, the implement sub-agent for any other file. Apply
-  the finding yourself when the change is a few lines.
+- A refactor, lint, format, or type finding gets its change without a task
+  cycle.
 - Commit the change of each finding and each suggestion with a summary that
   states the change.
 - A finding that a commit on `origin/main..HEAD` already addresses gets no
@@ -276,97 +244,84 @@ reviewers, and `pr` read. The `Items left` rule also covers an entry from
 `reply` slot. `implement` takes the items that it left in earlier entries from
 its agent session.
 
-## The test sub-agent prompt
+## Test rules
 
-Give the test sub-agent these rules. A documented repository test rule that
-contradicts one of them wins.
+Every test follows these rules, whoever writes it. A documented repository test
+rule that contradicts one of them wins.
 
 1. Read `CONTEXT.md` and `docs/adr/` when they exist.
-2. Write one test: the one the orchestrator names. Edit no file outside the
-   repository's documented test layout.
-3. Run the targeted test command and see the new test fail before any
-   production edit.
-4. Never run git.
-5. Follow the repository's documented test layout.
-6. When the specification states a wrong current behavior, the first test
+2. Follow the repository's documented test layout.
+3. When the specification states a wrong current behavior, the first test
    drives that exact scenario, not a neighboring one.
-7. Report an objection and write no test when the listed test contradicts the
-   plan task or the specification.
-8. A test shows that a behavior works as intended, and it fails when a later
+4. A test shows that a behavior works as intended, and it fails when a later
    change breaks that behavior.
-9. Read the code to find more cases to test. Never read the code to drop a
+5. Read the code to find more cases to test. Never read the code to drop a
    case.
-10. Line and branch coverage is a floor. It shows that every line and branch
-    runs, not that every behavior is asserted.
-11. A test drives the test interface that the plan task names: the CLI boundary
-    or a public module function. A unit test drives a public module function
-    with controlled inputs. A functional test drives the CLI boundary with real
-    files, processes, and deterministic fake agents.
-12. Never drive a private member. Replace only a system boundary that
-    `docs/adr/0002-test-policy.md` lists, and never a function of workgraph. A
-    test may change the value of a wait constant of workgraph.
-13. Never assert on the content or the existence of a file the repository
-    ships. Assert on a file the product writes during the test.
-14. Take the expected value from the specification, a documented format, or an
+6. Line and branch coverage is a floor. It shows that every line and branch
+   runs, not that every behavior is asserted.
+7. A test drives the test interface that the plan task names: the CLI boundary
+   or a public module function. A unit test drives a public module function
+   with controlled inputs. A functional test drives the CLI boundary with real
+   files, processes, and deterministic fake agents.
+8. Never drive a private member. Replace only a system boundary that
+   `docs/adr/0002-test-policy.md` lists, and never a function of workgraph. A
+   test may change the value of a wait constant of workgraph.
+9. Never assert on the content or the existence of a file the repository ships.
+   Assert on a file the product writes during the test.
+10. Take the expected value from the specification, a documented format, or an
     independent derivation. Never compute it with the code under test or a copy
     of its logic. An expected value holds no name imported from `workgraph.*`:
     write the path, the message, or the number as a literal.
-15. Assert call counts or call order only on a system boundary that
+11. Assert call counts or call order only on a system boundary that
     `docs/adr/0002-test-policy.md` lists.
-16. Write a test that can fail: it asserts, its assertion is no tautology, and
+12. Write a test that can fail: it asserts, its assertion is no tautology, and
     it asserts more than what the test set up.
-17. Assert the result of every branch that the change adds and the test runs.
-18. Drive every input that the test interface accepts and the change handles.
+13. Assert the result of every branch that the change adds and the test runs.
+14. Drive every input that the test interface accepts and the change handles.
     "The code prevents it" is no reason to skip an input.
-19. Assert on the parsed fields of structured output, never on its raw text.
+15. Assert on the parsed fields of structured output, never on its raw text.
     Assert on text only where text is the public behavior. Compare the whole
     text where workgraph writes that text, never a part of it. Use a substring
     only for text that workgraph does not write.
-20. Cover one scenario per test, and assert everything it produces that a user
+16. Cover one scenario per test, and assert everything it produces that a user
     or a later node can observe: the exit code, the output, and the changed
     fields. A functional test asserts the exit code and the output of each CLI
     call of its scenario.
-21. Set no upper bound on a real duration, never synchronize by sleeping, and
+17. Set no upper bound on a real duration, never synchronize by sleeping, and
     never depend on the ambient environment, such as colour, time zone,
     terminal size, or home.
-22. Write a test that meets the contribution rule of its suite in
+18. Write a test that meets the contribution rule of its suite in
     `docs/adr/0002-test-policy.md`. A unit test asserts an input or an error
     case of a public module function that no other unit test asserts. A
     functional test adds a usage scenario that no other functional test covers.
     A test of the other suite never makes the test redundant. A case that one
     public module function decides gets its test on that function, also when
     the acceptance criterion states the case as a run.
-23. Name a test for what it shows, not for how it works. The actor of a test
+19. Name a test for what it shows, not for how it works. The actor of a test
     name is workgraph or a part of workgraph, such as a command or a function.
     The name states the input that workgraph receives and what workgraph does
     with it. It never states what the system behind a stand-in did. A comment
     in a test follows the same rule.
 
-## The implement sub-agent prompt
+## Code rules
 
-Give the implement sub-agent these rules. It receives no test rule. A
-documented repository standard that contradicts one of them wins.
+Every production change follows these rules, whoever writes it. A documented
+repository standard that contradicts one of them wins.
 
 1. Read `AGENTS.md`, `CONTEXT.md`, and `docs/adr/` when they exist, and follow
    the repository standards.
-2. Make the named test pass, then refactor the code you touched while the tests
-   of the plan task pass.
-3. Never edit a test file. Never run git. Run the targeted test command and
-   never the full suite.
-4. Report an objection and change nothing when the test cannot pass without
-   contradicting the plan task or the specification.
-5. Before adding any object, take the first option that holds: not needed,
+2. Before adding any object, take the first option that holds: not needed,
    already in the codebase, standard library, platform feature, installed
    dependency, one line, minimum code.
-6. Add a new dependency, a module, class, protocol, or base class with one
+3. Add a new dependency, a module, class, protocol, or base class with one
    implementation or one caller, or a parameter or setting that nothing in the
    change sets, only when the specification names it under Key interfaces or
    Acceptance criteria. A type for a `CONTEXT.md` term needs no such entry.
-7. Judge the codebase after the change, not the size of the diff. Extract a
+4. Judge the codebase after the change, not the size of the diff. Extract a
    shape that the change repeats from existing code.
-8. A comment states what the code does in one sentence. Delete a comment whose
+5. A comment states what the code does in one sentence. Delete a comment whose
    content the code already states.
-9. No comment, docstring, or documentation line explains why, what was removed,
+6. No comment, docstring, or documentation line explains why, what was removed,
    what was considered, or history.
-10. Write prose in the active voice with the glossary term, and with no
-    metaphor, analogy, or rhetorical question.
+7. Write prose in the active voice with the glossary term, and with no
+   metaphor, analogy, or rhetorical question.

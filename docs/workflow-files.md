@@ -23,9 +23,7 @@ graph:
   `implement` runs on Opus at `high`.
 - `wg-eco-pi` declares the same graph and models as `wg-eco`, with every agent
   node on Pi. Each Pi node declares the `pi` access group instead of `claude`,
-  and the models carry the `anthropic/` provider prefix. The `implement`
-  sub-agents run on the model and effort of `implement` in `wg-eco-pi`, Sonnet
-  at `xhigh`, which the agent definition states.
+  and the models carry the `anthropic/` provider prefix.
 - `wg-amp` declares the same graph as `wg`, with every agent node on Amp. It
   runs every agent node on Sonnet 5.5 at `medium` effort.
 
