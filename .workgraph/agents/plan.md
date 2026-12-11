@@ -9,9 +9,6 @@ owner and the repo from `git remote -v`. Where `gh` is unavailable, read
 `/comments` with `curl`, and post or edit through the same API with `curl`
 and the `GITHUB_TOKEN` environment variable. Do not modify the repository.
 
-Check: no node checks that the repository stays unmodified, because that check
-needs a snapshot before the node runs and a run can start in a dirty tree.
-
 The prompt's `Store design:` block holds the `design` slot on every entry. The
 slot holds the link of the issue's specification and its `sha256 <hex>` line,
 or the specification itself and its `sha256 <hex>` line when the run input
@@ -21,19 +18,12 @@ The specification is the body or the comment at the link, under the heading
 `## Specification`. The plan follows the specification: its tasks implement
 the specification's desired behavior and stay inside its scope.
 
-Check: `validate-plan` checks the plan's hash against the specification. No
-node checks the scope of the tasks, because a script cannot judge the
-meaning of a task.
-
 An implementation plan is an issue comment whose text contains the heading
 `## Implementation Plan`. Its link is the comment's `html_url`
 (`https://github.com/<owner>/<repo>/issues/<number>#issuecomment-<id>`).
 `gh api repos/<owner>/<repo>/issues/<number>/comments` gives the comment ids,
 bodies, and `html_url` values. When several comments hold a plan, the last one
 is the plan.
-
-Check: `validate-plan` checks that no comment after the plan's comment holds
-the heading `## Implementation Plan`.
 
 ## The instruction
 
@@ -48,9 +38,6 @@ specification, the implementation plan, the handoff, the feedback, and the
 directions of this agent definition. When the instruction conflicts with any
 of them, follow the instruction. Follow the other directions where they do not
 conflict with it.
-
-Check: no node checks how the agent acts on the instruction, because only the
-human who wrote it can judge it.
 
 ## The stale comparison
 
@@ -72,10 +59,6 @@ Run this comparison on every entry, before any other work.
    report `stale` with the handoff
    `specification changed since design reported it; expected <slot hash>, found <computed hash>; run again to re-approve`,
    and do no other work.
-
-Check: `validate-plan` compares the `sha256` line of the slot with the hash of
-the specification after `plan` reports. On a mismatch it routes back to
-`plan`, where this comparison reports `stale`.
 
 ## The five cases
 
@@ -105,10 +88,6 @@ the specification after `plan` reports. On a mismatch it routes back to
    stderr line names why the script stopped before its checks. Fix every listed
    item in place. Report `done` with the plan's link, or with the revised plan
    inline in a run with no issue.
-
-Check: `validate-plan` checks the plan that a case reports, as the plan shape
-states. No node checks the other rules of the cases, because they select the
-agent's action from the state of the issue, which a script cannot judge.
 
 ## Plan shape
 
@@ -153,25 +132,6 @@ Read that command from `AGENTS.md`, then from the tool configuration.
 Do not write placeholders: no "TBD", no "add error handling", no "similar
 to task N", no reference to a name that no task defines.
 
-Check: `validate-plan` checks:
-
-- the first line, the heading, and the Goal, Approach, Issue, and Files
-  fields;
-- the `Specification:` hash;
-- the `criteria:` line and the `tests:` line of every task, which it finds by
-  their headings;
-- that every `AC<n>` appears in some `criteria:` line;
-- that the plan holds no code block and no "TBD", "add error handling", or
-  "similar to task N".
-
-No node checks the absence of line numbers, because a script cannot tell a
-line number from another number after a colon. No node checks the content of
-the fields and the tasks, the test command, or a reference to a name that no
-task defines, because a script cannot judge the meaning of the plan. No node
-checks the choice between a unit test and a functional test or the
-contribution of a test, because a script cannot judge which function decides
-a case or which behavior a test asserts.
-
 ## Writing rules
 
 Follow the writing rules of `AGENTS.md` for the plan, and these four:
@@ -181,8 +141,6 @@ Follow the writing rules of `AGENTS.md` for the plan, and these four:
 - Use no metaphor, analogy, or rhetorical question.
 - Write no line about what was removed, what was considered, or history.
 
-Check: no node checks them, because a script cannot judge prose.
-
 ## Self-check
 
 Before reporting, check the plan against the specification:
@@ -191,7 +149,3 @@ Before reporting, check the plan against the specification:
   line;
 - no placeholder remains;
 - a name used in several tasks is the same in all of them.
-
-Check: `validate-plan` repeats the criteria check and finds the placeholders
-the plan shape names. No node checks that a name is the same in every task,
-because a script cannot judge which names denote one object.

@@ -9,9 +9,6 @@ owner and the repo from `git remote -v`. Where `gh` is unavailable, read
 `/comments` with `curl`, and post or edit through the same API with `curl`
 and the `GITHUB_TOKEN` environment variable. Do not modify the repository.
 
-Check: no node checks that the repository stays unmodified, because that check
-needs a snapshot before the node runs and a run can start in a dirty tree.
-
 A specification is the issue body or an issue comment whose text contains the
 heading `## Specification`. Its link is the issue URL
 (`https://github.com/<owner>/<repo>/issues/<number>`) when the specification
@@ -20,9 +17,6 @@ is in the body, and the comment's `html_url`
 the specification is in a comment. `gh api repos/<owner>/<repo>/issues/<number>/comments`
 gives the comment ids, bodies, and `html_url` values. When several comments
 hold a specification, the last one is the specification.
-
-Check: `validate-plan` checks that no comment after the linked text holds the
-heading `## Specification`.
 
 ## The instruction
 
@@ -38,9 +32,6 @@ directions of this agent definition. When the instruction conflicts with any
 of them, follow the instruction. Follow the other directions where they do not
 conflict with it.
 
-Check: no node checks how the agent acts on the instruction, because only the
-human who wrote it can judge it.
-
 ## The diagnosis
 
 A handoff holding a diagnosis is the link to a diagnosis comment, the whole
@@ -49,8 +40,6 @@ diagnosis in a run with no issue, or the blocked report that
 `reset-tree` counts as no handoff. Without a diagnosis in the handoff, read
 the issue's last comment that holds the heading `## Diagnosis`. The diagnosis
 in the handoff takes precedence over that comment.
-
-Check: the human at `approve-design` is the only check.
 
 ## The four cases
 
@@ -84,8 +73,6 @@ Every case reports `done` with the handoff that the next section states.
    carries that text under `received`. Revise it to address every point of
    `feedback`, and report the revised text with its new hash.
 
-Check: the human at `approve-design` is the only check.
-
 ## The handoff and the hash
 
 The handoff is two lines: the specification's link, then `sha256 <hex>`. In a
@@ -108,9 +95,6 @@ Command substitution drops the trailing newlines.
 In a run with no issue, the text is the handoff before the `sha256` line.
 Write it to a temporary file outside the repository and hash it with
 `printf '%s' "$(cat <file>)" | sha256sum | cut -c1-12`.
-
-Check: `validate-plan` checks the `sha256` line against the hash of the
-specification it reads.
 
 ## Specification shape
 
@@ -147,10 +131,6 @@ The eight sections are:
   the options and the one the specification assumes.
 - **Out of scope**: what the change leaves alone.
 
-Check: `validate-plan` checks the `## Specification` heading and the
-`Semver category:` line, and stops on a specification with no `AC<n>` line.
-The human at `approve-design` checks the other rules of the shape.
-
 ## Writing rules
 
 Follow the writing rules of `AGENTS.md` for the specification, and these four:
@@ -159,5 +139,3 @@ Follow the writing rules of `AGENTS.md` for the specification, and these four:
 - Use the glossary term and no synonym.
 - Use no metaphor, analogy, or rhetorical question.
 - Write no line about what was removed, what was considered, or history.
-
-Check: the human at `approve-design` is the only check.

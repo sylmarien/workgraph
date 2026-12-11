@@ -56,9 +56,7 @@ A PR description may have sections when they help. Three sections is the usual m
 
 ## Coding standards
 
-Write clean code. Keep test coverage near 100%. Run a linter. Enforce formatting with a tool.
-
-Do not add bloat in code, comments, features, or explanations. Add only what the project has determined it needs. The ponytail plugin enforces this rule.
+Do not add bloat in code, comments, features, or explanations. Add only what the project has determined it needs.
 
 Names of variables, functions, classes, files, and other objects state what the object is without requiring deep knowledge of the surrounding context. Do not use single-letter names, except for a simple counter with a short life span. Combine several words when a shorter name could be confused with another object in the codebase. For example, when the codebase has a node reader and a graph reader, `reader` is acceptable only inside a function, class, or file whose name already identifies which one it is.
 
@@ -73,6 +71,7 @@ A module-level name of `src/workgraph/` is a function, a class, or a constant th
 - `uv run pytest tests/unit` runs the unit tests.
 - `uv run pytest tests/unit --cov` runs the unit tests and enforces the coverage floor.
 - `uv run pytest tests/functional` runs the functional tests.
+- `uv run ruff check` lints, `uv run ruff format --check` checks formatting, and `uv run mypy` checks types. The CI `gate` job runs all three.
 - pytest runs the tests in 4 worker processes, which `-n 4` in `addopts` of `pyproject.toml` sets. `-n 0` on the command line runs them in one process.
 - `pytest-timeout` fails a test after 30 s. The CI `gate` job ends after 10 minutes.
 
