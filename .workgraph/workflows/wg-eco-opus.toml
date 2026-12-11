@@ -155,13 +155,13 @@ access = ["system", "claude", "tree-rw", "git-rw", "gitconfig", "github-read", "
 
 [nodes.implement.transitions]
 done = "test"
-blocked = "resolve-dispute"
+blocked = "resolve-blocked"
 stale = "ESCALATE"
 
-[nodes.resolve-dispute]
-gate = "Let implement rule on this dispute?"
+[nodes.resolve-blocked]
+gate = "Resume implement after this blocked report?"
 
-[nodes.resolve-dispute.transitions]
+[nodes.resolve-blocked.transitions]
 accept = "implement"
 reject = "implement"
 

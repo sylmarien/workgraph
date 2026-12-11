@@ -73,7 +73,7 @@ The ordered tasks that implement a specification: the issue comment under the he
 _Avoid_: Task list, roadmap, work breakdown
 
 **Task cycle**:
-The sequence the `implement` node runs for one test that a plan task lists. A fresh agent that never sees the implementation writes the test from the task's behavior, the targeted test command fails, another fresh agent implements and refactors, and the command passes. The last task cycle of a plan task ends with one commit.
+The red-green-refactor sequence the `implement` node runs for one test that a plan task lists. The test is written from the task's behavior and fails, the production change makes it pass, and the code that the change touched is refactored while the tests pass. The last task cycle of a plan task ends with one commit.
 
 **Evidence validation**:
 A command node run that checks an agent node's report against the specification for presence, shape, and matching ids and hashes, never for the truth of the reported results.
