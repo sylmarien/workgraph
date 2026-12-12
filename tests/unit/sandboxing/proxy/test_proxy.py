@@ -156,6 +156,43 @@ def test_close_ends_every_tunnel_and_refuses_new_connections(
         proxy.close()
 
 
+@pytest.mark.parametrize("close_moment", ["before-the-200", "after-the-200"])
+def test_a_close_around_the_200_ends_the_connection_thread_without_an_exception(
+    loopback_upstream: socket.socket, monkeypatch: pytest.MonkeyPatch, close_moment: str
+) -> None:
+    thread_exceptions: list[BaseException | None] = []
+    monkeypatch.setattr(
+        threading, "excepthook", lambda hook_args: thread_exceptions.append(hook_args.exc_value)
+    )
+    proxy = start_connect_proxy(frozenset({(UPSTREAM_HOST, 443)}), lambda host, port: None)
+    connection_threads: list[threading.Thread] = []
+    standard_sendall = socket.socket.sendall
+
+    def close_proxy_around_the_200(sending_socket: socket.socket, data: bytes, *args: int) -> None:
+        sends_the_200 = bytes(data).startswith(b"HTTP/1.1 200")
+        if sends_the_200:
+            connection_threads.append(threading.current_thread())
+            if close_moment == "before-the-200":
+                proxy.close()
+        standard_sendall(sending_socket, data, *args)
+        if sends_the_200 and close_moment == "after-the-200":
+            proxy.close()
+
+    monkeypatch.setattr(socket.socket, "sendall", close_proxy_around_the_200)
+    try:
+        tunnel, status_line = open_tunnel(proxy.port, "CONNECT name.invalid:443 HTTP/1.1")
+        tunnel.close()
+        [connection_thread] = connection_threads
+        connection_thread.join(SOCKET_TIMEOUT_SECONDS)
+        assert status_line == (
+            "HTTP/1.1 200 Connection Established" if close_moment == "after-the-200" else ""
+        )
+        assert not connection_thread.is_alive()
+        assert thread_exceptions == []
+    finally:
+        proxy.close()
+
+
 @pytest.mark.parametrize(
     "resolved_address", [PUBLIC_ADDRESS, "192.168.1.10", "2606:2800:21f:cb07:6820:80da:af6b:8b2c"]
 )
