@@ -262,16 +262,29 @@ def test_budget_stop_keeps_the_pending_handoff(
 ) -> None:
     workflow = write_and_load_workflow(project, "soft_handoff")
     write_agent(project, "planner", PLANNER_DEFINITION)
-    queue_responses(project, build_outcome_response("done", handoff="Split the work in two."))
+    queue_responses(
+        project, "SLEEP0.2\t" + build_outcome_response("done", handoff="Split the work in two.")
+    )
     with pytest.raises(BudgetStop) as error_info:
         run_workflow("soft_handoff", workflow, "input", project)
-    assert str(error_info.value) == "node 'build': soft time limit of 0.1 s reached"
+    assert str(error_info.value) == "node 'wait': soft time limit of 0.1 s reached"
     assert mask_durations(capsys.readouterr().out) == (
-        "plan: done\nwait: pass\nbuild: budget\nbudget at build · spent Ns\n"
+        "plan: done\nwait: budget\nbudget at wait · spent Ns\n"
     )
-    state = read_project_state()
-    assert state["node"] == "build"
-    assert state["handoff"] == ["plan", "Split the work in two."]
+    [run_record] = list_run_records()
+    assert read_project_state() == {
+        "workflow": "soft_handoff",
+        "run_record": str(run_record),
+        "input": "input",
+        "node": "wait",
+        "handoff": ["plan", "Split the work in two."],
+        "visits": {"plan": 1},
+        "node_runs": {"plan": 1},
+        "spent_time": AtLeastSeconds(0.2),
+        "spent_cost": 0,
+        "stopped": "budget",
+        "reason": "node 'wait': soft time limit of 0.1 s reached",
+    }
 
 
 def test_a_time_grant_resumes_a_budget_stopped_run_with_the_pending_handoff(
