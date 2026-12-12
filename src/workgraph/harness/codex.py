@@ -26,8 +26,9 @@ SPAWN_VARIABLES: dict[str, str] = {}
 
 # USD per million tokens: uncached input, cached input, cache write, output.
 # A Pro model offers no cached input discount, so its cached rate is its input rate.
-# Source: https://developers.openai.com/api/docs/pricing, read 2026-11-20.
+# Source: https://developers.openai.com/api/docs/pricing, read 2026-12-11.
 _MODEL_RATES: dict[str, tuple[float, float, float, float]] = {
+    "gpt-6.3-astra": (8.00, 0.40, 10.00, 40.00),
     "gpt-6.2-sol": (2.00, 0.10, 2.50, 10.00),
     "gpt-6.2-astra": (8.00, 0.40, 10.00, 40.00),
     "gpt-6.1-sol": (2.00, 0.10, 2.50, 10.00),
