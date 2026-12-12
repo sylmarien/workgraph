@@ -528,6 +528,7 @@ def test_workgraph_prices_the_cached_input_of_a_codex_pro_model() -> None:
 @pytest.mark.parametrize(
     ("model", "cost"),
     [
+        ("gpt-6.3-astra", 66.40),
         ("gpt-6.2-sol", 16.60),
         ("gpt-6.2-astra", 66.40),
         ("gpt-6.1-sol", 16.60),
