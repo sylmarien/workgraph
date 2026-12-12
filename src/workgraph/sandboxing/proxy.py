@@ -173,10 +173,16 @@ class ConnectProxy:
         client_greeting: bytes,
         early_tunnel_bytes: bytes,
     ) -> None:
-        """Register both sockets for `close()`, send the initial bytes, and relay in both directions."""
+        """Register both sockets for `close()`, send the initial bytes, and relay in both directions.
+
+        It returns without a relay when a send of the initial bytes raises `OSError`.
+        """
         with self._register_relay_sockets(client, upstream):
-            client.sendall(client_greeting)
-            upstream.sendall(early_tunnel_bytes)
+            try:
+                client.sendall(client_greeting)
+                upstream.sendall(early_tunnel_bytes)
+            except OSError:
+                return
             upstream_to_client = threading.Thread(
                 target=_relay_bytes, args=(upstream, client), daemon=True
             )
