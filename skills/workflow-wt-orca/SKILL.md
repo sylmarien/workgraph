@@ -10,7 +10,8 @@ input, taken verbatim. The skill takes no directory argument, because the run
 executes in the new worktree. `$workflow-wt-orca` in Codex behaves the same
 and also starts a `claude` agent.
 
-1. Read `ORCA_TERMINAL_HANDLE`. When the variable is unset or empty, print
+1. Read `ORCA_STRUCTURED_SESSION` and `ORCA_TERMINAL_HANDLE`. An empty
+   variable counts as unset. When both are unset, print
    `This session is not running in Orca; no worktree was created.` and stop.
    Run no `orca` command.
 2. Derive the worktree name:

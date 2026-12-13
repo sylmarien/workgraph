@@ -72,9 +72,10 @@ claude plugin install workgraph --marketplace sylmarien/workgraph
 Installing the plugin adds `/workflow`, `/workflow-orca`, `/workflow-tmux`,
 `/workflow-view`, and `/workflow-wt-orca`. `/workflow-orca` and
 `/workflow-tmux` run a workflow as `/workflow` does and open one viewer
-split pane in Orca or tmux, respectively. Outside their terminal
-environment, they run without a viewer. `/workflow-view` opens the Orca pane
-in an Orca terminal, the tmux pane in tmux outside Orca, and no pane
+split pane in Orca or tmux, respectively. In an Orca chat, `/workflow-orca`
+opens the viewer in a new Orca terminal tab. Outside their environment, they
+run without a viewer. `/workflow-view` opens the Orca viewer in an Orca
+terminal or chat, the tmux pane in tmux outside Orca, and no pane
 elsewhere. The tmux pane keeps focus on the agent and stays open through
 resumes and after END. `/workflow-wt-orca` creates an Orca worktree and
 starts a `claude` agent there that runs `/workflow-orca` with the same
