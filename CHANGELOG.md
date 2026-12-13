@@ -2,6 +2,32 @@
 
 <!-- version list -->
 
+## v6.0.2 (2026-12-13)
+
+### Bug Fixes
+
+- Add the GPT-6.3 Astra rates to the Codex price table
+  ([`142d6ec`](https://github.com/sylmarien/workgraph/commit/142d6ec252a106080cb2ef537e8996b935113215))
+
+- Document that codex exec resume rejects --approve-for-me
+  ([`75f7efb`](https://github.com/sylmarien/workgraph/commit/75f7efbaea94a5a7b2b7327b9d066d220f64ad8c))
+
+- End a proxy connection thread without a traceback when the proxy closes
+  ([`0eecb78`](https://github.com/sylmarien/workgraph/commit/0eecb78f214fe4a37c70fc3710d54768921f0a67))
+
+- Expect the budget stop at wait in the pending handoff test
+  ([`b1ab0b1`](https://github.com/sylmarien/workgraph/commit/b1ab0b1e422a3846309ea1a9db322336cbd6694e))
+
+- Let implement decide whether and how to use sub-agents
+  ([`422aa10`](https://github.com/sylmarien/workgraph/commit/422aa10846735be95b27fc0000f79e9ed63dd244))
+
+- Remove stale and conflicting rules from the agent instructions
+  ([`8e37032`](https://github.com/sylmarien/workgraph/commit/8e370320c69d7032c83a82bcc83c8323a69f4c97))
+
+- Show the agent error message when a spawn exits non-zero
+  ([`197b617`](https://github.com/sylmarien/workgraph/commit/197b617d83cc7f354fa12c443f0a680544861eda))
+
+
 ## v6.0.1 (2026-12-10)
 
 ### Bug Fixes
