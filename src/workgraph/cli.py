@@ -1,6 +1,7 @@
 """Command-line entry point."""
 
 import argparse
+import functools
 import itertools
 import signal
 import sys
@@ -56,7 +57,6 @@ from workgraph.workflow import (
     WorkflowError,
     list_workflows,
     load_workflow,
-    parse_cost,
     parse_duration,
     render_mermaid,
 )
@@ -131,14 +131,19 @@ def _add_resume_parser(subparsers: "argparse._SubParsersAction[argparse.Argument
         help="Decision for the gate the run parked at.",
     )
     resume_parser.add_argument("--feedback", help="Feedback delivered with a reject.")
-    resume_parser.add_argument(
-        "--add-time",
-        type=_parse_duration_argument,
-        help="Grant the run more time: seconds, or a number with unit s, m, h, or d.",
-    )
-    resume_parser.add_argument(
-        "--add-cost", type=_parse_cost_argument, help="Grant the run more cost, in USD."
-    )
+    for operation, help_text in (
+        ("add", "Add to a limit, a variable, or a visit count: <name>=<amount>."),
+        ("sub", "Subtract from a limit, a variable, or a visit count: <name>=<amount>."),
+        ("set", "Set a limit, a variable, or a visit count: <name>=<amount>."),
+    ):
+        resume_parser.add_argument(
+            f"--{operation}",
+            dest="value_changes",
+            action="append",
+            metavar="NAME=AMOUNT",
+            type=functools.partial(_parse_value_change_argument, operation),
+            help=help_text,
+        )
     resume_parser.add_argument(
         "--instruction", help="Instruction delivered to the node run the resume starts."
     )
@@ -275,11 +280,12 @@ def _parse_duration_argument(argument: str) -> float:
         raise argparse.ArgumentTypeError(error) from error
 
 
-def _parse_cost_argument(argument: str) -> float:
-    try:
-        return parse_cost(argument)
-    except ValueError as error:
-        raise argparse.ArgumentTypeError(error) from error
+def _parse_value_change_argument(operation: str, argument: str) -> tuple[str, str, str]:
+    """Return the operation, the name, and the amount text of a <name>=<amount> argument."""
+    name, equals_sign, amount = argument.partition("=")
+    if not equals_sign:
+        raise argparse.ArgumentTypeError(f"invalid value '{argument}': expected <name>=<amount>")
+    return operation, name, amount
 
 
 def _run(args: argparse.Namespace) -> int:
@@ -301,8 +307,7 @@ def _resume(args: argparse.Namespace) -> int:
             args.directory,
             args.decision,
             args.feedback,
-            args.add_time,
-            args.add_cost,
+            args.value_changes or [],
             instruction=args.instruction,
         )
 
@@ -349,12 +354,14 @@ def _print_status(args: argparse.Namespace) -> int:
         if stop_reason == "gate":
             print(format_review_material(state.get("handoff")))
         print(f"spent time: {state.get('spent_time', 0):.0f} s")
-        for limit_kind, limit in compute_time_limits(workflow, state).items():
+        for limit_kind, limit in compute_time_limits(state).items():
             print(f"{limit_kind} limit: {limit:g} s")
-        cost_limit = compute_cost_limit(workflow, state)
+        cost_limit = compute_cost_limit(state)
         if cost_limit is not None:
             print(f"spent cost: {state.get('spent_cost', 0):.2f} USD")
             print(f"cost limit: {cost_limit:g} USD")
+        for variable_name, value in state.get("variables", {}).items():
+            print(f"variable {variable_name}: {value:g}")
 
     return _report_exit_code(command_action)
 

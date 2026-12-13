@@ -11,7 +11,7 @@
 {"event": "end", "time": "2026-08-31T10:01:40+00:00", "node": "plan#2", "handoff": null, "target": "checks", "map": null, "outcome": "done", "cost": 0.1, "spent_time": 99, "spent_cost": 1.0213}
 {"event": "limit", "time": "2026-08-31T10:01:40+00:00", "node": "checks", "target": "ship"}
 {"event": "stop", "time": "2026-08-31T10:01:40+00:00", "reason": "gate", "node": "ship", "spent_time": 99, "spent_cost": 1.0213, "question": "Ship it?"}
-{"event": "resume", "time": "2026-08-31T10:03:20+00:00", "decision": "reject", "feedback": "No.", "add_cost": 1.0}
+{"event": "resume", "time": "2026-08-31T10:03:20+00:00", "decision": "reject", "feedback": "No.", "changed_values": {"budget.cost": 2.0}}
 {"event": "start", "time": "2026-08-31T10:03:20+00:00", "node": "plan#3", "kind": "agent", "harness": "claude", "handoff": {"source": "ship", "text": "{\"received\": null, \"feedback\": \"No.\"}"}}
 {"event": "end", "time": "2026-08-31T10:03:50+00:00", "node": "plan#3", "handoff": null, "target": "checks", "map": null, "outcome": "done", "cost": 0.5, "spent_time": 129, "spent_cost": 1.5213}
 {"event": "start", "time": "2026-08-31T10:03:50+00:00", "node": "checks#2", "kind": "map", "handoff": null}

@@ -52,6 +52,7 @@ from tests.util.run_records import (
     create_run_record,
     list_run_records,
     read_directory_bytes,
+    read_project_journal_events,
     read_project_state,
     read_run_state_and_run_records_bytes,
     write_run_event,
@@ -98,6 +99,48 @@ HELP_TEXT = (
 MINIMAL_MERMAID = (
     "flowchart TD\n    check([check])\n    check -->|pass| END\n    check -->|fail| END\n"
 )
+
+
+ROUTED_REVIEW_VIZ_OUTPUT = """\
+╭─────────────╮                                         pass
+(   review    )◄──────────────────────────────────────────────────────────────────────────────────────╮
+╰──────┬──────╯                               ╭───────────────────────────────────────────────────────┼────────────────╮
+       │                                      │                                                       │                │
+       │                                      │                                                       │                │
+       │                                      │                                                       │                │
+       │                                      │                                                       │                │
+       ├──────────────────────────────────────┴─────────────────────────────────────╮                 │                │
+       │                                                                            │                 │                │
+       │                                                                            │                 │                │
+       │                                                                            │                 │                │
+       │                                                                            │                 │                │changes: otherwise
+       │                                                                            │                 │                │
+       ├──────────────────────────────────────────────────────────────────────╮     │changes: implement.visits < 3     │
+approve│                                                                      │     │                 │                │
+       │                                                                      │     │                 │                │
+       │                                                                      │     │                 │                │
+       │                                                                      │     │                 │                │
+       │                                                                      │     │                 │                │
+       │                                                                      ╰─────┼─╮               │                │
+       ▼                                                                            ▼ ▼changes: spent_cost < review_cost and spent_time < review_time
+┌─────────────┐                                                               ┌─────────────┐         │         ┌─────────────┐
+│     pr      │                                                               │  implement  ├─────────╯         │   summary   │
+└────┬─┬──────┘                                                               └──────┬──────┘                   └──────┬──────┘
+     │ │                                                                             │                                 │
+     │ │                                                                             │                                 │
+     │ │   ╭─────────────────────────────────────────────────────────────────────────┼─────────────────────────────────┤
+     │ │   │                                                                         │                                 │
+     │ │   │                                                                         │                                 │
+     │ fail│                                                                         │                                 │
+   fail│ ╭─┼─────────────────────────────────────────────────────────────────────────┼─────────────────────────────────╯
+ pass│ │ │ │                                                                         │
+     pass│ │                                                                         │
+   ╭─┼─┼─┼─┼─────────────────────────────────────────────────────────────────────────╯
+   ▼fail ▼ ▼
+┌─────────────┐
+│     END     │
+└─────────────┘
+"""  # noqa: E501
 
 
 def build_workflow_file_path(base_directory: Path, workflow_name: str) -> str:
@@ -147,24 +190,30 @@ def test_help_lists_the_commands_and_describes_the_directory_flag(
     assert captured.err == ""
 
 
-def test_resume_help_names_the_units_of_add_time(capsys: pytest.CaptureFixture[str]) -> None:
+def test_resume_help_lists_the_add_sub_and_set_options(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
     with pytest.raises(SystemExit) as excinfo:
         main(["resume", "--help"])
     assert excinfo.value.code == 0
     captured = capsys.readouterr()
     assert captured.out == (
         "usage: workgraph resume [-h] [--decision {accept,reject}]\n"
-        "                        [--feedback FEEDBACK] [--add-time ADD_TIME]\n"
-        "                        [--add-cost ADD_COST] [--instruction INSTRUCTION]\n"
+        "                        [--feedback FEEDBACK] [--add NAME=AMOUNT]\n"
+        "                        [--sub NAME=AMOUNT] [--set NAME=AMOUNT]\n"
+        "                        [--instruction INSTRUCTION]\n"
         "\n"
         "options:\n"
         "  -h, --help            show this help message and exit\n"
         "  --decision {accept,reject}\n"
         "                        Decision for the gate the run parked at.\n"
         "  --feedback FEEDBACK   Feedback delivered with a reject.\n"
-        "  --add-time ADD_TIME   Grant the run more time: seconds, or a number with\n"
-        "                        unit s, m, h, or d.\n"
-        "  --add-cost ADD_COST   Grant the run more cost, in USD.\n"
+        "  --add NAME=AMOUNT     Add to a limit, a variable, or a visit count:\n"
+        "                        <name>=<amount>.\n"
+        "  --sub NAME=AMOUNT     Subtract from a limit, a variable, or a visit count:\n"
+        "                        <name>=<amount>.\n"
+        "  --set NAME=AMOUNT     Set a limit, a variable, or a visit count:\n"
+        "                        <name>=<amount>.\n"
         "  --instruction INSTRUCTION\n"
         "                        Instruction delivered to the node run the resume\n"
         "                        starts.\n"
@@ -220,34 +269,72 @@ def test_viz_style_flags_are_mutually_exclusive(
     )
 
 
-def test_an_unparsable_time_grant_is_a_usage_error(
-    stopped_project: Path, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize(
+    ("arguments", "error_line"),
+    [
+        (
+            ["resume", "--add-time", "1h"],
+            "workgraph: error: unrecognized arguments: --add-time 1h",
+        ),
+        (
+            ["resume", "--add-cost", "5"],
+            "workgraph: error: unrecognized arguments: --add-cost 5",
+        ),
+        (
+            ["resume", "--add", "budget.cost"],
+            "workgraph resume: error: argument --add: invalid value 'budget.cost':"
+            " expected <name>=<amount>",
+        ),
+    ],
+    ids=["add-time", "add-cost", "add-without-equals"],
+)
+def test_resume_refuses_add_time_add_cost_and_a_value_change_without_an_equals_sign(
+    stopped_project: Path,
+    capsys: pytest.CaptureFixture[str],
+    arguments: list[str],
+    error_line: str,
 ) -> None:
     run_state_bytes_before = read_directory_bytes(stopped_project / RUN_STATE_DIR)
     with pytest.raises(SystemExit) as excinfo:
-        main(["resume", "--add-time", "5x"])
+        main(arguments)
     assert excinfo.value.code == 2
     captured = capsys.readouterr()
     assert captured.out == ""
-    assert captured.err.splitlines()[-1] == (
-        "workgraph resume: error: argument --add-time: invalid duration '5x': "
-        "expected seconds or a number with unit s, m, h, or d"
-    )
+    assert captured.err.splitlines()[-1] == error_line
     assert read_directory_bytes(stopped_project / RUN_STATE_DIR) == run_state_bytes_before
 
 
-def test_an_unparsable_cost_grant_is_a_usage_error(
+def test_resume_passes_the_add_sub_and_set_options_in_command_line_order(
     project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    with pytest.raises(SystemExit) as excinfo:
-        main(["resume", "--add-cost", "abc"])
-    assert excinfo.value.code == 2
-    captured = capsys.readouterr()
-    assert captured.out == ""
-    assert captured.err.splitlines()[-1] == (
-        "workgraph resume: error: argument --add-cost: invalid cost 'abc': "
-        "expected a positive USD number"
+    write_workflow(project, "value_names")
+    write_previous_run(project, "value_names", "check", "failure")
+    assert (
+        main(
+            [
+                "resume",
+                "--sub",
+                "max_rounds=1",
+                "--add",
+                "budget.cost=10",
+                "--set",
+                "check.visits=0",
+            ]
+        )
+        == 0
     )
+    captured = capsys.readouterr()
+    assert mask_durations(captured.out) == (
+        "check: pass\nchecks/lint: pass\nchecks: pass\nEND · spent Ns\n"
+    )
+    assert captured.err == ""
+    [resume_event] = read_project_journal_events(project, "resume")
+    assert resume_event["changed_values"] == {
+        "max_rounds": 2,
+        "budget.cost": 15,
+        "check.visits": 0,
+    }
+    assert list(resume_event["changed_values"]) == ["max_rounds", "budget.cost", "check.visits"]
 
 
 @pytest.mark.usefixtures("frozen_clock")
@@ -303,6 +390,16 @@ def test_viz_prints_unicode_box_drawing_by_default_and_with_the_unicode_flag(
     output = captured.out
     assert not output.isascii()
     assert "check" in output
+    assert captured.err == ""
+
+
+def test_viz_renders_a_workflow_with_transition_entries(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "routed_review")
+    assert main(["viz", "routed_review"]) == 0
+    captured = capsys.readouterr()
+    assert captured.out == ROUTED_REVIEW_VIZ_OUTPUT
     assert captured.err == ""
 
 
@@ -728,6 +825,7 @@ def test_status_reports_a_budget_stop_with_the_time_limits(
         "budget",
         reason="node 'wait': soft time limit of 0.1 s reached",
         spent_time=0.2,
+        budget={"time_soft": 0.1, "time_hard": 3600},
     )
     assert main(["status"]) == 0
     captured = capsys.readouterr()
@@ -750,7 +848,7 @@ def test_status_reports_a_cost_stop_with_the_limits(
         reason="node 'build': cost limit of 1 USD reached",
         spent_time=12,
         spent_cost=1.5,
-        added_cost=0.25,
+        budget={"cost": 1.25, "time_soft": 60},
     )
     assert main(["status"]) == 0
     captured = capsys.readouterr()
@@ -765,12 +863,33 @@ def test_status_of_a_parked_run_reports_the_cost_limit_after_a_fallback(
     dev_project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     write_record(dev_project, FALLBACK_EVENTS, {"checks"})
-    write_state(dev_project, node="ship", spent_time=3770, spent_cost=2.27)
+    write_state(dev_project, node="ship", spent_time=3770, spent_cost=2.27, budget={"cost": 1})
     assert main(["status"]) == 0
     captured = capsys.readouterr()
     assert captured.out == (
         "parked at ship: Ship it? · spent 1h02m · $2.27\nNo review material.\n"
         "spent time: 3770 s\nspent cost: 2.27 USD\ncost limit: 1 USD\n"
+    )
+    assert captured.err == ""
+
+
+def test_status_prints_the_limits_and_each_variable_of_the_run_state(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "value_names")
+    write_previous_run(
+        project,
+        "value_names",
+        "check",
+        "budget",
+        budget={"time_soft": 3, "cost": 15},
+        variables={"rounds": 1, "extra": 3},
+    )
+    assert main(["status"]) == 0
+    captured = capsys.readouterr()
+    assert captured.out == (
+        "budget at check · spent 0s\nspent time: 0 s\nsoft limit: 3 s\n"
+        "spent cost: 0.00 USD\ncost limit: 15 USD\nvariable rounds: 1\nvariable extra: 3\n"
     )
     assert captured.err == ""
 
@@ -882,10 +1001,8 @@ def test_resume_runs_a_stopped_run_to_end(
             ["resume", "--decision", "accept"],
             "the run stopped at node 'check', not at a gate; drop --decision",
         ),
-        (["resume", "--add-time", "2m"], "the workflow declares no time limit; drop --add-time"),
-        (["resume", "--add-cost", "0.5"], "the workflow declares no cost limit; drop --add-cost"),
     ],
-    ids=["decision", "add-time", "add-cost"],
+    ids=["decision"],
 )
 def test_resume_refuses_flags_that_do_not_fit_a_stopped_run(
     stopped_project: Path,

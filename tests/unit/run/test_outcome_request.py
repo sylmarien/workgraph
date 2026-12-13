@@ -147,7 +147,7 @@ def test_an_outcome_request_without_outcome_fails_the_node_run_with_the_cost_of_
     ]
     state = read_project_state()
     assert state["stopped"] == "failure"
-    assert state["visits"] == {"plan": 1}
+    assert state["visits"] == {}
     assert state["spent_cost"] == 0.5
     assert state["sessions"] == {"plan": "s1"}
     assert state["session_costs"] == {"plan": 0.5}
@@ -188,7 +188,7 @@ def test_a_failed_outcome_request_whose_stdout_names_no_session_stores_the_sessi
     ]
     state = read_project_state()
     assert state["stopped"] == "failure"
-    assert state["visits"] == {"plan": 1}
+    assert state["visits"] == {}
     assert state["spent_cost"] == 0.5
     assert state["sessions"] == {"plan": "s1"}
     assert state["session_costs"] == {"plan": 0.5}
@@ -343,7 +343,7 @@ def test_an_outcome_request_that_exits_non_zero_fails_the_node_run_without_a_fal
     assert read_node_run_file("plan#1", "stdout") == ""
     state = read_project_state()
     assert state["stopped"] == "failure"
-    assert state["visits"] == {"plan": 1}
+    assert state["visits"] == {}
     assert state["spent_cost"] == 0.5
     assert state["sessions"] == {"plan": "s1"}
     assert state["session_costs"] == {"plan": 0.5}
@@ -398,7 +398,7 @@ def test_an_outcome_request_that_exits_non_zero_fails_the_node_run_with_the_agen
     state = read_project_state()
     assert state["stopped"] == "failure"
     assert state["reason"] == failure_message
-    assert state["visits"] == {"plan": 1}
+    assert state["visits"] == {}
     assert state["spent_cost"] == 0
     assert state["sessions"] == {"plan": "copilot-session-1"}
     assert state["session_costs"] == {"plan": 0}
@@ -630,7 +630,7 @@ def test_the_outcome_request_starts_with_the_time_of_the_earlier_spawns_spent(
     assert read_node_run_file("plan#1", "stdout") == ""
     state = read_project_state()
     assert state["stopped"] == "failure"
-    assert state["visits"] == {"plan": 1}
+    assert state["visits"] == {}
     assert state["spent_cost"] == 0.5
     assert state["sessions"] == {"plan": "s1"}
     assert state["session_costs"] == {"plan": 0.5}

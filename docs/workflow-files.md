@@ -143,7 +143,7 @@ outcomes = ["done"]          # closed set; the agent must report one of these
 store = "summary"            # the slot keeps the node's last handoff
 
 [nodes.implement.limits]
-visits = 3                   # max times a run may enter this node
+visits = 3                   # at this many ended node runs, the next entry is diverted
 
 [nodes.implement.transitions]
 done = "test"                # every outcome needs a transition
@@ -757,6 +757,159 @@ The `start` event of a node run that receives at least one slot carries
 `store`, an object from slot name to delivered text, in `read` order. A
 `start` event with no delivered slot carries no `store`.
 
+## Variables
+
+A workflow may name numbers in the `[variables]` table:
+
+```toml
+[variables]
+max_rounds = 3
+review_time = "1h"           # 3600
+```
+
+- A name is a non-empty string of ASCII letters, digits, and `_` that does not
+  start with a digit. No variable is named `spent_time`, `spent_cost`, or `and`.
+- A value is a finite number of at least 0, or a duration string of the grammar
+  of the [time budget](#time-budget). A duration string becomes its number of
+  seconds. A variable holds a plain number with no unit.
+- `[variables]` sits at the top level. A node declares no `variables`.
+- The run state holds the current value of each variable.
+  [`workgraph resume`](commands.md) changes it with `--add`, `--sub`, and
+  `--set`.
+
+The loader refuses the workflow with one of these messages:
+
+- `<workflow>: [variables]: must be a table`
+- `<workflow>: [variables]: invalid name '<name>': expected a non-empty string of ASCII letters, digits, and '_' that does not start with a digit`
+- `<workflow>: [variables]: invalid name '<name>': a condition reserves this name`
+- `<workflow>: [variables]: <name>: <reason>`, such as
+  `invalid duration -1: must not be negative`
+- `<workflow>: node '<node>': unknown key 'variables'`
+
+## Transition entries
+
+`transitions.<key>` of an outcome holds a target string or a non-empty list of
+transition entries:
+
+```toml
+[variables]
+review_cost = 20
+review_time = "1h"
+
+[nodes.review.transitions]
+approve = "pr"
+changes = [
+  { when = "implement.visits < 3", to = "implement" },
+  { when = "spent_cost < review_cost and spent_time < review_time", to = "implement" },
+  { to = "summary" },
+]
+```
+
+- A transition entry holds `to`, and it may hold `add`, `sub`, and `set`
+  (see [`add`, `sub`, and `set`](#add-sub-and-set)). Every transition entry but
+  the last also holds `when`. The last one holds no `when`.
+- `to` accepts the targets that a target string accepts for that node.
+- An agent node, a command node, and a map node accept a list on every outcome.
+  A gate accepts a list on `accept` and `reject`.
+- `LIMIT` holds a target string. Every key of a fanned-out node holds the
+  target string `ESCALATE`.
+- At the end of a node run, workgraph evaluates the conditions of the list in
+  file order. It chooses the first transition entry whose condition holds, else
+  the last one. At a [decision](commands.md), `workgraph resume` does the same
+  for the transition of the decision.
+- The handoff, the store, the instruction, and `ESCALATE` follow the target of
+  the chosen transition entry as they follow a target string.
+- [`workgraph viz`](commands.md) labels the edge of a transition entry
+  `<outcome>: <when>`, and the edge of the last one `<outcome>: otherwise`.
+
+### Conditions
+
+`when` holds one comparison, or several comparisons joined by `and`. A
+comparison is `<value> <operator> <threshold>`. Whitespace separates every
+token. A condition holds no `or`, no `not`, and no parentheses.
+
+| Part | Form |
+| --- | --- |
+| value | `<node>.visits`, the visit count of a node that no map node fans out; `spent_time`, the spent time in seconds; `spent_cost`, the spent cost in USD |
+| operator | `<`, `<=`, `>`, or `>=` |
+| threshold | a literal, a limit name, or a variable |
+
+- A literal is a whole number for a visit count, a number of USD for
+  `spent_cost`, and a duration of the grammar of the
+  [time budget](#time-budget) for `spent_time`, such as `90`, `30m`, or `1h`.
+  Each literal is finite and at least 0.
+- A limit name is `budget.cost`, which compares only with `spent_cost`, or
+  `budget.time_soft` or `budget.time_hard`, which compare only with
+  `spent_time`. `[budget]` declares the limit.
+- A variable is a name of [`[variables]`](#variables). Every value compares
+  with a variable.
+- A comparison reads the current value of a limit or a variable in the run
+  state.
+- The visit count of a node without an ended node run is 0.
+
+### `add`, `sub`, and `set`
+
+```toml
+[nodes.test.transitions]
+pass = [{ to = "acceptance", set = { test.visits = 0 } }]
+fail = "implement"
+```
+
+- `add`, `sub`, and `set` each hold a table from a name to an amount.
+- A name is a variable, a limit name that `[budget]` declares, or
+  `<node>.visits` for a node that no map node fans out. The keys of nested
+  tables join with `.`, so `test.visits = 0` names `test.visits`.
+- An amount is a whole number for a visit count, a number of USD for
+  `budget.cost`, a duration for `budget.time_soft` and `budget.time_hard`, and
+  a number or a duration for a variable. Each amount is finite and at least 0.
+- `add` adds the amount, `sub` subtracts it, and `set` replaces the value with
+  it. A `sub` on a visit count stops at 0. A limit and a variable can go below
+  0.
+- One transition entry names a name at most once across the three keys.
+- `limits.reset` clears the visit count of its own node only. A transition entry
+  can change the visit count of every node that no map node fans out.
+
+### Order at the end of a node run
+
+1. The node run ends.
+2. workgraph increments the visit count of the node. On the `limits.reset`
+   outcome, it then sets the visit count to 0.
+3. When the transition of the outcome is a list, workgraph chooses a transition
+   entry.
+4. workgraph applies the `add`, `sub`, and `set` of that transition entry.
+
+workgraph then writes the `end` event, saves the run state, checks the limits,
+and enters the target. The conditions read the spent amounts that include the
+node run that ended.
+
+A gate node run ends when `workgraph resume --decision` delivers the decision.
+That resume runs these steps:
+
+1. workgraph increments the visit count of the gate.
+2. workgraph applies the options `--add`, `--sub`, and `--set`.
+3. workgraph chooses the transition entry of the decision.
+4. workgraph applies the `add`, `sub`, and `set` of that transition entry.
+
+`accept` forwards the pending handoff, and `reject` delivers the feedback, to
+the target of that transition entry.
+
+### Refusals of transition entries
+
+The loader refuses the workflow with one of these messages, each after
+`<workflow>: node '<node>': `:
+
+- `'transitions.<key>' must be a target string or a non-empty list of transition entries`
+- `'transitions.LIMIT' must be a target string`
+- `'transitions.<key>': a fanned-out node can transition only to 'ESCALATE'`
+- `'transitions.<key>': transition entry <n>: <reason>`, where `<n>` counts
+  from 1. The reason names an unknown key, a value of the wrong shape, a
+  missing `to`, a missing or a surplus `when`, or a wrong target. For a refused
+  condition, the reason is `'when': <reason>` and quotes the token that the
+  loader refuses. For a refused `add`, `sub`, or `set`, the reason is
+  `'<operation>.<name>': <reason>`: a name that the workflow does not declare,
+  an amount that does not fit the name, or a name that the transition entry
+  names twice.
+
 ## Escalation
 
 An outcome routed to `ESCALATE` stops the run with the escalation stop. The
@@ -831,6 +984,17 @@ The journal `journal.jsonl` of the run record holds the facts that
   An interrupt stores no `reason`, so its message is
   `node '<node>': interrupted`.
 - `stop` carries `question`, the question of the gate, for the reason `gate`.
+- `end` carries `changed_values` when the chosen transition entry names a
+  value in `add`, `sub`, or `set`. It is an object from value name to the value
+  after the change. A value name is `budget.<limit>`, `<node>.visits`, or the
+  name of a variable.
+- `resume` carries `changed_values` when an option of `workgraph resume` or the
+  transition entry of a decision names a value. The object holds each value
+  after the resume applied both.
+
+The run state holds `budget`, the current value of each limit, `variables`,
+the current value of each variable, and `visits`, the visit count of each
+node.
 
 ## Time budget
 
@@ -844,7 +1008,7 @@ time_hard = 2700             # hard limit: kill the node run in progress
 
 - A duration is a bare number of seconds, or a string of a number with the
   unit `s`, `m`, `h`, or `d`: `90`, `"90s"`, `"1.5m"`, `"2h"`, `"1d"`. It must
-  be positive and finite. The same grammar applies to `--add-time`.
+  be positive and finite.
 - Either key may be absent. `time_hard` must not be below `time_soft`.
 - Spent time is the sum of the wall-clock durations of the run's node runs,
   carried across resumes. A map node's run counts once, as the wall-clock of
@@ -852,8 +1016,9 @@ time_hard = 2700             # hard limit: kill the node run in progress
   stores it as `spent_time`.
 - Soft limit: before entering a node, when the spent time is at or past a
   limit, the run stops with exit 5 and `stopped = "budget"`. The pending
-  handoff stays in the state; `workgraph resume --add-time <duration>`
-  enters that node as a grace entry.
+  handoff stays in the state;
+  `workgraph resume --add budget.time_soft=<duration>` enters that node as a
+  grace entry.
 - Hard limit: when the spent time reaches the hard limit, workgraph sends
   SIGINT to the process group of the node run's spawn and waits up to 5 s for
   the spawn to exit. workgraph then kills the process group and every
@@ -863,18 +1028,20 @@ time_hard = 2700             # hard limit: kill the node run in progress
   time left at the start of the fan-out. A killed
   node run is a failure (exit 2, `stopped = "failure"`) whose message names
   the hard limit.
-  `resume --add-time <duration>` re-enters it as a grace entry. A
+  `resume --add budget.time_hard=<duration>` re-enters it as a grace entry. A
   killed fanned-out node counts as not passing.
 - Every failure, escalation, and budget stop stores its message in the run
   state as `reason`; `workgraph status` prints it.
-- `workgraph resume --add-time <duration>` grants the run more time. A grant
-  raises every declared limit by the amount, accumulates across resumes, and
-  is stored in the run state as `added_time`. A grant never creates a limit
-  the workflow did not declare. `resume` refuses, and records nothing, when
-  the workflow declares no time limit and `--add-time` is passed, or when the
-  spent time is still at or past a limit after the grant. Editing the
-  workflow file is the other way to raise the budget: `run` and `resume`
-  read it on each call.
+- The run state holds the current value of each limit, and `workgraph run`
+  copies the declared limits into it. `workgraph resume --add`, `--sub`, and
+  `--set` change the current value of `budget.time_soft` and
+  `budget.time_hard` (see [Commands](commands.md)). `resume` refuses, and
+  records nothing, when the spent time is at or past a limit after the
+  options.
+- An edit of a limit in the workflow file applies to the next `workgraph run`.
+  `resume` keeps the current value of each limit. It adds a declared limit
+  that the run state lacks at its declared value, and it drops a limit that
+  the workflow file does not declare.
 
 ## Cost budget
 
@@ -933,11 +1100,15 @@ cost = 5.0                   # stop before the next node once 5 USD are spent
   fanned-out nodes.
 - A node run that never ends has no cost bound: declare `time_hard` with
   `cost`; the hard limit stops such a node run.
-- `workgraph resume --add-cost <usd>` grants the run more cost. A grant
-  raises the limit, accumulates across resumes, and is stored in the run
-  state as `added_cost`. `resume` refuses, and records nothing, when the
-  workflow declares no `cost` and `--add-cost` is passed, or when the spent
-  cost is still at or past the limit after the grant.
+- The run state holds the current value of the limit, and `workgraph run`
+  copies the declared `cost` into it. `workgraph resume --add`, `--sub`, and
+  `--set` change the current value of `budget.cost` (see
+  [Commands](commands.md)). `resume` refuses, and records nothing, when the
+  spent cost is at or past the limit after the options.
+- An edit of `cost` in the workflow file applies to the next `workgraph run`.
+  `resume` keeps the current value of the limit. It adds a declared `cost`
+  that the run state lacks at its declared value, and it drops a `cost` limit
+  that the workflow file does not declare.
 
 Rules, all validated at load time:
 
@@ -946,7 +1117,8 @@ Rules, all validated at load time:
 - Every `[budget]` value is positive and finite. The loader refuses `nan`,
   `inf`, and a number too large for a float.
 - Each table accepts a closed set of keys. The loader refuses an unknown key:
-  - top level: `description`, `start`, `defaults`, `nodes`, `budget`;
+  - top level: `description`, `start`, `defaults`, `nodes`, `budget`,
+    `variables`;
   - `[defaults]`: `harness`, `access`, `claude`, `codex`, `pi`, `copilot`,
     `amp`;
   - a harness table, `[defaults.<harness>]`: `model`, `effort`, `arguments`,
@@ -955,7 +1127,11 @@ Rules, all validated at load time:
     `transitions`, `limits`, `resolve`, `harness`, `model`, `effort`,
     `arguments`, `resume_arguments`, `access`;
   - `limits`: `visits`, `reset`;
+  - a [transition entry](#transition-entries): `to`, `when`, `add`, `sub`,
+    `set`;
   - `[budget]`: `time_soft`, `time_hard`, `cost`.
+
+  The keys of `[variables]` are the names of the [variables](#variables).
 
   `[defaults]` holds no `model` and no `effort`. No key set above holds
   `allowed_tools`, `sandbox`, `web_search`, `trust`, or `tools`. Each of these
@@ -969,14 +1145,17 @@ Rules, all validated at load time:
   | --- | --- |
   | `start`, `agent`, `command`, `script`, `gate` | non-empty string |
   | `description`, `resolve`, `harness`, `model`, `effort`, `limits.reset` | string |
-  | `nodes`, `nodes.<node>`, `defaults`, `defaults.<harness>`, `limits`, `transitions` | table |
+  | `nodes`, `nodes.<node>`, `defaults`, `defaults.<harness>`, `limits`, `transitions`, `variables` | table |
   | `outcomes`, `map` | non-empty list of distinct non-empty strings |
   | `store` | non-empty string of ASCII letters, digits, `_`, and `-` |
   | `read` | non-empty list of distinct non-empty strings of ASCII letters, digits, `_`, and `-` |
   | `access` | list of non-empty strings of ASCII letters, digits, `_`, and `-` |
   | `arguments`, `resume_arguments` | list of strings: the empty list, an empty string item, and an item that holds braces load |
-  | `transitions.<key>` | string |
+  | `transitions.<key>` | string, or a non-empty list of tables |
+  | `to` and `when` of a transition entry | non-empty string |
+  | `add`, `sub`, and `set` of a transition entry | table |
   | `limits.visits` | integer of at least 1, not a boolean |
+  | `variables.<name>` | finite number of at least 0, not a boolean, or a duration string |
 
 - The loader refuses the workflow with one of these messages for the harness
   tables, the argument lists, and the agent settings:
@@ -1043,8 +1222,9 @@ Rules, all validated at load time:
 - Only an agent node declares `store`. An agent or command node declares
   `read`, fanned-out nodes included. Two nodes cannot declare one slot, and
   every `read` entry names a slot that some node declares.
-- Transitions are total: every outcome maps to a node name, `END`, or
-  `ESCALATE`, except on a fanned-out node.
+- Transitions are total: every outcome maps to a target or to a list of
+  [transition entries](#transition-entries), except on a fanned-out node. A
+  target is a node name, `END`, or `ESCALATE`.
 - `END`, `LIMIT`, and `ESCALATE` are reserved. `END` as a transition target
   completes the run. `ESCALATE` is valid only as a transition target. Neither
   a `LIMIT` transition nor a gate decision may target it. A `LIMIT`
@@ -1052,8 +1232,20 @@ Rules, all validated at load time:
   one, reaching the limit stops the run (escalation). The diversion happens
   on entry, before the node runs, and the target receives the handoff the
   node was about to receive.
+- The visit count of a node counts its node runs that ended since the start of
+  the run or since the last reset. A node run ends with an outcome. A map node
+  run also ends with the escalation of a fanned-out node. A node run that
+  fails, that the hard limit kills, or that an interrupt cuts counts no visit,
+  and a fanned-out node run counts no visit. A gate counts one visit for each
+  decision. [`add`, `sub`, and `set`](#add-sub-and-set) and the options of
+  `workgraph resume` change a visit count.
+- On each entry of a node, workgraph compares the visit count with
+  `limits.visits`. The grace entry skips the check, and its node run counts one
+  visit when it ends. In a run without a failure, an interrupt, and a resume, a
+  node with `limits.visits = <n>` runs `<n>` times, and its next entry takes the
+  `LIMIT` transition.
 - `limits.reset` names an outcome; a node run ending with it returns the
-  node's visit count to zero, so `visits` bounds entries since the last
+  node's visit count to zero, so `visits` bounds the node runs since the last
   reset. `reset` requires `visits` and must be one of the node's outcomes.
 - An agent node may report a free-text handoff with its outcome. workgraph
   delivers it to the next node's prompt after the run input and the slot

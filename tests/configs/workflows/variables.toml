@@ -1,0 +1,12 @@
+start = "check"
+
+[variables]
+max_rounds = 3
+review_time = "1h"
+
+[nodes.check]
+command = "true"
+
+[nodes.check.transitions]
+pass = "END"
+fail = "END"

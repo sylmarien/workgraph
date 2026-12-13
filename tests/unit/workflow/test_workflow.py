@@ -3,7 +3,7 @@
 import math
 from dataclasses import astuple
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 import tomlkit
@@ -20,17 +20,19 @@ from tests.util.workflow_files import (
 )
 from workgraph.workflow import (
     NodeDefinition,
+    TransitionEntry,
     WorkflowError,
     find_agent_definition_file,
     find_node_kind,
     list_levels,
     list_workflows,
     load_workflow,
-    parse_cost,
     parse_duration,
+    parse_value_change,
     render_mermaid,
     resolve_access,
     resolve_agent_settings,
+    split_value_name,
 )
 
 VALID_MERMAID = """\
@@ -115,6 +117,198 @@ flowchart TD
     checks --> typecheck
     checks -->|pass| END
     checks -->|fail| END"""
+
+
+ROUTED_REVIEW_MERMAID = """\
+flowchart TD
+    review([review])
+    review -->|approve| pr
+    review -->|changes: implement.visits < 3| implement
+    review -->|changes: spent_cost < review_cost and spent_time < review_time| implement
+    review -->|changes: otherwise| summary
+    implement -->|pass| review
+    implement -->|fail| END
+    pr -->|pass| END
+    pr -->|fail| END
+    summary -->|pass| END
+    summary -->|fail| END"""
+
+
+def test_render_mermaid_draws_one_edge_per_transition_entry(project: Path) -> None:
+    write_workflow(project, "routed_review")
+    assert render_mermaid(load_workflow("routed_review", Path())) == ROUTED_REVIEW_MERMAID
+
+
+def test_a_transition_list_loads_its_transition_entries_in_file_order(project: Path) -> None:
+    write_workflow(project, "routed_review")
+    transition = load_workflow("routed_review", Path())["nodes"]["review"]["transitions"]["changes"]
+    assert [
+        (entry.target, entry.condition, [astuple(comparison) for comparison in entry.comparisons])
+        for entry in cast(list[TransitionEntry], transition)
+    ] == [
+        ("implement", "implement.visits < 3", [("implement.visits", "<", 3.0)]),
+        (
+            "implement",
+            "spent_cost < review_cost and spent_time < review_time",
+            [("spent_cost", "<", "review_cost"), ("spent_time", "<", "review_time")],
+        ),
+        ("summary", None, []),
+    ]
+
+
+def test_a_transition_entry_loads_its_value_changes_in_the_order_add_sub_set(
+    project: Path,
+) -> None:
+    transition_entry = {
+        "to": "END",
+        "set": {"implement": {"visits": 0}},
+        "add": {"budget": {"cost": 1}},
+        "sub": {"max_rounds": 1},
+    }
+    write_workflow(project, "routed", {"nodes.review.transitions.fail": [transition_entry]})
+    transition = load_workflow("routed", Path())["nodes"]["review"]["transitions"]["fail"]
+    first_entry = cast(list[TransitionEntry], transition)[0]
+    assert [astuple(value_change) for value_change in first_entry.value_changes] == [
+        ("add", "budget.cost", 1.0),
+        ("sub", "max_rounds", 1.0),
+        ("set", "implement.visits", 0),
+    ]
+
+
+def test_render_mermaid_labels_a_list_of_one_transition_entry_otherwise(project: Path) -> None:
+    write_workflow(
+        project,
+        "variables",
+        {
+            "variables": {"rounds": 1},
+            "nodes.check.transitions.pass": [{"to": "END", "set": {"rounds": 0}}],
+        },
+    )
+    assert render_mermaid(load_workflow("variables", Path())) == (
+        "flowchart TD\n"
+        "    check([check])\n"
+        "    check -->|fail| END\n"
+        "    check -->|pass: otherwise| END"
+    )
+
+
+@pytest.mark.parametrize(
+    ("condition", "comparison"),
+    [
+        ("implement.visits <= 2", ("implement.visits", "<=", 2.0)),
+        ("spent_time > 30m", ("spent_time", ">", 1800.0)),
+        ("spent_time >= 90", ("spent_time", ">=", 90.0)),
+        ("spent_cost < 0.5", ("spent_cost", "<", 0.5)),
+        ("spent_cost < budget.cost", ("spent_cost", "<", "budget.cost")),
+        ("implement.visits < max_rounds", ("implement.visits", "<", "max_rounds")),
+    ],
+)
+def test_a_condition_converts_a_literal_and_keeps_a_limit_name_or_a_variable(
+    project: Path, condition: str, comparison: tuple[str, str, float | str]
+) -> None:
+    write_workflow(
+        project,
+        "routed",
+        {"nodes.review.transitions.fail": [{"when": condition, "to": "END"}, {"to": "fix"}]},
+    )
+    transition = load_workflow("routed", Path())["nodes"]["review"]["transitions"]["fail"]
+    first_entry = cast(list[TransitionEntry], transition)[0]
+    assert [astuple(loaded) for loaded in first_entry.comparisons] == [comparison]
+
+
+@pytest.mark.parametrize("variable_name", ["or", "not"])
+def test_a_condition_takes_a_variable_named_or_or_not_as_a_threshold(
+    project: Path, variable_name: str
+) -> None:
+    condition = f"spent_cost < 1 and implement.visits < {variable_name}"
+    write_workflow(
+        project,
+        "routed",
+        {
+            "variables": {variable_name: 3},
+            "nodes.review.transitions.fail": [{"when": condition, "to": "END"}, {"to": "fix"}],
+        },
+    )
+    transition = load_workflow("routed", Path())["nodes"]["review"]["transitions"]["fail"]
+    first_entry = cast(list[TransitionEntry], transition)[0]
+    assert astuple(first_entry.comparisons[1]) == ("implement.visits", "<", variable_name)
+
+
+def test_a_condition_names_the_visit_count_of_a_node_with_a_hyphen(project: Path) -> None:
+    write_workflow(
+        project,
+        "routed",
+        {
+            "nodes": {
+                "implement": {
+                    "command": "true",
+                    "transitions": {
+                        "pass": [{"when": "validate-plan.visits < 1", "to": "END"}, {"to": "END"}],
+                        "fail": "END",
+                    },
+                },
+                "validate-plan": {
+                    "command": "true",
+                    "transitions": {"pass": "END", "fail": "END"},
+                },
+            }
+        },
+    )
+    transition = load_workflow("routed", Path())["nodes"]["implement"]["transitions"]["pass"]
+    first_entry = cast(list[TransitionEntry], transition)[0]
+    assert [astuple(comparison) for comparison in first_entry.comparisons] == [
+        ("validate-plan.visits", "<", 1)
+    ]
+
+
+@pytest.mark.parametrize(
+    ("workflow_name", "overrides", "node_name", "outcome", "targets"),
+    [
+        pytest.param(
+            "routed_review",
+            {},
+            "review",
+            "changes",
+            ["implement", "implement", "summary"],
+            id="agent-node",
+        ),
+        pytest.param(
+            "routed", {}, "review", "fail", ["END", "implement", "fix"], id="command-node"
+        ),
+        pytest.param(
+            "fan",
+            {"nodes.checks.transitions.fail": [{"to": "END"}]},
+            "checks",
+            "fail",
+            ["END"],
+            id="map-node",
+        ),
+        pytest.param(
+            "gated",
+            {
+                "nodes.approve.transitions.accept": [
+                    {"when": "approve.visits < 1", "to": "check"},
+                    {"to": "END"},
+                ]
+            },
+            "approve",
+            "accept",
+            ["check", "END"],
+            id="gate",
+        ),
+    ],
+)
+def test_every_node_kind_loads_a_transition_list(
+    project: Path,
+    workflow_name: str,
+    overrides: dict[str, object],
+    node_name: str,
+    outcome: str,
+    targets: list[str],
+) -> None:
+    write_workflow(project, workflow_name, overrides)
+    transition = load_workflow(workflow_name, Path())["nodes"][node_name]["transitions"][outcome]
+    assert [entry.target for entry in cast(list[TransitionEntry], transition)] == targets
 
 
 def test_map_workflow_renders_fan_out_edges(project: Path) -> None:
@@ -870,11 +1064,26 @@ def test_list_workflows_ignores_directories_other_extensions_and_a_bare_extensio
     assert list(list_labels_by_name()) == ["minimal"]
 
 
+def test_variables_load_as_numbers_and_durations_in_seconds(project: Path) -> None:
+    write_workflow(
+        project,
+        "variables",
+        {"variables": {"max_rounds": 3, "review_time": "1h", "zero": 0, "ratio": 0.5}},
+    )
+    assert load_workflow("variables", Path())["variables"] == {
+        "max_rounds": 3.0,
+        "review_time": 3600.0,
+        "zero": 0.0,
+        "ratio": 0.5,
+    }
+
+
 def test_loaded_workflow_holds_empty_optional_tables(project: Path) -> None:
     write_workflow(project, "fan")
     workflow = load_workflow("fan", Path())
     assert workflow["defaults"] == {}
     assert workflow["budget"] == {}
+    assert workflow["variables"] == {}
     assert workflow["nodes"]["lint"] == {"command": "true", "limits": {}, "transitions": {}}
 
 
@@ -969,32 +1178,96 @@ def test_parse_duration_rejects_other_input(value: object, reason: str) -> None:
 
 
 @pytest.mark.parametrize(
-    ("value", "value_text"),
-    [(float("nan"), "nan"), (-(10**400), "-1" + "0" * 400)],
-    ids=["nan", "negative-overflow"],
+    ("value_name", "table_and_key"),
+    [
+        ("validate-plan.visits", ("visits", "validate-plan")),
+        ("budget.visits", ("visits", "budget")),
+        ("budget.cost", ("budget", "cost")),
+        ("max_rounds", ("variables", "max_rounds")),
+        ("spent_time", (None, "spent_time")),
+        ("spent_cost", (None, "spent_cost")),
+    ],
 )
-def test_parse_cost_rejects_a_number_that_is_not_positive(value: object, value_text: str) -> None:
-    with pytest.raises(ValueError) as error:
-        parse_cost(value)
-    assert str(error.value) == f"invalid cost {value_text}: expected a positive USD number"
-
-
-@pytest.mark.parametrize("value", ["0", "-1", "abc"])
-def test_parse_cost_rejects_a_string_that_is_not_a_positive_number(value: str) -> None:
-    with pytest.raises(ValueError) as error:
-        parse_cost(value)
-    assert str(error.value) == f"invalid cost '{value}': expected a positive USD number"
+def test_split_value_name_returns_the_run_state_table_of_the_name_and_its_key_there(
+    value_name: str, table_and_key: tuple[str | None, str]
+) -> None:
+    assert split_value_name(value_name) == table_and_key
 
 
 @pytest.mark.parametrize(
-    ("value", "value_text"),
-    [(math.inf, "inf"), ("inf", "'inf'"), ("1e400", "'1e400'"), (10**400, "1" + "0" * 400)],
-    ids=["infinity", "infinity-string", "overflow-string", "integer-overflow"],
+    ("operation", "name", "amount", "parsed_amount"),
+    [
+        ("add", "budget.cost", "10", 10.0),
+        ("add", "budget.cost", 1, 1.0),
+        ("set", "check.visits", "0", 0),
+        ("set", "check.visits", 2, 2),
+        ("add", "budget.time_soft", "30m", 1800.0),
+        ("sub", "max_rounds", "30m", 1800.0),
+        ("sub", "max_rounds", 1, 1.0),
+    ],
 )
-def test_parse_cost_rejects_non_finite_input(value: object, value_text: str) -> None:
+def test_parse_value_change_returns_the_amount_in_visits_usd_or_seconds(
+    project: Path, operation: str, name: str, amount: object, parsed_amount: float
+) -> None:
+    write_workflow(project, "value_names")
+    value_change = parse_value_change(load_workflow("value_names", Path()), operation, name, amount)
+    assert astuple(value_change) == (operation, name, parsed_amount)
+
+
+@pytest.mark.parametrize(
+    ("overrides", "name", "message"),
+    [
+        (None, "ghost.visits", "the workflow declares no node 'ghost'"),
+        (None, "lint.visits", "node 'lint' is fanned out and has no visit count"),
+        (None, "budget.time_hard", "the workflow declares no limit 'budget.time_hard'"),
+        ({"budget.cost": None}, "budget.cost", "the workflow declares no limit 'budget.cost'"),
+        (None, "budget.tokens", "the workflow declares no limit 'budget.tokens'"),
+        (None, "missing", "the workflow declares no variable 'missing'"),
+        (None, "foo.bar", "unknown name 'foo.bar'"),
+    ],
+)
+def test_parse_value_change_refuses_a_name_that_the_workflow_does_not_declare(
+    project: Path, overrides: dict[str, object] | None, name: str, message: str
+) -> None:
+    write_workflow(project, "value_names", overrides)
+    workflow = load_workflow("value_names", Path())
     with pytest.raises(ValueError) as error:
-        parse_cost(value)
-    assert str(error.value) == f"invalid cost {value_text}: must be finite"
+        parse_value_change(workflow, "add", name, 1)
+    assert str(error.value) == message
+
+
+VISIT_COUNT_REASON = "expected a whole number of at least 0"
+
+
+@pytest.mark.parametrize(
+    ("name", "amount", "message"),
+    [
+        ("check.visits", 1.5, f"invalid visit count 1.5: {VISIT_COUNT_REASON}"),
+        ("check.visits", "1.5", f"invalid visit count '1.5': {VISIT_COUNT_REASON}"),
+        ("check.visits", -1, f"invalid visit count -1: {VISIT_COUNT_REASON}"),
+        ("check.visits", True, f"invalid visit count True: {VISIT_COUNT_REASON}"),
+        pytest.param(
+            "check.visits",
+            10**400,
+            "invalid visit count 1" + "0" * 400 + ": must be finite",
+            id="visit-count-overflow",
+        ),
+        ("budget.cost", "1h", "invalid cost '1h': expected a USD number of at least 0"),
+        ("budget.cost", -0.5, "invalid cost -0.5: expected a USD number of at least 0"),
+        ("budget.cost", math.inf, "invalid cost inf: must be finite"),
+        ("budget.time_soft", "1x", f"invalid duration '1x': {FORM_REASON}"),
+        ("max_rounds", -1, "invalid duration -1: must not be negative"),
+        ("max_rounds", True, f"invalid duration True: {FORM_REASON}"),
+    ],
+)
+def test_parse_value_change_refuses_an_amount_of_the_wrong_kind(
+    project: Path, name: str, amount: object, message: str
+) -> None:
+    write_workflow(project, "value_names")
+    workflow = load_workflow("value_names", Path())
+    with pytest.raises(ValueError) as error:
+        parse_value_change(workflow, "set", name, amount)
+    assert str(error.value) == message
 
 
 SLOT_SHAPE = "a non-empty string of ASCII letters, digits, '_', and '-'"
@@ -1011,6 +1284,9 @@ MISSING_SCRIPT_MESSAGE = (
 CLAUDE_TABLE = {"model": "opus", "effort": "high"}
 PLAN_NODE = {"agent": "planner", "outcomes": ["done"], "transitions": {"done": "END"}}
 VALUES_THAT_ARE_NOT_A_LIST_OF_STRINGS = ("--x", ["--x", 1], [["--x"]])
+VARIABLE_NAME_SHAPE = (
+    "a non-empty string of ASCII letters, digits, and '_' that does not start with a digit"
+)
 
 INVALID_WORKFLOWS = [
     pytest.param(
@@ -1063,6 +1339,30 @@ INVALID_WORKFLOWS = [
         {"budget.cost": True},
         "[budget]: cost: invalid cost True: expected a positive USD number",
         id="cost-bool",
+    ),
+    *(
+        pytest.param(
+            "budgeted",
+            {"budget.cost": cost},
+            f"[budget]: cost: invalid cost {cost_text}: {reason}",
+            id=f"cost-{case_name}",
+        )
+        for case_name, cost, cost_text, reason in (
+            ("nan", tomlkit.value("nan"), "nan", "expected a positive USD number"),
+            (
+                "negative-overflow",
+                -(10**400),
+                "-1" + "0" * 400,
+                "expected a positive USD number",
+            ),
+            ("zero-string", "0", "'0'", "expected a positive USD number"),
+            ("negative-string", "-1", "'-1'", "expected a positive USD number"),
+            ("word-string", "abc", "'abc'", "expected a positive USD number"),
+            ("infinity", tomlkit.value("inf"), "inf", "must be finite"),
+            ("infinity-string", "inf", "'inf'", "must be finite"),
+            ("overflow-string", "1e400", "'1e400'", "must be finite"),
+            ("integer-overflow", 10**400, "1" + "0" * 400, "must be finite"),
+        )
     ),
     pytest.param("budgeted", {"budget": 5}, "[budget] must be a table", id="budget-not-a-table"),
     pytest.param(
@@ -1650,8 +1950,313 @@ INVALID_WORKFLOWS = [
     pytest.param(
         "minimal",
         {"nodes.check.transitions.fail": 1},
-        "node 'check': 'transitions.fail' must be a string",
+        "node 'check': 'transitions.fail' must be a target string or a non-empty list of"
+        " transition entries",
         id="non-string-transition-target",
+    ),
+    *(
+        pytest.param(
+            "routed",
+            {"nodes.review.transitions.fail": transition},
+            "node 'review': 'transitions.fail' must be a target string or a non-empty list of"
+            " transition entries",
+            id=case_id,
+        )
+        for case_id, transition in (
+            ("empty-transition-list", []),
+            ("transition-list-with-an-item-that-is-no-table", ["END"]),
+        )
+    ),
+    *(
+        pytest.param(
+            "routed",
+            {"nodes.review.transitions.fail": transition_entries},
+            f"node 'review': 'transitions.fail': transition entry {rule}",
+            id=case_id,
+        )
+        for case_id, transition_entries, rule in (
+            (
+                "transition-entry-before-the-last-without-when",
+                [{"to": "END"}, {"to": "fix"}],
+                "1: every transition entry but the last holds 'when'",
+            ),
+            (
+                "last-transition-entry-with-when",
+                [
+                    {"when": "spent_cost < 1", "to": "END"},
+                    {"when": "spent_cost < 2", "to": "fix"},
+                ],
+                "2: the last transition entry holds no 'when'",
+            ),
+            ("transition-entry-without-to", [{}], "1: missing 'to'"),
+            (
+                "transition-entry-with-an-unknown-key",
+                [{"to": "END", "if": "x"}],
+                "1: unknown key 'if'",
+            ),
+            (
+                "transition-entry-with-an-empty-to",
+                [{"to": ""}],
+                "1: 'to' must be a non-empty string",
+            ),
+            (
+                "transition-entry-with-a-number-as-when",
+                [{"when": 1, "to": "END"}, {"to": "fix"}],
+                "1: 'when' must be a non-empty string",
+            ),
+            (
+                "transition-entry-to-no-node",
+                [{"to": "ghost"}],
+                "1: transition target 'ghost' does not exist",
+            ),
+        )
+    ),
+    *(
+        pytest.param(
+            "routed",
+            {"nodes.review.transitions.fail": [{"when": condition, "to": "END"}, {"to": "fix"}]},
+            f"node 'review': 'transitions.fail': transition entry 1: 'when': {reason}",
+            id=case_id,
+        )
+        for case_id, condition, reason in (
+            (
+                "condition-with-or",
+                "implement.visits < 3 or spent_cost < 1",
+                "'or': a condition holds no 'or', 'not', or parentheses",
+            ),
+            (
+                "condition-with-not",
+                "not implement.visits < 3",
+                "'not': a condition holds no 'or', 'not', or parentheses",
+            ),
+            (
+                "condition-with-parentheses",
+                "(implement.visits < 3)",
+                "'(implement.visits': a condition holds no 'or', 'not', or parentheses",
+            ),
+            (
+                "condition-of-whitespace",
+                " ",
+                "' ': expected '<value> <operator> <threshold>' comparisons joined by 'and'",
+            ),
+            (
+                "condition-without-a-threshold",
+                "implement.visits <",
+                "'implement.visits <': expected '<value> <operator> <threshold>' comparisons"
+                " joined by 'and'",
+            ),
+            (
+                "comparisons-without-and",
+                "implement.visits < 3 xor spent_cost < 1",
+                "'xor': expected 'and'",
+            ),
+            ("unknown-value", "foo.bar < 3", "unknown value 'foo.bar'"),
+            (
+                "literal-on-the-left",
+                "3 > implement.visits",
+                "'3': a threshold cannot stand on the left side",
+            ),
+            (
+                "limit-name-on-the-left",
+                "budget.cost > spent_cost",
+                "'budget.cost': a threshold cannot stand on the left side",
+            ),
+            (
+                "variable-on-the-left",
+                "max_rounds > implement.visits",
+                "'max_rounds': a threshold cannot stand on the left side",
+            ),
+            (
+                "unknown-operator",
+                "implement.visits == 3",
+                "'==': expected '<', '<=', '>', or '>='",
+            ),
+            (
+                "visit-count-of-no-node",
+                "ghost.visits < 3",
+                "'ghost.visits': the workflow declares no node 'ghost'",
+            ),
+            (
+                "duration-for-a-visit-count",
+                "implement.visits < 1h",
+                "invalid visit count '1h': expected a whole number of at least 0",
+            ),
+            (
+                "duration-for-the-spent-cost",
+                "spent_cost < 1h",
+                "invalid cost '1h': expected a USD number of at least 0",
+            ),
+            (
+                "text-for-the-spent-time",
+                "spent_time < 1x",
+                f"invalid duration '1x': {FORM_REASON}",
+            ),
+            (
+                "cost-limit-for-the-spent-time",
+                "spent_time < budget.cost",
+                "'budget.cost': this limit does not compare with 'spent_time'",
+            ),
+            (
+                "undeclared-variable",
+                "spent_cost < missing",
+                "the workflow declares no variable 'missing'",
+            ),
+        )
+    ),
+    pytest.param(
+        "routed",
+        {
+            "nodes": {
+                "implement": {
+                    "command": "true",
+                    "transitions": {
+                        "pass": [
+                            {"when": "implement.visits < budget.visits", "to": "budget"},
+                            {"to": "END"},
+                        ],
+                        "fail": "END",
+                    },
+                },
+                "budget": {"command": "true", "transitions": {"pass": "END", "fail": "END"}},
+            }
+        },
+        "node 'implement': 'transitions.pass': transition entry 1: 'when':"
+        " invalid visit count 'budget.visits': expected a whole number of at least 0",
+        id="visit-count-of-a-node-named-budget-as-threshold",
+    ),
+    pytest.param(
+        "routed",
+        {
+            "budget": {"cost": 5, "time_soft": "1h"},
+            "nodes.review.transitions.fail": [
+                {"when": "implement.visits < budget.time_soft", "to": "END"},
+                {"to": "fix"},
+            ],
+        },
+        "node 'review': 'transitions.fail': transition entry 1: 'when': 'budget.time_soft':"
+        " this limit does not compare with 'implement.visits'",
+        id="time-limit-for-a-visit-count",
+    ),
+    pytest.param(
+        "routed",
+        {
+            "budget.cost": None,
+            "nodes.review.transitions.fail": [
+                {"when": "spent_cost < budget.cost", "to": "END"},
+                {"to": "fix"},
+            ],
+        },
+        "node 'review': 'transitions.fail': transition entry 1: 'when':"
+        " the workflow declares no limit 'budget.cost'",
+        id="undeclared-limit",
+    ),
+    pytest.param(
+        "routed",
+        {
+            "nodes.review": {
+                "command": "false",
+                "limits": {"visits": 2},
+                "transitions": {"pass": "END", "fail": "fix", "LIMIT": [{"to": "END"}]},
+            }
+        },
+        "node 'review': 'transitions.LIMIT' must be a target string",
+        id="transition-list-on-limit",
+    ),
+    pytest.param(
+        "value_names",
+        {"nodes.lint": {"command": "true", "transitions": {"pass": [{"to": "ESCALATE"}]}}},
+        "node 'lint': 'transitions.pass': a fanned-out node can transition only to 'ESCALATE'",
+        id="transition-list-on-a-fanned-out-node",
+    ),
+    pytest.param(
+        "value_names",
+        {
+            "nodes.checks.transitions.fail": [
+                {"when": "lint.visits < 3", "to": "END"},
+                {"to": "check"},
+            ]
+        },
+        "node 'checks': 'transitions.fail': transition entry 1: 'when': 'lint.visits':"
+        " node 'lint' is fanned out and has no visit count",
+        id="visit-count-of-a-fanned-out-node",
+    ),
+    pytest.param(
+        "value_names",
+        {"nodes.check.transitions.pass": [{"to": "lint"}]},
+        "node 'check': 'transitions.pass': transition entry 1:"
+        " transition target 'lint' is fanned out by map node 'checks'",
+        id="transition-entry-to-a-fanned-out-node",
+    ),
+    *(
+        pytest.param(
+            "routed",
+            {"nodes.review.transitions.fail": [{"to": "END", **value_changes}]},
+            f"node 'review': 'transitions.fail': transition entry 1: {rule}",
+            id=case_id,
+        )
+        for case_id, value_changes, rule in (
+            (
+                "value-change-of-no-node",
+                {"set": {"ghost": {"visits": 0}}},
+                "'set.ghost.visits': the workflow declares no node 'ghost'",
+            ),
+            (
+                "value-change-of-an-undeclared-variable",
+                {"add": {"missing": 1}},
+                "'add.missing': the workflow declares no variable 'missing'",
+            ),
+            (
+                "value-change-of-half-a-visit",
+                {"set": {"implement": {"visits": 1.5}}},
+                "'set.implement.visits': invalid visit count 1.5:"
+                " expected a whole number of at least 0",
+            ),
+            (
+                "value-change-by-a-negative-amount",
+                {"add": {"max_rounds": -1}},
+                "'add.max_rounds': invalid duration -1: must not be negative",
+            ),
+            (
+                "value-change-by-an-empty-table",
+                {"sub": {"max_rounds": {}}},
+                f"'sub.max_rounds': invalid duration {{}}: {FORM_REASON}",
+            ),
+            (
+                "name-in-add-and-set",
+                {"add": {"max_rounds": 1}, "set": {"max_rounds": 2}},
+                "'set.max_rounds': the transition entry names max_rounds twice",
+            ),
+            (
+                "name-in-both-key-forms",
+                {"set": {"implement.visits": 0, "implement": {"visits": 1}}},
+                "'set.implement.visits': the transition entry names implement.visits twice",
+            ),
+            ("add-that-is-no-table", {"add": 1}, "'add' must be a table"),
+        )
+    ),
+    pytest.param(
+        "routed",
+        {
+            "budget.cost": None,
+            "nodes.review.transitions.fail": [{"to": "END", "add": {"budget": {"cost": 1}}}],
+        },
+        "node 'review': 'transitions.fail': transition entry 1: 'add.budget.cost':"
+        " the workflow declares no limit 'budget.cost'",
+        id="value-change-of-an-undeclared-limit",
+    ),
+    pytest.param(
+        "value_names",
+        {"nodes.check.transitions.pass": [{"to": "END", "set": {"lint": {"visits": 0}}}]},
+        "node 'check': 'transitions.pass': transition entry 1: 'set.lint.visits':"
+        " node 'lint' is fanned out and has no visit count",
+        id="value-change-of-a-fanned-out-node",
+    ),
+    pytest.param(
+        "gated",
+        {"nodes.approve.transitions.accept": [{"to": "ESCALATE"}]},
+        "node 'approve': 'transitions.accept': transition entry 1:"
+        " a gate node cannot transition to 'ESCALATE'",
+        id="transition-entry-of-a-gate-to-escalate",
     ),
     pytest.param(
         "spin",
@@ -1769,6 +2374,57 @@ INVALID_WORKFLOWS = [
         None,
         "node 'approve': a gate node cannot declare 'access'",
         id="access-gate-node",
+    ),
+    pytest.param(
+        "variables",
+        {"variables": {"1x": 1}},
+        f"[variables]: invalid name '1x': expected {VARIABLE_NAME_SHAPE}",
+        id="variable-name-shape",
+    ),
+    *(
+        pytest.param(
+            "variables",
+            {"variables": {name: 1}},
+            f"[variables]: invalid name '{name}': a condition reserves this name",
+            id=f"variable-named-{name}",
+        )
+        for name in ("spent_time", "spent_cost", "and")
+    ),
+    pytest.param(
+        "variables",
+        {"variables": {"flag": True}},
+        f"[variables]: flag: invalid duration True: {FORM_REASON}",
+        id="boolean-variable",
+    ),
+    pytest.param(
+        "variables",
+        {"variables": {"low": -1}},
+        "[variables]: low: invalid duration -1: must not be negative",
+        id="negative-variable",
+    ),
+    pytest.param(
+        "variables",
+        {"variables": {"bad": "1x"}},
+        f"[variables]: bad: invalid duration '1x': {FORM_REASON}",
+        id="unparsable-variable",
+    ),
+    pytest.param(
+        "variables",
+        {"variables": {"far": math.inf}},
+        "[variables]: far: invalid duration inf: must be finite",
+        id="infinite-variable",
+    ),
+    pytest.param(
+        "variables",
+        {"variables": 3},
+        "[variables]: must be a table",
+        id="variables-not-a-table",
+    ),
+    pytest.param(
+        "variables",
+        {"nodes.check": {"command": "true", "variables": {"rounds": 1}}},
+        "node 'check': unknown key 'variables'",
+        id="variables-on-a-node",
     ),
 ]
 

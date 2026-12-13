@@ -1708,7 +1708,7 @@ def test_an_agent_definition_removed_after_the_load_fails_the_agent_node(
     )
     state = read_project_state()
     assert state["stopped"] == "failure"
-    assert state["visits"] == {"plan": 1, "test": 1, "build": 1}
+    assert state["visits"] == {"plan": 1, "test": 1}
 
 
 @pytest.mark.parametrize("harness", ["claude", "codex", "pi"])
@@ -1766,7 +1766,7 @@ def test_a_prompt_file_that_cannot_be_written_is_a_spawn_failure(
     )
     state = read_project_state()
     assert state["stopped"] == "failure"
-    assert state["visits"] == {"plan": 1, "test": 1, "build": 1}
+    assert state["visits"] == {"plan": 1, "test": 1}
 
 
 def test_a_run_input_that_utf8_cannot_encode_is_a_spawn_failure(
@@ -1788,7 +1788,7 @@ def test_a_run_input_that_utf8_cannot_encode_is_a_spawn_failure(
     )
     state = read_project_state()
     assert state["stopped"] == "failure"
-    assert state["visits"] == {"plan": 1}
+    assert state["visits"] == {}
     assert not (project / "claude-calls.txt").exists()
 
 
@@ -1854,7 +1854,7 @@ def test_run_stops_on_each_kind_of_agent_failure(
         "",
     )
     state = read_project_state()
-    assert state["visits"] == {"plan": 1}
+    assert state["visits"] == {}
     assert state.get("sessions", {}) == expected_sessions
     assert len(read_spawn_argv(project)) == 1
     journal_event_names = [event["event"] for event in read_journal_events()]
@@ -1906,7 +1906,7 @@ def test_run_appends_the_agent_error_message_to_the_failure_of_a_spawn_that_exit
     state = read_project_state()
     assert state["stopped"] == "failure"
     assert state["reason"] == failure_message
-    assert state["visits"] == {"plan": 1}
+    assert state["visits"] == {}
     assert state["sessions"] == {"plan": "copilot-session-1"}
 
 
@@ -2464,11 +2464,12 @@ def test_a_reader_sees_the_previous_state_until_the_run_replaces_it(
         "input": "input",
         "node": "check",
         "visits": {},
+        "budget": {},
+        "variables": {},
         "run_record": str(run_record),
     }
     state_after_check = {
         **state_at_check,
-        "visits": {"check": 1},
         "spent_time": 0.0,
         "spent_cost": 0.0,
         "node_runs": {"check": 1},
@@ -2477,7 +2478,12 @@ def test_a_reader_sees_the_previous_state_until_the_run_replaces_it(
         None,
         state_at_check,
         state_after_check,
-        {**state_after_check, "node": "END", "spent_time": ANY_SPENT_SECONDS},
+        {
+            **state_after_check,
+            "node": "END",
+            "visits": {"check": 1},
+            "spent_time": ANY_SPENT_SECONDS,
+        },
     ]
 
 
@@ -2506,6 +2512,8 @@ def test_a_failed_replace_keeps_the_previous_state_and_leaves_no_temporary_file(
         "input": "input",
         "node": "check",
         "visits": {},
+        "budget": {},
+        "variables": {},
         "run_record": str(run_record),
     }
     assert list_file_names(RUN_STATE_DIR) == ["state.json"]

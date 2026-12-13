@@ -574,7 +574,7 @@ class _JournalRenderer:
 
 
 def _render_end_row_text(record: RunRecord, event: Event) -> Text:
-    """Render an end event: outcome, duration, the cost of an agent node run, and the head range."""
+    """Render an end event: outcome, duration, cost of an agent node run, head range, changed values."""
     event_text = Text(f"{_format_display_name(event)}: ").append_text(
         _render_end_text(record, event["node"])
     )
@@ -587,11 +587,12 @@ def _render_end_row_text(record: RunRecord, event: Event) -> Text:
     end_head = event.get("head")
     if start_head and end_head and start_head != end_head:
         event_text.append(f"  {start_head[:7]}..{end_head[:7]}", GREY)
+    event_text.append(_format_changed_values(event.get("changed_values", {})), GREY)
     return event_text
 
 
 def _render_resume_row_text(event: Event, stopped_at_node: str) -> Text:
-    """Render a resume event: the decision or `resumed`, then the time grant and the cost grant."""
+    """Render a resume event: the decision or `resumed`, then each changed value."""
     if event.get("decision"):
         event_text = Text(
             f"{stopped_at_node}: {event['decision']}",
@@ -599,11 +600,13 @@ def _render_resume_row_text(event: Event, stopped_at_node: str) -> Text:
         )
     else:
         event_text = Text("resumed", GREY)
-    if "add_time" in event:
-        event_text.append(f"  +{format_duration(event['add_time'])}", GREY)
-    if "add_cost" in event:
-        event_text.append(f"  +${event['add_cost']:.2f}", GREY)
+    event_text.append(_format_changed_values(event.get("changed_values", {})), GREY)
     return event_text
+
+
+def _format_changed_values(changed_values: dict[str, float]) -> str:
+    """Return `  <name>=<value>` for each changed value of an event."""
+    return "".join(f"  {name}={value:g}" for name, value in changed_values.items())
 
 
 def _list_spawns(record: RunRecord, node_run_name: str) -> list[tuple[str, Event | None]]:
@@ -752,8 +755,11 @@ def _render_output_lines(
 
 
 def _render_outcome(record: RunRecord, node_run_name: str, now: datetime | None) -> list[Line]:
-    """Render the end text; a map node run lists its fanned-out node runs."""
-    outcome_lines: list[Line] = [_render_outcome_text(record, node_run_name, now)]
+    """Render the end text and changed values; a map node run lists its fanned-out node runs."""
+    outcome_text = _render_outcome_text(record, node_run_name, now)
+    changed_values = record.end_events.get(node_run_name, {}).get("changed_values", {})
+    outcome_text.append(_format_changed_values(changed_values), GREY)
+    outcome_lines: list[Line] = [outcome_text]
     if record.start_events[node_run_name]["kind"] == "map":
         # The fanned-out node runs are the ones started between the map node run's start and end.
         first_index = record.events.index(record.start_events[node_run_name]) + 1

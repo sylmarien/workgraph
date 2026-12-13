@@ -128,6 +128,8 @@ def write_previous_run(
             "input": "input",
             "node": node_name,
             "visits": {node_name: 1},
+            "budget": {},
+            "variables": {},
             **stopped_field,
             **state_fields,
         },

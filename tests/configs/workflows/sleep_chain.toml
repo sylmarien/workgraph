@@ -1,0 +1,28 @@
+start = "a"
+
+[budget]
+time_soft = 1
+
+[variables]
+rounds = 1
+
+[nodes.a]
+command = "sleep 2"
+
+[nodes.a.transitions]
+pass = "b"
+fail = "END"
+
+[nodes.b]
+command = "sleep 2"
+
+[nodes.b.transitions]
+pass = "c"
+fail = "END"
+
+[nodes.c]
+command = "true"
+
+[nodes.c.transitions]
+pass = "END"
+fail = "END"

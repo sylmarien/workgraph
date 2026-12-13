@@ -49,12 +49,7 @@ from workgraph.run import (
     resume_run,
     run_workflow,
 )
-from workgraph.workflow import WorkflowDefinition, _Budget, load_workflow
-
-
-def build_budgeted_workflow(budget: _Budget) -> WorkflowDefinition:
-    """Build a workflow that holds a start node name, no nodes, and the budget."""
-    return {"start": "check", "defaults": {}, "nodes": {}, "budget": budget, "path": "/check.toml"}
+from workgraph.workflow import load_workflow
 
 
 def find_journal_events(event_name: str) -> list[dict[str, Any]]:
@@ -73,43 +68,34 @@ def wait_until_process_ends(process_id: int) -> None:
 
 
 @pytest.mark.parametrize(
-    ("workflow", "state", "time_limits"),
+    ("state", "time_limits"),
     [
-        (build_budgeted_workflow({}), {}, {}),
+        ({}, {}),
+        ({"budget": {}}, {}),
         (
-            build_budgeted_workflow({"time_soft": 10, "time_hard": 60}),
-            {},
+            {"budget": {"time_soft": 10, "time_hard": 60, "cost": 2}},
             {"soft": 10, "hard": 60},
         ),
-        (
-            build_budgeted_workflow({"time_soft": 10, "time_hard": 60}),
-            {"added_time": 5},
-            {"soft": 15, "hard": 65},
-        ),
-        (build_budgeted_workflow({"time_soft": 10}), {"added_time": 5}, {"soft": 15}),
-        (build_budgeted_workflow({"time_hard": 60}), {"added_time": 5}, {"hard": 65}),
+        ({"budget": {"time_soft": 10}}, {"soft": 10}),
+        ({"budget": {"time_hard": 60}}, {"hard": 60}),
     ],
-    ids=["undeclared", "declared", "granted", "granted-soft-only", "granted-hard-only"],
+    ids=["no-budget", "empty-budget", "both", "soft", "hard"],
 )
-def test_time_limits_add_the_granted_time_to_each_declared_limit(
-    workflow: WorkflowDefinition, state: dict[str, Any], time_limits: dict[str, float]
+def test_compute_time_limits_returns_each_time_limit_of_the_run_state(
+    state: dict[str, Any], time_limits: dict[str, float]
 ) -> None:
-    assert compute_time_limits(workflow, state) == time_limits
+    assert compute_time_limits(state) == time_limits
 
 
 @pytest.mark.parametrize(
-    ("workflow", "state", "cost_limit"),
-    [
-        (build_budgeted_workflow({}), {}, None),
-        (build_budgeted_workflow({"cost": 2}), {}, 2),
-        (build_budgeted_workflow({"cost": 2}), {"added_cost": 0.5}, 2.5),
-    ],
-    ids=["undeclared", "declared", "granted"],
+    ("state", "cost_limit"),
+    [({}, None), ({"budget": {"time_soft": 10}}, None), ({"budget": {"cost": 2}}, 2)],
+    ids=["no-budget", "no-cost", "cost"],
 )
-def test_the_cost_limit_adds_the_granted_cost_to_the_declared_limit(
-    workflow: WorkflowDefinition, state: dict[str, Any], cost_limit: float | None
+def test_compute_cost_limit_returns_the_cost_limit_of_the_run_state(
+    state: dict[str, Any], cost_limit: float | None
 ) -> None:
-    assert compute_cost_limit(workflow, state) == cost_limit
+    assert compute_cost_limit(state) == cost_limit
 
 
 def test_visit_limit_takes_the_limit_transition(
@@ -167,7 +153,7 @@ def test_reset_outcome_clears_the_visit_count(
         "check: fail\ncheck: pass\nrecheck: fail\ncheck: fail\ncheck: pass\nrecheck: pass\n"
         "END · spent Ns\n"
     )
-    assert read_project_state()["visits"] == {"recheck": 2}
+    assert read_project_state()["visits"] == {"check": 0, "recheck": 2}
 
 
 def test_limit_trips_without_an_intervening_reset_outcome(
@@ -180,41 +166,192 @@ def test_limit_trips_without_an_intervening_reset_outcome(
     assert read_project_state()["visits"] == {"spin": 2}
 
 
-def test_entries_after_the_grace_entry_are_counted(
+def test_the_node_run_of_a_grace_entry_counts_one_visit(
     project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     write_workflow(project, "loop")
     write_previous_run(project, "loop", "check", "failure")
     resume_run(project)
     assert mask_durations(capsys.readouterr().out) == ("check: fail\ncheck: pass\nEND · spent Ns\n")
-    assert read_project_state()["visits"] == {"check": 2}
+    assert read_project_state()["visits"] == {"check": 3}
 
 
-def test_resume_after_an_escalation_runs_one_grace_entry_and_keeps_the_spent_cost_and_the_cost_grant(
+def test_resume_after_a_failure_counts_one_visit_when_the_node_run_of_the_grace_entry_ends(
     project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    write_workflow(project, "spin", {"nodes.spin.transitions.LIMIT": None})
+    write_workflow(project, "broken_after_test", {"nodes.broken.command": "true"})
+    write_previous_run(project, "broken_after_test", "broken", "failure", visits={"test": 1})
+    resume_run(project)
+    assert mask_durations(capsys.readouterr().out) == "broken: pass\nEND · spent Ns\n"
+    assert read_project_state()["visits"] == {"test": 1, "broken": 1}
+
+
+def test_resume_applies_add_sub_and_set_in_command_line_order_and_records_the_values_after_them(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "broken_after_test")
     write_previous_run(
         project,
-        "spin",
-        "spin",
+        "broken_after_test",
+        "broken",
+        "failure",
+        visits={"test": 1},
+        budget={"cost": 5},
+    )
+    with pytest.raises(NodeFailure):
+        resume_run(
+            project, value_changes=[("add", "budget.cost", "10"), ("set", "test.visits", "0")]
+        )
+    assert mask_durations(capsys.readouterr().out) == (
+        "broken: failure\nfailure at broken · spent Ns\n"
+    )
+    state = read_project_state()
+    assert state["budget"] == {"cost": 15}
+    assert state["visits"] == {"test": 0}
+    [resume_event] = find_journal_events("resume")
+    assert resume_event["changed_values"] == {"budget.cost": 15, "test.visits": 0}
+    assert list(resume_event["changed_values"]) == ["budget.cost", "test.visits"]
+
+
+def test_sub_stops_a_visit_count_at_zero_and_takes_a_variable_below_zero(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "value_names")
+    write_previous_run(
+        project,
+        "value_names",
+        "check",
+        "failure",
+        visits={"check": 1},
+        variables={"max_rounds": 3},
+    )
+    resume_run(project, value_changes=[("sub", "check.visits", "5"), ("sub", "max_rounds", "5")])
+    assert mask_durations(capsys.readouterr().out) == (
+        "check: pass\nchecks/lint: pass\nchecks: pass\nEND · spent Ns\n"
+    )
+    assert read_project_state()["variables"] == {"max_rounds": -2}
+    [resume_event] = find_journal_events("resume")
+    assert resume_event["changed_values"] == {"check.visits": 0, "max_rounds": -2}
+
+
+def test_a_resume_keeps_the_current_values_adds_a_newly_declared_value_and_drops_an_undeclared_one(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "value_names")
+    write_previous_run(
+        project,
+        "value_names",
+        "check",
+        "failure",
+        budget={"cost": 9, "time_hard": 60},
+        variables={"gone": 1},
+    )
+    resume_run(project)
+    assert mask_durations(capsys.readouterr().out) == (
+        "check: pass\nchecks/lint: pass\nchecks: pass\nEND · spent Ns\n"
+    )
+    state = read_project_state()
+    assert state["budget"] == {"cost": 9, "time_soft": 60}
+    assert state["variables"] == {"max_rounds": 3}
+    [resume_event] = find_journal_events("resume")
+    assert "changed_values" not in resume_event
+
+
+SOFT_LIMIT_REFUSAL = (
+    "the run is at or past its soft time limit of 10 s;"
+    " pass --add budget.time_soft=<duration> to resume"
+)
+HARD_LIMIT_REFUSAL = (
+    "the run is at or past its hard time limit of 10 s;"
+    " pass --add budget.time_hard=<duration> to resume"
+)
+COST_LIMIT_REFUSAL = (
+    "the run is at or past its cost limit of 2 USD; pass --add budget.cost=<usd> to resume"
+)
+
+
+@pytest.mark.parametrize(
+    ("budget", "spent_time", "spent_cost", "message"),
+    [
+        pytest.param(
+            {"time_soft": 10, "time_hard": 100, "cost": 2}, 10, 0, SOFT_LIMIT_REFUSAL, id="soft"
+        ),
+        pytest.param(
+            {"time_soft": 100, "time_hard": 10, "cost": 2}, 10, 0, HARD_LIMIT_REFUSAL, id="hard"
+        ),
+        pytest.param(
+            {"time_soft": 100, "time_hard": 100, "cost": 2}, 10, 2, COST_LIMIT_REFUSAL, id="cost"
+        ),
+        pytest.param(
+            {"time_soft": 10, "time_hard": 10, "cost": 2},
+            10,
+            2,
+            f"{SOFT_LIMIT_REFUSAL}\n{HARD_LIMIT_REFUSAL}\n{COST_LIMIT_REFUSAL}",
+            id="every-limit",
+        ),
+    ],
+)
+def test_resume_refuses_a_run_at_or_past_a_limit_with_one_line_per_limit(
+    project: Path,
+    capsys: pytest.CaptureFixture[str],
+    budget: dict[str, float],
+    spent_time: float,
+    spent_cost: float,
+    message: str,
+) -> None:
+    write_workflow(project, "budgeted")
+    write_previous_run(
+        project,
+        "budgeted",
+        "check",
+        "budget",
+        budget=budget,
+        spent_time=spent_time,
+        spent_cost=spent_cost,
+    )
+    entries_before = read_run_state_and_run_records_bytes()
+    with pytest.raises(DecisionError) as error_info:
+        resume_run(project)
+    assert str(error_info.value) == message
+    assert read_run_state_and_run_records_bytes() == entries_before
+    assert capsys.readouterr().out == ""
+
+
+def test_resume_after_an_escalation_runs_one_grace_entry_and_keeps_the_spent_cost_and_the_cost_limit(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(
+        project,
+        "value_names",
+        {
+            "nodes.check": {
+                "command": "true",
+                "limits": {"visits": 1},
+                "transitions": {"pass": "check", "fail": "END"},
+            }
+        },
+    )
+    write_previous_run(
+        project,
+        "value_names",
+        "check",
         "escalation",
-        visits={"spin": 2},
+        visits={"check": 1},
+        budget={"cost": 9},
         spent_cost=0.5,
-        added_cost=0.25,
     )
     with pytest.raises(Escalation) as error_info:
         resume_run(project)
     assert str(error_info.value) == (
-        "node 'spin' reached its visit limit of 2 and has no LIMIT transition"
+        "node 'check' reached its visit limit of 1 and has no LIMIT transition"
     )
     assert mask_durations(capsys.readouterr().out) == (
-        "spin: pass\nescalation at spin · spent Ns · $0.50\n"
+        "check: pass\nescalation at check · spent Ns · $0.50\n"
     )
     state = read_project_state()
-    assert state["visits"] == {"spin": 2}
+    assert state["visits"] == {"check": 2}
     assert state["spent_cost"] == 0.5
-    assert state["added_cost"] == 0.25
+    assert state["budget"] == {"cost": 9, "time_soft": 60}
     assert not is_in_progress(project)
 
 
@@ -229,7 +366,7 @@ def test_resume_after_a_looping_limit_escalation_runs_one_grace_entry(
         "node 'spin' reached its visit limit of 2 and its LIMIT transitions loop without running a node"
     )
     assert mask_durations(capsys.readouterr().out) == "spin: pass\nescalation at spin · spent Ns\n"
-    assert read_project_state()["visits"] == {"spin": 2}
+    assert read_project_state()["visits"] == {"spin": 3}
 
 
 def test_soft_limit_stops_the_run_before_the_next_node(
@@ -248,6 +385,8 @@ def test_soft_limit_stops_the_run_before_the_next_node(
         "input": "input",
         "node": "wait",
         "visits": {"wait": 1},
+        "budget": {"time_soft": 0.1},
+        "variables": {},
         "node_runs": {"wait": 1},
         "spent_time": AtLeastSeconds(0.2),
         "spent_cost": 0,
@@ -279,6 +418,8 @@ def test_budget_stop_keeps_the_pending_handoff(
         "node": "wait",
         "handoff": ["plan", "Split the work in two."],
         "visits": {"plan": 1},
+        "budget": {"time_soft": 0.1},
+        "variables": {},
         "node_runs": {"plan": 1},
         "spent_time": AtLeastSeconds(0.2),
         "spent_cost": 0,
@@ -287,7 +428,7 @@ def test_budget_stop_keeps_the_pending_handoff(
     }
 
 
-def test_a_time_grant_resumes_a_budget_stopped_run_with_the_pending_handoff(
+def test_an_add_on_the_soft_limit_resumes_a_budget_stopped_run_with_the_pending_handoff(
     project: Path, fake_claude: None, capsys: pytest.CaptureFixture[str]
 ) -> None:
     write_workflow(project, "soft_handoff")
@@ -300,7 +441,7 @@ def test_a_time_grant_resumes_a_budget_stopped_run_with_the_pending_handoff(
         spent_time=0.2,
     )
     queue_responses(project, build_outcome_response("done"))
-    resume_run(project, add_time=1)
+    resume_run(project, value_changes=[("add", "budget.time_soft", "1")])
     assert mask_durations(capsys.readouterr().out) == "build: done\nEND · spent Ns\n"
     assert read_spawn_prompts(project) == ["input\n\nHandoff from plan:\nSplit the work in two."]
     assert read_project_state()["node"] == "END"
@@ -313,30 +454,34 @@ def test_a_time_grant_resumes_a_budget_stopped_run_with_the_pending_handoff(
             "soft",
             "budget",
             0.2,
-            "the run is at or past its soft time limit of 0.1 s; pass --add-time to resume",
+            "the run is at or past its soft time limit of 0.1 s;"
+            " pass --add budget.time_soft=<duration> to resume",
         ),
         (
             "hard",
             "failure",
             0.3,
-            "the run is at or past its hard time limit of 0.3 s; pass --add-time to resume",
+            "the run is at or past its hard time limit of 0.3 s;"
+            " pass --add budget.time_hard=<duration> to resume",
         ),
         (
             "soft",
             "interrupted",
             0.2,
-            "the run is at or past its soft time limit of 0.1 s; pass --add-time to resume",
+            "the run is at or past its soft time limit of 0.1 s;"
+            " pass --add budget.time_soft=<duration> to resume",
         ),
         (
             "hard",
             "interrupted",
             0.3,
-            "the run is at or past its hard time limit of 0.3 s; pass --add-time to resume",
+            "the run is at or past its hard time limit of 0.3 s;"
+            " pass --add budget.time_hard=<duration> to resume",
         ),
     ],
     ids=["soft-budget", "hard-failure", "soft-interrupted", "hard-interrupted"],
 )
-def test_resume_at_or_past_a_time_limit_is_refused_without_a_grant(
+def test_resume_at_or_past_a_time_limit_is_refused_without_an_add(
     project: Path,
     capsys: pytest.CaptureFixture[str],
     workflow_name: str,
@@ -355,33 +500,20 @@ def test_resume_at_or_past_a_time_limit_is_refused_without_a_grant(
     assert not is_in_progress(project)
 
 
-def test_resume_with_a_grant_that_stays_under_the_spent_time_is_refused(
+def test_resume_with_an_add_that_leaves_the_spent_time_at_or_past_the_limit_is_refused(
     project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     write_workflow(project, "soft")
     write_previous_run(project, "soft", "wait", "budget", spent_time=0.2)
     entries_before = read_run_state_and_run_records_bytes()
     with pytest.raises(DecisionError) as error_info:
-        resume_run(project, add_time=0.05)
+        resume_run(project, value_changes=[("add", "budget.time_soft", "0.05")])
     assert str(error_info.value) == (
-        "the run is at or past its soft time limit of 0.15 s; pass --add-time to resume"
+        "the run is at or past its soft time limit of 0.15 s;"
+        " pass --add budget.time_soft=<duration> to resume"
     )
     assert read_run_state_and_run_records_bytes() == entries_before
     assert capsys.readouterr().out == ""
-
-
-def test_grant_without_a_declared_time_limit_refuses_the_resume(
-    project: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    write_workflow(project, "broken")
-    write_previous_run(project, "broken", "check", "failure")
-    entries_before = read_run_state_and_run_records_bytes()
-    with pytest.raises(DecisionError) as error_info:
-        resume_run(project, add_time=300)
-    assert str(error_info.value) == "the workflow declares no time limit; drop --add-time"
-    assert read_run_state_and_run_records_bytes() == entries_before
-    assert capsys.readouterr().out == ""
-    assert not is_in_progress(project)
 
 
 SOFT_TO_END_OVERRIDES: dict[str, object] = {
@@ -392,60 +524,62 @@ HARD_WITH_TRUE_OVERRIDES: dict[str, object] = {"nodes.wait.command": "true"}
 
 
 @pytest.mark.parametrize(
-    ("workflow_name", "overrides", "stop_reason"),
+    ("workflow_name", "overrides", "stop_reason", "limit_name", "limit"),
     [
-        ("soft", SOFT_TO_END_OVERRIDES, "budget"),
-        ("hard", HARD_WITH_TRUE_OVERRIDES, "failure"),
-        ("soft", SOFT_TO_END_OVERRIDES, "interrupted"),
-        ("hard", HARD_WITH_TRUE_OVERRIDES, "interrupted"),
+        ("soft", SOFT_TO_END_OVERRIDES, "budget", "time_soft", 1.1),
+        ("hard", HARD_WITH_TRUE_OVERRIDES, "failure", "time_hard", 1.3),
+        ("soft", SOFT_TO_END_OVERRIDES, "interrupted", "time_soft", 1.1),
+        ("hard", HARD_WITH_TRUE_OVERRIDES, "interrupted", "time_hard", 1.3),
     ],
     ids=["soft-budget", "hard-failure", "soft-interrupted", "hard-interrupted"],
 )
-def test_resume_at_or_past_a_time_limit_runs_with_a_grant_as_a_grace_entry(
+def test_resume_at_or_past_a_time_limit_runs_with_an_add_as_a_grace_entry(
     project: Path,
     capsys: pytest.CaptureFixture[str],
     workflow_name: str,
     overrides: dict[str, object],
     stop_reason: str,
+    limit_name: str,
+    limit: float,
 ) -> None:
     write_workflow(project, workflow_name, overrides)
     write_previous_run(project, workflow_name, "wait", stop_reason, spent_time=0.5)
-    resume_run(project, add_time=1)
+    resume_run(project, value_changes=[("add", f"budget.{limit_name}", "1")])
     assert mask_durations(capsys.readouterr().out) == "wait: pass\nEND · spent Ns\n"
     state = read_project_state()
     assert state["node"] == "END"
-    assert state["visits"] == {"wait": 1}
-    assert state["added_time"] == 1
+    assert state["visits"] == {"wait": 2}
+    assert state["budget"] == {limit_name: limit}
     [resume_event] = find_journal_events("resume")
-    assert resume_event["add_time"] == 1
+    assert resume_event["changed_values"] == {f"budget.{limit_name}": limit}
 
 
-def test_grants_accumulate_across_resumes(
+def test_adds_change_the_current_limit_across_resumes(
     project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     write_workflow(project, "soft", SOFT_TO_END_OVERRIDES)
-    write_previous_run(project, "soft", "wait", "budget", spent_time=0.5, added_time=0.3)
-    resume_run(project, add_time=0.3)
+    write_previous_run(project, "soft", "wait", "budget", spent_time=0.5, budget={"time_soft": 0.4})
+    resume_run(project, value_changes=[("add", "budget.time_soft", "0.3")])
     assert mask_durations(capsys.readouterr().out) == "wait: pass\nEND · spent Ns\n"
-    assert read_project_state()["added_time"] == pytest.approx(0.6)
+    assert read_project_state()["budget"] == {"time_soft": pytest.approx(0.7)}
     [resume_event] = find_journal_events("resume")
-    assert resume_event["add_time"] == 0.3
+    assert resume_event["changed_values"] == {"budget.time_soft": pytest.approx(0.7)}
 
 
-def test_budget_stop_resume_with_a_grant_enters_the_node_as_a_grace_entry(
+def test_a_budget_stop_resume_with_an_add_enters_the_node_as_a_grace_entry(
     project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     write_workflow(project, "soft")
     write_previous_run(project, "soft", "wait", "budget", spent_time=0.2)
     with pytest.raises(BudgetStop) as error_info:
-        resume_run(project, add_time=0.25)
+        resume_run(project, value_changes=[("add", "budget.time_soft", "0.25")])
     assert str(error_info.value) == "node 'wait': soft time limit of 0.35 s reached"
     assert mask_durations(capsys.readouterr().out) == (
         "wait: pass\nwait: budget\nbudget at wait · spent Ns\n"
     )
     state = read_project_state()
-    assert state["visits"] == {"wait": 1}
-    assert state["added_time"] == 0.25
+    assert state["visits"] == {"wait": 2}
+    assert state["budget"] == {"time_soft": pytest.approx(0.35)}
     assert state["spent_time"] == AtLeastSeconds(0.4)
 
 
@@ -493,7 +627,9 @@ def test_hard_limit_cuts_the_node_run_as_a_failure(
         "run_record": str(run_record),
         "input": "input",
         "node": "wait",
-        "visits": {"wait": 1},
+        "visits": {},
+        "budget": {"time_hard": 0.3},
+        "variables": {},
         "node_runs": {"wait": 1},
         "spent_time": AtLeastSeconds(0.3),
         "spent_cost": 0,
@@ -629,7 +765,9 @@ def test_an_interrupt_during_the_sigint_wait_at_the_hard_limit_cuts_the_node_run
             "run_record": str(run_record),
             "input": "input",
             "node": "wait",
-            "visits": {"wait": 1},
+            "visits": {},
+            "budget": {"time_hard": 0.3},
+            "variables": {},
             "node_runs": {"wait": 1},
             "spent_time": AtLeastSeconds(0.3),
             "spent_cost": 0,
@@ -716,7 +854,9 @@ def test_an_interrupt_during_the_sigint_wait_at_the_hard_limit_cuts_every_fanned
             "run_record": str(run_record),
             "input": "input",
             "node": "checks",
-            "visits": {"checks": 1},
+            "visits": {},
+            "budget": {"time_hard": 0.5},
+            "variables": {},
             "node_runs": {"checks": 1, "slow": 1, "slower": 1},
             "spent_time": AtLeastSeconds(0.5),
             "spent_cost": 0,
@@ -760,6 +900,8 @@ def test_cost_limit_stops_the_run_before_the_next_node(
         "input": "input",
         "node": "build",
         "visits": {"plan": 1},
+        "budget": {"cost": 1},
+        "variables": {},
         "node_runs": {"plan": 1},
         "handoff": ["plan", "plan 0"],
         "spent_time": ANY_SPENT_SECONDS,
@@ -770,28 +912,38 @@ def test_cost_limit_stops_the_run_before_the_next_node(
 
 
 @pytest.mark.parametrize(
-    ("add_cost", "message"),
+    ("value_changes", "message"),
     [
-        (None, "the run is at or past its cost limit of 1 USD; pass --add-cost to resume"),
-        (0.25, "the run is at or past its cost limit of 1.25 USD; pass --add-cost to resume"),
+        (
+            [],
+            "the run is at or past its cost limit of 1 USD; pass --add budget.cost=<usd> to resume",
+        ),
+        (
+            [("add", "budget.cost", "0.25")],
+            "the run is at or past its cost limit of 1.25 USD;"
+            " pass --add budget.cost=<usd> to resume",
+        ),
     ],
-    ids=["no-grant", "insufficient-grant"],
+    ids=["no-add", "insufficient-add"],
 )
-def test_cost_stop_resume_needs_a_sufficient_grant(
-    project: Path, capsys: pytest.CaptureFixture[str], add_cost: float | None, message: str
+def test_a_cost_stop_resume_needs_a_sufficient_add(
+    project: Path,
+    capsys: pytest.CaptureFixture[str],
+    value_changes: list[tuple[str, str, str]],
+    message: str,
 ) -> None:
     write_workflow(project, "cost")
     write_previous_run(project, "cost", "build", "budget", spent_cost=1.5)
     entries_before = read_run_state_and_run_records_bytes()
     with pytest.raises(DecisionError) as error_info:
-        resume_run(project, add_cost=add_cost)
+        resume_run(project, value_changes=value_changes)
     assert str(error_info.value) == message
     assert read_run_state_and_run_records_bytes() == entries_before
     assert capsys.readouterr().out == ""
     assert not is_in_progress(project)
 
 
-def test_cost_grant_enters_the_node_as_a_grace_entry_and_accumulates(
+def test_an_add_on_the_cost_limit_enters_the_node_as_a_grace_entry_and_accumulates(
     project: Path, fake_claude: None, capsys: pytest.CaptureFixture[str]
 ) -> None:
     write_workflow(project, "cost")
@@ -803,28 +955,15 @@ def test_cost_grant_enters_the_node_as_a_grace_entry_and_accumulates(
         visits={"plan": 1},
         handoff=["plan", "plan 0"],
         spent_cost=1.5,
-        added_cost=0.3,
+        budget={"cost": 1.3},
     )
     queue_responses(project, build_outcome_response("done", cost=0.5))
-    resume_run(project, add_cost=0.5)
+    resume_run(project, value_changes=[("add", "budget.cost", "0.5")])
     assert mask_durations(capsys.readouterr().out) == "build: done\nEND · spent Ns · $2.00\n"
     assert read_spawn_prompts(project) == ["input\n\nHandoff from plan:\nplan 0"]
     state = read_project_state()
-    assert state["visits"] == {"plan": 1}
-    assert state["added_cost"] == 0.8
+    assert state["visits"] == {"plan": 1, "build": 1}
+    assert state["budget"] == {"cost": pytest.approx(1.8)}
     assert state["spent_cost"] == 2.0
     [resume_event] = find_journal_events("resume")
-    assert resume_event["add_cost"] == 0.5
-
-
-def test_cost_grant_without_a_declared_cost_limit_refuses_the_resume(
-    project: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    write_workflow(project, "broken")
-    write_previous_run(project, "broken", "check", "failure")
-    entries_before = read_run_state_and_run_records_bytes()
-    with pytest.raises(DecisionError) as error_info:
-        resume_run(project, add_cost=5)
-    assert str(error_info.value) == "the workflow declares no cost limit; drop --add-cost"
-    assert read_run_state_and_run_records_bytes() == entries_before
-    assert capsys.readouterr().out == ""
+    assert resume_event["changed_values"] == {"budget.cost": pytest.approx(1.8)}

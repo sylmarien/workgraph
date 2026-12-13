@@ -1,0 +1,26 @@
+start = "check"
+
+[budget]
+time_soft = 60
+cost = 5
+
+[variables]
+max_rounds = 3
+
+[nodes.check]
+command = "true"
+
+[nodes.check.transitions]
+pass = "checks"
+fail = "END"
+
+[nodes.checks]
+map = ["lint"]
+resolve = "all"
+
+[nodes.checks.transitions]
+pass = "END"
+fail = "END"
+
+[nodes.lint]
+command = "true"

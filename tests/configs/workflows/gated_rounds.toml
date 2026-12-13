@@ -1,0 +1,21 @@
+start = "approve"
+
+[budget]
+cost = 1
+
+[variables]
+rounds = 0
+
+[nodes.approve]
+gate = "Ship it?"
+
+[nodes.approve.transitions]
+accept = [{ when = "approve.visits < 1", to = "x" }, { to = "END", set = { rounds = 5 } }]
+reject = "END"
+
+[nodes.x]
+command = "true"
+
+[nodes.x.transitions]
+pass = "END"
+fail = "END"

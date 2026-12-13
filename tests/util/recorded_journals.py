@@ -36,7 +36,7 @@ Two steps.
 
 
 # A loop through plan and checks, a LIMIT diversion into the ship gate, which parks, a reject
-# with a cost grant, one more loop, an accept, then END.
+# with an add on the cost limit, one more loop, an accept, then END.
 ENDED_EVENTS = read_journal_fixture("observed_ended")
 
 
@@ -86,7 +86,7 @@ JOURNAL_ENDED_OUTPUT = """2026-08-31T12:00:00+02:00  run: observed "issue #5"
 2026-08-31T12:01:40+02:00  plan#2: done → checks  9s  $0.10
 2026-08-31T12:01:40+02:00  checks: LIMIT → ship
 2026-08-31T12:01:40+02:00  parked at ship: Ship it? · spent 1m39s · $1.02
-2026-08-31T12:03:20+02:00  ship: reject  +$1.00
+2026-08-31T12:03:20+02:00  ship: reject  budget.cost=2
 2026-08-31T12:03:20+02:00  plan#3: started
 2026-08-31T12:03:50+02:00  plan#3: done → checks  30s  $0.50
 2026-08-31T12:03:50+02:00  checks#2: started

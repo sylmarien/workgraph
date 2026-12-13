@@ -1,6 +1,7 @@
 """Workflow discovery, loading, validation, and mermaid rendering."""
 
 import math
+import operator
 import os
 import re
 import tomllib
@@ -15,6 +16,9 @@ from workgraph.validation import (
     ASCII_NAME_SHAPE,
     NAME_LIST_SHAPE,
     SLOT_LIST_SHAPE,
+    TRANSITION_SHAPE,
+    VARIABLE_NAME_SHAPE,
+    is_variable_name,
     validate_table,
 )
 
@@ -22,12 +26,17 @@ END = "END"
 LIMIT = "LIMIT"
 ESCALATE = "ESCALATE"
 _RESERVED_NAMES = frozenset({END, LIMIT, ESCALATE})
+COMPARISON_OPERATORS = {"<": operator.lt, "<=": operator.le, ">": operator.gt, ">=": operator.ge}
 _AGENT_SETTINGS = ("harness", "model", "effort", "arguments", "resume_arguments")
 _NODE_KINDS = ("agent", "command", "script", "map", "gate")
 _TIME_KEYS = ("time_soft", "time_hard")
 _BUDGET_KEYS = (*_TIME_KEYS, "cost")
+SPENT_AMOUNT_NAMES = ("spent_time", "spent_cost")
+# The words of a condition that no variable can be named.
+_CONDITION_WORDS = (*SPENT_AMOUNT_NAMES, "and")
 _DURATION_PATTERN = re.compile(r"(\d+(?:\.\d+)?)([smhd]?)")
 _DURATION_UNITS = {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}
+_DIGITS_PATTERN = re.compile(r"\d+")
 _HARNESS_TABLE_SHAPES = {
     "model": "a string",
     "effort": "a string",
@@ -45,6 +54,7 @@ _TOP_LEVEL_SHAPES = {
     "defaults": "a table",
     "nodes": "a table",
     "budget": "any value",  # _validate_budget checks it
+    "variables": "any value",  # _validate_variables checks it
 }
 _NODE_SHAPES = {
     "agent": "a non-empty string",
@@ -63,6 +73,13 @@ _NODE_SHAPES = {
     "access": ACCESS_SHAPE,
 }
 _LIMITS_SHAPES = {"visits": "an integer of at least 1", "reset": "a string"}
+# The operations of a transition entry, in the order in which workgraph applies them.
+_VALUE_CHANGE_OPERATIONS = ("add", "sub", "set")
+_TRANSITION_ENTRY_SHAPES = {
+    "to": "a non-empty string",
+    "when": "a non-empty string",
+    **dict.fromkeys(_VALUE_CHANGE_OPERATIONS, "a table"),
+}
 
 
 class WorkflowError(Exception):
@@ -125,8 +142,36 @@ class NodeDefinition(_AgentSettings, total=False):
     store: str
     read: list[str]
     resolve: str
-    transitions: Required[dict[str, str]]
+    transitions: Required[dict[str, "str | list[TransitionEntry]"]]
     limits: Required[_NodeLimits]
+
+
+@dataclass(frozen=True)
+class ValueChange:
+    """One add, sub, or set of a limit, a variable, or a visit count."""
+
+    operation: str
+    name: str
+    amount: float
+
+
+@dataclass(frozen=True)
+class Comparison:
+    """One comparison of a condition: a value of the run, an operator, and a threshold."""
+
+    value_name: str
+    operator: str
+    threshold: float | str
+
+
+@dataclass(frozen=True)
+class TransitionEntry:
+    """One entry of a transition list: its target, its condition, and its value changes."""
+
+    target: str
+    condition: str | None
+    comparisons: tuple[Comparison, ...]
+    value_changes: tuple[ValueChange, ...]
 
 
 class WorkflowDefinition(TypedDict):
@@ -137,6 +182,7 @@ class WorkflowDefinition(TypedDict):
     defaults: _Defaults
     nodes: dict[str, NodeDefinition]
     budget: _Budget
+    variables: dict[str, float]
     path: str
 
 
@@ -154,11 +200,133 @@ def load_workflow(workflow_name: str, target_directory: Path) -> WorkflowDefinit
     _resolve_script_paths(workflow_name, workflow["nodes"], target_directory)
     workflow.setdefault("defaults", {})
     workflow.setdefault("budget", {})
+    workflow.setdefault("variables", {})
     workflow["path"] = str(path.absolute())
     for node_definition in workflow["nodes"].values():
         node_definition.setdefault("limits", {})
         node_definition.setdefault("transitions", {})
-    return cast(WorkflowDefinition, workflow)
+    workflow_definition = cast(WorkflowDefinition, workflow)
+    _build_transition_entries(workflow_name, workflow_definition)
+    return workflow_definition
+
+
+def _build_transition_entries(workflow_name: str, workflow: WorkflowDefinition) -> None:
+    """Replace each transition list of tables with a list of transition entries."""
+    for node_name, node_definition in workflow["nodes"].items():
+        for transition_key, transition in node_definition["transitions"].items():
+            if isinstance(transition, str):
+                continue
+            transition_entries = []
+            entry_tables = cast(list[dict[str, Any]], transition)
+            for entry_number, entry_table in enumerate(entry_tables, start=1):
+                entry_prefix = (
+                    f"{workflow_name}: node '{node_name}': 'transitions.{transition_key}':"
+                    f" transition entry {entry_number}: "
+                )
+                condition = entry_table.get("when")
+                try:
+                    comparisons = () if condition is None else _parse_condition(workflow, condition)
+                except ValueError as error:
+                    raise WorkflowError(f"{entry_prefix}'when': {error}") from error
+                value_changes = _build_value_changes(entry_prefix, workflow, entry_table)
+                transition_entries.append(
+                    TransitionEntry(entry_table["to"], condition, comparisons, value_changes)
+                )
+            node_definition["transitions"][transition_key] = transition_entries
+
+
+def _build_value_changes(
+    message_prefix: str, workflow: WorkflowDefinition, entry_table: dict[str, Any]
+) -> tuple[ValueChange, ...]:
+    """Return the value changes of the add, sub, and set tables of a transition entry, in order."""
+    value_changes: dict[str, ValueChange] = {}
+    for operation in _VALUE_CHANGE_OPERATIONS:
+        for name, amount in _join_value_names(entry_table.get(operation, {})):
+            change_prefix = f"{message_prefix}'{operation}.{name}': "
+            if name in value_changes:
+                raise WorkflowError(f"{change_prefix}the transition entry names {name} twice")
+            try:
+                value_changes[name] = parse_value_change(workflow, operation, name, amount)
+            except ValueError as error:
+                raise WorkflowError(f"{change_prefix}{error}") from error
+    return tuple(value_changes.values())
+
+
+def _join_value_names(table: dict[str, Any], name_prefix: str = "") -> list[tuple[str, object]]:
+    """Return each name and amount of a table, with the keys of nested tables joined by `.`."""
+    named_amounts: list[tuple[str, object]] = []
+    for key, value in table.items():
+        name = f"{name_prefix}{key}"
+        # An empty table holds no name, so it stays the amount of its own name.
+        if isinstance(value, dict) and value:
+            named_amounts.extend(_join_value_names(value, f"{name}."))
+        else:
+            named_amounts.append((name, value))
+    return named_amounts
+
+
+def _parse_condition(workflow: WorkflowDefinition, condition: str) -> tuple[Comparison, ...]:
+    """Return the comparisons of a condition, which `and` joins.
+
+    _parse_condition raises ValueError, whose text quotes the token that it refuses.
+    """
+    tokens = condition.split()
+    for position, token in enumerate(tokens):
+        # A threshold, the third token of each four, may be a variable named `or` or `not`.
+        is_refused_word = token in ("or", "not") and position % 4 != 2
+        if is_refused_word or "(" in token or ")" in token:
+            raise ValueError(f"'{token}': a condition holds no 'or', 'not', or parentheses")
+    # Each comparison holds three tokens, and one `and` stands between two comparisons.
+    if len(tokens) % 4 != 3:
+        raise ValueError(
+            f"'{condition}': expected '<value> <operator> <threshold>' comparisons joined by 'and'"
+        )
+    for joint in tokens[3::4]:
+        if joint != "and":
+            raise ValueError(f"'{joint}': expected 'and'")
+    return tuple(
+        _parse_comparison(workflow, *tokens[start : start + 3])
+        for start in range(0, len(tokens), 4)
+    )
+
+
+def _parse_comparison(
+    workflow: WorkflowDefinition, value_name: str, operator_token: str, threshold_token: str
+) -> Comparison:
+    """Return the comparison of the three tokens, with a literal threshold as a number."""
+    value_kind = _find_compared_value_kind(workflow, value_name)
+    if operator_token not in COMPARISON_OPERATORS:
+        raise ValueError(f"'{operator_token}': expected '<', '<=', '>', or '>='")
+    threshold: float | str = threshold_token
+    if split_value_name(threshold_token)[0] == "budget":
+        if _find_value_kind(workflow, threshold_token) != value_kind:
+            raise ValueError(
+                f"'{threshold_token}': this limit does not compare with '{value_name}'"
+            )
+    elif is_variable_name(threshold_token):
+        _find_value_kind(workflow, threshold_token)
+    else:
+        threshold = _parse_amount(value_kind, threshold_token)
+    return Comparison(value_name, operator_token, threshold)
+
+
+def _find_compared_value_kind(workflow: WorkflowDefinition, value_name: str) -> str:
+    """Return the kind of the value on the left side of a comparison: visits, cost, or time."""
+    table_name, _ = split_value_name(value_name)
+    if table_name is None:
+        return value_name.removeprefix("spent_")
+    if table_name == "visits":
+        try:
+            return _find_value_kind(workflow, value_name)
+        except ValueError as error:
+            raise ValueError(f"'{value_name}': {error}") from error
+    if (
+        value_name in workflow["variables"]
+        or table_name == "budget"
+        or _DURATION_PATTERN.fullmatch(value_name)
+    ):
+        raise ValueError(f"'{value_name}': a threshold cannot stand on the left side")
+    raise ValueError(f"unknown value '{value_name}'")
 
 
 def parse_duration(duration: object) -> float:
@@ -166,14 +334,7 @@ def parse_duration(duration: object) -> float:
 
     parse_duration raises ValueError for any other input.
     """
-    if isinstance(duration, int | float) and not isinstance(duration, bool):
-        seconds = _convert_to_float_or_infinity(duration)
-    elif isinstance(duration, str) and (match := _DURATION_PATTERN.fullmatch(duration)):
-        seconds = float(match[1]) * _DURATION_UNITS[match[2]]
-    else:
-        raise ValueError(
-            f"invalid duration {duration!r}: expected seconds or a number with unit s, m, h, or d"
-        )
+    seconds = _convert_to_seconds(duration)
     if seconds <= 0:
         raise ValueError(f"invalid duration {duration!r}: must be positive")
     if not math.isfinite(seconds):
@@ -181,23 +342,125 @@ def parse_duration(duration: object) -> float:
     return seconds
 
 
-def parse_cost(cost: object) -> float:
-    """Return the USD a cost denotes: a positive number, or its string form.
+def _parse_non_negative_duration(duration: object) -> float:
+    """Return the seconds of a duration as parse_duration does, and also accept 0."""
+    seconds = _convert_to_seconds(duration)
+    if seconds < 0:
+        raise ValueError(f"invalid duration {duration!r}: must not be negative")
+    if not math.isfinite(seconds):
+        raise ValueError(f"invalid duration {duration!r}: must be finite")
+    return seconds
 
-    parse_cost raises ValueError for any other input.
-    """
+
+def _convert_to_seconds(duration: object) -> float:
+    """Return the seconds of a number or of a string with unit s, m, h, or d, of any sign."""
+    if isinstance(duration, int | float) and not isinstance(duration, bool):
+        return _convert_to_float_or_infinity(duration)
+    if isinstance(duration, str) and (match := _DURATION_PATTERN.fullmatch(duration)):
+        return float(match[1]) * _DURATION_UNITS[match[2]]
+    raise ValueError(
+        f"invalid duration {duration!r}: expected seconds or a number with unit s, m, h, or d"
+    )
+
+
+def _parse_cost(cost: object) -> float:
+    """Return the USD a cost denotes: a positive number, or its string form."""
     message = f"invalid cost {cost!r}: expected a positive USD number"
-    if isinstance(cost, bool) or not isinstance(cost, int | float | str):
-        raise ValueError(message)
-    try:
-        usd = float(cost) if isinstance(cost, str) else _convert_to_float_or_infinity(cost)
-    except ValueError:
-        raise ValueError(message) from None
+    usd = _convert_to_usd(cost, message)
     if not usd > 0:
         raise ValueError(message)
     if not math.isfinite(usd):
         raise ValueError(f"invalid cost {cost!r}: must be finite")
     return usd
+
+
+def _parse_non_negative_cost(cost: object) -> float:
+    """Return the USD of a cost as _parse_cost does, and also accept 0."""
+    message = f"invalid cost {cost!r}: expected a USD number of at least 0"
+    usd = _convert_to_usd(cost, message)
+    if not usd >= 0:
+        raise ValueError(message)
+    if not math.isfinite(usd):
+        raise ValueError(f"invalid cost {cost!r}: must be finite")
+    return usd
+
+
+def _convert_to_usd(cost: object, message: str) -> float:
+    """Return the float of a number or of its string form, of any sign, else raise ValueError(message)."""
+    if isinstance(cost, bool) or not isinstance(cost, int | float | str):
+        raise ValueError(message)
+    try:
+        return float(cost) if isinstance(cost, str) else _convert_to_float_or_infinity(cost)
+    except ValueError:
+        raise ValueError(message) from None
+
+
+def _parse_visit_count(count: object) -> int:
+    """Return a visit count: a whole number of at least 0, from an integer or a digit string."""
+    if isinstance(count, str) and _DIGITS_PATTERN.fullmatch(count):
+        count = int(count)
+    if isinstance(count, bool) or not isinstance(count, int) or count < 0:
+        raise ValueError(f"invalid visit count {count!r}: expected a whole number of at least 0")
+    if not math.isfinite(_convert_to_float_or_infinity(count)):
+        raise ValueError(f"invalid visit count {count!r}: must be finite")
+    return count
+
+
+def parse_value_change(
+    workflow: WorkflowDefinition, operation: str, name: str, amount: object
+) -> ValueChange:
+    """Return the value change of add, sub, or set on a name that the workflow declares.
+
+    parse_value_change raises ValueError for a name that the workflow does not declare, and for an
+    amount that does not fit the value of the name.
+    """
+    return ValueChange(operation, name, _parse_amount(_find_value_kind(workflow, name), amount))
+
+
+def split_value_name(value_name: str) -> tuple[str | None, str]:
+    """Return the table of the run state that holds the value of the name, and its key there.
+
+    The table is visits, budget, or variables. A spent amount has no table, and its name is its key.
+    """
+    if value_name in SPENT_AMOUNT_NAMES:
+        return None, value_name
+    if value_name.endswith(".visits"):
+        return "visits", value_name.removesuffix(".visits")
+    if value_name.startswith("budget."):
+        return "budget", value_name.removeprefix("budget.")
+    return "variables", value_name
+
+
+def _find_value_kind(workflow: WorkflowDefinition, name: str) -> str:
+    """Return the kind of the value that the name denotes: visits, cost, time, or variable."""
+    table_name, key = split_value_name(name)
+    if table_name == "visits":
+        node_name = key
+        if node_name not in workflow["nodes"]:
+            raise ValueError(f"the workflow declares no node '{node_name}'")
+        if any(node_name in node.get("map", []) for node in workflow["nodes"].values()):
+            raise ValueError(f"node '{node_name}' is fanned out and has no visit count")
+        return "visits"
+    if table_name == "budget":
+        if key not in workflow["budget"]:
+            raise ValueError(f"the workflow declares no limit '{name}'")
+        return "cost" if key == "cost" else "time"
+    if name in workflow["variables"]:
+        return "variable"
+    if is_variable_name(name):
+        raise ValueError(f"the workflow declares no variable '{name}'")
+    raise ValueError(f"unknown name '{name}'")
+
+
+def _parse_amount(amount_kind: str, amount: object) -> float:
+    """Return the amount of a value of the kind: a visit count, USD, or seconds."""
+    match amount_kind:
+        case "visits":
+            return _parse_visit_count(amount)
+        case "cost":
+            return _parse_non_negative_cost(amount)
+        case _:
+            return _parse_non_negative_duration(amount)
 
 
 def _convert_to_float_or_infinity(number: float) -> float:
@@ -259,8 +522,13 @@ def render_mermaid(workflow: WorkflowDefinition) -> str:
             lines.append(f"    {node_name}{{{{{node_name}}}}}")
         for fanned_out_node in node_definition.get("map", []):
             lines.append(f"    {node_name} --> {fanned_out_node}")
-        for outcome, target in node_definition["transitions"].items():
-            lines.append(f"    {node_name} -->|{outcome}| {target}")
+        for outcome, transition in node_definition["transitions"].items():
+            if isinstance(transition, str):
+                lines.append(f"    {node_name} -->|{outcome}| {transition}")
+                continue
+            for transition_entry in transition:
+                label = transition_entry.condition or "otherwise"
+                lines.append(f"    {node_name} -->|{outcome}: {label}| {transition_entry.target}")
     return "\n".join(lines)
 
 
@@ -345,7 +613,7 @@ def _find_workflow_file(workflow_name: str, target_directory: Path) -> Path:
 
 
 def _validate_shapes(workflow_name: str, workflow: dict[str, Any]) -> None:
-    """Check the key set and the shapes of every table, and replace the budget with its limits."""
+    """Check the key set and the shapes of every table, and convert the budget and the variables."""
     prefix = f"{workflow_name}: "
     validate_table(prefix, workflow, _TOP_LEVEL_SHAPES, error_type=WorkflowError)
     nodes = workflow.get("nodes", {})
@@ -363,6 +631,8 @@ def _validate_shapes(workflow_name: str, workflow: dict[str, Any]) -> None:
         )
     if "budget" in workflow:
         workflow["budget"] = _validate_budget(workflow_name, workflow["budget"])
+    if "variables" in workflow:
+        workflow["variables"] = _validate_variables(workflow_name, workflow["variables"])
     for node_name, node_definition in nodes.items():
         node_prefix = f"{prefix}node '{node_name}': "
         validate_table(node_prefix, node_definition, _NODE_SHAPES, error_type=WorkflowError)
@@ -377,10 +647,20 @@ def _validate_shapes(workflow_name: str, workflow: dict[str, Any]) -> None:
         validate_table(
             node_prefix,
             transitions,
-            dict.fromkeys(transitions, "a string"),
+            dict.fromkeys(transitions, TRANSITION_SHAPE),
             "transitions.",
             error_type=WorkflowError,
         )
+        for transition_key, transition in transitions.items():
+            entry_tables = transition if isinstance(transition, list) else []
+            for entry_number, entry_table in enumerate(entry_tables, start=1):
+                validate_table(
+                    f"{node_prefix}'transitions.{transition_key}':"
+                    f" transition entry {entry_number}: ",
+                    entry_table,
+                    _TRANSITION_ENTRY_SHAPES,
+                    error_type=WorkflowError,
+                )
 
 
 def _validate_agent_definitions(
@@ -471,12 +751,30 @@ def _validate_budget(workflow_name: str, budget: dict[str, Any]) -> dict[str, fl
         if key not in _BUDGET_KEYS:
             raise WorkflowError(f"{workflow_name}: [budget]: unknown key '{key}'")
         try:
-            limits[key] = parse_cost(value) if key == "cost" else parse_duration(value)
+            limits[key] = _parse_cost(value) if key == "cost" else parse_duration(value)
         except ValueError as error:
             raise WorkflowError(f"{workflow_name}: [budget]: {key}: {error}") from error
     if limits.get("time_hard", math.inf) < limits.get("time_soft", 0):
         raise WorkflowError(f"{workflow_name}: [budget]: time_hard is below time_soft")
     return limits
+
+
+def _validate_variables(workflow_name: str, variables: object) -> dict[str, float]:
+    """Check the names and the values of [variables] and return each value as a number."""
+    prefix = f"{workflow_name}: [variables]: "
+    if not isinstance(variables, dict):
+        raise WorkflowError(f"{prefix}must be a table")
+    numbers: dict[str, float] = {}
+    for name, value in variables.items():
+        if not is_variable_name(name):
+            raise WorkflowError(f"{prefix}invalid name '{name}': expected {VARIABLE_NAME_SHAPE}")
+        if name in _CONDITION_WORDS:
+            raise WorkflowError(f"{prefix}invalid name '{name}': a condition reserves this name")
+        try:
+            numbers[name] = _parse_non_negative_duration(value)
+        except ValueError as error:
+            raise WorkflowError(f"{prefix}{name}: {error}") from error
+    return numbers
 
 
 def _collect_fanned_out(workflow_name: str, nodes: dict[str, NodeDefinition]) -> dict[str, str]:
@@ -601,25 +899,53 @@ def _validate_reset_and_transitions(
     for outcome in outcomes:
         if outcome not in transitions:
             fail(f"missing a transition for outcome '{outcome}'")
-    for transition_key, target in transitions.items():
+    for transition_key, transition in transitions.items():
         if transition_key != LIMIT and transition_key not in outcomes:
             fail(f"transition key '{transition_key}' is not an outcome of the node")
-        if target == ESCALATE:
-            if transition_key == LIMIT:
+        if isinstance(transition, str):
+            if transition == ESCALATE and transition_key == LIMIT:
                 fail(
                     f"'transitions.LIMIT': a LIMIT transition cannot target '{ESCALATE}';"
                     " omit it to escalate at the visit limit"
                 )
-            if "gate" in node_definition:
+            if transition == ESCALATE and "gate" in node_definition:
                 fail(
                     f"'transitions.{transition_key}': a gate node cannot transition to '{ESCALATE}'"
                 )
-        elif target != END and target not in nodes:
-            fail(f"transition target '{target}' does not exist")
-        if target in fanned_out_by:
-            fail(
-                f"transition target '{target}' is fanned out by map node '{fanned_out_by[target]}'"
-            )
+            _validate_target("", transition, nodes, fanned_out_by, fail)
+            continue
+        if transition_key == LIMIT:
+            fail("'transitions.LIMIT' must be a target string")
+        entry_tables = cast(list[dict[str, str]], transition)
+        for entry_number, entry_table in enumerate(entry_tables, start=1):
+            entry_prefix = f"'transitions.{transition_key}': transition entry {entry_number}: "
+            if "to" not in entry_table:
+                fail(f"{entry_prefix}missing 'to'")
+            is_last_entry = entry_number == len(entry_tables)
+            if not is_last_entry and "when" not in entry_table:
+                fail(f"{entry_prefix}every transition entry but the last holds 'when'")
+            if is_last_entry and "when" in entry_table:
+                fail(f"{entry_prefix}the last transition entry holds no 'when'")
+            if entry_table["to"] == ESCALATE and "gate" in node_definition:
+                fail(f"{entry_prefix}a gate node cannot transition to '{ESCALATE}'")
+            _validate_target(entry_prefix, entry_table["to"], nodes, fanned_out_by, fail)
+
+
+def _validate_target(
+    message_prefix: str,
+    target: str,
+    nodes: dict[str, NodeDefinition],
+    fanned_out_by: dict[str, str],
+    fail: Callable[[str], NoReturn],
+) -> None:
+    """Check that a target is END, ESCALATE, or a node that no map node fans out."""
+    if target not in (END, ESCALATE) and target not in nodes:
+        fail(f"{message_prefix}transition target '{target}' does not exist")
+    if target in fanned_out_by:
+        fail(
+            f"{message_prefix}transition target '{target}' is fanned out by map node"
+            f" '{fanned_out_by[target]}'"
+        )
 
 
 def _validate_node(
