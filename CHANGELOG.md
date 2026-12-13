@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v6.0.3 (2026-12-13)
+
+### Bug Fixes
+
+- Open the Orca viewer in a terminal tab from an Orca chat
+  ([`6f492b3`](https://github.com/sylmarien/workgraph/commit/6f492b37d2ea3263ca9156e080d51227ea5b8a43))
+
+
 ## v6.0.2 (2026-12-13)
 
 ### Bug Fixes
