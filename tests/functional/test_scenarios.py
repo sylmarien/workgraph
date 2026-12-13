@@ -572,10 +572,10 @@ END · spent Ns
     )
 
 
-def test_a_soft_time_limit_stops_the_run_before_the_next_entry_and_a_time_grant_ends_it(
+def test_a_soft_time_limit_stops_the_run_before_the_next_entry_and_an_add_ends_it(
     project: Path,
 ) -> None:
-    """S9: The soft limit stops the run before `wait#2`, and a time grant lets the run reach `END`."""
+    """S9: The soft limit stops the run before `wait#2`, and an add lets the run reach `END`."""
     write_workflow(project, "soft")
     stop_message = "node 'wait': soft time limit of 0.1 s reached\n"
 
@@ -599,10 +599,9 @@ soft limit: 0.1 s
 """,
     )
     assert_cli_call(
-        run_workgraph(project, "resume", "--add-time", "10s"),
+        run_workgraph(project, "resume", "--add", "budget.time_soft=10s"),
         0,
         """\
-wait: pass
 wait: pass
 wait: pass
 END · spent Ns
@@ -611,10 +610,10 @@ END · spent Ns
     assert_cli_call(run_workgraph(project, "status"), 0, "END · spent Ns\n")
 
 
-def test_a_hard_time_limit_cancels_the_node_run_and_a_time_grant_ends_the_run(
+def test_a_hard_time_limit_cancels_the_node_run_and_an_add_ends_the_run(
     project: Path,
 ) -> None:
-    """S10: The hard limit cancels `wait#1`, and a time grant lets `wait#2` run and reach `END`."""
+    """S10: The hard limit cancels `wait#1`, and an add lets `wait#2` run and reach `END`."""
     write_workflow(project, "hard")
     stop_message = "node 'wait': hard time limit of 0.3 s reached\n"
 
@@ -662,7 +661,7 @@ failure: {stop_message}
 """,
     )
     assert_cli_call(
-        run_workgraph(project, "resume", "--add-time", "10s"),
+        run_workgraph(project, "resume", "--add", "budget.time_hard=10s"),
         0,
         """\
 wait: pass
@@ -672,10 +671,10 @@ END · spent Ns
     assert_cli_call(run_workgraph(project, "status"), 0, "END · spent Ns\n")
 
 
-def test_a_cost_limit_stops_the_run_before_the_next_node_and_a_cost_grant_ends_it(
+def test_a_cost_limit_stops_the_run_before_the_next_node_and_an_add_ends_it(
     project: Path, fake_claude: None
 ) -> None:
-    """S11: The cost of `plan#1` stops the run before `build`, and a cost grant lets it reach `END`."""
+    """S11: The cost of `plan#1` stops the run before `build`, and an add lets it reach `END`."""
     write_workflow(project, "cost_with_time_limit")
     queue_responses(
         project,
@@ -706,7 +705,7 @@ cost limit: 1 USD
 """,
     )
     assert_cli_call(
-        run_workgraph(project, "resume", "--add-cost", "1"),
+        run_workgraph(project, "resume", "--add", "budget.cost=1"),
         0,
         """\
 build: done
@@ -1356,5 +1355,129 @@ h
 END
 
 run: agents "input" · spent Ns · $0.80 · END
+""",
+    )
+
+
+def test_a_stopped_run_keeps_its_limits_and_variables_after_an_edit_and_an_add_raises_the_soft_limit(
+    project: Path,
+) -> None:
+    """S21: An edit of the file changes no value of the stopped run, and an add raises its limit."""
+    write_workflow(project, "sleep_chain")
+
+    # The mask of durations replaces a limit too, so the texts that hold a limit stay unmasked.
+    first_run = run_workgraph(project, "run", "sleep_chain", "issue #9")
+    assert first_run.returncode == 5
+    assert mask_durations(first_run.stdout) == "a: pass\nb: budget\nbudget at b · spent Ns\n"
+    assert first_run.stderr == "node 'b': soft time limit of 1 s reached\n"
+    write_workflow(
+        project,
+        "sleep_chain",
+        {"budget.time_soft": "1h", "variables": {"rounds": 7, "extra": 3}},
+    )
+    refused_resume = run_workgraph(project, "resume")
+    assert (refused_resume.returncode, refused_resume.stdout) == (1, "")
+    assert refused_resume.stderr == (
+        "the run is at or past its soft time limit of 1 s;"
+        " pass --add budget.time_soft=<duration> to resume\n"
+    )
+    raised_resume = run_workgraph(project, "resume", "--add", "budget.time_soft=2")
+    assert raised_resume.returncode == 5
+    assert mask_durations(raised_resume.stdout) == "b: pass\nc: budget\nbudget at c · spent Ns\n"
+    assert raised_resume.stderr == "node 'c': soft time limit of 3 s reached\n"
+    status = run_workgraph(project, "status")
+    assert_cli_call(
+        status,
+        0,
+        """\
+budget at c · spent Ns
+node 'c': soft time limit of N s reached
+spent time: N s
+soft limit: N s
+variable rounds: 1
+variable extra: 3
+""",
+    )
+    status_lines = status.stdout.splitlines()
+    assert [status_lines[1], status_lines[3]] == [
+        "node 'c': soft time limit of 3 s reached",
+        "soft limit: 3 s",
+    ]
+
+
+def test_a_condition_routes_review_back_to_implement_and_the_views_show_the_changed_variable(
+    project: Path, home: Path
+) -> None:
+    """S22: A transition entry lowers `max_rounds`, so the second `review` routes to `END`."""
+    write_workflow(
+        project,
+        "routed",
+        {
+            "nodes.review.transitions.fail": [
+                {
+                    "when": "implement.visits < max_rounds",
+                    "to": "implement",
+                    "sub": {"max_rounds": 1},
+                },
+                {"to": "END"},
+            ]
+        },
+    )
+    run_record = f"{home}/.workgraph/run-records/default/<run id>"
+
+    assert_cli_call(
+        run_workgraph(project, "run", "routed", "issue #9"),
+        0,
+        """\
+implement: pass
+review: fail
+implement: pass
+review: fail
+END · spent Ns
+""",
+    )
+    assert_cli_call(
+        run_workgraph(project, "show-journal"),
+        0,
+        """\
+<time>  run: routed "issue #9"
+<time>  implement#1: started
+<time>  implement#1: pass → review  Ns
+<time>  review#1: started
+<time>  review#1: fail → implement  Ns  max_rounds=2
+<time>  implement#2: started
+<time>  implement#2: pass → review  Ns
+<time>  review#2: started
+<time>  review#2: fail → END  Ns
+<time>  END · spent Ns
+""",
+    )
+    assert_cli_call(
+        run_workgraph(project, "show-node", "review#1"),
+        0,
+        f"""\
+review#1
+started  <time>
+ended    <time>  Ns
+cost     $0.00  spent $0.00
+
+── input ──
+issue #9
+
+── stdout ──
+(empty)
+
+── stderr ──
+(empty)
+
+── outcome ──
+fail → implement  max_rounds=2
+
+── handoff ──
+false
+exit 1
+{run_record}/review#1.stdout
+{run_record}/review#1.stderr
+
 """,
     )

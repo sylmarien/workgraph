@@ -38,6 +38,7 @@ VARIABLE_NAME_SHAPE = (
 )
 VARIABLE_VALUE_SHAPE = f"a string without a NUL character or a {{ source }} table whose source is {VARIABLE_NAME_SHAPE}"
 NON_EMPTY_TABLE_SHAPE = "a non-empty table"
+TRANSITION_SHAPE = "a target string or a non-empty list of transition entries"
 
 
 def _is_non_empty_string(value: object) -> bool:
@@ -79,6 +80,12 @@ def _is_variable_value(value: object) -> bool:
 
 def _is_non_empty_table(value: object) -> bool:
     return isinstance(value, dict) and len(value) > 0
+
+
+def _is_transition(value: object) -> bool:
+    if isinstance(value, list):
+        return len(value) > 0 and all(isinstance(item, dict) for item in value)
+    return isinstance(value, str)
 
 
 def _is_slot_list(value: object) -> bool:
@@ -168,6 +175,7 @@ _SHAPE_CHECKS: dict[str, Callable[[object], bool]] = {
     VARIABLE_NAME_SHAPE: is_variable_name,
     VARIABLE_VALUE_SHAPE: _is_variable_value,
     NON_EMPTY_TABLE_SHAPE: _is_non_empty_table,
+    TRANSITION_SHAPE: _is_transition,
     SANDBOXING_SHAPE: lambda value: value in ("podman", "none"),
     SELINUX_SHAPE: lambda value: value in ("confined", "disabled"),
     MOUNT_MODE_SHAPE: lambda value: value in ("ro", "rw"),

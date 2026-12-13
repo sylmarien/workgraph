@@ -2061,17 +2061,18 @@ def test_an_interrupted_stop_renders_its_own_spent_amounts(dev_project: Path) ->
     assert stderr_text == ""
 
 
-def test_a_resume_without_a_decision_lists_its_grants(dev_project: Path) -> None:
+def test_a_resume_line_ends_with_each_changed_value(dev_project: Path) -> None:
+    changed_values = {"budget.cost": 15.0, "test.visits": 0}
     write_record(
         dev_project,
-        [*FAILED_EVENTS, build_event("resume", 400, add_time=300.0, add_cost=0.5)],
+        [*FAILED_EVENTS, build_event("resume", 400, changed_values=changed_values)],
         {"checks"},
     )
     write_state(dev_project, node="plan", spent_time=30, spent_cost=0.4213)
     stdout_text, stderr_text = render_view_lines(show_journal(dev_project, False, False))
     assert stdout_text == (
         FAILED_JOURNAL_OUTPUT
-        + """2026-08-31T12:06:40+02:00  resumed  +5m00s  +$0.50
+        + """2026-08-31T12:06:40+02:00  resumed  budget.cost=15  test.visits=0
                            interrupted at plan · spent 30s · $0.42
 """
     )
@@ -2238,7 +2239,7 @@ def test_with_nodes_prints_an_interrupted_node_run_output_before_the_resume_line
         dev_project,
         [
             *PLAN_1_STARTED_EVENTS,
-            build_event("resume", 40, add_time=300.0),
+            build_event("resume", 40, changed_values={"budget.time_soft": 330.0}),
             build_start_event("plan#2", 40, kind="agent", harness="claude"),
         ],
         {"checks"},
@@ -2252,7 +2253,7 @@ def test_with_nodes_prints_an_interrupted_node_run_output_before_the_resume_line
 [workgraph#] 2026-08-31T12:00:01+02:00  plan#1: started
 [plan#1] Working.
 [plan#1] {"type": "assis
-[workgraph#] 2026-08-31T12:00:40+02:00  resumed  +5m00s
+[workgraph#] 2026-08-31T12:00:40+02:00  resumed  budget.time_soft=330
 [workgraph#] 2026-08-31T12:00:40+02:00  plan#2: started
 [workgraph#]                            running plan#2 1m20s… · spent 0s
 """
@@ -2329,7 +2330,7 @@ def test_show_journal_colors_its_lines_on_a_terminal(dev_project: Path) -> None:
         "\x1b[38;5;248m2026-08-31T12:01:40+02:00  \x1b[0m"
         "\x1b[1;33mparked at ship: Ship it?\x1b[0m\x1b[1;38;5;248m · spent 1m39s · $1.02\x1b[0m\n"
         "\x1b[38;5;248m2026-08-31T12:03:20+02:00  \x1b[0m"
-        "\x1b[31mship: reject\x1b[0m\x1b[38;5;248m  +$1.00\x1b[0m\n"
+        "\x1b[31mship: reject\x1b[0m\x1b[38;5;248m  budget.cost=2\x1b[0m\n"
         "\x1b[38;5;248m2026-08-31T12:03:20+02:00  \x1b[0m\x1b[38;5;248mplan#3: started\x1b[0m\n"
         "\x1b[38;5;248m2026-08-31T12:03:50+02:00  \x1b[0m"
         "plan#3: done → checks\x1b[38;5;248m  30s\x1b[0m\x1b[38;5;248m  $0.50\x1b[0m\n"
@@ -2685,6 +2686,70 @@ def test_an_end_row_shows_the_head_range_when_the_heads_differ(
     )
     stdout_text, stderr_text = render_view_lines(show_journal(dev_project, False, False))
     assert stdout_text == expected_output
+    assert stderr_text == ""
+
+
+def test_an_end_line_ends_with_each_changed_value_after_the_duration_the_cost_and_the_head_range(
+    dev_project: Path,
+) -> None:
+    write_record(
+        dev_project,
+        [
+            ENDED_EVENTS[0],
+            build_start_event("plan#1", 1, kind="agent", harness="claude", head="a" * 40),
+            build_end_event(
+                "plan#1",
+                31,
+                outcome="done",
+                target="checks",
+                cost=0.42,
+                spent_time=30,
+                spent_cost=0.42,
+                head="b" * 40,
+                changed_values={"test.visits": 0, "rounds": 2.5},
+            ),
+            build_event(
+                "stop",
+                31,
+                reason="failure",
+                node="plan",
+                spent_time=30,
+                spent_cost=0.42,
+                message="node 'plan': agent reported an error",
+            ),
+        ],
+        {"checks"},
+    )
+    stdout_text, stderr_text = render_view_lines(show_journal(dev_project, False, False))
+    assert stdout_text == (
+        '2026-08-31T12:00:00+02:00  run: observed "issue #5"\n'
+        "2026-08-31T12:00:01+02:00  plan#1: started\n"
+        "2026-08-31T12:00:31+02:00  plan#1: done → checks  30s  $0.42  aaaaaaa..bbbbbbb"
+        "  test.visits=0  rounds=2.5\n"
+        "2026-08-31T12:00:31+02:00  failure at plan · spent 30s · $0.42\n"
+    )
+    assert stderr_text == ""
+
+
+def test_the_outcome_section_of_show_node_ends_with_each_changed_value(dev_project: Path) -> None:
+    write_record(
+        dev_project,
+        [
+            ENDED_EVENTS[0],
+            build_start_event("plan#1", 1, kind="agent", harness="claude"),
+            build_end_event(
+                "plan#1",
+                31,
+                outcome="fail",
+                target="implement",
+                cost=0.42,
+                changed_values={"max_rounds": 2.0},
+            ),
+        ],
+        {"checks"},
+    )
+    stdout_text, stderr_text = render_view_lines(show_node(dev_project, "plan#1", False))
+    assert read_section(stdout_text, "outcome") == "fail → implement  max_rounds=2\n"
     assert stderr_text == ""
 
 

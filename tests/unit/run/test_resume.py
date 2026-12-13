@@ -53,7 +53,14 @@ from tests.util.workflow_files import (
     write_workflow,
 )
 from workgraph.harness.harness import NodeFailure
-from workgraph.run import DecisionError, NothingToResume, Park, resume_run, run_workflow
+from workgraph.run import (
+    DecisionError,
+    NothingToResume,
+    Park,
+    RecordError,
+    resume_run,
+    run_workflow,
+)
 
 
 @pytest.fixture
@@ -525,7 +532,7 @@ def test_a_resume_after_an_escalation_or_an_interrupt_ends_the_prompt_with_the_i
     ]
 
 
-def test_a_resume_with_added_time_after_a_budget_stop_ends_the_prompt_with_the_instruction(
+def test_a_resume_with_an_add_on_the_soft_limit_after_a_budget_stop_ends_the_prompt_with_the_instruction(
     project: Path, fake_claude: None, capsys: pytest.CaptureFixture[str]
 ) -> None:
     write_workflow(project, "soft_handoff")
@@ -538,13 +545,16 @@ def test_a_resume_with_added_time_after_a_budget_stop_ends_the_prompt_with_the_i
         handoff=["plan", "Split the work in two."],
     )
     queue_responses(project, build_outcome_response("done"))
-    resume_run(project, add_time=1, instruction="I")
+    resume_run(project, value_changes=[("add", "budget.time_soft", "1")], instruction="I")
     assert mask_durations(capsys.readouterr().out) == "build: done\nEND · spent Ns\n"
     assert read_node_run_file("build#1", "prompt", project) == (
         "input\n\nHandoff from plan:\nSplit the work in two.\n\nInstruction from the human:\nI"
     )
     [resume_event] = read_project_journal_events(project, "resume")
-    assert (resume_event["add_time"], resume_event["instruction"]) == (1, "I")
+    assert (resume_event["changed_values"], resume_event["instruction"]) == (
+        {"budget.time_soft": 1.1},
+        "I",
+    )
 
 
 def test_the_fallback_of_a_resumed_spawn_ends_its_prompt_with_the_instruction(
@@ -877,7 +887,7 @@ def test_the_fallback_event_omits_the_agent_error_message_that_the_failure_of_th
     state = read_project_state(project)
     assert state["stopped"] == "failure"
     assert state["reason"] == failure_message
-    assert state["visits"] == {"plan": 2}
+    assert state["visits"] == {"plan": 1}
     assert state["sessions"] == {"plan": "copilot-session-1"}
 
 
@@ -1110,7 +1120,7 @@ def test_an_interruption_during_an_outcome_request_after_a_fallback_stores_the_f
     state = read_project_state(project)
     assert (state["stopped"], state["node"]) == ("interrupted", "plan")
     assert state["handoff"] == ["plan", "Again."]
-    assert state["visits"] == {"plan": 2}
+    assert state["visits"] == {"plan": 1}
     assert state["spent_cost"] == 0.5
     assert state["sessions"] == {"plan": "s2"}
     assert state["session_costs"] == {"plan": 0.7}
@@ -1615,3 +1625,53 @@ def test_a_cut_fanned_out_node_run_is_resumed_from_the_agent_session_it_resumed(
     )
     assert read_resumed_sessions(project) == ["lint-1"]
     assert find_event(project, "lint#3", "start")["session"] == "lint-1"
+
+
+@pytest.mark.parametrize("missing_key", ["budget", "variables"])
+def test_resume_refuses_a_run_state_that_predates_the_current_format(
+    project: Path, capsys: pytest.CaptureFixture[str], missing_key: str
+) -> None:
+    write_workflow(project, "broken_after_test")
+    write_previous_run(project, "broken_after_test", "broken", "failure")
+    state = read_project_state(project)
+    del state[missing_key]
+    (project / STATE_FILE).write_text(json.dumps(state))
+    entries_before = read_run_state_and_run_records_bytes(project)
+    with pytest.raises(RecordError) as error_info:
+        resume_run(project)
+    assert str(error_info.value) == (
+        f"the run state at {project}/.workgraph/run-state/state.json predates the current format;"
+        " start a new run with workgraph run --discard"
+    )
+    assert read_run_state_and_run_records_bytes(project) == entries_before
+    assert capsys.readouterr() == ("", "")
+
+
+def test_resume_refuses_an_undeclared_name_with_the_option_and_the_name_and_changes_nothing(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "broken_after_test")
+    write_previous_run(project, "broken_after_test", "broken", "failure")
+    entries_before = read_run_state_and_run_records_bytes(project)
+    with pytest.raises(DecisionError) as error_info:
+        resume_run(project, value_changes=[("add", "max_rounds", "1")])
+    assert str(error_info.value) == (
+        "--add max_rounds: the workflow declares no variable 'max_rounds'"
+    )
+    assert read_run_state_and_run_records_bytes(project) == entries_before
+    assert capsys.readouterr() == ("", "")
+
+
+def test_resume_refuses_a_name_that_the_options_name_twice(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "broken_after_test")
+    write_previous_run(project, "broken_after_test", "broken", "failure")
+    entries_before = read_run_state_and_run_records_bytes(project)
+    with pytest.raises(DecisionError) as error_info:
+        resume_run(
+            project, value_changes=[("add", "budget.cost", "1"), ("sub", "budget.cost", "1")]
+        )
+    assert str(error_info.value) == "--sub budget.cost: the options name budget.cost twice"
+    assert read_run_state_and_run_records_bytes(project) == entries_before
+    assert capsys.readouterr() == ("", "")

@@ -560,9 +560,9 @@ The removal has this place:
 
 - `run` removes the leftover containers after the start check and before it
   creates the run record and wipes the run state directory.
-- `resume` removes them after the start check and after the grants of time and
-  cost, and before it builds the prepared mounts and writes the `resume` event.
-  A `resume` that a limit refuses removes no container.
+- `resume` removes them after the start check and after it applies `--add`,
+  `--sub`, and `--set`, and before it builds the prepared mounts and writes the
+  `resume` event. A `resume` that a limit refuses removes no container.
 
 `run` and `resume` append one `container_removed` event to the journal for each
 removed container, in removal order. `run` appends them after the `run` event,

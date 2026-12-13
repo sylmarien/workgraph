@@ -26,14 +26,14 @@
 - `workgraph resume` — resume the stopped run in the current directory at the
   node where it stopped. `--decision accept|reject` delivers a decision to a
   parked run. `reject` requires `--feedback "<text>"`; `accept` does not
-  take it. `--add-time <duration>` grants the run more time (see
-  [Time budget](workflow-files.md#time-budget)); `--add-cost <usd>` grants
-  it more cost (see [Cost budget](workflow-files.md#cost-budget)).
+  take it. `--add`, `--sub`, and `--set` change the limits, the variables, and
+  the visit counts of the run (see [Resume options](#resume-options)).
   `--instruction "<text>"` attaches free text to the resume. It works on
   every resume: with `--decision accept`, with `--decision reject --feedback`,
-  and with `--add-time` and `--add-cost`. A new instruction replaces a stored
+  and with `--add`, `--sub`, and `--set`. A new instruction replaces a stored
   one, and a resume without the option keeps it. `resume` refuses
-  `--instruction` when the transition of the decision targets `END`: it prints
+  `--instruction` when the decision routes to `END`, by its target string or by
+  its chosen [transition entry](workflow-files.md#transition-entries): it prints
   `the <decision> transition of gate '<gate>' targets END; drop --instruction`
   on stderr, exits 1, and changes nothing. After `resume` loads the workflow, it
   checks the argument lists of the agent nodes. When the directory is in no git
@@ -63,9 +63,9 @@
   A stopped or interrupted run then prints:
   - the stop message when the run recorded one;
   - the review material for a parked run;
-  - the spent time and each effective time limit;
-  - the spent cost and the effective cost limit when the workflow declares
-    one.
+  - the spent time and each current time limit;
+  - the spent cost and the current cost limit when the run has one;
+  - `variable <name>: <value>` for each variable of the run.
 - `workgraph show-node <node>#<n>` — review one node run of the run in the
   current directory; `<node>` alone names the node's last node run. The
   command reads only the state and the run record and needs no workflow file,
@@ -108,7 +108,9 @@
     order. It reads `(none)` without a denial and prints with `--raw`. Claude
     Code 2.1.269 reports the denials of a path rule. Other node runs print no
     such section.
-  - `outcome`: `<outcome> → <target>`; a map node run lists its children.
+  - `outcome`: `<outcome> → <target>`, then `<name>=<value>` for each value
+    that the transition entry of the node run changed; a map node run lists its
+    children.
   - `handoff`: the emitted handoff.
 
   The command waits up to 10 s for the start event of the node run it names,
@@ -158,14 +160,17 @@
   - `<node run>: <outcome> → <target>  <duration>`, then `$<cost>` for an
     agent node run; `<node run>: failure: <message>  <duration>`. Both end
     on `<start head>..<end head>`, seven characters each, when the node run's
-    `start` and `end` events both carry `head` and the two differ.
+    `start` and `end` events both carry `head` and the two differ. A node run
+    line then ends on `<name>=<value>` for each value that its transition entry
+    changed.
   - `<node>: LIMIT → <target>`
   - `<node run>: FALLBACK → fresh spawn  <error>` when a resumed spawn exits
     non-zero
   - `<node run>: OUTCOME REQUEST → same session  <error>` when a node run makes
     an [outcome request](workflow-files.md#agent-sessions)
-  - `<gate>: accept` or `<gate>: reject`, or `resumed`; then `+<time>` and
-    `+$<cost>` for the grants
+  - `<gate>: accept` or `<gate>: reject`, or `resumed`; then `<name>=<value>`
+    for each value that the resume changed, by an option or by the transition
+    entry of the decision
   - the stop line
 
   A fanned-out node run reads `<map>/<node run>`. Its `FALLBACK` line and its
@@ -259,7 +264,10 @@
   Ctrl-C or on an error, the terminal and its scrollback hold each row of the
   graph once and the header line once.
 - `workgraph viz <workflow>` — print the workflow graph. `--unicode`
-  (default), `--ascii`, or `--mermaid` for the mermaid source. The unicode and
+  (default), `--ascii`, or `--mermaid` for the mermaid source. The graph draws
+  one edge per transition entry of a list, labeled `<outcome>: <when>`, or
+  `<outcome>: otherwise` for the last
+  [transition entry](workflow-files.md#transition-entries). The unicode and
   ascii styles widen the diagram to the terminal width. `--theme <name>` picks
   one of termaid's color themes; `--help` lists them.
 - `workgraph list-workflows` — list every workflow `run` resolves, sorted by
@@ -486,8 +494,47 @@ outcome:
   diversion keep the instruction. The node run that the next resume or the
   diversion starts receives it.
 
-The first entry of every resume is a grace entry: it does not count toward
-the visit limit. A grace entry into an agent node resumes the node's latest
-agent session. A run at or past a limit of a budget resumes only with a
-grant (`--add-time`, `--add-cost`); otherwise `resume` refuses (exit 1) and
-changes nothing.
+The first entry of every resume is a grace entry: it skips the visit limit
+check, and its node run counts one visit when it ends. A grace entry into an
+agent node resumes the node's latest agent session. A run at or past a limit
+of a budget resumes only when `--add` or `--set` raises the limit above the
+spent amount; otherwise `resume` refuses (exit 1) and changes nothing.
+
+## Resume options
+
+`workgraph resume --add <name>=<amount>`, `--sub <name>=<amount>`, and
+`--set <name>=<amount>` change the current values that the run state holds.
+`add` adds the amount, `sub` subtracts it, and `set` replaces the value with
+it. Each option repeats, and `resume` applies the options in command-line
+order. One command names a name once.
+
+| Name | Value | Amount |
+| --- | --- | --- |
+| `budget.time_soft`, `budget.time_hard` | a time limit that the workflow declares | a number of seconds or a duration string |
+| `budget.cost` | the cost limit that the workflow declares | a number of USD |
+| `<node>.visits` | the visit count of a node that no map node fans out | a whole number |
+| `<name>` | a variable of the workflow | a number or a duration string |
+
+Each amount is finite and at least 0. A `sub` on a visit count stops at 0. A
+limit and a variable can go below 0.
+
+`resume` keeps the current limits and variables of the run state before it
+applies the options. It adds a declared one that the run state lacks at its
+declared value, and it drops one that the workflow file does not declare.
+
+`resume` refuses each of these cases: it prints the message on stderr, exits
+1, and changes nothing.
+
+- `--<operation> <name>: <reason>`, for a name that the workflow does not
+  declare or an amount that does not fit the name
+- `--<operation> <name>: the options name <name> twice`
+- One line per limit that the spent amount reaches after the options and, at a
+  decision, after the chosen transition entry:
+  - `the run is at or past its soft time limit of <n> s; pass --add budget.time_soft=<duration> to resume`
+  - `the run is at or past its hard time limit of <n> s; pass --add budget.time_hard=<duration> to resume`
+  - `the run is at or past its cost limit of <n> USD; pass --add budget.cost=<usd> to resume`
+- `the run state at <path> predates the current format; start a new run with workgraph run --discard`,
+  when the run state holds no `budget` or no `variables`
+
+A value without `=` is a usage error:
+`invalid value '<value>': expected <name>=<amount>`.

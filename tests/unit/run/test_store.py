@@ -643,6 +643,8 @@ def test_map_all_passes_when_every_fanned_out_node_passes(
         "input": "input",
         "node": "END",
         "visits": {"checks": 1},
+        "budget": {},
+        "variables": {},
         "node_runs": {"checks": 1, "lint": 1, "typecheck": 1},
         "spent_time": ANY_SPENT_SECONDS,
         "spent_cost": 0,
@@ -837,7 +839,7 @@ def test_resume_reruns_the_entire_fan_out(
         "escalation at checks · spent Ns",
     ]
     assert captured.err == ""
-    assert read_project_state()["visits"] == {"checks": 2}
+    assert read_project_state()["visits"] == {"checks": 3}
 
 
 def test_map_delivers_its_incoming_handoff_to_fanned_out_nodes(

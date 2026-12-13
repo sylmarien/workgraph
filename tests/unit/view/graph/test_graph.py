@@ -353,11 +353,15 @@ def test_a_run_interrupted_before_its_state_names_the_start_node(dev_project: Pa
     )
 
 
-def test_a_grant_only_resume_draws_a_resumed_edge(dev_project: Path) -> None:
+def test_a_resume_that_only_changes_values_draws_a_resumed_edge(dev_project: Path) -> None:
     budget_stop = BUDGET_STOP_EVENT
     write_record(
         dev_project,
-        [*LIMITED_EVENTS, budget_stop, build_event("resume", 400, add_cost=1.0)],
+        [
+            *LIMITED_EVENTS,
+            budget_stop,
+            build_event("resume", 400, changed_values={"budget.cost": 2.0}),
+        ],
         {"checks"},
     )
     write_state(dev_project, node="ship", spent_time=99, spent_cost=1.0213)

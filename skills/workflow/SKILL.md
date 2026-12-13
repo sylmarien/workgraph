@@ -74,15 +74,16 @@ passed verbatim as one argument.
      `workgraph resume --decision reject --feedback "<text>"`. Use the same
      `--directory`.
    - 5 (budget stop): the stop line `budget at <node>` and the error line
-     that names the limit; offer to run `workgraph resume` with a grant,
-     `--add-time <duration>` or `--add-cost <usd>`, and the same
+     that names the limit; offer to run `workgraph resume` with
+     `--add budget.<limit>=<amount>` for that limit and the same
      `--directory`.
    - 130 (interrupted): report the interrupted node and offer to run
      `workgraph resume` with the same `--directory`.
-   - 1: the error line. A resume can exit 1 with the error line
-     `the run is at or past its <soft|hard> time limit of <n> s; pass
-     --add-time to resume`. Report the error line and offer to run
-     `workgraph resume --add-time <duration>` with the same `--directory`.
+   - 1: the error line. A resume can exit 1 with one error line per limit,
+     `the run is at or past its <soft time|hard time|cost> limit of <n>
+     <s|USD>; pass --add budget.<limit>=<duration|usd> to resume`. Report
+     each error line and offer to run `workgraph resume` with one
+     `--add budget.<limit>=<amount>` per line and the same `--directory`.
      When the error line is `a run is stopped at <node>; resume it, or pass
      --discard to start a new run`, relay it. Offer
      `workgraph run --discard <workflow> "<input>"` or `workgraph resume`,

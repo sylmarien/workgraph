@@ -71,18 +71,25 @@ from workgraph.user_configuration import (
     load_user_configuration,
 )
 from workgraph.workflow import (
+    COMPARISON_OPERATORS,
     END,
     ESCALATE,
     LIMIT,
+    SPENT_AMOUNT_NAMES,
+    Comparison,
     NodeDefinition,
+    TransitionEntry,
+    ValueChange,
     WorkflowDefinition,
     WorkflowError,
     describe_missing_agent_definition,
     find_agent_definition_file,
     find_node_kind,
     load_workflow,
+    parse_value_change,
     resolve_access,
     resolve_agent_settings,
+    split_value_name,
 )
 
 _RUN_STATE_DIR = Path(".workgraph") / "run-state"
@@ -104,7 +111,6 @@ _CATATONIT_EXEC_FAILURE_MARKER = "failed to exec pid1: "
 # The exit codes of podman on its own errors, and the prefix of its stderr line.
 _PODMAN_ERROR_EXIT_CODES = (125, 126, 127)
 _PODMAN_ERROR_LINE_PREFIX = "Error: "
-_SPENT_AMOUNT_KEYS = ("spent_time", "spent_cost")
 _OUTCOME_REQUEST_MESSAGE = (
     "workgraph received no outcome from your last run of this node. "
     "Either your last message was not the outcome report, "
@@ -162,13 +168,12 @@ class _NodeRunResult:
 
 @dataclass(frozen=True)
 class _RunContext:
-    """The workflow, the run state, the target directory, the run record, the hard limit, and the configuration."""
+    """The workflow, the run state, the target directory, the run record, and the configuration."""
 
     workflow: WorkflowDefinition
     state: dict[str, Any]
     directory: Path
     run_record: Path
-    hard_time_limit: float | None
     user_configuration: UserConfiguration
 
 
@@ -242,6 +247,8 @@ def run_workflow(
         "input": run_input,
         "node": workflow["start"],
         "visits": {},
+        "budget": dict(workflow["budget"]),
+        "variables": dict(workflow["variables"]),
     }
     user_configuration = _load_user_configuration_for_run(directory)
     with _lock(directory):
@@ -453,13 +460,19 @@ def _load_state(directory: Path) -> dict[str, Any]:
     """Read the state of a resumable run.
 
     _load_state raises NothingToResume when no state file exists or the run reached END.
-    _load_state raises RecordError for a malformed state file.
+    _load_state raises RecordError for a malformed state file, and for a state without budget or
+    variables.
     """
     state = read_state(directory)
     if state is None:
         raise NothingToResume(f"no run state at {directory / _STATE_FILE}; nothing to resume")
     if state["node"] == END:
         raise NothingToResume("the run reached END; nothing to resume")
+    if "budget" not in state or "variables" not in state:
+        raise RecordError(
+            f"the run state at {directory / _STATE_FILE} predates the current format;"
+            " start a new run with workgraph run --discard"
+        )
     return state
 
 
@@ -543,28 +556,27 @@ def echo(text: Text) -> None:
     Console(highlight=False).print(text, soft_wrap=True)
 
 
-def compute_time_limits(workflow: WorkflowDefinition, state: dict[str, Any]) -> dict[str, float]:
-    """Return the effective soft and hard limits: each declared limit plus the grants."""
-    added_time = state.get("added_time", 0)
-    budget = workflow["budget"]
-    declared_limits = {"soft": budget.get("time_soft"), "hard": budget.get("time_hard")}
+def compute_time_limits(state: dict[str, Any]) -> dict[str, float]:
+    """Return the current soft and hard limits of the run state."""
+    budget = state.get("budget", {})
     return {
-        kind: limit + added_time for kind, limit in declared_limits.items() if limit is not None
+        limit_kind: budget[f"time_{limit_kind}"]
+        for limit_kind in ("soft", "hard")
+        if f"time_{limit_kind}" in budget
     }
 
 
-def compute_cost_limit(workflow: WorkflowDefinition, state: dict[str, Any]) -> float | None:
-    """Return the effective cost limit: the declared limit plus the grants; None when undeclared."""
-    limit = workflow["budget"].get("cost")
-    return None if limit is None else limit + state.get("added_cost", 0)
+def compute_cost_limit(state: dict[str, Any]) -> float | None:
+    """Return the current cost limit of the run state, or None without one."""
+    cost_limit: float | None = state.get("budget", {}).get("cost")
+    return cost_limit
 
 
 def resume_run(
     directory: Path,
     decision: str | None = None,
     feedback: str | None = None,
-    add_time: float | None = None,
-    add_cost: float | None = None,
+    value_changes: Sequence[tuple[str, str, str]] = (),
     instruction: str | None = None,
 ) -> None:
     """Resume the stopped run from its saved state.
@@ -575,15 +587,21 @@ def resume_run(
     stop, or an interrupt, the run enters the stopped node with the undelivered
     handoff. After a park, the run follows the gate's
     transition for the decision instead: accept forwards the pending handoff,
-    reject delivers the feedback as JSON. Every resume causes a grace entry: the
-    entry does not count toward the visit limit.
-    add_time grants seconds to every declared time limit and add_cost grants
-    USD to the declared cost limit; grants accumulate. instruction stores a
+    reject delivers the feedback as JSON. A decision counts one visit of the gate.
+    Every resume causes a grace entry: the entry skips the visit limit check.
+    The run state keeps the current values of the limits, the variables, and the
+    visit counts. The resume adds a newly declared limit or variable at its
+    declared value and drops an undeclared one. value_changes holds the add, sub,
+    and set options, each an operation, a name, and an amount text, which the
+    resume applies in order. instruction stores a
     text in the run state and in the resume event; it replaces a stored
     instruction, and a resume without it keeps the stored one. resume_run raises
-    DecisionError when the flags do not fit the run, when instruction goes with a
+    DecisionError when the flags do not fit the run, when a value change names an
+    undeclared name, holds an amount that does not fit it, or names a name twice,
+    when instruction goes with a
     decision whose transition targets END, or when a spent amount is
-    at or past an effective limit after the grants. resume_run raises
+    at or past a current limit after the value changes. resume_run raises
+    RecordError for a run state without budget or variables, and
     UserConfigurationError for an invalid configuration file before the lock.
     With sandboxing "podman", a missing podman on PATH raises SandboxingError before the
     lock, and a failed start check raises SandboxingError before the resume event and
@@ -607,15 +625,29 @@ def resume_run(
         current_node = state["node"]
         stop_reason = state.get("stopped")
         _check_decision(current_node, stop_reason == "gate", decision, feedback)
-        _check_instruction(workflow, current_node, decision, instruction)
+        _sync_declared_values(workflow, state)
+        if decision is not None:
+            _count_visit(state, current_node)
+        changed_values = _apply_value_changes(
+            state, _parse_resume_value_changes(workflow, value_changes)
+        )
+        target = None
+        if decision is not None:
+            chosen_entry = _choose_transition_entry(
+                state, workflow["nodes"][current_node]["transitions"][decision]
+            )
+            changed_values.update(_apply_value_changes(state, chosen_entry.value_changes))
+            target = chosen_entry.target
+        _check_limits_at_resume(state)
+        _check_instruction(current_node, decision, instruction, target)
         user_configuration, skipped_mounts, skipped_variables = _check_start_when_sandboxed(
             state["workflow"], workflow, user_configuration, directory
         )
-        resume_event: dict[str, Any] = {
-            **_grant_time(workflow, state, add_time),
-            **_grant_cost(workflow, state, add_cost),
-            **_apply_decision(workflow, state, current_node, decision, feedback),
-        }
+        resume_event: dict[str, Any] = dict(
+            _apply_decision(state, current_node, decision, feedback, target)
+        )
+        if changed_values:
+            resume_event["changed_values"] = changed_values
         if instruction is not None:
             state["instruction"] = instruction
             resume_event["instruction"] = instruction
@@ -633,49 +665,125 @@ def resume_run(
         )
 
 
-def _grant_time(
-    workflow: WorkflowDefinition, state: dict[str, Any], add_time: float | None
-) -> dict[str, float]:
-    """Add the time grant to the state, then refuse a resume that stays at or past a time limit."""
-    resume_event: dict[str, float] = {}
-    if add_time is not None:
-        if not compute_time_limits(workflow, state):
-            raise DecisionError("the workflow declares no time limit; drop --add-time")
-        state["added_time"] = state.get("added_time", 0) + add_time
-        resume_event["add_time"] = add_time
-    for limit_kind, limit in compute_time_limits(workflow, state).items():
-        if state.get("spent_time", 0) >= limit:
-            raise DecisionError(
-                f"the run is at or past its {limit_kind} time limit of {limit:g} s;"
-                " pass --add-time to resume"
-            )
-    return resume_event
+def _sync_declared_values(workflow: WorkflowDefinition, state: dict[str, Any]) -> None:
+    """Hold in the run state each declared limit and variable, at its current else declared value."""
+    declared_tables = {
+        "budget": cast(dict[str, float], workflow["budget"]),
+        "variables": workflow["variables"],
+    }
+    for table_name, declared_values in declared_tables.items():
+        current_values = state[table_name]
+        state[table_name] = {
+            name: current_values.get(name, declared_value)
+            for name, declared_value in declared_values.items()
+        }
 
 
-def _grant_cost(
-    workflow: WorkflowDefinition, state: dict[str, Any], add_cost: float | None
+def _parse_resume_value_changes(
+    workflow: WorkflowDefinition, value_changes: Sequence[tuple[str, str, str]]
+) -> list[ValueChange]:
+    """Return the value changes of the options; refuse a wrong one and a name named twice."""
+    parsed_changes: list[ValueChange] = []
+    for operation, name, amount in value_changes:
+        option = f"--{operation} {name}"
+        try:
+            parsed_change = parse_value_change(workflow, operation, name, amount)
+        except ValueError as error:
+            raise DecisionError(f"{option}: {error}") from None
+        if any(earlier_change.name == name for earlier_change in parsed_changes):
+            raise DecisionError(f"{option}: the options name {name} twice")
+        parsed_changes.append(parsed_change)
+    return parsed_changes
+
+
+def _locate_value(state: dict[str, Any], name: str) -> tuple[dict[str, float], str]:
+    """Return the dictionary that holds the value of the name, the state or a table, and its key."""
+    table_name, key = split_value_name(name)
+    return (state if table_name is None else state[table_name]), key
+
+
+def _read_value(state: dict[str, Any], name: str) -> float:
+    """Return the current value of a visit count, a limit, a variable, or a spent amount.
+
+    A node without a visit count and a run without a spent amount give 0.
+    """
+    table, key = _locate_value(state, name)
+    value: float = table.get(key, 0)
+    return value
+
+
+def _apply_value_changes(
+    state: dict[str, Any], value_changes: Sequence[ValueChange]
 ) -> dict[str, float]:
-    """Add the cost grant to the state, then refuse a resume that stays at or past the cost limit."""
-    resume_event: dict[str, float] = {}
-    if add_cost is not None:
-        if compute_cost_limit(workflow, state) is None:
-            raise DecisionError("the workflow declares no cost limit; drop --add-cost")
-        state["added_cost"] = state.get("added_cost", 0) + add_cost
-        resume_event["add_cost"] = add_cost
-    cost_limit = compute_cost_limit(workflow, state)
-    if cost_limit is not None and state.get("spent_cost", 0) >= cost_limit:
-        raise DecisionError(
-            f"the run is at or past its cost limit of {cost_limit:g} USD; pass --add-cost to resume"
+    """Apply each value change in order and return each changed name with its new value.
+
+    A sub stops a visit count at 0.
+    """
+    changed_values: dict[str, float] = {}
+    for value_change in value_changes:
+        current_value = _read_value(state, value_change.name)
+        match value_change.operation:
+            case "add":
+                new_value = current_value + value_change.amount
+            case "sub":
+                new_value = current_value - value_change.amount
+                if split_value_name(value_change.name)[0] == "visits":
+                    new_value = max(new_value, 0)
+            case _:
+                new_value = value_change.amount
+        table, key = _locate_value(state, value_change.name)
+        table[key] = new_value
+        changed_values[value_change.name] = new_value
+    return changed_values
+
+
+def _holds_condition(state: dict[str, Any], comparisons: tuple[Comparison, ...]) -> bool:
+    """Return whether every comparison holds for the current values of the run state."""
+    return all(
+        COMPARISON_OPERATORS[comparison.operator](
+            _read_value(state, comparison.value_name),
+            _read_value(state, comparison.threshold)
+            if isinstance(comparison.threshold, str)
+            else comparison.threshold,
         )
-    return resume_event
+        for comparison in comparisons
+    )
+
+
+def _choose_transition_entry(
+    state: dict[str, Any], transition: str | list[TransitionEntry]
+) -> TransitionEntry:
+    """Return the first transition entry whose condition holds; a target string is one entry."""
+    if isinstance(transition, str):
+        return TransitionEntry(transition, None, (), ())
+    # The last transition entry holds no comparison, so one entry always matches.
+    return next(entry for entry in transition if _holds_condition(state, entry.comparisons))
+
+
+def _check_limits_at_resume(state: dict[str, Any]) -> None:
+    """Refuse a resume whose spent amounts are at or past a current limit, with one line per limit."""
+    refusals = [
+        f"the run is at or past its {limit_kind} time limit of {limit:g} s;"
+        f" pass --add budget.time_{limit_kind}=<duration> to resume"
+        for limit_kind, limit in compute_time_limits(state).items()
+        if state.get("spent_time", 0) >= limit
+    ]
+    cost_limit = compute_cost_limit(state)
+    if cost_limit is not None and state.get("spent_cost", 0) >= cost_limit:
+        refusals.append(
+            f"the run is at or past its cost limit of {cost_limit:g} USD;"
+            " pass --add budget.cost=<usd> to resume"
+        )
+    if refusals:
+        raise DecisionError("\n".join(refusals))
 
 
 def _apply_decision(
-    workflow: WorkflowDefinition,
     state: dict[str, Any],
     node_name: str,
     decision: str | None,
     feedback: str | None,
+    target: str | None,
 ) -> dict[str, str | None]:
     """Move the state along the gate transition for the decision and return the event fields."""
     resume_event: dict[str, str | None] = {}
@@ -688,7 +796,7 @@ def _apply_decision(
                 node_name,
                 json.dumps({"received": received_text, "feedback": feedback}),
             ]
-        state["node"] = workflow["nodes"][node_name]["transitions"][decision]
+        state["node"] = target
     return resume_event
 
 
@@ -710,13 +818,9 @@ def _check_decision(
 
 
 def _check_instruction(
-    workflow: WorkflowDefinition, node_name: str, decision: str | None, instruction: str | None
+    node_name: str, decision: str | None, instruction: str | None, target: str | None
 ) -> None:
-    if (
-        instruction is not None
-        and decision is not None
-        and workflow["nodes"][node_name]["transitions"][decision] == END
-    ):
+    if instruction is not None and target == END:
         raise DecisionError(
             f"the {decision} transition of gate '{node_name}' targets END; drop --instruction"
         )
@@ -761,9 +865,6 @@ def _run_nodes(
     stop_node: str,
 ) -> None:
     nodes = workflow["nodes"]
-    time_limits = compute_time_limits(workflow, state)
-    cost_limit = compute_cost_limit(workflow, state)
-    visits = state["visits"]
     current_node = state["node"]
     saved_handoff = state.get("handoff")
     handoff = (saved_handoff[0], saved_handoff[1]) if saved_handoff else None
@@ -771,14 +872,7 @@ def _run_nodes(
     state.setdefault("spent_cost", 0.0)
     state.setdefault("node_runs", {})
     diverted_nodes: set[str] = set()
-    run_context = _RunContext(
-        workflow,
-        state,
-        directory,
-        get_run_record(state),
-        time_limits.get("hard"),
-        user_configuration,
-    )
+    run_context = _RunContext(workflow, state, directory, get_run_record(state), user_configuration)
     while current_node != END:
         node_definition = nodes[current_node]
         if "gate" in node_definition:
@@ -791,11 +885,8 @@ def _run_nodes(
             current_node = limit_target
             continue
         diverted_nodes.clear()
-        _check_budget_limits(run_context, current_node, handoff, time_limits, cost_limit)
-        if grace_entry:
-            grace_entry = False
-        else:
-            visits[current_node] = visits.get(current_node, 0) + 1
+        _check_budget_limits(run_context, current_node, handoff)
+        grace_entry = False
         node_run_name, result = _run_node_and_add_spent_amounts(
             run_context, current_node, node_definition, handoff
         )
@@ -900,7 +991,7 @@ def _divert_at_visit_limit(
             " and its LIMIT transitions loop without running a node",
         )
     diverted_nodes.add(node_name)
-    limit_target = node_definition["transitions"][LIMIT]
+    limit_target = cast(str, node_definition["transitions"][LIMIT])
     _append_journal_event(run_context.run_record, "limit", node=node_name, target=limit_target)
     return limit_target
 
@@ -909,10 +1000,10 @@ def _check_budget_limits(
     run_context: _RunContext,
     node_name: str,
     handoff: tuple[str, str] | None,
-    time_limits: dict[str, float],
-    cost_limit: float | None,
 ) -> None:
-    """Stop the run when the spent time or the spent cost reaches a limit."""
+    """Stop the run when the spent time or the spent cost reaches its current limit."""
+    time_limits = compute_time_limits(run_context.state)
+    cost_limit = compute_cost_limit(run_context.state)
     for limit_kind in ("hard", "soft"):
         if limit_kind in time_limits and run_context.state["spent_time"] >= time_limits[limit_kind]:
             _stop_run_on_budget(
@@ -999,11 +1090,16 @@ def _end_node_run_and_find_target(
     result: _NodeRunResult,
 ) -> str:
     """End the node run and return the node the run enters next; an escalation stops the run."""
+    _count_visit(run_context.state, node_name)
     escalation = result.escalation
     if escalation is None:
         if result.outcome == node_definition["limits"].get("reset"):
-            run_context.state["visits"].pop(node_name, None)
-        target = node_definition["transitions"][result.outcome]
+            run_context.state["visits"][node_name] = 0
+        chosen_entry = _choose_transition_entry(
+            run_context.state, node_definition["transitions"][result.outcome]
+        )
+        changed_values = _apply_value_changes(run_context.state, chosen_entry.value_changes)
+        target = chosen_entry.target
         _end_node_run(
             run_context,
             node_run_name,
@@ -1014,6 +1110,7 @@ def _end_node_run_and_find_target(
             result.cost,
             result.session,
             target,
+            changed_values=changed_values,
         )
         if target != ESCALATE:
             return target
@@ -1039,6 +1136,11 @@ def _end_node_run_and_find_target(
         escalation.message,
         stop_line_node=escalation.node_name,
     )
+
+
+def _count_visit(state: dict[str, Any], node_name: str) -> None:
+    """Add one to the visit count of the node."""
+    state["visits"][node_name] = state["visits"].get(node_name, 0) + 1
 
 
 def _choose_next_handoff(
@@ -1105,7 +1207,7 @@ def _stop_run(
         "stop",
         reason=stop_reason,
         node=reported_node,
-        **{key: run_context.state[key] for key in _SPENT_AMOUNT_KEYS},
+        **{key: run_context.state[key] for key in SPENT_AMOUNT_NAMES},
         **({} if message is None else {"message": message}),
         **({} if question is None else {"question": question}),
     )
@@ -1319,14 +1421,16 @@ def _end_node_run(
     session: str | None,
     target: str | None = None,
     map_name: str | None = None,
+    changed_values: dict[str, float] | None = None,
 ) -> None:
     """Store the session and the slot handoff of the node run, then record its end with its progress line.
 
     A node with a store slot keeps its handoff there; a node run without a handoff, or whose
     outcome routes to ESCALATE, leaves the slot.
     end_fields holds the one key the event ends with: outcome, failure, or escalation. A fanned-out end
-    carries no spent amounts. The event carries session only when the node run has one, and
-    head, the SHA of HEAD, unless the node is a map node or the directory has no HEAD.
+    carries no spent amounts. The event carries session only when the node run has one,
+    changed_values only when the chosen transition entry changed a value, and head, the SHA of
+    HEAD, unless the node is a map node or the directory has no HEAD.
     """
     node_name = parse_node_name(node_run_name)
     writes_slot = "store" in node_definition and handoff is not None and target != ESCALATE
@@ -1339,7 +1443,7 @@ def _end_node_run(
                 run_context.state.setdefault("store", {})[node_definition["store"]] = handoff
             _save_state(run_context.state, run_context.directory)
     spent_amounts = (
-        {} if map_name is not None else {key: run_context.state[key] for key in _SPENT_AMOUNT_KEYS}
+        {} if map_name is not None else {key: run_context.state[key] for key in SPENT_AMOUNT_NAMES}
     )
     _record_event(
         run_context.run_record,
@@ -1353,6 +1457,7 @@ def _end_node_run(
         map=map_name,
         cost=cost,
         **({} if session is None else {"session": session}),
+        **({"changed_values": changed_values} if changed_values else {}),
         **spent_amounts,
         **_build_head_field(run_context.directory, node_definition),
     )
@@ -1549,7 +1654,7 @@ def _start_and_wait_for_spawn(
     This function runs in a thread other than the main thread, and it has no interrupt handler.
     The spawn stays in _SPAWNS_IN_PROGRESS: the caller removes it.
     """
-    hard_time_limit = run_context.hard_time_limit
+    hard_time_limit = run_context.state["budget"].get("time_hard")
     timeout = None if hard_time_limit is None else hard_time_limit - spent_time
     process = _start_spawn(
         run_context, node_run_name, command, env, prompt, container_name, pass_fds
@@ -1955,7 +2060,7 @@ def _run_fanned_out_node(
             spent_time,
         )
         end_fields: dict[str, Any] = {"outcome": result.outcome}
-        target = fanned_out_definition["transitions"].get(result.outcome)
+        target = cast(str | None, fanned_out_definition["transitions"].get(result.outcome))
         block_header = f"{fanned_out_node}: {result.outcome}"
         block_body = result.handoff
     except NodeFailure as error:

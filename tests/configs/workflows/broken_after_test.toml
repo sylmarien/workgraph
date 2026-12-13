@@ -1,0 +1,18 @@
+start = "test"
+
+[budget]
+cost = 5
+
+[nodes.test]
+command = "true"
+
+[nodes.test.transitions]
+pass = "broken"
+fail = "END"
+
+[nodes.broken]
+command = "workgraph-no-such-cmd"
+
+[nodes.broken.transitions]
+pass = "END"
+fail = "END"

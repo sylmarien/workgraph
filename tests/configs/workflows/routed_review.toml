@@ -1,0 +1,45 @@
+start = "review"
+
+[defaults]
+harness = "claude"
+
+[defaults.claude]
+model = "opus"
+effort = "high"
+
+[variables]
+review_cost = 20
+review_time = "1h"
+
+[nodes.review]
+agent = "reviewer"
+outcomes = ["approve", "changes"]
+
+[nodes.review.transitions]
+approve = "pr"
+changes = [
+  { when = "implement.visits < 3", to = "implement" },
+  { when = "spent_cost < review_cost and spent_time < review_time", to = "implement" },
+  { to = "summary" },
+]
+
+[nodes.implement]
+command = "true"
+
+[nodes.implement.transitions]
+pass = "review"
+fail = "END"
+
+[nodes.pr]
+command = "true"
+
+[nodes.pr.transitions]
+pass = "END"
+fail = "END"
+
+[nodes.summary]
+command = "true"
+
+[nodes.summary.transitions]
+pass = "END"
+fail = "END"

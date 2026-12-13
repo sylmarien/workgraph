@@ -1,0 +1,18 @@
+start = "raise"
+
+[budget]
+time_hard = 0.3
+
+[nodes.raise]
+command = "true"
+
+[nodes.raise.transitions]
+pass = [{ to = "wait", add = { budget.time_hard = 10 } }]
+fail = "END"
+
+[nodes.wait]
+command = "sleep 0.5"
+
+[nodes.wait.transitions]
+pass = "END"
+fail = "END"
