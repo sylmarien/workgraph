@@ -24,13 +24,15 @@ graph:
 - `wg-eco-pi` declares the same graph and models as `wg-eco`, with every agent
   node on Pi. Each Pi node declares the `pi` access group instead of `claude`,
   and the models carry the `anthropic/` provider prefix.
+- `wg-ds` declares the same graph as `wg`, with every agent node on Pi with
+  DeepSeek V4.1 Flash at `deepseek/deepseek-flash`.
 - `wg-amp` declares the same graph as `wg`, with every agent node on Amp. It
   runs every agent node on Sonnet 5.5 at `medium` effort.
 
 `acceptance-run` declares another graph. It runs an agent node, a command node,
 a gate node, and a map node of two agent nodes on Pi with Haiku 5.5.
 
-Each of the six workflows sets the `model` and the `effort` in the
+Each of the seven workflows sets the `model` and the `effort` in the
 [harness table](#harness-tables-and-argument-lists) of its harness. A node sets
 its own `model` or `effort` where it differs from the table. The workflows pass
 the tools and the permissions of their agent nodes in argument lists:
@@ -46,9 +48,9 @@ the tools and the permissions of their agent nodes in argument lists:
   `Bash, Read, Glob, Grep` for the other agent nodes. The `summary` node sets no
   `arguments`, so it takes the list of the harness table and passes no
   `--allowedTools`.
-- `wg-eco-pi` and `acceptance-run` set `arguments = ["--no-tools"]` in
-  `[defaults.pi]`. In `wg-eco-pi`, each agent node except `summary` sets
-  `arguments = ["--tools", "<tools>"]`: `<tools>` is
+- `wg-eco-pi`, `wg-ds`, and `acceptance-run` set `arguments = ["--no-tools"]`
+  in `[defaults.pi]`. In `wg-eco-pi` and `wg-ds`, each agent node except
+  `summary` sets `arguments = ["--tools", "<tools>"]`: `<tools>` is
   `read,bash,edit,write,grep,find,ls` for `diagnose` and `implement`, and
   `read,bash,grep,find,ls` for the other agent nodes. The `summary` node takes
   the list of the harness table and runs with no tools. In `acceptance-run`,
@@ -62,12 +64,13 @@ the tools and the permissions of their agent nodes in argument lists:
 - No workflow sets `resume_arguments`, so a resumed spawn takes the same items
   as a fresh spawn.
 
-The `claim` node runs first in `wg`, `wg-eco`, `wg-eco-opus`, `wg-eco-pi`, and
-`wg-amp`. When the run input names an issue without an assignee, it assigns the
-issue to the user of the `gh` token and sets the Status of the issue in the
-Project "Workgraph Kanban" to `In progress`. It leaves the Agent field empty. It
-changes nothing on an issue that has an assignee, and it skips a run input that
-names no issue. A failed `gh` command routes `blocked` to `ESCALATE`.
+The `claim` node runs first in `wg`, `wg-eco`, `wg-eco-opus`, `wg-eco-pi`,
+`wg-ds`, and `wg-amp`. When the run input names an issue without an
+assignee, it assigns the issue to the user of the `gh` token and sets the Status
+of the issue in the Project "Workgraph Kanban" to `In progress`. It leaves the
+Agent field empty. It changes nothing on an issue that has an assignee, and it
+skips a run input that names no issue. A failed `gh` command routes `blocked` to
+`ESCALATE`.
 
 A defect without a diagnosis passes through `diagnose` before `design`. The
 `reset-tree` node runs `git reset --hard && git clean -fd -e .workgraph/`
@@ -458,7 +461,8 @@ The loader refuses the workflow with one of these messages:
   same message for a gate node.
 
 The workflow `wg` of this repository declares the access below on its agent nodes, command
-nodes, and script nodes. `wg-eco` declares the same access as `wg`, and the
+nodes, and script nodes. `wg-eco` declares the same access as `wg`, `wg-eco-pi`
+and `wg-ds` declare it with `pi` in place of `claude`, and the
 [Documented catalog](sandboxing.md#documented-catalog) defines its names.
 
 | Node | Access |

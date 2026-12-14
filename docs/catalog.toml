@@ -138,7 +138,7 @@ hosts = ["api.anthropic.com", "platform.claude.com"]
 hosts = ["chatgpt.com", "auth.openai.com"]
 
 [networks.pi-hosts]
-hosts = ["api.anthropic.com", "console.anthropic.com"]
+hosts = ["api.anthropic.com", "console.anthropic.com", "api.deepseek.com"]
 
 # The hosts that a Copilot run contacted with an individual account. Copilot reaches the
 # `exp` host for its experiment configuration; a denied host is a `network_denied` event.
