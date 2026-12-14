@@ -863,7 +863,7 @@ node or an Amp node. An agent node with `harness = "copilot"` also needs
 | `system` | group: `usr` (`/usr`, `ro`), `etc-ssl` (`/etc/ssl`, `ro`), `etc-alternatives` (`/etc/alternatives`, `ro`) |
 | `claude` | group: `claude-home` (`~/.workgraph/claude-home`, `rw`, Claude home), `claude-install` (`~/.local/share/claude/versions`, `ro`), `claude-hosts` (`api.anthropic.com`, `platform.claude.com`) |
 | `codex` | group: `codex-home` (`~/.workgraph/codex-home`, `rw`, Codex home), `codex-install` (`~/.codex/packages/standalone/releases`, `ro`), `codex-hosts` (`chatgpt.com`, `auth.openai.com`) |
-| `pi` | group: `pi-home` (`~/.workgraph/pi-home`, `rw`, Pi home), `pi-bin` (`~/.pi/agent/bin`, `ro`), `pi-install` (`~/.pi/agent/install`, `ro`), `local-bin` (`~/.local/bin`, `ro`), `pi-hosts` (`api.anthropic.com`, `console.anthropic.com`) |
+| `pi` | group: `pi-home` (`~/.workgraph/pi-home`, `rw`, Pi home), `pi-bin` (`~/.pi/agent/bin`, `ro`), `pi-install` (`~/.pi/agent/install`, `ro`), `local-bin` (`~/.local/bin`, `ro`), `pi-hosts` (`api.anthropic.com`, `console.anthropic.com`, `api.deepseek.com`) |
 | `copilot` | group: `copilot-home` (`~/.workgraph/copilot-home`, `rw`, Copilot home), `copilot-install` (`~/.local/lib/node_modules/@github`, `ro`), `local-bin` (`~/.local/bin`, `ro`), `copilot-hosts` (`api.github.com`, `api.individual.githubcopilot.com`, `telemetry.individual.githubcopilot.com`, `exp.individual.githubcopilot.com`, `cafe.github.com`) |
 | `amp` | group: `amp-home` (`~/.workgraph/amp-home/amp` at `~/.local/share/amp`, `rw`, Amp home), `amp-install` (`~/.amp/bin`, `ro`), `amp-hosts` (`ampcode.com`, `authapi.ampcode.com`), `local-bin` (`~/.local/bin`, `ro`) |
 | `tree-ro` | mount: `@tree`, `ro` |
