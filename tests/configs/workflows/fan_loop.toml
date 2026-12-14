@@ -4,13 +4,15 @@ start = "checks"
 map = ["lint", "typecheck"]
 resolve = "all"
 
-[nodes.checks.limits]
+[nodes.checks.budget]
 visits = 2
+
+[nodes.checks.budget.transitions]
+visits = "END"
 
 [nodes.checks.transitions]
 pass = "checks"
 fail = "checks"
-LIMIT = "END"
 
 [nodes.lint]
 command = "true"

@@ -30,7 +30,8 @@ passed verbatim as one argument.
    - 0: the run reached END. Run `workgraph show-node <node>` for the node
      of the last progress line, with the same `--directory`, and relay its
      `handoff` section when it has one.
-   - 2 (failure) or 3 (escalation): the stopped node and the error line;
+   - 2 (failure) or 3 (escalation, an outcome routed to `ESCALATE`): the
+     stopped node and the error line;
      then run `workgraph show-node <node>` with the same `--directory` and
      relay, on failure, the stopped node's `stderr` section and the last
      lines of its `stdout` section, or, on escalation, the `outcome` and
@@ -74,16 +75,22 @@ passed verbatim as one argument.
      `workgraph resume --decision reject --feedback "<text>"`. Use the same
      `--directory`.
    - 5 (budget stop): the stop line `budget at <node>` and the error line
-     that names the limit; offer to run `workgraph resume` with
-     `--add budget.<limit>=<amount>` for that limit and the same
-     `--directory`.
+     that names the budget. For a limit, offer to run `workgraph resume` with
+     `--add budget.<limit>=<amount>`. For a visit budget, offer
+     `workgraph resume --add <node>.budget.visits=<count>` or
+     `workgraph resume --set <node>.visits=0`. Use the same `--directory`.
    - 130 (interrupted): report the interrupted node and offer to run
      `workgraph resume` with the same `--directory`.
-   - 1: the error line. A resume can exit 1 with one error line per limit,
+   - 1: the error line. A resume can exit 1 with one error line per budget,
      `the run is at or past its <soft time|hard time|cost> limit of <n>
-     <s|USD>; pass --add budget.<limit>=<duration|usd> to resume`. Report
-     each error line and offer to run `workgraph resume` with one
-     `--add budget.<limit>=<amount>` per line and the same `--directory`.
+     <s|USD>; pass --add budget.<limit>=<duration|usd> to resume` or
+     `the visit count of node '<node>' is at or past its visit budget of <n>;
+     pass --add <node>.budget.visits=<count> or --set <node>.visits=<count> to
+     resume`. Report each error line and offer to run `workgraph resume` with
+     one option per line and the same `--directory`:
+     `--add budget.<limit>=<amount>` for a limit, and
+     `--add <node>.budget.visits=<count>` or `--set <node>.visits=0` for a
+     visit budget.
      When the error line is `a run is stopped at <node>; resume it, or pass
      --discard to start a new run`, relay it. Offer
      `workgraph run --discard <workflow> "<input>"` or `workgraph resume`,

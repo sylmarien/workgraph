@@ -26,8 +26,9 @@
 - `workgraph resume` — resume the stopped run in the current directory at the
   node where it stopped. `--decision accept|reject` delivers a decision to a
   parked run. `reject` requires `--feedback "<text>"`; `accept` does not
-  take it. `--add`, `--sub`, and `--set` change the limits, the variables, and
-  the visit counts of the run (see [Resume options](#resume-options)).
+  take it. `--add`, `--sub`, and `--set` change the limits, the variables, the
+  visit counts, and the visit budgets of the run (see
+  [Resume options](#resume-options)).
   `--instruction "<text>"` attaches free text to the resume. It works on
   every resume: with `--decision accept`, with `--decision reject --feedback`,
   and with `--add`, `--sub`, and `--set`. A new instruction replaces a stored
@@ -65,7 +66,10 @@
   - the review material for a parked run;
   - the spent time and each current time limit;
   - the spent cost and the current cost limit when the run has one;
-  - `variable <name>: <value>` for each variable of the run.
+  - `variable <name>: <value>` for each variable of the run;
+  - `visit budget <node>: <count> of <value>` for each
+    [visit budget](workflow-files.md#visit-budget) of the run, with the visit
+    count of the node.
 - `workgraph show-node <node>#<n>` — review one node run of the run in the
   current directory; `<node>` alone names the node's last node run. The
   command reads only the state and the run record and needs no workflow file,
@@ -163,14 +167,16 @@
     `start` and `end` events both carry `head` and the two differ. A node run
     line then ends on `<name>=<value>` for each value that its transition entry
     changed.
-  - `<node>: LIMIT → <target>`
+  - `<node>: <budget> → <target>` for a `budget` event, then `<name>=<value>`
+    for each value that the event carries
   - `<node run>: FALLBACK → fresh spawn  <error>` when a resumed spawn exits
     non-zero
   - `<node run>: OUTCOME REQUEST → same session  <error>` when a node run makes
     an [outcome request](workflow-files.md#agent-sessions)
   - `<gate>: accept` or `<gate>: reject`, or `resumed`; then `<name>=<value>`
     for each value that the resume changed, by an option or by the transition
-    entry of the decision
+    entry of the decision. The line reads `<gate>: <decision> → <target>` when
+    the `resume` event carries `target`
   - the stop line
 
   A fanned-out node run reads `<map>/<node run>`. Its `FALLBACK` line and its
@@ -235,7 +241,8 @@
   `run: <workflow> "<input>" · spent <t> · $<c> · <state>` (`$<c>` only when
   non-zero). Glyphs: `◇` ended agent node run, `✓` coded pass, `✗` coded fail
   or failure, `◆` current, `↻` resumed agent node run, in progress or ended,
-  `⬡` gate, `┆ <node> → LIMIT` diversion, `⚠` escalation or budget. `⚠` also
+  `⬡` gate, `┆ <node> → <budget>` `budget` event,
+  `⚠` escalation or budget. `⚠` also
   marks the map node run of an escalated fan-out, which has no outcome edge
   row. After a fallback the row draws `◆`, then `◇` at the node run's end.
   The row of a resumed node run carries `resumed <predecessor>`, a row that
@@ -455,17 +462,19 @@ The line is colored on a terminal and plain when piped. Exit codes:
   [path placeholder](workflow-files.md#path-placeholders) without a value, a
   run already in progress, a stopped run in the directory, nothing to resume,
   or a malformed run state.
-- `2` — failure: a node run ended without an outcome. The error names the
-  node and the failure kind.
-- `3` — escalation: a node hit its visit limit and has no `LIMIT` transition,
-  or the outcome of a node run routes to `ESCALATE`. The stop message is the
-  error.
+- `2` — failure: a node run ended without an outcome, for a cause other than
+  the hard limit. The error names the node and the failure kind.
+- `3` — escalation: the outcome of a node run routes to `ESCALATE`. The stop
+  message is the error.
 - `4` — park: a gate node waits for a decision. The output is the progress
   line `<gate>: parked`, the stop line with the gate question, then the
   review material.
-- `5` — budget stop: the spent time or the spent cost reached a limit of a
-  budget. The output is the progress line `<node>: budget` and the stop
-  line; the error names the limit.
+- `5` — budget stop: a node run ended with the spent time or the spent cost at
+  or past a limit, or with the visit count of its node at or past the visit
+  budget, or the hard limit killed it. The output is the progress line
+  `<node>: budget` and the stop line, which name the node that the resume
+  enters. The error names the node whose node run reached the budget, and the
+  budget, such as `node '<node>': budget.time_soft of <n> s reached`.
 - `130` — interrupted: Ctrl+C, SIGTERM, or SIGHUP during a node run. A run
   started under `nohup` ignores SIGHUP. The run
   kills the process group and every descendant of every spawn in progress.
@@ -477,7 +486,7 @@ The line is colored on a terminal and plain when piped. Exit codes:
 be resumed. What the resume does depends on the stop:
 
 - After a failure, an escalation, a budget stop, or an interrupt, the run
-  enters the stopped node. After the escalation of a fanned-out node, the
+  enters the node of the run state. After the escalation of a fanned-out node, the
   stopped node is the map node, and the run fans out again.
 - After a park, `--decision accept|reject` prints `<gate>: <decision>` and
   follows the matching transition without re-running the gate.
@@ -490,15 +499,17 @@ outcome:
   node run, unless its `pass` targets `END`.
 - The run drops the instruction when it follows the transition of any other
   outcome, and when the `pass` of a command node run targets `END`.
-- A failure, an escalation, a budget stop, a park, an interrupt, and a `LIMIT`
-  diversion keep the instruction. The node run that the next resume or the
-  diversion starts receives it.
+- A failure, an escalation, a budget stop, a park, an interrupt, and a
+  [budget transition](workflow-files.md#budget-transitions) keep the
+  instruction. The node run that the next resume or the budget transition starts
+  receives it.
 
-The first entry of every resume is a grace entry: it skips the visit limit
-check, and its node run counts one visit when it ends. A grace entry into an
-agent node resumes the node's latest agent session. A run at or past a limit
-of a budget resumes only when `--add` or `--set` raises the limit above the
-spent amount; otherwise `resume` refuses (exit 1) and changes nothing.
+A resume into an agent node resumes the node's latest agent session. A run at
+or past a limit of a budget resumes only when `--add` or `--set` raises the
+limit above the spent amount; otherwise `resume` refuses (exit 1) and changes
+nothing. A decision whose chosen target is `END` checks no limit. After the
+budget stop of a [visit budget](workflow-files.md#visit-budget), the run
+resumes only when the visit count is below the visit budget.
 
 ## Resume options
 
@@ -513,13 +524,14 @@ order. One command names a name once.
 | `budget.time_soft`, `budget.time_hard` | a time limit that the workflow declares | a number of seconds or a duration string |
 | `budget.cost` | the cost limit that the workflow declares | a number of USD |
 | `<node>.visits` | the visit count of a node that no map node fans out | a whole number |
+| `<node>.budget.visits` | the visit budget of a node that declares one | a whole number |
 | `<name>` | a variable of the workflow | a number or a duration string |
 
 Each amount is finite and at least 0. A `sub` on a visit count stops at 0. A
-limit and a variable can go below 0.
+limit, a visit budget, and a variable can go below 0.
 
-`resume` keeps the current limits and variables of the run state before it
-applies the options. It adds a declared one that the run state lacks at its
+`resume` keeps the current limits, visit budgets, and variables of the run state
+before it applies the options. It adds a declared one that the run state lacks at its
 declared value, and it drops one that the workflow file does not declare.
 
 `resume` refuses each of these cases: it prints the message on stderr, exits
@@ -529,12 +541,15 @@ declared value, and it drops one that the workflow file does not declare.
   declare or an amount that does not fit the name
 - `--<operation> <name>: the options name <name> twice`
 - One line per limit that the spent amount reaches after the options and, at a
-  decision, after the chosen transition entry:
+  decision, after the chosen transition entry, except at a decision whose
+  chosen target is `END`:
   - `the run is at or past its soft time limit of <n> s; pass --add budget.time_soft=<duration> to resume`
   - `the run is at or past its hard time limit of <n> s; pass --add budget.time_hard=<duration> to resume`
   - `the run is at or past its cost limit of <n> USD; pass --add budget.cost=<usd> to resume`
+- `the visit count of node '<node>' is at or past its visit budget of <n>; pass --add <node>.budget.visits=<count> or --set <node>.visits=<count> to resume`,
+  after the budget stop of that visit budget
 - `the run state at <path> predates the current format; start a new run with workgraph run --discard`,
-  when the run state holds no `budget` or no `variables`
+  when the run state holds no `budget`, no `variables`, or no `visit_budgets`
 
 A value without `=` is a usage error:
 `invalid value '<value>': expected <name>=<amount>`.

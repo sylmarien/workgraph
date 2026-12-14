@@ -16,7 +16,7 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager, nullcontext, suppress
 from dataclasses import dataclass, replace
@@ -72,9 +72,9 @@ from workgraph.user_configuration import (
 )
 from workgraph.workflow import (
     COMPARISON_OPERATORS,
+    CONTINUE,
     END,
     ESCALATE,
-    LIMIT,
     SPENT_AMOUNT_NAMES,
     Comparison,
     NodeDefinition,
@@ -111,6 +111,12 @@ _CATATONIT_EXEC_FAILURE_MARKER = "failed to exec pid1: "
 # The exit codes of podman on its own errors, and the prefix of its stderr line.
 _PODMAN_ERROR_EXIT_CODES = (125, 126, 127)
 _PODMAN_ERROR_LINE_PREFIX = "Error: "
+# The limits of [budget] and the spent amount that each one bounds, in the order of the check.
+_LIMIT_SPENT_AMOUNTS = (
+    ("time_hard", "spent_time"),
+    ("time_soft", "spent_time"),
+    ("cost", "spent_cost"),
+)
 _OUTCOME_REQUEST_MESSAGE = (
     "workgraph received no outcome from your last run of this node. "
     "Either your last message was not the outcome report, "
@@ -190,7 +196,7 @@ class NothingToResume(Exception):
 
 
 class Escalation(Exception):
-    """The run stops: a node hit its visit limit with no LIMIT transition, or an outcome routes to ESCALATE."""
+    """The run stops: an outcome routes to ESCALATE."""
 
 
 class Park(Exception):
@@ -198,7 +204,10 @@ class Park(Exception):
 
 
 class BudgetStop(Exception):
-    """A spent amount reached a limit of a budget; the run stops."""
+    """A node run ended at or past a limit, or the hard limit killed it, and no budget transition applies.
+
+    The run stops.
+    """
 
 
 class DecisionError(Exception):
@@ -211,6 +220,10 @@ class RecordError(Exception):
 
 class _NoOutcomeFailure(NodeFailure):
     """A spawn exited with code 0 and reported no outcome of the node."""
+
+
+class _HardLimitFailure(NodeFailure):
+    """The hard limit killed the node run."""
 
 
 def run_workflow(
@@ -249,6 +262,7 @@ def run_workflow(
         "visits": {},
         "budget": dict(workflow["budget"]),
         "variables": dict(workflow["variables"]),
+        "visit_budgets": _collect_visit_budgets(workflow),
     }
     user_configuration = _load_user_configuration_for_run(directory)
     with _lock(directory):
@@ -286,14 +300,7 @@ def run_workflow(
         state["run_record"] = str(run_record)
         _save_state(state, directory)
         _append_sandboxing_events(run_record, skipped_mounts, skipped_variables, removed_containers)
-        _run_nodes(
-            workflow,
-            state,
-            directory,
-            user_configuration,
-            grace_entry=False,
-            stop_node=state["node"],
-        )
+        _run_nodes(workflow, state, directory, user_configuration, stop_node=state["node"])
 
 
 def _create_run_record(
@@ -460,15 +467,15 @@ def _load_state(directory: Path) -> dict[str, Any]:
     """Read the state of a resumable run.
 
     _load_state raises NothingToResume when no state file exists or the run reached END.
-    _load_state raises RecordError for a malformed state file, and for a state without budget or
-    variables.
+    _load_state raises RecordError for a malformed state file, and for a state without budget,
+    variables, or visit_budgets.
     """
     state = read_state(directory)
     if state is None:
         raise NothingToResume(f"no run state at {directory / _STATE_FILE}; nothing to resume")
     if state["node"] == END:
         raise NothingToResume("the run reached END; nothing to resume")
-    if "budget" not in state or "variables" not in state:
+    if any(key not in state for key in ("budget", "variables", "visit_budgets")):
         raise RecordError(
             f"the run state at {directory / _STATE_FILE} predates the current format;"
             " start a new run with workgraph run --discard"
@@ -584,24 +591,27 @@ def resume_run(
     The resume reads the configuration files of the target, invocation, and home levels, then
     takes the lock on _LOCK_FILE before it reads the state, so it acts on the state the last
     run or resume left. After a failure, an escalation, a budget
-    stop, or an interrupt, the run enters the stopped node with the undelivered
+    stop, or an interrupt, the run enters the node of the run state with the undelivered
     handoff. After a park, the run follows the gate's
     transition for the decision instead: accept forwards the pending handoff,
     reject delivers the feedback as JSON. A decision counts one visit of the gate.
-    Every resume causes a grace entry: the entry skips the visit limit check.
-    The run state keeps the current values of the limits, the variables, and the
-    visit counts. The resume adds a newly declared limit or variable at its
-    declared value and drops an undeclared one. value_changes holds the add, sub,
-    and set options, each an operation, a name, and an amount text, which the
-    resume applies in order. instruction stores a
+    A decision whose chosen target is CONTINUE enters the node of continue with its
+    handoff. Every decision drops continue.
+    The run state keeps the current values of the limits, the variables, the visit
+    budgets, and the visit counts. The resume adds a newly declared limit, variable,
+    or visit budget at its declared value and drops an undeclared one.
+    value_changes holds the add, sub, and set options, each an operation, a name,
+    and an amount text, which the resume applies in order. instruction stores a
     text in the run state and in the resume event; it replaces a stored
     instruction, and a resume without it keeps the stored one. resume_run raises
     DecisionError when the flags do not fit the run, when a value change names an
     undeclared name, holds an amount that does not fit it, or names a name twice,
     when instruction goes with a
-    decision whose transition targets END, or when a spent amount is
-    at or past a current limit after the value changes. resume_run raises
-    RecordError for a run state without budget or variables, and
+    decision whose transition targets END, or when the resume is not
+    a decision whose transition targets END and, after the value changes, a spent
+    amount is at or past a current limit or the visit count is at or past the
+    visit budget of the budget stop. resume_run raises
+    RecordError for a run state without budget, variables, or visit_budgets, and
     UserConfigurationError for an invalid configuration file before the lock.
     With sandboxing "podman", a missing podman on PATH raises SandboxingError before the
     lock, and a failed start check raises SandboxingError before the resume event and
@@ -638,7 +648,8 @@ def resume_run(
             )
             changed_values.update(_apply_value_changes(state, chosen_entry.value_changes))
             target = chosen_entry.target
-        _check_limits_at_resume(state)
+        if target != END:
+            _check_budgets_at_resume(state)
         _check_instruction(current_node, decision, instruction, target)
         user_configuration, skipped_mounts, skipped_variables = _check_start_when_sandboxed(
             state["workflow"], workflow, user_configuration, directory
@@ -657,19 +668,27 @@ def resume_run(
         build_prepared_mounts(user_configuration.mounts)
         _copy_workflow_file(workflow, run_record)
         # The resume drops the stop it resumes from.
-        state.update(stopped=None, reason=None)
+        state.update(stopped=None, reason=None, reached_budget=None)
         _record_event(run_record, current_node, decision, "resume", **resume_event)
         _append_sandboxing_events(run_record, skipped_mounts, skipped_variables, removed_containers)
-        _run_nodes(
-            workflow, state, directory, user_configuration, grace_entry=True, stop_node=current_node
-        )
+        _run_nodes(workflow, state, directory, user_configuration, stop_node=current_node)
+
+
+def _collect_visit_budgets(workflow: WorkflowDefinition) -> dict[str, int]:
+    """Return the declared visit budget of each node that declares one, in file order."""
+    return {
+        node_name: node_definition["budget"]["visits"]
+        for node_name, node_definition in workflow["nodes"].items()
+        if "visits" in node_definition["budget"]
+    }
 
 
 def _sync_declared_values(workflow: WorkflowDefinition, state: dict[str, Any]) -> None:
-    """Hold in the run state each declared limit and variable, at its current else declared value."""
-    declared_tables = {
+    """Hold in the run state each declared budget and variable, at its current else declared value."""
+    declared_tables: dict[str, Mapping[str, float]] = {
         "budget": cast(dict[str, float], workflow["budget"]),
         "variables": workflow["variables"],
+        "visit_budgets": _collect_visit_budgets(workflow),
     }
     for table_name, declared_values in declared_tables.items():
         current_values = state[table_name]
@@ -703,7 +722,7 @@ def _locate_value(state: dict[str, Any], name: str) -> tuple[dict[str, float], s
 
 
 def _read_value(state: dict[str, Any], name: str) -> float:
-    """Return the current value of a visit count, a limit, a variable, or a spent amount.
+    """Return the current value of a visit count, a visit budget, a limit, a variable, or a spent amount.
 
     A node without a visit count and a run without a spent amount give 0.
     """
@@ -760,19 +779,31 @@ def _choose_transition_entry(
     return next(entry for entry in transition if _holds_condition(state, entry.comparisons))
 
 
-def _check_limits_at_resume(state: dict[str, Any]) -> None:
-    """Refuse a resume whose spent amounts are at or past a current limit, with one line per limit."""
+def _check_budgets_at_resume(state: dict[str, Any]) -> None:
+    """Refuse a resume at a reached limit or at the reached visit budget of its budget stop.
+
+    The refusal holds one line per reached budget.
+    """
+    reached_limits = _list_reached_limits(state)
     refusals = [
-        f"the run is at or past its {limit_kind} time limit of {limit:g} s;"
+        f"the run is at or past its {limit_kind} time limit of"
+        f" {state['budget'][f'time_{limit_kind}']:g} s;"
         f" pass --add budget.time_{limit_kind}=<duration> to resume"
-        for limit_kind, limit in compute_time_limits(state).items()
-        if state.get("spent_time", 0) >= limit
+        for limit_kind in ("soft", "hard")
+        if f"time_{limit_kind}" in reached_limits
     ]
-    cost_limit = compute_cost_limit(state)
-    if cost_limit is not None and state.get("spent_cost", 0) >= cost_limit:
+    if "cost" in reached_limits:
         refusals.append(
-            f"the run is at or past its cost limit of {cost_limit:g} USD;"
+            f"the run is at or past its cost limit of {state['budget']['cost']:g} USD;"
             " pass --add budget.cost=<usd> to resume"
+        )
+    reached_budget = state.get("reached_budget", "")
+    table_name, node_name = split_value_name(reached_budget)
+    if table_name == "visit_budgets" and _is_visit_budget_reached(state, node_name):
+        refusals.append(
+            f"the visit count of node '{node_name}' is at or past its visit budget of"
+            f" {_read_value(state, reached_budget):g}; pass --add {reached_budget}=<count>"
+            f" or --set {node_name}.visits=<count> to resume"
         )
     if refusals:
         raise DecisionError("\n".join(refusals))
@@ -789,7 +820,11 @@ def _apply_decision(
     resume_event: dict[str, str | None] = {}
     if decision is not None:
         resume_event.update(decision=decision, feedback=feedback)
-        if decision == "reject":
+        continued = state.pop("continue", None)
+        if target == CONTINUE:
+            target, state["handoff"] = continued["node"], continued["handoff"]
+            resume_event["target"] = target
+        elif decision == "reject":
             saved_handoff = state.get("handoff")
             received_text = saved_handoff[1] if saved_handoff else None
             state["handoff"] = [
@@ -861,46 +896,53 @@ def _run_nodes(
     state: dict[str, Any],
     directory: Path,
     user_configuration: UserConfiguration,
-    grace_entry: bool,
     stop_node: str,
 ) -> None:
     nodes = workflow["nodes"]
     current_node = state["node"]
-    saved_handoff = state.get("handoff")
-    handoff = (saved_handoff[0], saved_handoff[1]) if saved_handoff else None
+    handoff = _read_handoff(state.get("handoff"))
     state.setdefault("spent_time", 0.0)
     state.setdefault("spent_cost", 0.0)
     state.setdefault("node_runs", {})
-    diverted_nodes: set[str] = set()
     run_context = _RunContext(workflow, state, directory, get_run_record(state), user_configuration)
     while current_node != END:
         node_definition = nodes[current_node]
         if "gate" in node_definition:
             _park_at_gate(run_context, current_node, handoff, node_definition["gate"])
-        limit_target = _divert_at_visit_limit(
-            run_context, current_node, node_definition, handoff, grace_entry, diverted_nodes
-        )
-        if limit_target is not None:
-            stop_node = current_node
-            current_node = limit_target
-            continue
-        diverted_nodes.clear()
-        _check_budget_limits(run_context, current_node, handoff)
-        grace_entry = False
-        node_run_name, result = _run_node_and_add_spent_amounts(
-            run_context, current_node, node_definition, handoff
-        )
-        target = _end_node_run_and_find_target(
-            run_context, current_node, node_run_name, node_definition, handoff, result
-        )
-        handoff = _choose_next_handoff(current_node, node_definition, handoff, result, target)
-        forwards_instruction = (
-            find_node_kind(node_definition) == "command"
-            and result.outcome == "pass"
-            and target != END
-        )
-        if not forwards_instruction:
-            state.pop("instruction", None)
+        try:
+            node_run_name, result = _run_node_and_add_spent_amounts(
+                run_context, current_node, node_definition, handoff
+            )
+        except _HardLimitFailure:
+            target = _take_budget_transition(
+                run_context, current_node, "budget.time_hard", current_node, handoff
+            )
+        else:
+            target, handoff = _end_node_run_and_find_target(
+                run_context, current_node, node_run_name, node_definition, handoff, result
+            )
+            forwards_instruction = (
+                find_node_kind(node_definition) == "command"
+                and result.outcome == "pass"
+                and target != END
+            )
+            if not forwards_instruction:
+                state.pop("instruction", None)
+            # The run state holds continue during the node run of the target of a budget transition.
+            ends_budget_target = state.pop("continue", None) is not None
+            reached_budget = None if target == END else _find_reached_budget(state, current_node)
+            if reached_budget is not None:
+                if ends_budget_target or _find_budget_transition(workflow, reached_budget) is None:
+                    _stop_run_on_budget(
+                        run_context,
+                        target,
+                        handoff,
+                        _describe_reached_budget(state, current_node, reached_budget),
+                        reached_budget,
+                    )
+                target = _take_budget_transition(
+                    run_context, current_node, reached_budget, target, handoff
+                )
         # The state names the node the run enters, so an interrupted run resumes there.
         _write_state(run_context, target, handoff)
         stop_node = current_node
@@ -952,73 +994,95 @@ def _stop_run_on_budget(
     node_name: str,
     handoff: tuple[str, str] | None,
     message: str,
+    reached_budget: str,
 ) -> NoReturn:
-    """Stop the run at a budget limit and raise the BudgetStop."""
+    """Stop the run at the node with the budget stop of the reached budget and raise the BudgetStop."""
+    run_context.state["reached_budget"] = reached_budget
     error = BudgetStop(message)
     _stop_run(run_context, node_name, handoff, "budget", error, progress_word="budget")
     raise error
 
 
-def _divert_at_visit_limit(
-    run_context: _RunContext,
-    node_name: str,
-    node_definition: NodeDefinition,
-    handoff: tuple[str, str] | None,
-    grace_entry: bool,
-    diverted_nodes: set[str],
-) -> str | None:
-    """Return the LIMIT target of a node at its visit limit, else None; escalate when it cannot divert."""
-    visit_limit = node_definition["limits"].get("visits")
-    if (
-        grace_entry
-        or visit_limit is None
-        or run_context.state["visits"].get(node_name, 0) < visit_limit
-    ):
-        return None
-    if LIMIT not in node_definition["transitions"]:
-        _escalate_run(
-            run_context,
-            node_name,
-            handoff,
-            f"node '{node_name}' reached its visit limit of {visit_limit} and has no LIMIT transition",
-        )
-    if node_name in diverted_nodes:
-        _escalate_run(
-            run_context,
-            node_name,
-            handoff,
-            f"node '{node_name}' reached its visit limit of {visit_limit}"
-            " and its LIMIT transitions loop without running a node",
-        )
-    diverted_nodes.add(node_name)
-    limit_target = cast(str, node_definition["transitions"][LIMIT])
-    _append_journal_event(run_context.run_record, "limit", node=node_name, target=limit_target)
-    return limit_target
+def _find_reached_budget(state: dict[str, Any], node_name: str) -> str | None:
+    """Return the name of the first reached budget, or None.
+
+    The order is the hard limit, the soft limit, the cost limit, and the visit budget of the node.
+    """
+    reached_limits = _list_reached_limits(state)
+    if reached_limits:
+        return f"budget.{reached_limits[0]}"
+    return f"{node_name}.budget.visits" if _is_visit_budget_reached(state, node_name) else None
 
 
-def _check_budget_limits(
+def _list_reached_limits(state: dict[str, Any]) -> list[str]:
+    """Return the key of each reached limit: the hard limit, the soft limit, the cost limit."""
+    budget = state["budget"]
+    return [
+        limit_key
+        for limit_key, spent_amount_name in _LIMIT_SPENT_AMOUNTS
+        if limit_key in budget and state.get(spent_amount_name, 0) >= budget[limit_key]
+    ]
+
+
+def _is_visit_budget_reached(state: dict[str, Any], node_name: str) -> bool:
+    """Return whether the node has a visit budget and its visit count is at or past it."""
+    visit_budgets = state["visit_budgets"]
+    return (
+        node_name in visit_budgets and state["visits"].get(node_name, 0) >= visit_budgets[node_name]
+    )
+
+
+def _describe_reached_budget(state: dict[str, Any], node_name: str, budget_name: str) -> str:
+    """Return the message that names the node, the reached budget, and its value."""
+    match split_value_name(budget_name):
+        case ("visit_budgets", _):
+            unit = ""
+        case (_, "cost"):
+            unit = " USD"
+        case _:
+            unit = " s"
+    return f"node '{node_name}': {budget_name} of {_read_value(state, budget_name):g}{unit} reached"
+
+
+def _find_budget_transition(
+    workflow: WorkflowDefinition, budget_name: str
+) -> str | list[TransitionEntry] | None:
+    """Return the budget transition of the budget, or None."""
+    table_name, key = split_value_name(budget_name)
+    if table_name == "visit_budgets":
+        return workflow["nodes"][key]["budget"].get("transitions", {}).get("visits")
+    return workflow["budget_transitions"].get(key)
+
+
+def _take_budget_transition(
     run_context: _RunContext,
     node_name: str,
-    handoff: tuple[str, str] | None,
-) -> None:
-    """Stop the run when the spent time or the spent cost reaches its current limit."""
-    time_limits = compute_time_limits(run_context.state)
-    cost_limit = compute_cost_limit(run_context.state)
-    for limit_kind in ("hard", "soft"):
-        if limit_kind in time_limits and run_context.state["spent_time"] >= time_limits[limit_kind]:
-            _stop_run_on_budget(
-                run_context,
-                node_name,
-                handoff,
-                f"node '{node_name}': {limit_kind} time limit of {time_limits[limit_kind]:g} s reached",
-            )
-    if cost_limit is not None and run_context.state["spent_cost"] >= cost_limit:
-        _stop_run_on_budget(
-            run_context,
-            node_name,
-            handoff,
-            f"node '{node_name}': cost limit of {cost_limit:g} USD reached",
-        )
+    budget_name: str,
+    continue_node: str,
+    continue_handoff: tuple[str, str] | None,
+) -> str:
+    """Journal the budget event of the node and return the target of the budget transition.
+
+    A target other than END runs while the run state holds continue_node and continue_handoff as
+    continue.
+    """
+    state = run_context.state
+    transition = cast(
+        str | list[TransitionEntry], _find_budget_transition(run_context.workflow, budget_name)
+    )
+    chosen_entry = _choose_transition_entry(state, transition)
+    changed_values = _apply_value_changes(state, chosen_entry.value_changes)
+    if chosen_entry.target != END:
+        state["continue"] = {"node": continue_node, "handoff": continue_handoff}
+    _append_journal_event(
+        run_context.run_record,
+        "budget",
+        node=node_name,
+        budget=budget_name,
+        target=chosen_entry.target,
+        **({"changed_values": changed_values} if changed_values else {}),
+    )
+    return chosen_entry.target
 
 
 def _run_node_and_add_spent_amounts(
@@ -1027,7 +1091,11 @@ def _run_node_and_add_spent_amounts(
     node_definition: NodeDefinition,
     handoff: tuple[str, str] | None,
 ) -> tuple[str, _NodeRunResult]:
-    """Run the node, add its time and cost to the spent amounts, and return its node run name and result."""
+    """Run the node, add its time and cost to the spent amounts, and return its node run name and result.
+
+    A node run that the hard limit killed raises its _HardLimitFailure when the workflow declares a
+    time_hard budget transition, and gives the budget stop otherwise.
+    """
     spent_time = run_context.state["spent_time"]
     # _take_session runs before _name_next_node_run saves the state, so the saved state holds
     # no session while the node run is in progress. An interruption stores the session
@@ -1074,6 +1142,10 @@ def _run_node_and_add_spent_amounts(
             error.cost,
             error.session,
         )
+        if isinstance(error, _HardLimitFailure):
+            if _find_budget_transition(run_context.workflow, "budget.time_hard") is not None:
+                raise error
+            _stop_run_on_budget(run_context, node_name, handoff, str(error), "budget.time_hard")
         _stop_run(run_context, node_name, handoff, "failure", error)
         raise error from None
     run_context.state["spent_time"] += time.monotonic() - started_monotonic
@@ -1088,18 +1160,25 @@ def _end_node_run_and_find_target(
     node_definition: NodeDefinition,
     handoff: tuple[str, str] | None,
     result: _NodeRunResult,
-) -> str:
-    """End the node run and return the node the run enters next; an escalation stops the run."""
+) -> tuple[str, tuple[str, str] | None]:
+    """End the node run and return the node the run enters next with the handoff it receives.
+
+    A chosen target CONTINUE gives the node and the handoff of continue. An escalation stops the
+    run.
+    """
     _count_visit(run_context.state, node_name)
     escalation = result.escalation
     if escalation is None:
-        if result.outcome == node_definition["limits"].get("reset"):
-            run_context.state["visits"][node_name] = 0
         chosen_entry = _choose_transition_entry(
             run_context.state, node_definition["transitions"][result.outcome]
         )
         changed_values = _apply_value_changes(run_context.state, chosen_entry.value_changes)
         target = chosen_entry.target
+        if target == CONTINUE:
+            continued = run_context.state["continue"]
+            target, next_handoff = continued["node"], _read_handoff(continued["handoff"])
+        else:
+            next_handoff = _choose_next_handoff(node_name, node_definition, handoff, result, target)
         _end_node_run(
             run_context,
             node_run_name,
@@ -1113,7 +1192,7 @@ def _end_node_run_and_find_target(
             changed_values=changed_values,
         )
         if target != ESCALATE:
-            return target
+            return target, next_handoff
         escalation = _EscalationStop(
             node_name,
             _compose_stop_message(node_name, result.outcome, result.handoff),
@@ -1141,6 +1220,11 @@ def _end_node_run_and_find_target(
 def _count_visit(state: dict[str, Any], node_name: str) -> None:
     """Add one to the visit count of the node."""
     state["visits"][node_name] = state["visits"].get(node_name, 0) + 1
+
+
+def _read_handoff(saved_handoff: Sequence[str] | None) -> tuple[str, str] | None:
+    """Return the handoff that the run state holds."""
+    return (saved_handoff[0], saved_handoff[1]) if saved_handoff else None
 
 
 def _choose_next_handoff(
@@ -1655,7 +1739,12 @@ def _start_and_wait_for_spawn(
     The spawn stays in _SPAWNS_IN_PROGRESS: the caller removes it.
     """
     hard_time_limit = run_context.state["budget"].get("time_hard")
-    timeout = None if hard_time_limit is None else hard_time_limit - spent_time
+    # The hard limit kills no spawn of the node run of the target of a budget transition.
+    timeout = (
+        None
+        if hard_time_limit is None or "continue" in run_context.state
+        else hard_time_limit - spent_time
+    )
     process = _start_spawn(
         run_context, node_run_name, command, env, prompt, container_name, pass_fds
     )
@@ -1666,8 +1755,10 @@ def _start_and_wait_for_spawn(
         _cancel_spawn_at_hard_limit(process)
         if _SPAWNS_REFUSED.is_set():
             raise KeyboardInterrupt from None
-        raise NodeFailure(
-            f"node '{parse_node_name(node_run_name)}': hard time limit of {hard_time_limit:g} s reached"
+        raise _HardLimitFailure(
+            _describe_reached_budget(
+                run_context.state, parse_node_name(node_run_name), "budget.time_hard"
+            )
         ) from None
     if _SPAWNS_REFUSED.is_set():
         raise KeyboardInterrupt
@@ -1692,7 +1783,8 @@ def _spawn(
     A spawn of podman run receives the name of its container, which a cancellation removes with
     podman in env.
     When the spent time reaches the hard limit, _spawn sends SIGINT to the process group of the
-    spawn, waits up to _HARD_LIMIT_SIGINT_WAIT_SECONDS for the spawn to exit, and cancels it.
+    spawn, waits up to _HARD_LIMIT_SIGINT_WAIT_SECONDS for the spawn to exit, cancels it, and
+    raises _HardLimitFailure. It waits without a timeout while the run state holds continue.
     An interrupt during the start or the wait cancels the spawn before _spawn raises
     KeyboardInterrupt. _spawn also raises KeyboardInterrupt for a spawn that _start_spawn
     refuses, and for a spawn that ends while _SPAWNS_REFUSED is set.

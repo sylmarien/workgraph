@@ -3,10 +3,12 @@ start = "spin"
 [nodes.spin]
 command = "true"
 
-[nodes.spin.limits]
+[nodes.spin.budget]
 visits = 2
+
+[nodes.spin.budget.transitions]
+visits = "END"
 
 [nodes.spin.transitions]
 pass = "spin"
 fail = "spin"
-LIMIT = "END"

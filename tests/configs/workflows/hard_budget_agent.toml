@@ -1,0 +1,28 @@
+start = "plan"
+
+[budget]
+time_hard = 0.3
+
+[budget.transitions]
+time_hard = "wait"
+
+[defaults]
+harness = "claude"
+
+[defaults.claude]
+model = "opus"
+effort = "high"
+
+[nodes.plan]
+agent = "planner"
+outcomes = ["done"]
+
+[nodes.plan.transitions]
+done = "END"
+
+[nodes.wait]
+command = "true"
+
+[nodes.wait.transitions]
+pass = [{ to = "CONTINUE", add = { budget.time_hard = 3600 } }]
+fail = "END"

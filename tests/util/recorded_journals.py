@@ -35,7 +35,7 @@ Two steps.
 """
 
 
-# A loop through plan and checks, a LIMIT diversion into the ship gate, which parks, a reject
+# A loop through plan and checks, a budget transition into the ship gate, which parks, a reject
 # with an add on the cost limit, one more loop, an accept, then END.
 ENDED_EVENTS = read_journal_fixture("observed_ended")
 
@@ -46,7 +46,7 @@ PARKED_EVENTS = ENDED_EVENTS[:13]
 PLAN_2_ENDED_EVENTS = PARKED_EVENTS[:11]
 
 
-LIMITED_EVENTS = PARKED_EVENTS[:12]
+BUDGET_EVENTS = PARKED_EVENTS[:12]
 
 
 # The escalation stop at checks, after PLAN_2_ENDED_EVENTS.
@@ -57,11 +57,11 @@ ESCALATION_STOP_EVENT = build_event(
     node="checks",
     spent_time=99,
     spent_cost=1.0213,
-    message="node 'checks' reached its visit limit of 2 and has no LIMIT transition",
+    message="node 'checks': outcome 'fail' routes to ESCALATE",
 )
 
 
-# The budget stop at ship, after LIMITED_EVENTS.
+# The budget stop at ship, after BUDGET_EVENTS.
 BUDGET_STOP_EVENT = build_event(
     "stop",
     100,
@@ -84,7 +84,7 @@ JOURNAL_ENDED_OUTPUT = """2026-08-31T12:00:00+02:00  run: observed "issue #5"
 2026-08-31T12:01:31+02:00  checks#1: fail → plan  1m00s
 2026-08-31T12:01:31+02:00  plan#2: started
 2026-08-31T12:01:40+02:00  plan#2: done → checks  9s  $0.10
-2026-08-31T12:01:40+02:00  checks: LIMIT → ship
+2026-08-31T12:01:40+02:00  plan: budget.cost → ship
 2026-08-31T12:01:40+02:00  parked at ship: Ship it? · spent 1m39s · $1.02
 2026-08-31T12:03:20+02:00  ship: reject  budget.cost=2
 2026-08-31T12:03:20+02:00  plan#3: started
@@ -109,7 +109,7 @@ GRAPH_ENDED_OUTPUT = """◇ plan#1    30s  $0.42
 │ fail                 └ ✗ test#1  1m00s  $0.50  failure
 ◇ plan#2    9s  $0.10
 │ done
-┆ checks → LIMIT
+┆ plan → budget.cost
 ⬡ ship      1m40s
 │ reject
 ◇ plan#3    30s  $0.50

@@ -1,0 +1,28 @@
+start = "first"
+
+[budget]
+time_soft = 0.1
+
+[budget.transitions]
+time_soft = "approve-more"
+
+[nodes.first]
+command = "sh -c 'sleep 0.2; exit 1'"
+
+[nodes.first.transitions]
+pass = "END"
+fail = "next"
+
+[nodes.approve-more]
+gate = "The soft time limit is reached. Add 1 hour?"
+
+[nodes.approve-more.transitions]
+accept = [{ to = "CONTINUE", add = { budget.time_soft = 3600 } }]
+reject = "next"
+
+[nodes.next]
+command = "true"
+
+[nodes.next.transitions]
+pass = "END"
+fail = "END"

@@ -36,6 +36,7 @@ from tests.util.processes import (
     sort_fan_out_lines,
     start_workgraph,
 )
+from tests.util.run_records import read_run_state_and_run_records_bytes
 from tests.util.workflow_files import write_script, write_user_configuration, write_workflow
 
 
@@ -454,16 +455,21 @@ END · spent Ns
     )
 
 
-def test_a_visit_limit_takes_the_limit_transition_to_end(project: Path) -> None:
-    """S6: After `spin#1` and `spin#2`, the visit limit takes the `LIMIT` transition to `END`."""
-    write_workflow(project, "spin")
+def test_a_visit_budget_transition_takes_the_review_loop_to_its_target_with_the_handoff_of_review(
+    project: Path,
+) -> None:
+    """S6: At the visit budget of `loop`, the run goes to `summary` in place of `review`."""
+    write_workflow(project, "visit_budget_review")
 
     assert_cli_call(
-        run_workgraph(project, "run", "spin", "issue #9"),
+        run_workgraph(project, "run", "visit_budget_review", "issue #9"),
         0,
         """\
-spin: pass
-spin: pass
+review: fail
+loop: pass
+review: fail
+loop: pass
+summary: pass
 END · spent Ns
 """,
     )
@@ -471,70 +477,129 @@ END · spent Ns
         run_workgraph(project, "show-journal"),
         0,
         """\
-<time>  run: spin "issue #9"
-<time>  spin#1: started
-<time>  spin#1: pass → spin  Ns
-<time>  spin#2: started
-<time>  spin#2: pass → spin  Ns
-<time>  spin: LIMIT → END
+<time>  run: visit_budget_review "issue #9"
+<time>  review#1: started
+<time>  review#1: fail → loop  Ns
+<time>  loop#1: started
+<time>  loop#1: pass → review  Ns
+<time>  review#2: started
+<time>  review#2: fail → loop  Ns
+<time>  loop#2: started
+<time>  loop#2: pass → review  Ns
+<time>  loop: loop.budget.visits → summary
+<time>  summary#1: started
+<time>  summary#1: pass → END  Ns
 <time>  END · spent Ns
+""",
+    )
+    assert_cli_call(
+        run_workgraph(project, "viz", "visit_budget_review", "--mermaid"),
+        0,
+        """\
+flowchart TD
+    review([review])
+    review -->|pass| END
+    review -->|fail| loop
+    loop -->|pass| review
+    loop -->|fail| END
+    loop -.->|budget.visits| summary
+    summary -->|pass| END
+    summary -->|fail| END
 """,
     )
 
 
-def test_a_visit_limit_without_a_limit_transition_escalates_and_a_resume_runs_the_grace_entry(
+def test_a_visit_budget_stops_the_run_and_a_resume_with_an_add_or_a_set_runs_on(
     project: Path,
 ) -> None:
-    """S7: The third entry of `check` escalates, and the resume runs `check#3` to `END`."""
-    write_workflow(project, "limit_escalation")
-    stop_message = "node 'check' reached its visit limit of 2 and has no LIMIT transition\n"
+    """S7: The third `test` run stops the run, and an add and then a set each let it run on."""
+    write_workflow(project, "visit_budget_loop")
 
     assert_cli_call(
-        run_workgraph(project, "run", "limit_escalation", "issue #9"),
-        3,
+        run_workgraph(project, "run", "visit_budget_loop", "issue #9"),
+        5,
         """\
-check: fail
-check: fail
-escalation at check · spent Ns
+test: fail
+fix: pass
+test: fail
+fix: pass
+test: fail
+fix: budget
+budget at fix · spent Ns
 """,
-        stop_message,
+        "node 'test': test.budget.visits of 3 reached\n",
+    )
+    assert_cli_call(
+        run_workgraph(project, "show-journal"),
+        0,
+        """\
+<time>  run: visit_budget_loop "issue #9"
+<time>  test#1: started
+<time>  test#1: fail → fix  Ns
+<time>  fix#1: started
+<time>  fix#1: pass → test  Ns
+<time>  test#2: started
+<time>  test#2: fail → fix  Ns
+<time>  fix#2: started
+<time>  fix#2: pass → test  Ns
+<time>  test#3: started
+<time>  test#3: fail → fix  Ns
+<time>  budget at fix · spent Ns
+""",
     )
     assert_cli_call(
         run_workgraph(project, "status"),
         0,
-        f"""\
-escalation at check · spent Ns
-{stop_message}spent time: N s
+        """\
+budget at fix · spent Ns
+node 'test': test.budget.visits of 3 reached
+spent time: N s
+visit budget test: 3 of 3
 """,
     )
+    entries_before = read_run_state_and_run_records_bytes(project)
     assert_cli_call(
         run_workgraph(project, "resume"),
-        0,
+        1,
+        "",
+        "the visit count of node 'test' is at or past its visit budget of 3;"
+        " pass --add test.budget.visits=<count> or --set test.visits=<count> to resume\n",
+    )
+    assert read_run_state_and_run_records_bytes(project) == entries_before
+    assert_cli_call(
+        run_workgraph(project, "resume", "--add", "test.budget.visits=1"),
+        5,
         """\
-check: pass
-END · spent Ns
+fix: pass
+test: fail
+fix: budget
+budget at fix · spent Ns
 """,
+        "node 'test': test.budget.visits of 4 reached\n",
     )
     assert_cli_call(
-        run_workgraph(project, "show-journal"),
-        0,
+        run_workgraph(project, "resume", "--set", "test.visits=0"),
+        5,
         """\
-<time>  run: limit_escalation "issue #9"
-<time>  check#1: started
-<time>  check#1: fail → check  Ns
-<time>  check#2: started
-<time>  check#2: fail → check  Ns
-<time>  escalation at check · spent Ns
-<time>  resumed
-<time>  check#3: started
-<time>  check#3: pass → END  Ns
-<time>  END · spent Ns
+fix: pass
+test: fail
+fix: pass
+test: fail
+fix: pass
+test: fail
+fix: pass
+test: fail
+fix: budget
+budget at fix · spent Ns
 """,
+        "node 'test': test.budget.visits of 4 reached\n",
     )
 
 
-def test_a_reset_outcome_returns_the_visit_count_to_zero(project: Path) -> None:
-    """S8: The reset outcome of `check` lets it run four times under a visit limit of 2."""
+def test_a_transition_entry_that_sets_the_visit_count_to_zero_keeps_a_loop_under_its_visit_budget(
+    project: Path,
+) -> None:
+    """S8: The pass entry of `check` sets its visit count to 0, and it runs four times under 3."""
     write_workflow(project, "reset")
 
     assert_cli_call(
@@ -558,13 +623,13 @@ END · spent Ns
 <time>  check#1: started
 <time>  check#1: fail → check  Ns
 <time>  check#2: started
-<time>  check#2: pass → recheck  Ns
+<time>  check#2: pass → recheck  Ns  check.visits=0
 <time>  recheck#1: started
 <time>  recheck#1: fail → check  Ns
 <time>  check#3: started
 <time>  check#3: fail → check  Ns
 <time>  check#4: started
-<time>  check#4: pass → recheck  Ns
+<time>  check#4: pass → recheck  Ns  check.visits=0
 <time>  recheck#2: started
 <time>  recheck#2: pass → END  Ns
 <time>  END · spent Ns
@@ -572,12 +637,21 @@ END · spent Ns
     )
 
 
-def test_a_soft_time_limit_stops_the_run_before_the_next_entry_and_an_add_ends_it(
+def test_a_soft_time_limit_stops_the_run_at_the_end_of_a_node_run_and_an_add_ends_it(
     project: Path,
 ) -> None:
-    """S9: The soft limit stops the run before `wait#2`, and an add lets the run reach `END`."""
-    write_workflow(project, "soft")
-    stop_message = "node 'wait': soft time limit of 0.1 s reached\n"
+    """S9: The soft limit stops the run at the end of `wait#1`, and an add lets it reach `END`."""
+    write_workflow(
+        project,
+        "soft",
+        {
+            "nodes.wait.transitions.pass": [
+                {"when": "wait.visits < 3", "to": "wait"},
+                {"to": "END"},
+            ]
+        },
+    )
+    stop_message = "node 'wait': budget.time_soft of 0.1 s reached\n"
 
     assert_cli_call(
         run_workgraph(project, "run", "soft", "issue #9"),
@@ -610,19 +684,20 @@ END · spent Ns
     assert_cli_call(run_workgraph(project, "status"), 0, "END · spent Ns\n")
 
 
-def test_a_hard_time_limit_cancels_the_node_run_and_an_add_ends_the_run(
+def test_a_hard_time_limit_kills_the_node_run_with_a_budget_stop_and_an_add_ends_the_run(
     project: Path,
 ) -> None:
-    """S10: The hard limit cancels `wait#1`, and an add lets `wait#2` run and reach `END`."""
+    """S10: The hard limit kills `wait#1`, and an add lets `wait#2` run and reach `END`."""
     write_workflow(project, "hard")
-    stop_message = "node 'wait': hard time limit of 0.3 s reached\n"
+    stop_message = "node 'wait': budget.time_hard of 0.3 s reached\n"
 
     assert_cli_call(
         run_workgraph(project, "run", "hard", "issue #9"),
-        2,
+        5,
         """\
 wait: failure
-failure at wait · spent Ns
+wait: budget
+budget at wait · spent Ns
 """,
         stop_message,
     )
@@ -630,7 +705,7 @@ failure at wait · spent Ns
         run_workgraph(project, "status"),
         0,
         f"""\
-failure at wait · spent Ns
+budget at wait · spent Ns
 {stop_message}spent time: N s
 hard limit: 0.3 s
 """,
@@ -661,11 +736,32 @@ failure: {stop_message}
 """,
     )
     assert_cli_call(
+        run_workgraph(project, "resume"),
+        1,
+        "",
+        "the run is at or past its hard time limit of 0.3 s;"
+        " pass --add budget.time_hard=<duration> to resume\n",
+    )
+    assert_cli_call(
         run_workgraph(project, "resume", "--add", "budget.time_hard=10s"),
         0,
         """\
 wait: pass
 END · spent Ns
+""",
+    )
+    assert_cli_call(
+        run_workgraph(project, "show-journal"),
+        0,
+        """\
+<time>  run: hard "issue #9"
+<time>  wait#1: started
+<time>  wait#1: failure: node 'wait': budget.time_hard of 0.3 s reached  Ns
+<time>  budget at wait · spent Ns
+<time>  resumed  budget.time_hard=10.3
+<time>  wait#2: started
+<time>  wait#2: pass → END  Ns
+<time>  END · spent Ns
 """,
     )
     assert_cli_call(run_workgraph(project, "status"), 0, "END · spent Ns\n")
@@ -674,14 +770,14 @@ END · spent Ns
 def test_a_cost_limit_stops_the_run_before_the_next_node_and_an_add_ends_it(
     project: Path, fake_claude: None
 ) -> None:
-    """S11: The cost of `plan#1` stops the run before `build`, and an add lets it reach `END`."""
+    """S11: The cost of `plan#1` stops the run at its end, and an add lets `build` reach `END`."""
     write_workflow(project, "cost_with_time_limit")
     queue_responses(
         project,
         build_outcome_response("done", "Plan ready.", 1.2),
         build_outcome_response("done", cost=0.3),
     )
-    stop_message = "node 'build': cost limit of 1 USD reached\n"
+    stop_message = "node 'plan': budget.cost of 1 USD reached\n"
 
     assert_cli_call(
         run_workgraph(project, "run", "cost_with_time_limit", "issue #9"),
@@ -1369,7 +1465,7 @@ def test_a_stopped_run_keeps_its_limits_and_variables_after_an_edit_and_an_add_r
     first_run = run_workgraph(project, "run", "sleep_chain", "issue #9")
     assert first_run.returncode == 5
     assert mask_durations(first_run.stdout) == "a: pass\nb: budget\nbudget at b · spent Ns\n"
-    assert first_run.stderr == "node 'b': soft time limit of 1 s reached\n"
+    assert first_run.stderr == "node 'a': budget.time_soft of 1 s reached\n"
     write_workflow(
         project,
         "sleep_chain",
@@ -1384,14 +1480,14 @@ def test_a_stopped_run_keeps_its_limits_and_variables_after_an_edit_and_an_add_r
     raised_resume = run_workgraph(project, "resume", "--add", "budget.time_soft=2")
     assert raised_resume.returncode == 5
     assert mask_durations(raised_resume.stdout) == "b: pass\nc: budget\nbudget at c · spent Ns\n"
-    assert raised_resume.stderr == "node 'c': soft time limit of 3 s reached\n"
+    assert raised_resume.stderr == "node 'b': budget.time_soft of 3 s reached\n"
     status = run_workgraph(project, "status")
     assert_cli_call(
         status,
         0,
         """\
 budget at c · spent Ns
-node 'c': soft time limit of N s reached
+node 'b': budget.time_soft of N s reached
 spent time: N s
 soft limit: N s
 variable rounds: 1
@@ -1400,7 +1496,7 @@ variable extra: 3
     )
     status_lines = status.stdout.splitlines()
     assert [status_lines[1], status_lines[3]] == [
-        "node 'c': soft time limit of 3 s reached",
+        "node 'b': budget.time_soft of 3 s reached",
         "soft limit: 3 s",
     ]
 
@@ -1479,5 +1575,114 @@ exit 1
 {run_record}/review#1.stdout
 {run_record}/review#1.stderr
 
+""",
+    )
+
+
+def test_a_soft_limit_takes_its_budget_transition_to_a_gate_and_an_accept_to_continue_ends_the_run(
+    project: Path, home: Path
+) -> None:
+    """A budget transition parks at `approve-more`, and `accept` continues the run at `next`."""
+    write_workflow(project, "soft_budget_gate")
+    run_record = f"{home}/.workgraph/run-records/default/<run id>"
+    parked_line = "parked at approve-more: The soft time limit is reached. Add 1 hour? · spent Ns"
+    journal_through_the_park = f"""\
+<time>  run: soft_budget_gate "issue #9"
+<time>  first#1: started
+<time>  first#1: fail → next  Ns
+<time>  first: budget.time_soft → approve-more
+<time>  {parked_line}
+"""
+
+    assert_cli_call(
+        run_workgraph(project, "run", "soft_budget_gate", "issue #9"),
+        4,
+        f"""\
+first: fail
+approve-more: parked
+{parked_line}
+Review material from first:
+sh -c 'sleep 0.2; exit 1'
+exit 1
+{run_record}/first#1.stdout
+{run_record}/first#1.stderr
+""",
+    )
+    assert_cli_call(run_workgraph(project, "show-journal"), 0, journal_through_the_park)
+    assert_cli_call(
+        run_workgraph(project, "show-journal", "--graph"),
+        0,
+        """\
+✗ first#1         Ns
+│ fail
+┆ first → budget.time_soft
+⬡ approve-more    parked Ns
+
+run: soft_budget_gate "issue #9" · spent Ns · parked at approve-more for Ns: The soft time limit is reached. Add 1 hour?
+""",  # noqa: E501
+    )
+    entries_before = read_run_state_and_run_records_bytes(project)
+    assert_cli_call(
+        run_workgraph(project, "resume", "--decision", "reject", "--feedback", "no"),
+        1,
+        "",
+        "the run is at or past its soft time limit of 0.1 s;"
+        " pass --add budget.time_soft=<duration> to resume\n",
+    )
+    assert read_run_state_and_run_records_bytes(project) == entries_before
+    assert_cli_call(
+        run_workgraph(project, "resume", "--decision", "accept"),
+        0,
+        """\
+approve-more: accept
+next: pass
+END · spent Ns
+""",
+    )
+    assert_cli_call(
+        run_workgraph(project, "show-journal"),
+        0,
+        journal_through_the_park
+        + """\
+<time>  approve-more: accept → next  budget.time_soft=3600.1
+<time>  next#1: started
+<time>  next#1: pass → END  Ns
+<time>  END · spent Ns
+""",
+    )
+
+
+def test_a_hard_limit_kill_takes_its_budget_transition_and_continue_runs_the_killed_node_again(
+    project: Path,
+) -> None:
+    """The hard limit kills `slow#1`, `wait` continues the run, and `slow#2` reaches `END`."""
+    write_workflow(project, "hard_budget_wait")
+
+    assert_cli_call(
+        run_workgraph(project, "run", "hard_budget_wait", "issue #9"),
+        0,
+        """\
+first: fail
+slow: failure
+wait: pass
+slow: pass
+END · spent Ns
+""",
+    )
+    assert_cli_call(
+        run_workgraph(project, "show-journal"),
+        0,
+        """\
+<time>  run: hard_budget_wait "issue #9"
+<time>  first#1: started
+<time>  first#1: fail → slow  Ns
+<time>  slow#1: started
+<time>  slow#1: failure: node 'slow': budget.time_hard of 0.3 s reached  Ns
+<time>  slow: budget.time_hard → wait
+<time>  wait#1: started
+<time>  wait#1: pass → slow  Ns  budget.time_hard=3600.3
+<time>  slow#2: started
+<time>  slow#2: pass → END  Ns
+<time>  END · spent Ns
 """,
     )

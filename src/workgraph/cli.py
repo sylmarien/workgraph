@@ -132,9 +132,12 @@ def _add_resume_parser(subparsers: "argparse._SubParsersAction[argparse.Argument
     )
     resume_parser.add_argument("--feedback", help="Feedback delivered with a reject.")
     for operation, help_text in (
-        ("add", "Add to a limit, a variable, or a visit count: <name>=<amount>."),
-        ("sub", "Subtract from a limit, a variable, or a visit count: <name>=<amount>."),
-        ("set", "Set a limit, a variable, or a visit count: <name>=<amount>."),
+        ("add", "Add to a limit, a variable, a visit count, or a visit budget: <name>=<amount>."),
+        (
+            "sub",
+            "Subtract from a limit, a variable, a visit count, or a visit budget: <name>=<amount>.",
+        ),
+        ("set", "Set a limit, a variable, a visit count, or a visit budget: <name>=<amount>."),
     ):
         resume_parser.add_argument(
             f"--{operation}",
@@ -362,6 +365,9 @@ def _print_status(args: argparse.Namespace) -> int:
             print(f"cost limit: {cost_limit:g} USD")
         for variable_name, value in state.get("variables", {}).items():
             print(f"variable {variable_name}: {value:g}")
+        for node_name, visit_budget in state.get("visit_budgets", {}).items():
+            visit_count = state.get("visits", {}).get(node_name, 0)
+            print(f"visit budget {node_name}: {visit_count:g} of {visit_budget:g}")
 
     return _report_exit_code(command_action)
 

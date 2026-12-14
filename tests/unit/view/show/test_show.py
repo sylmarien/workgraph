@@ -31,6 +31,7 @@ from tests.util.journal_events import (
 from tests.util.paths import LOCK_FILE, RUN_STATE_DIR, STATE_FILE
 from tests.util.recorded_journals import (
     AT_CHECKS_2_EVENTS,
+    BUDGET_EVENTS,
     BUDGET_STOP_EVENT,
     CHECKS_2_CUT_BY_RESUME_EVENTS,
     CHECKS_2_CUT_EVENTS,
@@ -47,7 +48,6 @@ from tests.util.recorded_journals import (
     INTERRUPTED_PR_RESUMED_EVENTS,
     INTERRUPTED_STOP_EVENT,
     JOURNAL_ENDED_OUTPUT,
-    LIMITED_EVENTS,
     OUTCOME_REQUEST_EVENTS,
     PARKED_EVENTS,
     PLAN_1_NODE_RUN_OUTPUT,
@@ -2032,11 +2032,11 @@ IN_PROGRESS_JOURNAL_OUTPUT = (
         ),
         pytest.param(
             [
-                *LIMITED_EVENTS,
+                *BUDGET_EVENTS,
                 BUDGET_STOP_EVENT,
             ],
             PLAN_2_ENDED_JOURNAL_OUTPUT
-            + "2026-08-31T12:01:40+02:00  checks: LIMIT → ship\n"
+            + "2026-08-31T12:01:40+02:00  plan: budget.cost → ship\n"
             + "2026-08-31T12:01:40+02:00  budget at ship · spent 1m39s · $1.02\n",
             id="budget",
         ),
@@ -2079,11 +2079,76 @@ def test_a_resume_line_ends_with_each_changed_value(dev_project: Path) -> None:
     assert stderr_text == ""
 
 
-def test_show_journal_rejects_an_unknown_event_kind(dev_project: Path) -> None:
-    write_record(dev_project, [ENDED_EVENTS[0], build_event("heartbeat", 1)], {"checks"})
+BUDGET_EVENT_JOURNAL = [
+    build_event("run", 0, workflow="observed", input="issue #5", start="implement"),
+    build_event(
+        "budget",
+        1,
+        node="implement",
+        budget="budget.cost",
+        target="approve-more",
+        changed_values={"budget.cost": 40},
+    ),
+    build_event("stop", 2, reason="end", node="implement", spent_time=0, spent_cost=0),
+]
+
+
+def test_show_journal_prints_a_budget_event_as_the_node_the_budget_and_the_target_then_each_changed_value(
+    dev_project: Path,
+) -> None:
+    write_record(dev_project, BUDGET_EVENT_JOURNAL, set())
+    stdout_text, stderr_text = render_view_lines(show_journal(dev_project, False, False))
+    assert stdout_text == (
+        """2026-08-31T12:00:00+02:00  run: observed "issue #5"
+2026-08-31T12:00:01+02:00  implement: budget.cost → approve-more  budget.cost=40
+2026-08-31T12:00:02+02:00  END · spent 0s
+"""
+    )
+    assert stderr_text == ""
+
+
+def test_show_journal_prints_the_target_of_a_decision_whose_resume_event_carries_one(
+    dev_project: Path,
+) -> None:
+    events = [
+        build_event("run", 0, workflow="observed", input="issue #5", start="approve-more"),
+        build_event(
+            "stop",
+            1,
+            reason="gate",
+            node="approve-more",
+            question="Add 10 USD?",
+            spent_time=0,
+            spent_cost=0,
+        ),
+        build_event(
+            "resume",
+            2,
+            decision="accept",
+            feedback=None,
+            target="find-commit",
+            changed_values={"budget.cost": 40},
+        ),
+        build_event("stop", 3, reason="end", node="find-commit", spent_time=0, spent_cost=0),
+    ]
+    write_record(dev_project, events, set())
+    stdout_text, stderr_text = render_view_lines(show_journal(dev_project, False, False))
+    assert stdout_text == (
+        """2026-08-31T12:00:00+02:00  run: observed "issue #5"
+2026-08-31T12:00:01+02:00  parked at approve-more: Add 10 USD? · spent 0s
+2026-08-31T12:00:02+02:00  approve-more: accept → find-commit  budget.cost=40
+2026-08-31T12:00:03+02:00  END · spent 0s
+"""
+    )
+    assert stderr_text == ""
+
+
+@pytest.mark.parametrize("event_kind", ["heartbeat", "limit"])
+def test_show_journal_rejects_an_unknown_event_kind(dev_project: Path, event_kind: str) -> None:
+    write_record(dev_project, [ENDED_EVENTS[0], build_event(event_kind, 1)], {"checks"})
     with pytest.raises(RecordError) as error:
         show_journal(dev_project, False, False)
-    assert str(error.value) == "unknown event kind: heartbeat"
+    assert str(error.value) == f"unknown event kind: {event_kind}"
 
 
 def test_a_run_in_progress_ends_on_the_untimestamped_running_line(
@@ -2326,7 +2391,7 @@ def test_show_journal_colors_its_lines_on_a_terminal(dev_project: Path) -> None:
         "\x1b[38;5;248m2026-08-31T12:01:31+02:00  \x1b[0m\x1b[38;5;248mplan#2: started\x1b[0m\n"
         "\x1b[38;5;248m2026-08-31T12:01:40+02:00  \x1b[0m"
         "plan#2: done → checks\x1b[38;5;248m  9s\x1b[0m\x1b[38;5;248m  $0.10\x1b[0m\n"
-        "\x1b[38;5;248m2026-08-31T12:01:40+02:00  \x1b[0m\x1b[33mchecks: LIMIT → ship\x1b[0m\n"
+        "\x1b[38;5;248m2026-08-31T12:01:40+02:00  \x1b[0m\x1b[33mplan: budget.cost → ship\x1b[0m\n"
         "\x1b[38;5;248m2026-08-31T12:01:40+02:00  \x1b[0m"
         "\x1b[1;33mparked at ship: Ship it?\x1b[0m\x1b[1;38;5;248m · spent 1m39s · $1.02\x1b[0m\n"
         "\x1b[38;5;248m2026-08-31T12:03:20+02:00  \x1b[0m"
@@ -2373,7 +2438,7 @@ def test_show_journal_colors_its_lines_on_a_terminal(dev_project: Path) -> None:
 2026-08-31T12:01:31+02:00  checks#1: fail → plan  1m00s
 2026-08-31T12:01:31+02:00  plan#2: started  resumed plan#1
 2026-08-31T12:01:40+02:00  plan#2: done → checks  9s  $0.10
-2026-08-31T12:01:40+02:00  checks: LIMIT → ship
+2026-08-31T12:01:40+02:00  plan: budget.cost → ship
 2026-08-31T12:01:40+02:00  parked at ship: Ship it? · spent 1m39s · $1.02
 """,
             id="resumed",
@@ -2391,7 +2456,7 @@ def test_show_journal_colors_its_lines_on_a_terminal(dev_project: Path) -> None:
 2026-08-31T12:01:31+02:00  checks#1: fail → plan  1m00s
 2026-08-31T12:01:31+02:00  plan#2: started  resumed lost-1
 2026-08-31T12:01:40+02:00  plan#2: done → checks  9s  $0.10
-2026-08-31T12:01:40+02:00  checks: LIMIT → ship
+2026-08-31T12:01:40+02:00  plan: budget.cost → ship
 2026-08-31T12:01:40+02:00  parked at ship: Ship it? · spent 1m39s · $1.02
 """,
             id="unmatched-session",
@@ -2435,7 +2500,7 @@ def test_a_fallback_prints_its_line_between_the_start_and_the_end(dev_project: P
         "\x1b[33mplan#2: FALLBACK → fresh spawn\x1b[0m\x1b[38;5;248m  boom\x1b[0m\n"
         "\x1b[38;5;248m2026-08-31T12:01:40+02:00  \x1b[0m"
         "plan#2: done → checks\x1b[38;5;248m  9s\x1b[0m\x1b[38;5;248m  $0.10\x1b[0m\n"
-        "\x1b[38;5;248m2026-08-31T12:01:40+02:00  \x1b[0m\x1b[33mchecks: LIMIT → ship\x1b[0m\n"
+        "\x1b[38;5;248m2026-08-31T12:01:40+02:00  \x1b[0m\x1b[33mplan: budget.cost → ship\x1b[0m\n"
         "\x1b[38;5;248m2026-08-31T12:01:40+02:00  \x1b[0m"
         "\x1b[1;33mparked at ship: Ship it?\x1b[0m\x1b[1;38;5;248m · spent 1m39s · $1.02\x1b[0m\n"
     )
@@ -2489,7 +2554,7 @@ def test_with_nodes_prints_both_spawns_output_around_the_fallback_marker(
     assert stdout_text == (
         PLAN_2_RESUMED_START_WITH_NODES_OUTPUT
         + FALLBACK_WITH_NODES_LINES
-        + """[workgraph#] 2026-08-31T12:01:40+02:00  checks: LIMIT → ship
+        + """[workgraph#] 2026-08-31T12:01:40+02:00  plan: budget.cost → ship
 [workgraph#] 2026-08-31T12:01:40+02:00  parked at ship: Ship it? · spent 1m39s · $1.02
 """
     )
@@ -2527,7 +2592,7 @@ def test_an_outcome_request_prints_its_line_between_the_start_and_the_end(
         "\x1b[38;5;248mplan#2: started  resumed plan#1\x1b[0m\n"
         "\x1b[38;5;248m2026-08-31T12:01:40+02:00  \x1b[0m"
         "plan#2: done → checks\x1b[38;5;248m  9s\x1b[0m\x1b[38;5;248m  $0.10\x1b[0m\n"
-        "\x1b[38;5;248m2026-08-31T12:01:40+02:00  \x1b[0m\x1b[33mchecks: LIMIT → ship\x1b[0m\n"
+        "\x1b[38;5;248m2026-08-31T12:01:40+02:00  \x1b[0m\x1b[33mplan: budget.cost → ship\x1b[0m\n"
         "\x1b[38;5;248m2026-08-31T12:01:40+02:00  \x1b[0m"
         "\x1b[1;33mparked at ship: Ship it?\x1b[0m\x1b[1;38;5;248m · spent 1m39s · $1.02\x1b[0m\n"
     )
@@ -2558,7 +2623,7 @@ def test_with_nodes_prints_the_output_of_both_spawns_around_the_outcome_request_
 [workgraph#] 2026-08-31T12:01:31+02:00  checks#1: fail → plan  1m00s
 [workgraph#] 2026-08-31T12:01:31+02:00  plan#2: started  resumed plan#1
 [workgraph#] 2026-08-31T12:01:40+02:00  plan#2: done → checks  9s  $0.10
-[workgraph#] 2026-08-31T12:01:40+02:00  checks: LIMIT → ship
+[workgraph#] 2026-08-31T12:01:40+02:00  plan: budget.cost → ship
 [workgraph#] 2026-08-31T12:01:40+02:00  parked at ship: Ship it? · spent 1m39s · $1.02
 """
     )

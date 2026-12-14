@@ -51,7 +51,7 @@ flowchart TD
     review -->|fail| review-loop
     review-loop -->|pass| implement
     review-loop -->|fail| implement
-    review-loop -->|LIMIT| summary
+    review-loop -.->|budget.visits| summary
     spec-review -->|stale| ESCALATE
     standards-review -->|stale| ESCALATE
     overengineering-review -->|stale| ESCALATE

@@ -139,39 +139,6 @@ def test_a_condition_reads_a_limit_that_the_transition_entry_then_raises(
     assert read_project_state(project)["budget"] == {"cost": 6}
 
 
-def test_the_reset_outcome_sets_the_visit_count_to_zero_before_the_transition_entry_reads_and_changes_it(
-    project: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    workflow = write_and_load_workflow(
-        project,
-        "routed",
-        {
-            "nodes.review": {
-                "command": "false",
-                "limits": {"visits": 9, "reset": "fail"},
-                "transitions": {
-                    "pass": "END",
-                    "fail": [
-                        {
-                            "when": "review.visits < 1",
-                            "to": "END",
-                            "add": {"review": {"visits": 4}},
-                        },
-                        {"to": "fix"},
-                    ],
-                },
-            }
-        },
-    )
-    run_workflow("routed", workflow, "input", project)
-    assert mask_durations(capsys.readouterr().out) == (
-        "implement: pass\nreview: fail\nEND · spent Ns\n"
-    )
-    end_event = find_event(project, "review#1", "end")
-    assert (end_event["target"], end_event["changed_values"]) == ("END", {"review.visits": 4})
-    assert read_project_state(project)["visits"] == {"implement": 1, "review": 4}
-
-
 def test_a_transition_entry_to_escalate_applies_its_value_changes_and_stops_the_run(
     project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

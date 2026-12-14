@@ -1,0 +1,507 @@
+"""Unit tests of budget transitions and CONTINUE."""
+
+import contextlib
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from tests.util.harness_output import (
+    build_claude_session_event,
+    build_outcome_response,
+    find_flag_value,
+    queue_responses,
+    read_spawn_argv,
+)
+from tests.util.journal_events import write_previous_run
+from tests.util.processes import mask_durations
+from tests.util.run_records import (
+    find_event,
+    find_event_index,
+    list_run_records,
+    read_journal_events,
+    read_project_journal,
+    read_project_journal_events,
+    read_project_state,
+)
+from tests.util.workflow_files import write_and_load_workflow, write_workflow
+from workgraph.harness.harness import NodeFailure
+from workgraph.run import BudgetStop, Escalation, Park, resume_run, run_workflow
+
+SOFT_LIMIT_ADD = [("add", "budget.time_soft", "1h")]
+
+
+def read_start_handoff(project: Path, node_run_name: str) -> object:
+    """Return the handoff of the start event of the node run."""
+    return find_event(project, node_run_name, "start")["handoff"]
+
+
+def build_failure_handoff_of_a(run_record: Path) -> str:
+    """Return the handoff of the failed node run a#1 of soft_budget_note."""
+    return f"sh -c 'sleep 0.2; exit 1'\nexit 1\n{run_record}/a#1.stdout\n{run_record}/a#1.stderr"
+
+
+def write_parked_budget_gate(project: Path, overrides: dict[str, object] | None = None) -> None:
+    """Write the run of soft_budget_gate parked at approve-more on the way to next."""
+    write_workflow(project, "soft_budget_gate", overrides)
+    continued: dict[str, Any] = {"continue": {"node": "next", "handoff": ["first", "first failed"]}}
+    write_previous_run(
+        project,
+        "soft_budget_gate",
+        "approve-more",
+        "gate",
+        budget={"time_soft": 0.1},
+        handoff=["first", "first failed"],
+        spent_time=0.2,
+        **continued,
+    )
+
+
+def test_a_reached_limit_with_a_budget_transition_writes_the_budget_event_and_enters_the_target_with_the_handoff(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    workflow = write_and_load_workflow(project, "soft_budget_gate")
+    with pytest.raises(Park):
+        run_workflow("soft_budget_gate", workflow, "input", project)
+    [run_record] = list_run_records()
+    first_handoff = f"sh -c 'sleep 0.2; exit 1'\nexit 1\n{run_record}/first#1.stdout\n{run_record}/first#1.stderr"
+    assert mask_durations(capsys.readouterr().out) == (
+        "first: fail\napprove-more: parked\n"
+        "parked at approve-more: The soft time limit is reached. Add 1 hour? · spent Ns\n"
+        f"Review material from first:\n{first_handoff}\n"
+    )
+    [budget_event] = [event for event in read_journal_events() if event["event"] == "budget"]
+    assert budget_event == {
+        "event": "budget",
+        "node": "first",
+        "budget": "budget.time_soft",
+        "target": "approve-more",
+    }
+    state = read_project_state()
+    assert (state["node"], state["stopped"]) == ("approve-more", "gate")
+    assert state["handoff"] == ["first", first_handoff]
+    assert state["continue"] == {"node": "next", "handoff": ["first", first_handoff]}
+
+
+def test_an_accept_to_continue_enters_the_continue_node_with_the_handoff_of_continue(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_parked_budget_gate(project)
+    resume_run(project, decision="accept")
+    assert mask_durations(capsys.readouterr().out) == (
+        "approve-more: accept\nnext: pass\nEND · spent Ns\n"
+    )
+    [resume_event] = [event for event in read_journal_events() if event["event"] == "resume"]
+    assert resume_event == {
+        "event": "resume",
+        "decision": "accept",
+        "feedback": None,
+        "target": "next",
+        "changed_values": {"budget.time_soft": 3600.1},
+    }
+    assert read_start_handoff(project, "next#1") == {"source": "first", "text": "first failed"}
+    state = read_project_state()
+    assert state["node"] == "END"
+    assert state["budget"] == {"time_soft": 3600.1}
+    assert "continue" not in state
+
+
+def test_a_reject_to_continue_delivers_the_handoff_of_continue_and_not_the_feedback(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_parked_budget_gate(project, {"nodes.approve-more.transitions.reject": "CONTINUE"})
+    resume_run(project, decision="reject", feedback="no", value_changes=SOFT_LIMIT_ADD)
+    assert mask_durations(capsys.readouterr().out) == (
+        "approve-more: reject\nnext: pass\nEND · spent Ns\n"
+    )
+    [resume_event] = [event for event in read_journal_events() if event["event"] == "resume"]
+    assert resume_event == {
+        "event": "resume",
+        "decision": "reject",
+        "feedback": "no",
+        "target": "next",
+        "changed_values": {"budget.time_soft": 3600.1},
+    }
+    assert read_start_handoff(project, "next#1") == {"source": "first", "text": "first failed"}
+    assert "continue" not in read_project_state()
+
+
+def test_a_reject_to_another_node_delivers_the_feedback_and_drops_continue(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_parked_budget_gate(project)
+    resume_run(project, decision="reject", feedback="no", value_changes=SOFT_LIMIT_ADD)
+    assert mask_durations(capsys.readouterr().out) == (
+        "approve-more: reject\nnext: pass\nEND · spent Ns\n"
+    )
+    [resume_event] = [event for event in read_journal_events() if event["event"] == "resume"]
+    assert resume_event == {
+        "event": "resume",
+        "decision": "reject",
+        "feedback": "no",
+        "changed_values": {"budget.time_soft": 3600.1},
+    }
+    assert read_start_handoff(project, "next#1") == {
+        "source": "approve-more",
+        "text": '{"received": "first failed", "feedback": "no"}',
+    }
+    assert "continue" not in read_project_state()
+
+
+@pytest.mark.parametrize(
+    ("target", "expectation", "output"),
+    [
+        pytest.param("END", contextlib.nullcontext(), "a: fail\nEND · spent Ns\n", id="end"),
+        pytest.param(
+            "ESCALATE",
+            pytest.raises(Escalation),
+            "a: fail\nescalation at a · spent Ns\n",
+            id="escalate",
+        ),
+    ],
+)
+def test_a_node_run_whose_outcome_chooses_end_or_escalate_takes_no_budget_transition(
+    project: Path,
+    capsys: pytest.CaptureFixture[str],
+    target: str,
+    expectation: contextlib.AbstractContextManager[object],
+    output: str,
+) -> None:
+    workflow = write_and_load_workflow(
+        project, "soft_budget_note", {"nodes.a.transitions.fail": target}
+    )
+    with expectation:
+        run_workflow("soft_budget_note", workflow, "input", project)
+    assert mask_durations(capsys.readouterr().out) == output
+    assert read_project_journal_events(project, "budget") == []
+    assert "continue" not in read_project_state()
+
+
+def test_a_budget_transition_to_end_ends_the_run(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    workflow = write_and_load_workflow(
+        project,
+        "soft_budget_note",
+        {"budget.transitions.time_soft": "END", "nodes.note": None},
+    )
+    run_workflow("soft_budget_note", workflow, "input", project)
+    assert mask_durations(capsys.readouterr().out) == "a: fail\nEND · spent Ns\n"
+    [budget_event] = [event for event in read_journal_events() if event["event"] == "budget"]
+    assert budget_event == {
+        "event": "budget",
+        "node": "a",
+        "budget": "budget.time_soft",
+        "target": "END",
+    }
+    state = read_project_state()
+    assert state["node"] == "END"
+    assert "continue" not in state
+    assert "reached_budget" not in state
+
+
+def test_a_reached_cost_limit_takes_the_cost_budget_transition(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    workflow = write_and_load_workflow(
+        project,
+        "soft_budget_note",
+        {
+            "budget": {"cost": 1, "transitions": {"cost": "note"}},
+            "nodes.a.command": "false",
+            "nodes.a.transitions.fail": [{"to": "b", "set": {"budget": {"cost": 0}}}],
+            "nodes.note.transitions.pass": [{"to": "b", "add": {"budget": {"cost": 1}}}],
+        },
+    )
+    run_workflow("soft_budget_note", workflow, "input", project)
+    assert mask_durations(capsys.readouterr().out) == (
+        "a: fail\nnote: pass\nb: pass\nEND · spent Ns\n"
+    )
+    [budget_event] = [event for event in read_journal_events() if event["event"] == "budget"]
+    assert budget_event == {
+        "event": "budget",
+        "node": "a",
+        "budget": "budget.cost",
+        "target": "note",
+    }
+
+
+@pytest.mark.parametrize(
+    ("overrides", "message", "reached_budget"),
+    [
+        pytest.param(
+            {},
+            "node 'note': budget.time_soft of 0.1 s reached",
+            "budget.time_soft",
+            id="the-budget-of-the-transition",
+        ),
+        pytest.param(
+            {
+                "budget": {
+                    "time_soft": 0.1,
+                    "cost": 1,
+                    "transitions": {"time_soft": "note", "cost": "END"},
+                },
+                "nodes.note.transitions.pass": [
+                    {
+                        "to": "b",
+                        "add": {"budget": {"time_soft": 3600}},
+                        "set": {"budget": {"cost": 0}},
+                    }
+                ],
+            },
+            "node 'note': budget.cost of 0 USD reached",
+            "budget.cost",
+            id="another-budget-with-a-transition",
+        ),
+    ],
+)
+def test_a_reached_budget_at_the_end_of_the_node_run_of_the_target_gives_the_budget_stop(
+    project: Path,
+    capsys: pytest.CaptureFixture[str],
+    overrides: dict[str, object],
+    message: str,
+    reached_budget: str,
+) -> None:
+    workflow = write_and_load_workflow(project, "soft_budget_note", overrides)
+    with pytest.raises(BudgetStop) as error_info:
+        run_workflow("soft_budget_note", workflow, "input", project)
+    assert str(error_info.value) == message
+    assert mask_durations(capsys.readouterr().out) == (
+        "a: fail\nnote: pass\nb: budget\nbudget at b · spent Ns\n"
+    )
+    state = read_project_state()
+    assert (state["node"], state["stopped"], state["reason"], state["reached_budget"]) == (
+        "b",
+        "budget",
+        message,
+        reached_budget,
+    )
+    assert state["node_runs"] == {"a": 1, "note": 1}
+    [run_record] = list_run_records()
+    assert state["handoff"] == ["a", build_failure_handoff_of_a(run_record)]
+    assert "continue" not in state
+
+
+@pytest.mark.parametrize(
+    ("overrides", "expectation", "output"),
+    [
+        pytest.param(
+            {"nodes.note.command": "no-such-command"},
+            pytest.raises(NodeFailure),
+            "a: fail\nnote: failure\nfailure at note · spent Ns\n",
+            id="failure",
+        ),
+        pytest.param(
+            {"nodes.note.transitions.pass": "ESCALATE"},
+            pytest.raises(Escalation),
+            "a: fail\nnote: pass\nescalation at note · spent Ns\n",
+            id="escalation",
+        ),
+    ],
+)
+def test_a_failure_or_an_escalation_of_the_node_run_of_the_target_keeps_continue(
+    project: Path,
+    capsys: pytest.CaptureFixture[str],
+    overrides: dict[str, object],
+    expectation: contextlib.AbstractContextManager[object],
+    output: str,
+) -> None:
+    workflow = write_and_load_workflow(project, "soft_budget_note", overrides)
+    with expectation:
+        run_workflow("soft_budget_note", workflow, "input", project)
+    assert mask_durations(capsys.readouterr().out) == output
+    state = read_project_state()
+    assert state["node"] == "note"
+    [run_record] = list_run_records()
+    handoff_of_a = ["a", build_failure_handoff_of_a(run_record)]
+    assert state["handoff"] == handoff_of_a
+    assert state["continue"] == {"node": "b", "handoff": handoff_of_a}
+
+
+def test_a_target_that_transitions_to_continue_enters_the_continue_node_with_the_handoff_of_continue(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    workflow = write_and_load_workflow(
+        project,
+        "soft_budget_note",
+        {
+            "nodes.note.command": "false",
+            "nodes.note.transitions.fail": [
+                {"to": "CONTINUE", "add": {"budget": {"time_soft": 3600}}}
+            ],
+        },
+    )
+    run_workflow("soft_budget_note", workflow, "input", project)
+    assert mask_durations(capsys.readouterr().out) == (
+        "a: fail\nnote: fail\nb: pass\nEND · spent Ns\n"
+    )
+    end_event = find_event(project, "note#1", "end")
+    assert (end_event["target"], end_event["changed_values"]) == (
+        "b",
+        {"budget.time_soft": 3600.1},
+    )
+    [run_record] = list_run_records()
+    assert read_start_handoff(project, "b#1") == {
+        "source": "a",
+        "text": build_failure_handoff_of_a(run_record),
+    }
+    assert "continue" not in read_project_state()
+
+
+def test_the_chosen_transition_entry_of_a_budget_transition_changes_values_before_the_target_runs(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    workflow = write_and_load_workflow(
+        project,
+        "soft_budget_note",
+        {
+            "budget.transitions.time_soft": [
+                {
+                    "when": "spent_time < 3600",
+                    "to": "note",
+                    "add": {"budget": {"time_soft": 3600}},
+                },
+                {"to": "END"},
+            ]
+        },
+    )
+    run_workflow("soft_budget_note", workflow, "input", project)
+    assert mask_durations(capsys.readouterr().out) == (
+        "a: fail\nnote: pass\nb: pass\nEND · spent Ns\n"
+    )
+    [budget_event] = [event for event in read_journal_events() if event["event"] == "budget"]
+    assert budget_event == {
+        "event": "budget",
+        "node": "a",
+        "budget": "budget.time_soft",
+        "target": "note",
+        "changed_values": {"budget.time_soft": 3600.1},
+    }
+    assert read_project_state()["budget"] == {"time_soft": 3600.1}
+
+
+def test_the_hard_limit_kill_takes_the_time_hard_budget_transition_and_continue_runs_the_killed_node_again(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    workflow = write_and_load_workflow(project, "hard_budget_wait")
+    run_workflow("hard_budget_wait", workflow, "input", project)
+    assert mask_durations(capsys.readouterr().out) == (
+        "first: fail\nslow: failure\nwait: pass\nslow: pass\nEND · spent Ns\n"
+    )
+    journal = read_project_journal()
+    [budget_event] = read_project_journal_events(project, "budget")
+    assert (budget_event["node"], budget_event["budget"], budget_event["target"]) == (
+        "slow",
+        "budget.time_hard",
+        "wait",
+    )
+    positions = [
+        find_event_index(journal, "slow#1", "end"),
+        journal.index(budget_event),
+        find_event_index(journal, "wait#1", "end"),
+        find_event_index(journal, "slow#2", "end"),
+    ]
+    assert positions == sorted(positions)
+    for node_run_name in ("wait#1", "slow#2"):
+        assert find_event(project, node_run_name, "start")["handoff"]["source"] == "first"
+    state = read_project_state()
+    assert state["visits"] == {"first": 1, "wait": 1, "slow": 1}
+    assert "continue" not in state
+
+
+def test_the_continue_node_after_a_hard_limit_kill_resumes_the_agent_session_of_the_killed_node_run(
+    project: Path, fake_claude: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    workflow = write_and_load_workflow(project, "hard_budget_agent")
+    queue_responses(
+        project,
+        build_claude_session_event("plan-1") + "\tSLEEP10",
+        build_outcome_response("done"),
+    )
+    run_workflow("hard_budget_agent", workflow, "input", project)
+    assert mask_durations(capsys.readouterr().out) == (
+        "plan: failure\nwait: pass\nplan: done\nEND · spent Ns\n"
+    )
+    assert [
+        find_flag_value(argv, "--resume") if "--resume" in argv else None
+        for argv in read_spawn_argv(project)
+    ] == [None, "plan-1"]
+    assert find_event(project, "plan#2", "start")["session"] == "plan-1"
+
+
+def test_a_resume_at_the_target_of_a_budget_transition_enters_the_continue_node_that_the_run_state_holds(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "soft_budget_note", {"nodes.note.transitions.pass": "CONTINUE"})
+    continued: dict[str, Any] = {"continue": {"node": "b", "handoff": ["a", "text"]}}
+    write_previous_run(project, "soft_budget_note", "note", "failure", **continued)
+    resume_run(project, value_changes=SOFT_LIMIT_ADD)
+    assert mask_durations(capsys.readouterr().out) == "note: pass\nb: pass\nEND · spent Ns\n"
+    assert find_event(project, "note#1", "end")["target"] == "b"
+    assert read_start_handoff(project, "b#1") == {"source": "a", "text": "text"}
+    assert "continue" not in read_project_state()
+
+
+def test_a_budget_transition_keeps_the_instruction_of_the_run_state(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(
+        project,
+        "soft_budget_note",
+        {
+            "nodes.a.command": "sleep 0.2",
+            "nodes.a.transitions.pass": "b",
+            "nodes.note.command": "sh -c 'cat \"$WORKGRAPH_INSTRUCTION\" > seen'",
+        },
+    )
+    write_previous_run(project, "soft_budget_note", "a", "failure")
+    with pytest.raises(BudgetStop):
+        resume_run(project, instruction="Use the cache.")
+    assert mask_durations(capsys.readouterr().out) == (
+        "a: pass\nnote: pass\nb: budget\nbudget at b · spent Ns\n"
+    )
+    assert (project / "seen").read_text() == "Use the cache."
+    assert read_project_state()["instruction"] == "Use the cache."
+
+
+def test_a_reached_visit_budget_takes_its_budget_transition_and_the_target_receives_the_handoff_of_continue(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    workflow = write_and_load_workflow(project, "visit_budget_review")
+    run_workflow("visit_budget_review", workflow, "input", project)
+    assert mask_durations(capsys.readouterr().out) == (
+        "review: fail\nloop: pass\nreview: fail\nloop: pass\nsummary: pass\nEND · spent Ns\n"
+    )
+    node_events = [
+        (event["event"], event["node"])
+        for event in read_project_journal(project)
+        if event["event"] in ("start", "budget")
+    ]
+    assert node_events == [
+        ("start", "review#1"),
+        ("start", "loop#1"),
+        ("start", "review#2"),
+        ("start", "loop#2"),
+        ("budget", "loop"),
+        ("start", "summary#1"),
+    ]
+    [budget_event] = read_project_journal_events(project, "budget")
+    assert (budget_event["budget"], budget_event["target"]) == ("loop.budget.visits", "summary")
+    [run_record] = list_run_records()
+    assert read_start_handoff(project, "summary#1") == {
+        "source": "review",
+        "text": f"false\nexit 1\n{run_record}/review#2.stdout\n{run_record}/review#2.stderr",
+    }
+    assert "continue" not in read_project_state()
+
+
+def test_the_soft_limit_comes_before_the_visit_budget_of_the_node_that_reached_both(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    workflow = write_and_load_workflow(project, "visit_budget_and_soft")
+    run_workflow("visit_budget_and_soft", workflow, "input", project)
+    assert mask_durations(capsys.readouterr().out) == "a: pass\nsoft-target: pass\nEND · spent Ns\n"
+    [budget_event] = read_project_journal_events(project, "budget")
+    assert (budget_event["budget"], budget_event["target"]) == ("budget.time_soft", "soft-target")
+    assert read_project_state()["node"] == "END"

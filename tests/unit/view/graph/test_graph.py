@@ -18,6 +18,7 @@ from tests.util.journal_events import (
 from tests.util.paths import LOCK_FILE
 from tests.util.recorded_journals import (
     AT_CHECKS_2_EVENTS,
+    BUDGET_EVENTS,
     BUDGET_STOP_EVENT,
     CHECKS_2_CUT_BY_RESUME_EVENTS,
     CHECKS_2_CUT_EVENTS,
@@ -35,7 +36,6 @@ from tests.util.recorded_journals import (
     IN_PROGRESS_EVENTS,
     INTERRUPTED_EVENTS,
     INTERRUPTED_PR_RESUMED_EVENTS,
-    LIMITED_EVENTS,
     OUTCOME_REQUEST_EVENTS,
     PARKED_EVENTS,
     PLAN_2_ENDED_EVENTS,
@@ -69,7 +69,7 @@ GRAPH_PARKED_OUTPUT = """◇ plan#1    30s  $0.42
 │ fail                 └ ✗ test#1  1m00s  $0.50  failure
 ◇ plan#2    9s  $0.10
 │ done
-┆ checks → LIMIT
+┆ plan → budget.cost
 ⬡ ship      parked 20s
 
 run: observed "issue #5" · spent 1m39s · $1.02 · parked at ship for 20s: Ship it?
@@ -358,7 +358,7 @@ def test_a_resume_that_only_changes_values_draws_a_resumed_edge(dev_project: Pat
     write_record(
         dev_project,
         [
-            *LIMITED_EVENTS,
+            *BUDGET_EVENTS,
             budget_stop,
             build_event("resume", 400, changed_values={"budget.cost": 2.0}),
         ],
@@ -372,11 +372,37 @@ def test_a_resume_that_only_changes_values_draws_a_resumed_edge(dev_project: Pat
 │ fail                 └ ✗ test#1  1m00s  $0.50  failure
 ◇ plan#2    9s  $0.10
 │ done
-┆ checks → LIMIT
+┆ plan → budget.cost
 ⚠ budget at ship
 │ resumed
 
 run: observed "issue #5" · spent 1m39s · $1.02 · interrupted at ship
+""",
+        "",
+    )
+
+
+def test_show_graph_prints_a_budget_event_as_a_row_of_the_node_and_the_budget(
+    dev_project: Path,
+) -> None:
+    events = [
+        build_event("run", 0, workflow="observed", input="issue #5", start="implement"),
+        build_event(
+            "budget",
+            1,
+            node="implement",
+            budget="budget.cost",
+            target="approve-more",
+            changed_values={"budget.cost": 40},
+        ),
+        build_event("stop", 2, reason="end", node="implement", spent_time=0, spent_cost=0),
+    ]
+    write_record(dev_project, events, set())
+    assert render_view_lines(show_graph(dev_project)) == (
+        """┆ implement → budget.cost
+END
+
+run: observed "issue #5" · spent 0s · END
 """,
         "",
     )
@@ -394,7 +420,7 @@ def test_show_graph_colors_its_rows_on_a_terminal(dev_project: Path) -> None:
         "\x1b[38;5;248m  $0.50\x1b[0m\x1b[31m  failure\x1b[0m\n"
         "◇ plan#2  \x1b[38;5;248m  9s\x1b[0m\x1b[38;5;248m  $0.10\x1b[0m\n"
         "\x1b[38;5;248m│ \x1b[0mdone\n"
-        "\x1b[33m┆ checks → LIMIT\x1b[0m\n"
+        "\x1b[33m┆ plan → budget.cost\x1b[0m\n"
         "\x1b[31m⬡ ship    \x1b[0m\x1b[38;5;248m  1m40s\x1b[0m\n"
         "\x1b[38;5;248m│ \x1b[0m\x1b[31mreject\x1b[0m\n"
         "◇ plan#3  \x1b[38;5;248m  30s\x1b[0m\x1b[38;5;248m  $0.50\x1b[0m\n"
@@ -422,7 +448,7 @@ GRAPH_FELL_BACK_PARKED_OUTPUT = """◇ plan#1    30s  $0.42
 │ fail                                          └ ✗ test#1  1m00s  $0.50  failure
 ◇ plan#2    9s  $0.10  resumed plan#1  fallback
 │ done
-┆ checks → LIMIT
+┆ plan → budget.cost
 ⬡ ship      parked 20s
 
 run: observed "issue #5" · spent 1m39s · $1.02 · parked at ship for 20s: Ship it?
@@ -458,7 +484,7 @@ run: observed "issue #5" · spent 1m59s · $0.92 · running plan#2 29s…
 │ fail                                └ ✗ test#1  1m00s  $0.50  failure
 ↻ plan#2    9s  $0.10  resumed plan#1
 │ done
-┆ checks → LIMIT
+┆ plan → budget.cost
 ⬡ ship      parked 20s
 
 run: observed "issue #5" · spent 1m39s · $1.02 · parked at ship for 20s: Ship it?
@@ -476,7 +502,7 @@ run: observed "issue #5" · spent 1m39s · $1.02 · parked at ship for 20s: Ship
 │ fail                                └ ✗ test#1  1m00s  $0.50  failure
 ↻ plan#2    9s  $0.10  resumed lost-1
 │ done
-┆ checks → LIMIT
+┆ plan → budget.cost
 ⬡ ship      parked 20s
 
 run: observed "issue #5" · spent 1m39s · $1.02 · parked at ship for 20s: Ship it?
@@ -624,7 +650,7 @@ def test_a_fanned_out_node_run_carries_its_suffix_before_its_outcome(dev_project
 │ fail                 └ ✗ test#1  1m00s  $0.50  failure
 ◇ plan#2    9s  $0.10
 │ done
-┆ checks → LIMIT
+┆ plan → budget.cost
 ⬡ ship      1m40s
 │ reject
 ◇ plan#3    30s  $0.50
@@ -654,7 +680,7 @@ run: observed "issue #5" · spent 1h02m · $2.47 · END
 │ fail                                  └ ✗ test#1  1m00s  $0.50  failure
 ↻ plan#2    9s  $0.10  resumed plan#1
 │ done
-┆ checks → LIMIT
+┆ plan → budget.cost
 ⬡ ship      parked 20s
 
 run: observed "issue #5" · spent 1m39s · $1.02 · parked at ship for 20s: Ship it?
@@ -713,7 +739,7 @@ def test_the_row_suffix_is_colored_on_a_terminal(dev_project: Path, frozen_clock
         "◇ plan#2  \x1b[38;5;248m  9s\x1b[0m\x1b[38;5;248m  $0.10\x1b[0m"
         "\x1b[38;5;248m  resumed plan#1\x1b[0m\x1b[33m  fallback\x1b[0m\x1b[33m  outcome request\x1b[0m\n"
         "\x1b[38;5;248m│ \x1b[0mdone\n"
-        "\x1b[33m┆ checks → LIMIT\x1b[0m\n"
+        "\x1b[33m┆ plan → budget.cost\x1b[0m\n"
         "\x1b[1;33m⬡ ship      parked 20s\x1b[0m\n"
         "\n"
         'run: observed "issue #5" · spent 1m39s · $1.02 · '
@@ -895,7 +921,7 @@ def test_graph_until_end_follows_through_an_interruption(
 │ fail                 └ ✗ test#1  1m00s  $0.50  failure
 ◇ plan#2    9s  $0.10
 │ done
-┆ checks → LIMIT
+┆ plan → budget.cost
 ⬡ ship      1m40s
 │ reject
 ◇ plan#3    30s  $0.50

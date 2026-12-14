@@ -1,0 +1,21 @@
+start = "budget.cost"
+
+[budget]
+cost = 30
+
+[budget.transitions]
+cost = "END"
+
+[nodes."budget.cost"]
+command = "true"
+
+[nodes."budget.cost".transitions]
+pass = "budget.cost_"
+fail = "END"
+
+[nodes."budget.cost_"]
+command = "true"
+
+[nodes."budget.cost_".transitions]
+pass = "END"
+fail = "END"

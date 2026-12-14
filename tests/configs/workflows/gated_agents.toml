@@ -11,12 +11,14 @@ effort = "high"
 agent = "planner"
 outcomes = ["done"]
 
-[nodes.plan.limits]
+[nodes.plan.budget]
 visits = 2
+
+[nodes.plan.budget.transitions]
+visits = "approve"
 
 [nodes.plan.transitions]
 done = "approve"
-LIMIT = "approve"
 
 [nodes.approve]
 gate = "Ship the plan?"

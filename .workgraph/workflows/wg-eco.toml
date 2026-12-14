@@ -131,12 +131,11 @@ script = "validate-plan.py"
 read = ["design", "plan"]
 access = ["system", "github-read"]
 
-[nodes.validate-plan.limits]
-visits = 3
-reset = "pass"
+[nodes.validate-plan.budget]
+visits = 4
 
 [nodes.validate-plan.transitions]
-pass = "implement"
+pass = [{ to = "implement", set = { validate-plan.visits = 0 } }]
 fail = "plan"
 
 [nodes.implement]
@@ -171,12 +170,11 @@ fail = "summary"
 command = "sh -c '! git status --porcelain -- \":!.workgraph\" | grep . && uv run ruff check && uv run ruff format --check && uv run mypy && uv run pytest --cov'"
 access = ["system", "tree-rw", "git-ro", "uv", "podman"]
 
-[nodes.test.limits]
-visits = 5
-reset = "pass"
+[nodes.test.budget]
+visits = 6
 
 [nodes.test.transitions]
-pass = "acceptance"
+pass = [{ to = "acceptance", set = { test.visits = 0 } }]
 fail = "implement"
 
 [nodes.acceptance]
@@ -192,12 +190,11 @@ store = "acceptance"
 outcomes = ["pass", "fail", "stale"]
 access = ["system", "claude", "pi", "tree-ro", "git-ro", "github-read", "uv", "podman"]
 
-[nodes.acceptance.limits]
-visits = 5
-reset = "pass"
+[nodes.acceptance.budget]
+visits = 6
 
 [nodes.acceptance.transitions]
-pass = "validate-acceptance"
+pass = [{ to = "validate-acceptance", set = { acceptance.visits = 0 } }]
 fail = "implement"
 stale = "ESCALATE"
 
@@ -206,12 +203,11 @@ script = "validate-acceptance.py"
 read = ["design"]
 access = ["system", "tree-ro", "git-ro", "github-read"]
 
-[nodes.validate-acceptance.limits]
-visits = 3
-reset = "pass"
+[nodes.validate-acceptance.budget]
+visits = 4
 
 [nodes.validate-acceptance.transitions]
-pass = "review"
+pass = [{ to = "review", set = { validate-acceptance.visits = 0 } }]
 fail = "acceptance"
 
 [nodes.review]
@@ -222,19 +218,21 @@ resolve = "all"
 pass = "pr"
 fail = "review-loop"
 
-# Holds the review limit so the LIMIT diversion carries the review findings.
+# Holds the visit budget of the review loop, so the budget transition carries the review findings.
 # Records the reviewed HEAD for find-commit. It always passes, so implement receives the handoff of review.
 [nodes.review-loop]
 command = "sh -c 'git rev-parse HEAD > .workgraph/run-state/reviewed-head || true'"
 access = ["system", "tree-rw", "git-ro"]
 
-[nodes.review-loop.limits]
-visits = 2
+[nodes.review-loop.budget]
+visits = 3
+
+[nodes.review-loop.budget.transitions]
+visits = "summary"
 
 [nodes.review-loop.transitions]
 pass = "implement"
 fail = "implement"
-LIMIT = "summary"
 
 [nodes.spec-review]
 agent = "spec-review"

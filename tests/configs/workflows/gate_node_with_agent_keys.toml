@@ -16,7 +16,7 @@ effort = "high"
 arguments = ["--verbose"]
 resume_arguments = ["--verbose"]
 
-[nodes.approve.limits]
+[nodes.approve.budget]
 visits = 2
 
 [nodes.approve.transitions]

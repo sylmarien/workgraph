@@ -1,0 +1,28 @@
+start = "first"
+
+[budget]
+time_hard = 0.3
+
+[budget.transitions]
+time_hard = "wait"
+
+[nodes.first]
+command = "false"
+
+[nodes.first.transitions]
+pass = "END"
+fail = "slow"
+
+[nodes.slow]
+command = "sh -c 'test -f flag || { touch flag; exec sleep 10; }'"
+
+[nodes.slow.transitions]
+pass = "END"
+fail = "END"
+
+[nodes.wait]
+command = "sleep 0.4"
+
+[nodes.wait.transitions]
+pass = [{ to = "CONTINUE", add = { budget.time_hard = 3600 } }]
+fail = "END"

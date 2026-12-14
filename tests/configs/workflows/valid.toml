@@ -27,12 +27,14 @@ effort = "high"
 agent = "implementer"
 outcomes = ["done"]
 
-[nodes.implement.limits]
+[nodes.implement.budget]
 visits = 10
+
+[nodes.implement.budget.transitions]
+visits = "END"
 
 [nodes.implement.transitions]
 done = "test"
-LIMIT = "END"
 
 [nodes.test]
 command = "pytest"
