@@ -18,7 +18,6 @@ from tests.util.harness_output import (
     build_outcome_response,
     build_pi_response,
     find_flag_value,
-    queue_agent_responses,
     queue_responses,
     read_spawn_argv,
     read_spawn_prompts,
@@ -284,6 +283,132 @@ END · spent Ns
     )
 
 
+def test_a_run_parks_at_a_steer_node_and_a_resume_with_an_instruction_runs_the_sender_again(
+    project: Path, home: Path
+) -> None:
+    """The run parks at `ask-human`, and the resume runs `check` again, which reaches `END`."""
+    write_workflow(project, "steer")
+    run_record = f"{home}/.workgraph/run-records/default/<run id>"
+    parked_line = "parked at ask-human from check: Fix it, then resume. · spent Ns"
+    review_material = f"""\
+Review material from check:
+sh -c 'cat "$WORKGRAPH_INSTRUCTION" 2>/dev/null; test -f fixed'
+exit 1
+{run_record}/check#1.stdout
+{run_record}/check#1.stderr
+"""
+    journal_through_the_park = f"""\
+<time>  run: steer "issue #9"
+<time>  first#1: started
+<time>  first#1: fail → check  Ns
+<time>  check#1: started
+<time>  check#1: fail → ask-human  Ns
+<time>  {parked_line}
+"""
+
+    assert_cli_call(
+        run_workgraph(project, "run", "steer", "issue #9"),
+        4,
+        f"""\
+first: fail
+check: fail
+ask-human: parked
+{parked_line}
+{review_material}""",
+    )
+    assert_cli_call(
+        run_workgraph(project, "status"),
+        0,
+        f"""\
+{parked_line}
+{review_material}spent time: N s
+""",
+    )
+    assert_cli_call(run_workgraph(project, "show-journal"), 0, journal_through_the_park)
+    assert_cli_call(
+        run_workgraph(project, "show-journal", "--graph"),
+        0,
+        """\
+✗ first#1      Ns
+│ fail
+✗ check#1      Ns
+│ fail
+⬡ ask-human    parked Ns
+
+run: steer "issue #9" · spent Ns · parked at ask-human from check for Ns: Fix it, then resume.
+""",
+    )
+    (project / "fixed").touch()
+    assert_cli_call(
+        run_workgraph(project, "resume", "--instruction", "retry"),
+        0,
+        """\
+check: pass
+END · spent Ns
+""",
+    )
+    assert_cli_call(
+        run_workgraph(project, "show-node", "check#2"),
+        0,
+        f"""\
+check#2
+started  <time>
+ended    <time>  Ns
+cost     $0.00  spent $0.00
+
+── input ──
+issue #9
+
+Handoff from first:
+false
+exit 1
+{run_record}/first#1.stdout
+{run_record}/first#1.stderr
+
+── stdout ──
+retry
+
+── stderr ──
+(empty)
+
+── outcome ──
+pass → END
+
+── handoff ──
+(none)
+
+""",
+    )
+    assert_cli_call(
+        run_workgraph(project, "show-journal"),
+        0,
+        journal_through_the_park
+        + """\
+<time>  resumed
+<time>  check#2: started
+<time>  check#2: pass → END  Ns
+<time>  END · spent Ns
+""",
+    )
+    assert_cli_call(
+        run_workgraph(project, "show-journal", "--graph"),
+        0,
+        """\
+✗ first#1      Ns
+│ fail
+✗ check#1      Ns
+│ fail
+⬡ ask-human    Ns
+│ resumed
+✓ check#2      Ns
+│ pass
+END
+
+run: steer "issue #9" · spent Ns · END
+""",
+    )
+
+
 def test_a_rework_outcome_routes_back_to_the_node_and_a_done_outcome_ends_the_run(
     project: Path, fake_claude: None
 ) -> None:
@@ -373,86 +498,6 @@ END · spent Ns
 """,
     )
     assert_cli_call(run_workgraph(project, "status"), 0, "END · spent Ns\n")
-
-
-def test_an_escalated_run_resumes_with_an_instruction_that_the_node_run_receives(
-    project: Path, home: Path
-) -> None:
-    """S5: `check#1` escalates, and `check#2` prints the resume instruction and reaches `END`."""
-    write_workflow(project, "instructed_escalation")
-    run_record = f"{home}/.workgraph/run-records/default/<run id>"
-    failure_handoff = f"""\
-sh -c 'test -n "$WORKGRAPH_INSTRUCTION" && cat "$WORKGRAPH_INSTRUCTION"'
-exit 1
-{run_record}/check#1.stdout
-{run_record}/check#1.stderr
-"""
-
-    assert_cli_call(
-        run_workgraph(project, "run", "instructed_escalation", "issue #9"),
-        3,
-        """\
-check: fail
-escalation at check · spent Ns
-""",
-        failure_handoff,
-    )
-    assert_cli_call(
-        run_workgraph(project, "status"),
-        0,
-        f"""\
-escalation at check · spent Ns
-{failure_handoff}spent time: N s
-""",
-    )
-    assert_cli_call(
-        run_workgraph(project, "show-node", "check"),
-        0,
-        f"""\
-check#1
-started  <time>
-ended    <time>  Ns
-cost     $0.00  spent $0.00
-
-── input ──
-issue #9
-
-── stdout ──
-(empty)
-
-── stderr ──
-(empty)
-
-── outcome ──
-fail → ESCALATE
-
-── handoff ──
-{failure_handoff}
-""",
-    )
-    assert_cli_call(
-        run_workgraph(project, "resume", "--instruction", "Use the cached build."),
-        0,
-        """\
-check: pass
-END · spent Ns
-""",
-    )
-    assert_cli_call(
-        run_workgraph(project, "show-journal", "--with-nodes"),
-        0,
-        """\
-[workgraph#] <time>  run: instructed_escalation "issue #9"
-[workgraph#] <time>  check#1: started
-[workgraph#] <time>  check#1: fail → ESCALATE  Ns
-[workgraph#] <time>  escalation at check · spent Ns
-[workgraph#] <time>  resumed
-[workgraph#] <time>  check#2: started
-[check#2] Use the cached build.
-[workgraph#] <time>  check#2: pass → END  Ns
-[workgraph#] <time>  END · spent Ns
-""",
-    )
 
 
 def test_a_visit_budget_transition_takes_the_review_loop_to_its_target_with_the_handoff_of_review(
@@ -887,103 +932,6 @@ pass → END
     )
 
 
-def test_a_fanned_out_escalation_stops_the_map_node_and_a_resume_fans_out_again(
-    project: Path, fake_claude: None
-) -> None:
-    """S13: `review#1` escalates the map node `checks`, and the resume fans out again to `END`."""
-    write_workflow(
-        project, "escalating_fan", {"nodes.lint.command": "sh -c 'echo 1 lint error; exit 1'"}
-    )
-    queue_agent_responses(
-        project,
-        "reviewer",
-        build_outcome_response("stale", "Spec changed."),
-        build_outcome_response("pass"),
-    )
-
-    assert_fan_out_call(
-        run_workgraph(project, "run", "escalating_fan", "issue #9"),
-        3,
-        [(0, 2)],
-        [
-            "checks/lint: fail",
-            "checks/review: stale",
-            "checks: escalation",
-            "escalation at review · spent Ns",
-        ],
-        "Spec changed.\n",
-    )
-    assert_cli_call(
-        run_workgraph(project, "status"),
-        0,
-        """\
-escalation at review · spent Ns
-Spec changed.
-spent time: N s
-""",
-    )
-    assert_cli_call(
-        run_workgraph(project, "show-node", "review"),
-        0,
-        """\
-checks/review#1
-started  <time>
-ended    <time>  Ns
-cost     $0.00
-
-── input ──
-issue #9
-
-── stdout ──
-(none)
-
-── stderr ──
-(empty)
-
-── permission denials ──
-(none)
-
-── outcome ──
-stale → ESCALATE
-
-── handoff ──
-Spec changed.
-
-""",
-    )
-    assert_fan_out_call(
-        run_workgraph(project, "resume"),
-        0,
-        [(0, 2)],
-        ["checks/lint: fail", "checks/review: pass", "checks: fail", "END · spent Ns"],
-    )
-    assert_fan_out_call(
-        run_workgraph(project, "show-journal", "--with-nodes"),
-        0,
-        [(2, 7), (11, 16)],
-        [
-            '[workgraph#] <time>  run: escalating_fan "issue #9"',
-            "[workgraph#] <time>  checks#1: started",
-            "[checks/lint#1] 1 lint error",
-            "[workgraph#] <time>  checks/lint#1: fail  Ns",
-            "[workgraph#] <time>  checks/lint#1: started",
-            "[workgraph#] <time>  checks/review#1: stale → ESCALATE  Ns  $0.00",
-            "[workgraph#] <time>  checks/review#1: started",
-            "[workgraph#] <time>  checks#1: escalation at review  Ns",
-            "[workgraph#] <time>  escalation at review · spent Ns",
-            "[workgraph#] <time>  resumed",
-            "[workgraph#] <time>  checks#2: started",
-            "[checks/lint#2] 1 lint error",
-            "[workgraph#] <time>  checks/lint#2: fail  Ns",
-            "[workgraph#] <time>  checks/lint#2: started",
-            "[workgraph#] <time>  checks/review#2: pass  Ns  $0.00",
-            "[workgraph#] <time>  checks/review#2: started",
-            "[workgraph#] <time>  checks#2: fail → END  Ns",
-            "[workgraph#] <time>  END · spent Ns",
-        ],
-    )
-
-
 def test_a_failed_command_hands_off_to_an_agent_and_a_script_node_runs_after_an_agent(
     project: Path, home: Path, fake_claude: None
 ) -> None:
@@ -1325,39 +1273,42 @@ END · spent Ns
     assert_cli_call(run_workgraph(project, "status"), 0, "END · spent Ns\n")
 
 
-def test_remove_run_records_removes_the_records_of_an_escalated_run_and_of_the_run_that_discarded_it(  # noqa: E501
+def test_remove_run_records_removes_the_records_of_a_parked_run_and_of_the_run_that_discarded_it(
     project: Path, home: Path
 ) -> None:
     """S19: The removal removes the records of both runs, and `status` still shows `END`."""
     write_workflow(
         project,
-        "minimal",
+        "steer",
         {
-            "nodes.check.command": "sh -c 'test -f escalated || { touch escalated; exit 1; }'",
-            "nodes.check.transitions.fail": "ESCALATE",
+            "nodes.first.command": "true",
+            "nodes.first.transitions.pass": "check",
+            "nodes.check.command": "sh -c 'test -f parked || { touch parked; exit 1; }'",
         },
     )
     repository_folder = home / ".workgraph" / "run-records" / "default"
     masked_run_record = f"{repository_folder}/<run id>"
 
     assert_cli_call(
-        run_workgraph(project, "run", "minimal", "issue #9"),
-        3,
-        """\
-check: fail
-escalation at check · spent Ns
-""",
+        run_workgraph(project, "run", "steer", "issue #9"),
+        4,
         f"""\
-sh -c 'test -f escalated || {{ touch escalated; exit 1; }}'
+first: pass
+check: fail
+ask-human: parked
+parked at ask-human from check: Fix it, then resume. · spent Ns
+Review material from check:
+sh -c 'test -f parked || {{ touch parked; exit 1; }}'
 exit 1
 {masked_run_record}/check#1.stdout
 {masked_run_record}/check#1.stderr
 """,
     )
     assert_cli_call(
-        run_workgraph(project, "run", "minimal", "issue #9", "--discard"),
+        run_workgraph(project, "run", "steer", "issue #9", "--discard"),
         0,
         """\
+first: pass
 check: pass
 END · spent Ns
 """,

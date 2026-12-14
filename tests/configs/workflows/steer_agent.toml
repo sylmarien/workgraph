@@ -1,0 +1,26 @@
+start = "first"
+
+[defaults]
+harness = "claude"
+
+[defaults.claude]
+model = "opus"
+effort = "high"
+
+[nodes.first]
+command = "false"
+
+[nodes.first.transitions]
+pass = "END"
+fail = "implement"
+
+[nodes.implement]
+agent = "implementer"
+outcomes = ["done", "blocked"]
+
+[nodes.implement.transitions]
+done = "END"
+blocked = "ask-human"
+
+[nodes.ask-human]
+steer = "Fix it, then resume."

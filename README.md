@@ -15,7 +15,7 @@ them. This repository runs the `wg` workflow of its own
 flowchart TD
     claim([claim])
     claim -->|done| dispatch
-    claim -->|blocked| ESCALATE
+    claim -->|blocked| ask-human
     dispatch -->|defect| diagnose
     dispatch -->|change| design
     diagnose -->|done| reset-tree
@@ -28,19 +28,19 @@ flowchart TD
     approve-design -->|accept| plan
     approve-design -->|reject| design
     plan -->|done| validate-plan
-    plan -->|stale| ESCALATE
+    plan -->|stale| ask-human
     validate-plan -->|pass| implement
     validate-plan -->|fail| plan
     implement -->|done| find-commit
-    implement -->|blocked| ESCALATE
-    implement -->|stale| ESCALATE
+    implement -->|blocked| ask-human
+    implement -->|stale| ask-human
     find-commit -->|pass| test
     find-commit -->|fail| summary
     test -->|pass| acceptance
     test -->|fail| implement
     acceptance -->|pass| validate-acceptance
     acceptance -->|fail| implement
-    acceptance -->|stale| ESCALATE
+    acceptance -->|stale| ask-human
     validate-acceptance -->|pass| review
     validate-acceptance -->|fail| acceptance
     review --> spec-review
@@ -52,13 +52,10 @@ flowchart TD
     review-loop -->|pass| implement
     review-loop -->|fail| implement
     review-loop -.->|budget.visits| summary
-    spec-review -->|stale| ESCALATE
-    standards-review -->|stale| ESCALATE
-    overengineering-review -->|stale| ESCALATE
-    test-review -->|stale| ESCALATE
     summary -->|done| pr
     pr -->|done| END
-    pr -->|blocked| ESCALATE
+    pr -->|blocked| ask-human
+    ask-human((ask-human))
 ```
 
 ## Install

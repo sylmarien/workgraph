@@ -23,12 +23,11 @@ from workgraph.validation import (
 )
 
 END = "END"
-ESCALATE = "ESCALATE"
 CONTINUE = "CONTINUE"
-_RESERVED_NAMES = frozenset({END, ESCALATE, CONTINUE})
+_RESERVED_NAMES = frozenset({END, CONTINUE})
 COMPARISON_OPERATORS = {"<": operator.lt, "<=": operator.le, ">": operator.gt, ">=": operator.ge}
 _AGENT_SETTINGS = ("harness", "model", "effort", "arguments", "resume_arguments")
-_NODE_KINDS = ("agent", "command", "script", "map", "gate")
+_NODE_KINDS = ("agent", "command", "script", "map", "gate", "steer")
 _TIME_KEYS = ("time_soft", "time_hard")
 _BUDGET_KEYS = (*_TIME_KEYS, "cost")
 SPENT_AMOUNT_NAMES = ("spent_time", "spent_cost")
@@ -61,6 +60,7 @@ _NODE_SHAPES = {
     "command": "a non-empty string",
     "script": "a non-empty string",
     "gate": "a non-empty question",
+    "steer": "a non-empty string",
     "map": NAME_LIST_SHAPE,
     "outcomes": NAME_LIST_SHAPE,
     "store": ASCII_NAME_SHAPE,
@@ -139,6 +139,7 @@ class NodeDefinition(_AgentSettings, total=False):
     script_path: str
     map: list[str]
     gate: str
+    steer: str
     outcomes: list[str]
     store: str
     read: list[str]
@@ -549,14 +550,16 @@ def resolve_access(node_definition: NodeDefinition, defaults: _Defaults) -> list
 def render_mermaid(workflow: WorkflowDefinition) -> str:
     """Render a validated workflow as a bare mermaid flowchart.
 
-    The start node is drawn as a stadium and a gate node as a hexagon so
-    every viz style (unicode, ascii, mermaid) marks them.
+    The start node is drawn as a stadium, a gate node as a hexagon, and a steer node as a circle
+    so every viz style (unicode, ascii, mermaid) marks them.
     """
     start_node = workflow["start"]
     lines = ["flowchart TD", f"    {start_node}([{start_node}])"]
     for node_name, node_definition in workflow["nodes"].items():
         if "gate" in node_definition:
             lines.append(f"    {node_name}{{{{{node_name}}}}}")
+        if "steer" in node_definition:
+            lines.append(f"    {node_name}(({node_name}))")
         for fanned_out_node in node_definition.get("map", []):
             lines.append(f"    {node_name} --> {fanned_out_node}")
         for outcome, transition in node_definition["transitions"].items():
@@ -809,6 +812,8 @@ def _validate_workflow(workflow_name: str, workflow: dict[str, Any]) -> None:
         raise WorkflowError(
             f"{workflow_name}: start node '{start_node}' is fanned out by map node '{fanned_out_by[start_node]}'"
         )
+    if "steer" in nodes[start_node]:
+        raise WorkflowError(f"{workflow_name}: start node '{start_node}' is a steer node")
     defaults = workflow.get("defaults", {})
     for node_name, node_definition in nodes.items():
         _validate_node(workflow_name, nodes, defaults, fanned_out_by, node_name, node_definition)
@@ -848,8 +853,10 @@ def _validate_budget_transition(
         else _check_transition_entries(message_prefix, transition, fail)
     )
     for target_prefix, target in targets:
-        if target in (ESCALATE, CONTINUE):
+        if target == CONTINUE:
             fail(f"{target_prefix}a budget transition cannot target '{target}'")
+        if "steer" in nodes.get(target, {}):
+            fail(f"{target_prefix}a budget transition cannot target steer node '{target}'")
         _validate_target(target_prefix, target, nodes, fanned_out_by, fail)
 
 
@@ -977,7 +984,7 @@ def _collect_fanned_out(workflow_name: str, nodes: dict[str, NodeDefinition]) ->
                 raise WorkflowError(
                     f"{workflow_name}: node '{node_name}': fanned-out node '{fanned_out_node}' does not exist"
                 )
-            for kind in ("map", "gate"):
+            for kind in ("map", "gate", "steer"):
                 if kind in nodes[fanned_out_node]:
                     raise WorkflowError(
                         f"{workflow_name}: node '{node_name}': fanned-out node '{fanned_out_node}'"
@@ -1010,23 +1017,27 @@ def _validate_node_name(node_name: str, fail: Callable[[str], NoReturn]) -> None
 def _validate_non_agent_node(
     node_definition: NodeDefinition, fail: Callable[[str], NoReturn]
 ) -> list[str]:
-    """Check a command, script, map, or gate node and return its outcomes."""
+    """Check a command, script, map, gate, or steer node and return its outcomes."""
     kind = find_node_kind(node_definition)
     if "outcomes" in node_definition:
         fail(f"a {kind} node cannot declare 'outcomes'")
     if "store" in node_definition:
         fail(f"a {kind} node cannot declare 'store'")
-    if kind in ("map", "gate") and "read" in node_definition:
+    if kind in ("map", "gate", "steer") and "read" in node_definition:
         fail(f"a {kind} node cannot declare 'read'")
-    if kind in ("map", "gate") and "access" in node_definition:
+    if kind in ("map", "gate", "steer") and "access" in node_definition:
         fail(f"a {kind} node cannot declare 'access'")
     for setting in _AGENT_SETTINGS:
         if setting in node_definition:
             fail(f"a {kind} node cannot declare '{setting}'")
     if kind == "map" and node_definition.get("resolve") not in ("any", "all"):
         fail("'resolve' must be 'any' or 'all'")
-    if kind == "gate" and "budget" in node_definition:
-        fail("a gate node cannot declare 'budget'")
+    if kind in ("gate", "steer") and "budget" in node_definition:
+        fail(f"a {kind} node cannot declare 'budget'")
+    if kind == "steer":
+        if "transitions" in node_definition:
+            fail("a steer node cannot declare 'transitions'")
+        return []
     return ["accept", "reject"] if kind == "gate" else ["pass", "fail"]
 
 
@@ -1065,11 +1076,8 @@ def _validate_fanned_out_node(
         fail("a fanned-out node cannot declare 'budget'")
     if "pass" not in outcomes:
         fail("a fanned-out node must have 'pass' in its outcomes")
-    for outcome, target in node_definition.get("transitions", {}).items():
-        if outcome not in outcomes:
-            fail(f"transition key '{outcome}' is not an outcome of the node")
-        if target != ESCALATE:
-            fail(f"'transitions.{outcome}': a fanned-out node can transition only to '{ESCALATE}'")
+    if "transitions" in node_definition:
+        fail("a fanned-out node cannot declare 'transitions'")
 
 
 def _validate_transitions(
@@ -1087,21 +1095,22 @@ def _validate_transitions(
     for transition_key, transition in transitions.items():
         if transition_key not in outcomes:
             fail(f"transition key '{transition_key}' is not an outcome of the node")
-        if isinstance(transition, str):
-            if transition == ESCALATE and "gate" in node_definition:
+        targets = (
+            [("", transition)]
+            if isinstance(transition, str)
+            else _check_transition_entries(
+                f"'transitions.{transition_key}': ",
+                cast(list[dict[str, str]], transition),
+                fail,
+            )
+        )
+        for target_prefix, target in targets:
+            if target == "ESCALATE" and target not in nodes:
                 fail(
-                    f"'transitions.{transition_key}': a gate node cannot transition to '{ESCALATE}'"
+                    f"{target_prefix}transition target 'ESCALATE' does not exist;"
+                    " declare a steer node and target it"
                 )
-            _validate_target("", transition, nodes, fanned_out_by, fail)
-            continue
-        for entry_prefix, target in _check_transition_entries(
-            f"'transitions.{transition_key}': ",
-            cast(list[dict[str, str]], transition),
-            fail,
-        ):
-            if target == ESCALATE and "gate" in node_definition:
-                fail(f"{entry_prefix}a gate node cannot transition to '{ESCALATE}'")
-            _validate_target(entry_prefix, target, nodes, fanned_out_by, fail)
+            _validate_target(target_prefix, target, nodes, fanned_out_by, fail)
     node_budget = node_definition.get("budget", {})
     for budget_key, transition in node_budget.get("transitions", {}).items():
         message_prefix = f"'budget.transitions.{budget_key}': "
@@ -1141,8 +1150,8 @@ def _validate_target(
     fanned_out_by: dict[str, str],
     fail: Callable[[str], NoReturn],
 ) -> None:
-    """Check that a target is END, ESCALATE, CONTINUE, or a node that no map node fans out."""
-    if target not in (END, ESCALATE, CONTINUE) and target not in nodes:
+    """Check that a target is END, CONTINUE, or a node that no map node fans out."""
+    if target not in (END, CONTINUE) and target not in nodes:
         fail(f"{message_prefix}transition target '{target}' does not exist")
     if target in fanned_out_by:
         fail(
@@ -1166,7 +1175,7 @@ def _validate_node(
     if "command" in node_definition and "script" in node_definition:
         fail("'script': a node cannot declare both 'command' and 'script'")
     if sum(kind in node_definition for kind in _NODE_KINDS) != 1:
-        fail("declare exactly one of 'agent', 'command', 'script', 'map', or 'gate'")
+        fail("declare exactly one of 'agent', 'command', 'script', 'map', 'gate', or 'steer'")
     if "agent" not in node_definition:
         outcomes = _validate_non_agent_node(node_definition, fail)
     else:

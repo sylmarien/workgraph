@@ -25,7 +25,7 @@ access = ["system", "pi", "tree-ro", "git-ro", "github-claim"]
 
 [nodes.claim.transitions]
 done = "dispatch"
-blocked = "ESCALATE"
+blocked = "ask-human"
 
 [nodes.dispatch]
 agent = "dispatch"
@@ -95,7 +95,7 @@ access = ["system", "pi", "tree-ro", "git-ro", "github-issues"]
 
 [nodes.plan.transitions]
 done = "validate-plan"
-stale = "ESCALATE"
+stale = "ask-human"
 
 [nodes.validate-plan]
 script = "validate-plan.py"
@@ -121,8 +121,8 @@ access = ["system", "pi", "tree-rw", "git-rw", "gitconfig", "github-read", "uv",
 
 [nodes.implement.transitions]
 done = "find-commit"
-blocked = "ESCALATE"
-stale = "ESCALATE"
+blocked = "ask-human"
+stale = "ask-human"
 
 [nodes.find-commit]
 script = "find-commit.py"
@@ -157,7 +157,7 @@ visits = 6
 [nodes.acceptance.transitions]
 pass = [{ to = "validate-acceptance", set = { acceptance.visits = 0 } }]
 fail = "implement"
-stale = "ESCALATE"
+stale = "ask-human"
 
 [nodes.validate-acceptance]
 script = "validate-acceptance.py"
@@ -203,9 +203,6 @@ store = "spec-review"
 outcomes = ["pass", "fail", "stale"]
 access = ["system", "pi", "tree-ro", "git-ro", "github-read"]
 
-[nodes.spec-review.transitions]
-stale = "ESCALATE"
-
 [nodes.standards-review]
 agent = "standards-review"
 arguments = ["--tools", "read,bash,grep,find,ls"]
@@ -213,9 +210,6 @@ read = ["design", "reply"]
 store = "standards-review"
 outcomes = ["pass", "fail", "stale"]
 access = ["system", "pi", "tree-ro", "git-ro", "github-read"]
-
-[nodes.standards-review.transitions]
-stale = "ESCALATE"
 
 [nodes.overengineering-review]
 agent = "overengineering-review"
@@ -225,9 +219,6 @@ store = "overengineering-review"
 outcomes = ["pass", "fail", "stale"]
 access = ["system", "pi", "tree-ro", "git-ro", "github-read"]
 
-[nodes.overengineering-review.transitions]
-stale = "ESCALATE"
-
 [nodes.test-review]
 agent = "test-review"
 arguments = ["--tools", "read,bash,grep,find,ls"]
@@ -235,9 +226,6 @@ read = ["design", "reply"]
 store = "test-review"
 outcomes = ["pass", "fail", "stale"]
 access = ["system", "pi", "tree-ro", "git-ro", "github-read", "uv", "podman"]
-
-[nodes.test-review.transitions]
-stale = "ESCALATE"
 
 [nodes.summary]
 agent = "summarize-review"
@@ -261,4 +249,7 @@ access = ["system", "pi", "tree-ro", "git-rw", "gitconfig", "github-pr"]
 
 [nodes.pr.transitions]
 done = "END"
-blocked = "ESCALATE"
+blocked = "ask-human"
+
+[nodes.ask-human]
+steer = "The node cannot go on. Remove the cause that its handoff names, then resume."

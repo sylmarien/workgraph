@@ -49,18 +49,6 @@ PLAN_2_ENDED_EVENTS = PARKED_EVENTS[:11]
 BUDGET_EVENTS = PARKED_EVENTS[:12]
 
 
-# The escalation stop at checks, after PLAN_2_ENDED_EVENTS.
-ESCALATION_STOP_EVENT = build_event(
-    "stop",
-    100,
-    reason="escalation",
-    node="checks",
-    spent_time=99,
-    spent_cost=1.0213,
-    message="node 'checks': outcome 'fail' routes to ESCALATE",
-)
-
-
 # The budget stop at ship, after BUDGET_EVENTS.
 BUDGET_STOP_EVENT = build_event(
     "stop",
@@ -71,6 +59,56 @@ BUDGET_STOP_EVENT = build_event(
     spent_cost=1.0213,
     message="node 'ship': cost limit of 1 USD reached",
 )
+
+
+# The run of the steer workflow parks at ask-human, a steer node, after two failed commands.
+STEER_PARK_EVENTS = [
+    build_event("run", 0, workflow="steer", input="issue #9", start="first"),
+    build_start_event("first#1", 0, kind="command"),
+    build_end_event(
+        "first#1",
+        1,
+        outcome="fail",
+        handoff="first failed",
+        target="check",
+        cost=0.0,
+        spent_time=1,
+        spent_cost=0,
+    ),
+    build_start_event("check#1", 1, {"source": "first", "text": "first failed"}, kind="command"),
+    build_end_event(
+        "check#1",
+        2,
+        outcome="fail",
+        handoff="check failed",
+        target="ask-human",
+        cost=0.0,
+        spent_time=2,
+        spent_cost=0,
+    ),
+    build_event(
+        "stop",
+        2,
+        reason="steer",
+        node="ask-human",
+        sender="check",
+        steer="Fix it, then resume.",
+        spent_time=2,
+        spent_cost=0,
+    ),
+]
+
+
+# The resume of STEER_PARK_EVENTS 60 s after the park runs check again, which passes into END.
+STEER_RESUMED_EVENTS = [
+    *STEER_PARK_EVENTS,
+    build_event("resume", 62, instruction="retry"),
+    build_start_event("check#2", 62, {"source": "first", "text": "first failed"}, kind="command"),
+    build_end_event(
+        "check#2", 63, outcome="pass", target="END", cost=0.0, spent_time=3, spent_cost=0
+    ),
+    build_event("stop", 63, reason="end", node="check", spent_time=3, spent_cost=0),
+]
 
 
 JOURNAL_ENDED_OUTPUT = """2026-08-31T12:00:00+02:00  run: observed "issue #5"
@@ -267,9 +305,9 @@ INTERRUPTED_PR_RESUMED_EVENTS = [
 ]
 
 
-# checks#1 fans out to review and lint; review reports stale, which routes to ESCALATE.
+# The journal of an older version: checks#1 fans out, and the stale of review routes to ESCALATE.
 FAN_ESCALATION_EVENTS = [
-    build_event("run", 0, workflow="escalating_fan", input="issue #9", start="checks"),
+    build_event("run", 0, workflow="review_fan", input="issue #9", start="checks"),
     build_start_event("checks#1", 1, kind="map"),
     build_start_event("review#1", 1, kind="agent", harness="claude", map="checks"),
     build_start_event("lint#1", 1, kind="command", map="checks"),

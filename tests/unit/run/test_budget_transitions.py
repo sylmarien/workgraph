@@ -1,6 +1,5 @@
 """Unit tests of budget transitions and CONTINUE."""
 
-import contextlib
 from pathlib import Path
 from typing import Any
 
@@ -26,7 +25,7 @@ from tests.util.run_records import (
 )
 from tests.util.workflow_files import write_and_load_workflow, write_workflow
 from workgraph.harness.harness import NodeFailure
-from workgraph.run import BudgetStop, Escalation, Park, resume_run, run_workflow
+from workgraph.run import BudgetStop, Park, resume_run, run_workflow
 
 SOFT_LIMIT_ADD = [("add", "budget.time_soft", "1h")]
 
@@ -148,31 +147,14 @@ def test_a_reject_to_another_node_delivers_the_feedback_and_drops_continue(
     assert "continue" not in read_project_state()
 
 
-@pytest.mark.parametrize(
-    ("target", "expectation", "output"),
-    [
-        pytest.param("END", contextlib.nullcontext(), "a: fail\nEND · spent Ns\n", id="end"),
-        pytest.param(
-            "ESCALATE",
-            pytest.raises(Escalation),
-            "a: fail\nescalation at a · spent Ns\n",
-            id="escalate",
-        ),
-    ],
-)
-def test_a_node_run_whose_outcome_chooses_end_or_escalate_takes_no_budget_transition(
-    project: Path,
-    capsys: pytest.CaptureFixture[str],
-    target: str,
-    expectation: contextlib.AbstractContextManager[object],
-    output: str,
+def test_a_node_run_whose_outcome_chooses_end_takes_no_budget_transition(
+    project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     workflow = write_and_load_workflow(
-        project, "soft_budget_note", {"nodes.a.transitions.fail": target}
+        project, "soft_budget_note", {"nodes.a.transitions.fail": "END"}
     )
-    with expectation:
-        run_workflow("soft_budget_note", workflow, "input", project)
-    assert mask_durations(capsys.readouterr().out) == output
+    run_workflow("soft_budget_note", workflow, "input", project)
+    assert mask_durations(capsys.readouterr().out) == "a: fail\nEND · spent Ns\n"
     assert read_project_journal_events(project, "budget") == []
     assert "continue" not in read_project_state()
 
@@ -283,34 +265,17 @@ def test_a_reached_budget_at_the_end_of_the_node_run_of_the_target_gives_the_bud
     assert "continue" not in state
 
 
-@pytest.mark.parametrize(
-    ("overrides", "expectation", "output"),
-    [
-        pytest.param(
-            {"nodes.note.command": "no-such-command"},
-            pytest.raises(NodeFailure),
-            "a: fail\nnote: failure\nfailure at note · spent Ns\n",
-            id="failure",
-        ),
-        pytest.param(
-            {"nodes.note.transitions.pass": "ESCALATE"},
-            pytest.raises(Escalation),
-            "a: fail\nnote: pass\nescalation at note · spent Ns\n",
-            id="escalation",
-        ),
-    ],
-)
-def test_a_failure_or_an_escalation_of_the_node_run_of_the_target_keeps_continue(
-    project: Path,
-    capsys: pytest.CaptureFixture[str],
-    overrides: dict[str, object],
-    expectation: contextlib.AbstractContextManager[object],
-    output: str,
+def test_a_failure_of_the_node_run_of_the_target_keeps_continue(
+    project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    workflow = write_and_load_workflow(project, "soft_budget_note", overrides)
-    with expectation:
+    workflow = write_and_load_workflow(
+        project, "soft_budget_note", {"nodes.note.command": "no-such-command"}
+    )
+    with pytest.raises(NodeFailure):
         run_workflow("soft_budget_note", workflow, "input", project)
-    assert mask_durations(capsys.readouterr().out) == output
+    assert mask_durations(capsys.readouterr().out) == (
+        "a: fail\nnote: failure\nfailure at note · spent Ns\n"
+    )
     state = read_project_state()
     assert state["node"] == "note"
     [run_record] = list_run_records()

@@ -1,0 +1,26 @@
+start = "check"
+
+[nodes.check]
+command = "true"
+
+[nodes.check.transitions]
+pass = "END"
+fail = "ask-human"
+
+[nodes.ask-human]
+steer = "Fix it, then resume."
+outcomes = ["done"]
+store = "summary"
+read = ["summary"]
+access = []
+harness = "claude"
+model = "opus"
+effort = "high"
+arguments = ["--verbose"]
+resume_arguments = ["--verbose"]
+
+[nodes.ask-human.budget]
+visits = 2
+
+[nodes.ask-human.transitions]
+done = "END"

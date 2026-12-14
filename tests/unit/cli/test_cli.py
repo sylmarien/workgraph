@@ -34,7 +34,6 @@ from tests.util.recorded_journals import (
     CHECKS_2_ENDED_EVENTS,
     ENDED_EVENTS,
     FALLBACK_EVENTS,
-    FAN_ESCALATION_EVENTS,
     GRAPH_AT_CHECKS_2_OUTPUT,
     GRAPH_CHECKS_2_ENDED_OUTPUT,
     GRAPH_ENDED_OUTPUT,
@@ -545,6 +544,70 @@ def test_viz_renders_a_workflow_with_budget_transitions(
     assert captured.err == ""
 
 
+STEER_VIZ_OUTPUT = """\
+╭─────────────────────────╮
+(          first          )
+╰────────────┬────────────╯
+             │
+             │
+             ├───────────────────────────────╮fail
+         pass│                               │
+             ▼                               ▼
+┌─────────────────────────┐pass ┌─────────────────────────┐
+│           END           │◄────┤          check          │
+└─────────────────────────┘     └────────────┬────────────┘
+                                             │
+                                             │
+             ╭───────────────────────────────╯
+         fail│
+             ▼
+╭────────────◯────────────╮
+│        ask-human        │
+╰────────────◯────────────╯
+"""
+STEER_VIZ_ASCII_OUTPUT = """\
++-------------------------+
+(          first          )
++-------------------------+
+             |
+             |
+             +-------------------------------+fail
+         pass|                               |
+             v                               v
++-------------------------+pass +-------------------------+
+|           END           |<----|          check          |
++-------------------------+     +-------------------------+
+                                             |
+                                             |
+             +-------------------------------+
+         fail|
+             v
++------------O------------+
+|        ask-human        |
++------------O------------+
+"""
+
+
+@pytest.mark.parametrize(
+    ("arguments", "expected_output"),
+    [
+        pytest.param(["viz", "steer"], STEER_VIZ_OUTPUT, id="unicode"),
+        pytest.param(["viz", "--ascii", "steer"], STEER_VIZ_ASCII_OUTPUT, id="ascii"),
+    ],
+)
+def test_viz_renders_a_workflow_with_a_steer_node(
+    project: Path,
+    capsys: pytest.CaptureFixture[str],
+    arguments: list[str],
+    expected_output: str,
+) -> None:
+    write_workflow(project, "steer")
+    assert main(arguments) == 0
+    captured = capsys.readouterr()
+    assert captured.out == expected_output
+    assert captured.err == ""
+
+
 def test_viz_ascii_prints_ascii_only(
     minimal_project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -820,23 +883,22 @@ def test_status_prints_the_stop_line_plain_with_no_color(
             "failure at check · spent 0s\nnode 'check': spawn failure\nspent time: 0 s\n",
         ),
         (
-            "spin",
-            "spin",
-            "escalation",
-            {"reason": "node 'spin': outcome 'pass' routes to ESCALATE"},
-            "escalation at spin · spent 0s\n"
-            "node 'spin': outcome 'pass' routes to ESCALATE\n"
-            "spent time: 0 s\n",
-        ),
-        (
             "gated",
             "approve",
             "gate",
             {},
             "parked at approve: Ship it? · spent 0s\nNo review material.\nspent time: 0 s\n",
         ),
+        (
+            "steer",
+            "ask-human",
+            "steer",
+            {"steer": {"sender": "check", "handoff": None}, "handoff": ["check", "Check failed."]},
+            "parked at ask-human from check: Fix it, then resume. · spent 0s\n"
+            "Review material from check:\nCheck failed.\nspent time: 0 s\n",
+        ),
     ],
-    ids=["failure", "escalation", "gate"],
+    ids=["failure", "gate", "steer"],
 )
 def test_status_reports_the_stop_reason(
     project: Path,
@@ -932,27 +994,6 @@ def test_status_reports_a_handled_interrupt_with_the_spent_time(
     assert main(["status"]) == 0
     captured = capsys.readouterr()
     assert captured.out == "interrupted at check · spent 1s\nspent time: 1 s\n"
-    assert captured.err == ""
-
-
-def test_status_after_a_fan_out_escalation_names_the_escalating_node(
-    project: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    write_workflow(project, "escalating_fan")
-    write_record(project, FAN_ESCALATION_EVENTS, {"checks"})
-    write_state(
-        project,
-        workflow="escalating_fan",
-        node="checks",
-        reason="Spec changed.",
-        spent_time=30,
-        spent_cost=0.42,
-    )
-    assert main(["status"]) == 0
-    captured = capsys.readouterr()
-    assert captured.out == (
-        "escalation at review · spent 30s · $0.42\nSpec changed.\nspent time: 30 s\n"
-    )
     assert captured.err == ""
 
 
@@ -1269,13 +1310,6 @@ def test_resume_with_an_invalid_configuration_file_keeps_the_run_state_and_the_r
             " 'workgraph-no-such-cmd'\n",
         ),
         (
-            "spin",
-            {"nodes.spin.transitions.pass": "ESCALATE"},
-            3,
-            "spin: pass\nescalation at spin · spent Ns\n",
-            "node 'spin': outcome 'pass' routes to ESCALATE\n",
-        ),
-        (
             "gated",
             None,
             4,
@@ -1291,7 +1325,7 @@ def test_resume_with_an_invalid_configuration_file_keeps_the_run_state_and_the_r
             "node 'wait': budget.time_soft of 0.1 s reached\n",
         ),
     ],
-    ids=["failure", "escalation", "park", "budget"],
+    ids=["failure", "park", "budget"],
 )
 def test_every_stop_exits_with_its_code_and_ends_on_the_stop_line(
     project: Path,

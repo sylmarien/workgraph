@@ -1,6 +1,5 @@
 """Unit tests of visit budgets, time budgets, and cost budgets."""
 
-import contextlib
 import os
 import select
 import signal
@@ -43,7 +42,6 @@ from workgraph.harness.harness import NodeFailure
 from workgraph.run import (
     BudgetStop,
     DecisionError,
-    Escalation,
     compute_cost_limit,
     compute_time_limits,
     is_in_progress,
@@ -454,32 +452,6 @@ def test_resume_refuses_a_run_at_or_past_a_limit_with_one_line_per_limit(
     assert capsys.readouterr().out == ""
 
 
-def test_resume_after_an_escalation_keeps_the_spent_cost_and_the_cost_limit(
-    project: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    write_workflow(project, "value_names", {"nodes.check.transitions.pass": "ESCALATE"})
-    write_previous_run(
-        project,
-        "value_names",
-        "check",
-        "escalation",
-        visits={"check": 1},
-        budget={"cost": 9},
-        spent_cost=0.5,
-    )
-    with pytest.raises(Escalation) as error_info:
-        resume_run(project)
-    assert str(error_info.value) == "node 'check': outcome 'pass' routes to ESCALATE"
-    assert mask_durations(capsys.readouterr().out) == (
-        "check: pass\nescalation at check · spent Ns · $0.50\n"
-    )
-    state = read_project_state()
-    assert state["visits"] == {"check": 2}
-    assert state["spent_cost"] == 0.5
-    assert state["budget"] == {"cost": 9, "time_soft": 60}
-    assert not is_in_progress(project)
-
-
 def test_a_node_run_that_ends_at_the_soft_limit_gives_the_budget_stop_at_the_node_that_its_outcome_chose(
     project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -566,26 +538,8 @@ def test_a_node_run_that_ends_past_several_limits_gives_the_budget_stop_of_the_f
     )
 
 
-@pytest.mark.parametrize(
-    ("target", "expectation", "output", "stop_reason"),
-    [
-        pytest.param("END", contextlib.nullcontext(), "a: pass\nEND · spent Ns\n", None, id="end"),
-        pytest.param(
-            "ESCALATE",
-            pytest.raises(Escalation),
-            "a: pass\nescalation at a · spent Ns\n",
-            "escalation",
-            id="escalate",
-        ),
-    ],
-)
-def test_a_node_run_whose_outcome_chooses_end_or_escalate_past_a_limit_gives_no_budget_stop(
-    project: Path,
-    capsys: pytest.CaptureFixture[str],
-    target: str,
-    expectation: contextlib.AbstractContextManager[object],
-    output: str,
-    stop_reason: str | None,
+def test_a_node_run_whose_outcome_chooses_end_past_a_limit_gives_no_budget_stop(
+    project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     workflow = write_and_load_workflow(
         project,
@@ -593,14 +547,13 @@ def test_a_node_run_whose_outcome_chooses_end_or_escalate_past_a_limit_gives_no_
         {
             "nodes.a.command": "sleep 0.2",
             "budget.time_soft": 0.1,
-            "nodes.a.transitions.pass": target,
+            "nodes.a.transitions.pass": "END",
         },
     )
-    with expectation:
-        run_workflow("sleep_chain", workflow, "input", project)
-    assert mask_durations(capsys.readouterr().out) == output
+    run_workflow("sleep_chain", workflow, "input", project)
+    assert mask_durations(capsys.readouterr().out) == "a: pass\nEND · spent Ns\n"
     state = read_project_state()
-    assert state.get("stopped") == stop_reason
+    assert state.get("stopped") is None
     assert "reached_budget" not in state
 
 

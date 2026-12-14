@@ -37,7 +37,6 @@ from tests.util.recorded_journals import (
     CHECKS_2_CUT_EVENTS,
     CHECKS_2_ENDED_EVENTS,
     ENDED_EVENTS,
-    ESCALATION_STOP_EVENT,
     FAILED_EVENTS,
     FAILURE_OUTCOME_EVENTS,
     FALLBACK_EVENT,
@@ -55,6 +54,7 @@ from tests.util.recorded_journals import (
     PLAN_2_FELL_BACK_AND_REQUESTED_OUTCOME_EVENTS,
     RESUMED_EVENTS,
     RESUMED_EVENTS_AT_PLAN_2,
+    STEER_RESUMED_EVENTS,
     TEST_2_ENDED_EVENTS,
     UNMATCHED_SESSION_EVENTS,
 )
@@ -1146,43 +1146,6 @@ Two steps.
     assert stderr_text == ""
 
 
-def test_an_escalated_map_node_run_shows_the_escalation_under_outcome(project: Path) -> None:
-    write_workflow(project, "escalating_fan")
-    write_record(project, FAN_ESCALATION_EVENTS, {"checks"})
-    stdout_text, stderr_text = render_view_lines(show_node(project, "checks#1", False))
-    assert (
-        stdout_text
-        == """\
-checks#1
-started  2026-08-31T12:00:01+02:00
-ended    2026-08-31T12:00:31+02:00  30s
-cost     $0.42  spent $0.42
-
-── input ──
-issue #9
-
-── stdout ──
-(none: map node)
-
-── stderr ──
-(none: map node)
-
-── outcome ──
-escalation at review
-  checks/review#1  stale → ESCALATE  30s
-  checks/lint#1  pass  2s
-
-── handoff ──
-review: stale
-Spec changed.
-
-lint: pass
-
-"""
-    )
-    assert stderr_text == ""
-
-
 PLAN_3_ENDED_OUTPUT = """plan#3
 started  2026-08-31T12:03:20+02:00
 ended    2026-08-31T12:03:50+02:00  30s
@@ -2023,15 +1986,6 @@ IN_PROGRESS_JOURNAL_OUTPUT = (
         pytest.param(FAILED_EVENTS, FAILED_JOURNAL_OUTPUT, id="failure"),
         pytest.param(
             [
-                *PLAN_2_ENDED_EVENTS,
-                ESCALATION_STOP_EVENT,
-            ],
-            PLAN_2_ENDED_JOURNAL_OUTPUT
-            + "2026-08-31T12:01:40+02:00  escalation at checks · spent 1m39s · $1.02\n",
-            id="escalation",
-        ),
-        pytest.param(
-            [
                 *BUDGET_EVENTS,
                 BUDGET_STOP_EVENT,
             ],
@@ -2138,6 +2092,25 @@ def test_show_journal_prints_the_target_of_a_decision_whose_resume_event_carries
 2026-08-31T12:00:01+02:00  parked at approve-more: Add 10 USD? · spent 0s
 2026-08-31T12:00:02+02:00  approve-more: accept → find-commit  budget.cost=40
 2026-08-31T12:00:03+02:00  END · spent 0s
+"""
+    )
+    assert stderr_text == ""
+
+
+def test_show_journal_renders_the_park_at_a_steer_node_and_the_resume(project: Path) -> None:
+    write_record(project, STEER_RESUMED_EVENTS, set())
+    stdout_text, stderr_text = render_view_lines(show_journal(project, False, False))
+    assert stdout_text == (
+        """2026-08-31T12:00:00+02:00  run: steer "issue #9"
+2026-08-31T12:00:00+02:00  first#1: started
+2026-08-31T12:00:01+02:00  first#1: fail → check  1s
+2026-08-31T12:00:01+02:00  check#1: started
+2026-08-31T12:00:02+02:00  check#1: fail → ask-human  1s
+2026-08-31T12:00:02+02:00  parked at ask-human from check: Fix it, then resume. · spent 2s
+2026-08-31T12:01:02+02:00  resumed
+2026-08-31T12:01:02+02:00  check#2: started
+2026-08-31T12:01:03+02:00  check#2: pass → END  1s
+2026-08-31T12:01:03+02:00  END · spent 3s
 """
     )
     assert stderr_text == ""
@@ -2863,49 +2836,6 @@ def test_the_head_range_is_grey_on_a_terminal(project: Path) -> None:
     assert stderr_text == ""
 
 
-def test_a_fan_out_escalation_renders_the_map_end_and_the_stop(project: Path) -> None:
-    write_workflow(project, "escalating_fan")
-    write_record(project, FAN_ESCALATION_EVENTS, {"checks"})
-    stdout_text, stderr_text = render_view_lines(show_journal(project, False, False))
-    assert (
-        stdout_text
-        == """\
-2026-08-31T12:00:00+02:00  run: escalating_fan "issue #9"
-2026-08-31T12:00:01+02:00  checks#1: started
-2026-08-31T12:00:01+02:00  checks/review#1: started
-2026-08-31T12:00:01+02:00  checks/lint#1: started
-2026-08-31T12:00:03+02:00  checks/lint#1: pass  2s
-2026-08-31T12:00:31+02:00  checks/review#1: stale → ESCALATE  30s  $0.42
-2026-08-31T12:00:31+02:00  checks#1: escalation at review  30s
-2026-08-31T12:00:31+02:00  escalation at review · spent 30s · $0.42
-"""
-    )
-    assert stderr_text == ""
-
-
-def test_a_fan_out_escalation_is_bold_yellow_on_a_terminal(project: Path) -> None:
-    write_workflow(project, "escalating_fan")
-    write_record(project, FAN_ESCALATION_EVENTS, {"checks"})
-    stdout_text, stderr_text = render_view_lines(show_journal(project, False, False), color=True)
-    assert stdout_text == (
-        '\x1b[38;5;248m2026-08-31T12:00:00+02:00  \x1b[0mrun: escalating_fan "issue #9"\n'
-        "\x1b[38;5;248m2026-08-31T12:00:01+02:00  \x1b[0m\x1b[38;5;248mchecks#1: started\x1b[0m\n"
-        "\x1b[38;5;248m2026-08-31T12:00:01+02:00  \x1b[0m"
-        "\x1b[38;5;248mchecks/review#1: started\x1b[0m\n"
-        "\x1b[38;5;248m2026-08-31T12:00:01+02:00  \x1b[0m"
-        "\x1b[38;5;248mchecks/lint#1: started\x1b[0m\n"
-        "\x1b[38;5;248m2026-08-31T12:00:03+02:00  \x1b[0m"
-        "checks/lint#1: \x1b[32mpass\x1b[0m\x1b[38;5;248m  2s\x1b[0m\n"
-        "\x1b[38;5;248m2026-08-31T12:00:31+02:00  \x1b[0m"
-        "checks/review#1: stale → ESCALATE\x1b[38;5;248m  30s\x1b[0m\x1b[38;5;248m  $0.42\x1b[0m\n"
-        "\x1b[38;5;248m2026-08-31T12:00:31+02:00  \x1b[0m"
-        "checks#1: \x1b[1;33mescalation at review\x1b[0m\x1b[38;5;248m  30s\x1b[0m\n"
-        "\x1b[38;5;248m2026-08-31T12:00:31+02:00  \x1b[0m"
-        "\x1b[1;33mescalation at review\x1b[0m\x1b[1;38;5;248m · spent 30s · $0.42\x1b[0m\n"
-    )
-    assert stderr_text == ""
-
-
 def test_with_nodes_renders_the_transcript_of_the_recorded_harness_whatever_the_workflow_file_sets(
     project: Path,
 ) -> None:
@@ -2927,6 +2857,15 @@ def test_show_journal_refuses_a_run_record_of_an_older_format(dev_project: Path)
         if field_name != "start"
     }
     (run_record / "journal.jsonl").write_text(json.dumps(run_event_without_start) + "\n")
+    with pytest.raises(RecordError) as error:
+        show_journal(dev_project, False, False)
+    assert str(error.value) == f"the run record in {dev_project} predates the current format"
+
+
+def test_show_journal_refuses_a_run_record_whose_journal_holds_an_end_event_with_an_escalation(
+    dev_project: Path,
+) -> None:
+    write_record(dev_project, FAN_ESCALATION_EVENTS, {"checks"})
     with pytest.raises(RecordError) as error:
         show_journal(dev_project, False, False)
     assert str(error.value) == f"the run record in {dev_project} predates the current format"

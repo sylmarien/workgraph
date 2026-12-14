@@ -5,9 +5,9 @@ from pathlib import Path
 import pytest
 
 from tests.util.processes import mask_durations
-from tests.util.run_records import find_event, list_run_records, read_project_state
+from tests.util.run_records import find_event, read_project_state
 from tests.util.workflow_files import write_and_load_workflow
-from workgraph.run import Escalation, run_workflow
+from workgraph.run import run_workflow
 
 
 def read_review_targets(project: Path, review_count: int) -> list[str]:
@@ -139,29 +139,23 @@ def test_a_condition_reads_a_limit_that_the_transition_entry_then_raises(
     assert read_project_state(project)["budget"] == {"cost": 6}
 
 
-def test_a_transition_entry_to_escalate_applies_its_value_changes_and_stops_the_run(
+def test_a_run_enters_a_node_named_escalate(
     project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     workflow = write_and_load_workflow(
         project,
-        "routed",
+        "minimal",
         {
-            "nodes.review.transitions.fail": [
-                {"to": "ESCALATE", "add": {"max_rounds": 1}},
-            ]
+            "nodes": {
+                "check": {"command": "true", "transitions": {"pass": "ESCALATE", "fail": "END"}},
+                "ESCALATE": {"command": "true", "transitions": {"pass": "END", "fail": "END"}},
+            }
         },
     )
-    with pytest.raises(Escalation) as escalation:
-        run_workflow("routed", workflow, "input", project)
-    [run_record] = list_run_records()
-    assert str(escalation.value) == (
-        f"false\nexit 1\n{run_record}/review#1.stdout\n{run_record}/review#1.stderr"
-    )
-    assert mask_durations(capsys.readouterr().out) == (
-        "implement: pass\nreview: fail\nescalation at review · spent Ns\n"
-    )
-    assert find_event(project, "review#1", "end")["changed_values"] == {"max_rounds": 4}
-    assert read_project_state(project)["variables"] == {"max_rounds": 4}
+    run_workflow("minimal", workflow, "input", project)
+    captured = capsys.readouterr()
+    assert mask_durations(captured.out) == "check: pass\nESCALATE: pass\nEND · spent Ns\n"
+    assert captured.err == ""
 
 
 def test_a_transition_entry_that_raises_the_hard_limit_applies_to_the_next_node_run(

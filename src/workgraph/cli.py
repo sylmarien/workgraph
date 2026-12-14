@@ -21,7 +21,6 @@ from workgraph.run import (
     GREY,
     BudgetStop,
     DecisionError,
-    Escalation,
     NothingToResume,
     Park,
     RecordError,
@@ -348,13 +347,12 @@ def _print_status(args: argparse.Namespace) -> int:
         last_event = journal[-1] if journal else {}
         stopped = last_event.get("event") == "stop"
         stop_reason = last_event["reason"] if stopped else "interrupted"
-        # The stop event of a fan-out escalation names the fanned-out node, not the map node.
-        stop_line_node = last_event["node"] if stopped else state["node"]
-        question = workflow["nodes"][state["node"]].get("gate")
-        echo(format_stop_line(state, stop_reason, question, stop_line_node))
+        node_definition = workflow["nodes"][state["node"]]
+        park_text = node_definition.get("gate", node_definition.get("steer"))
+        echo(format_stop_line(state, stop_reason, park_text, state.get("steer", {}).get("sender")))
         if "reason" in state:
             print(state["reason"])
-        if stop_reason == "gate":
+        if stop_reason in ("gate", "steer"):
             print(format_review_material(state.get("handoff")))
         print(f"spent time: {state.get('spent_time', 0):.0f} s")
         for limit_kind, limit in compute_time_limits(state).items():
@@ -443,9 +441,6 @@ def _report_exit_code(command_action: Callable[[], None]) -> int:
     except NodeFailure as error:
         print(error, file=sys.stderr)
         return 2
-    except Escalation as error:
-        print(error, file=sys.stderr)
-        return 3
     except Park:
         return 4
     except BudgetStop as error:

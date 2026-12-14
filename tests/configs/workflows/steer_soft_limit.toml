@@ -1,0 +1,30 @@
+start = "slow"
+
+[budget]
+time_soft = 0.1
+
+[budget.transitions]
+time_soft = "note"
+
+[nodes.slow]
+command = "sh -c 'sleep 0.2; exit 1'"
+
+[nodes.slow.budget]
+visits = 1
+
+[nodes.slow.budget.transitions]
+visits = "note"
+
+[nodes.slow.transitions]
+pass = "END"
+fail = "ask-human"
+
+[nodes.note]
+command = "true"
+
+[nodes.note.transitions]
+pass = "END"
+fail = "END"
+
+[nodes.ask-human]
+steer = "Fix it, then resume."

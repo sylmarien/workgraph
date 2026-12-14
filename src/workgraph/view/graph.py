@@ -32,7 +32,7 @@ _GLYPH_PAST = "◇"
 _GLYPH_RESUMED = "↻"
 _GLYPH_PASS = "✓"
 _GLYPH_FAIL = "✗"
-_GLYPH_GATE = "⬡"
+_GLYPH_PARK = "⬡"
 _GLYPH_BUDGET = "┆"
 _GLYPH_WARN = "⚠"
 
@@ -48,7 +48,6 @@ class _NodeRun:
     end_time: datetime | None = None
     outcome: str | None = None
     failure: str | None = None
-    escalated: bool = False
     cost: float = 0.0
     resumed_session: bool = False
     fell_back: bool = False
@@ -171,7 +170,6 @@ def _build_chain(record: RunRecord) -> list[_ChainEntry]:
             case "end":
                 node_run = runs_by_name[event["node"]]
                 node_run.end_time = datetime.fromisoformat(event["time"])
-                node_run.escalated = "escalation" in event
                 node_run.outcome = event.get("outcome")
                 node_run.failure = event.get("failure")
                 node_run.cost = event["cost"]
@@ -211,12 +209,14 @@ def _render_run_status(record: RunRecord, chain: list[_ChainEntry], now: datetim
     last_entry = chain[-1] if chain else None
     if isinstance(last_entry, dict) and last_entry["event"] == "stop":
         node_name, stop_reason = last_entry["node"], last_entry["reason"]
-        if stop_reason == "gate":
+        if stop_reason in ("gate", "steer"):
             waited_seconds = (
                 datetime.now(UTC) - datetime.fromisoformat(last_entry["time"])
             ).total_seconds()
+            sender_text = f" from {last_entry['sender']}" if stop_reason == "steer" else ""
+            park_text = last_entry.get("question", last_entry.get("steer"))
             return Text(
-                f"parked at {node_name} for {format_duration(waited_seconds)}: {last_entry['question']}",
+                f"parked at {node_name}{sender_text} for {format_duration(waited_seconds)}: {park_text}",
                 "bold yellow",
             )
         if stop_reason == "end":
@@ -291,7 +291,7 @@ def _render_node_run(
 ) -> list[_Row]:
     """Render a node run: its row and outcome edge on the left, its fan-out on the right."""
     left = [_render_node_row(record, node_run, now, pulse, name_width)]
-    if node_run.end_time and node_run.failure is None and not node_run.escalated:
+    if node_run.end_time and node_run.failure is None:
         left.append(_render_edge(node_run.outcome or "", _pick_outcome_style(node_run)))
     right = _render_fan_out(record, node_run, now, pulse)
     while len(left) < len(right):
@@ -351,9 +351,7 @@ def _render_node_row(
         )
         return _append_resumed_suffix(record, row, node_run)
     style = _pick_outcome_style(node_run)
-    glyph = {"green": _GLYPH_PASS, "red": _GLYPH_FAIL, "bold yellow": _GLYPH_WARN}.get(
-        style, resumed_glyph or _GLYPH_PAST
-    )
+    glyph = {"green": _GLYPH_PASS, "red": _GLYPH_FAIL}.get(style, resumed_glyph or _GLYPH_PAST)
     row.append(f"{glyph} {node_run.node_run_name.ljust(name_width)}", style)
     row.append("  " + _format_node_run_duration(node_run, now), GREY)
     if node_run.kind == "agent":
@@ -372,9 +370,7 @@ def _append_resumed_suffix(record: RunRecord, row: Text, node_run: _NodeRun) -> 
 
 
 def _pick_outcome_style(node_run: _NodeRun) -> str:
-    """Color only coded outcomes: command and map pass and fail, a failure, and an escalation."""
-    if node_run.escalated:
-        return "bold yellow"
+    """Color only coded outcomes: command and map pass and fail, and a failure."""
     if node_run.failure is not None:
         return "red"
     if node_run.kind == "agent":
@@ -388,14 +384,14 @@ def _render_edge(label: str, style: str) -> Text:
 
 def _render_stop(event: Event, following_entry: _ChainEntry | None, name_width: int) -> _Row:
     stop_reason = event["reason"]
-    if stop_reason == "gate":
+    if stop_reason in ("gate", "steer"):
         resume_event = (
             following_entry
             if isinstance(following_entry, dict) and following_entry["event"] == "resume"
             else None
         )
         return _Row(
-            _render_gate(event, resume_event, name_width), finished=resume_event is not None
+            _render_park(event, resume_event, name_width), finished=resume_event is not None
         )
     if stop_reason == "end":
         return _Row(Text(END, "green"))
@@ -406,19 +402,20 @@ def _render_stop(event: Event, following_entry: _ChainEntry | None, name_width: 
     )
 
 
-def _render_gate(event: Event, resume_event: Event | None, name_width: int) -> Text:
-    """Render the gate: its wait until the resume, or `parked <wait>` while it waits."""
+def _render_park(event: Event, resume_event: Event | None, name_width: int) -> Text:
+    """Render the park: its wait until the resume, or `parked <wait>` while it waits."""
     stop_time = datetime.fromisoformat(event["time"])
     if resume_event is not None:
         waited_seconds = (datetime.fromisoformat(resume_event["time"]) - stop_time).total_seconds()
+        decision = resume_event.get("decision")
         row = Text(
-            f"{_GLYPH_GATE} {event['node'].ljust(name_width)}",
-            DECISION_STYLE[resume_event["decision"]],
+            f"{_GLYPH_PARK} {event['node'].ljust(name_width)}",
+            DECISION_STYLE[decision] if decision else "",
         )
         return row.append(f"  {format_duration(waited_seconds)}", GREY)
     waited_seconds = (datetime.now(UTC) - stop_time).total_seconds()
     return Text(
-        f"{_GLYPH_GATE} {event['node'].ljust(name_width)}  parked {format_duration(waited_seconds)}",
+        f"{_GLYPH_PARK} {event['node'].ljust(name_width)}  parked {format_duration(waited_seconds)}",
         "bold yellow",
     )
 
