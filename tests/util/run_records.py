@@ -172,6 +172,19 @@ def build_stop_event(
     }
 
 
+def build_command_handoff(command: str, exit_code: int, node_run_name: str) -> str:
+    """Return the handoff of a command node run that exited with the code and printed nothing."""
+    [run_record] = list_run_records()
+    return "\n".join(
+        [
+            command,
+            f"exit {exit_code}",
+            f"{run_record}/{node_run_name}.stdout",
+            f"{run_record}/{node_run_name}.stderr",
+        ]
+    )
+
+
 def find_event_index(events: list[dict[str, Any]], node_run_name: str, event_name: str) -> int:
     """Return the index of the node run's event of that name."""
     return next(

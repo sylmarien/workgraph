@@ -164,6 +164,63 @@ flowchart TD
     summary -->|fail| END"""
 
 
+def test_render_mermaid_draws_a_steer_node_as_a_circle_without_an_outgoing_edge(
+    project: Path,
+) -> None:
+    write_workflow(project, "steer")
+    assert render_mermaid(load_workflow("steer", Path())) == (
+        "flowchart TD\n"
+        "    first([first])\n"
+        "    first -->|pass| END\n"
+        "    first -->|fail| check\n"
+        "    check -->|pass| END\n"
+        "    check -->|fail| ask-human\n"
+        "    ask-human((ask-human))"
+    )
+
+
+def test_a_steer_node_loads_with_its_text(project: Path) -> None:
+    write_workflow(project, "steer")
+    assert load_workflow("steer", Path())["nodes"]["ask-human"] == {
+        "steer": "Fix it, then resume.",
+        "transitions": {},
+        "budget": {},
+    }
+
+
+@pytest.mark.parametrize(
+    ("name", "overrides", "node_name", "transition_key", "expected_transition"),
+    [
+        pytest.param("steer", None, "check", "fail", "ask-human", id="target-string"),
+        pytest.param(
+            "steer",
+            {"nodes.check.transitions.fail": [{"to": "ask-human"}]},
+            "check",
+            "fail",
+            [TransitionEntry("ask-human", None, (), ())],
+            id="transition-entry",
+        ),
+        pytest.param("steer_gate", None, "approve", "reject", "ask-human", id="decision"),
+    ],
+)
+def test_an_outcome_and_a_decision_may_target_a_steer_node(
+    project: Path,
+    name: str,
+    overrides: dict[str, object] | None,
+    node_name: str,
+    transition_key: str,
+    expected_transition: str | list[TransitionEntry],
+) -> None:
+    write_workflow(project, name, overrides)
+    node_definition = load_workflow(name, Path())["nodes"][node_name]
+    assert node_definition["transitions"][transition_key] == expected_transition
+
+
+def test_find_node_kind_returns_steer_for_a_steer_node(project: Path) -> None:
+    write_workflow(project, "steer")
+    assert find_node_kind(load_workflow("steer", Path())["nodes"]["ask-human"]) == "steer"
+
+
 def test_render_mermaid_draws_one_edge_per_transition_entry(project: Path) -> None:
     write_workflow(project, "routed_review")
     assert render_mermaid(load_workflow("routed_review", Path())) == ROUTED_REVIEW_MERMAID
@@ -497,6 +554,7 @@ def test_load_rejects_a_tool_permission_or_sandbox_key_in_defaults_a_harness_tab
 
 
 AGENT_KEYS = ("outcomes", "harness", "model", "effort", "arguments", "resume_arguments")
+STEER_REFUSED_KEYS = (*AGENT_KEYS, "budget", "transitions", "store", "read", "access")
 
 
 @pytest.mark.parametrize(
@@ -506,12 +564,16 @@ AGENT_KEYS = ("outcomes", "harness", "model", "effort", "arguments", "resume_arg
         *(("script_node_with_agent_keys", "check", "command", key) for key in AGENT_KEYS),
         *(("map_node_with_agent_keys", "checks", "map", key) for key in AGENT_KEYS),
         *(("gate_node_with_agent_keys", "approve", "gate", key) for key in (*AGENT_KEYS, "budget")),
+        *(
+            ("steer_node_with_refused_keys", "ask-human", "steer", key)
+            for key in STEER_REFUSED_KEYS
+        ),
     ],
 )
 def test_non_agent_node_rejects_agent_keys(
     project: Path, name: str, node_name: str, kind: str, key: str
 ) -> None:
-    node_keys = (*AGENT_KEYS, "budget") if kind == "gate" else AGENT_KEYS
+    node_keys = {"gate": (*AGENT_KEYS, "budget"), "steer": STEER_REFUSED_KEYS}.get(kind, AGENT_KEYS)
     write_workflow(
         project, name, {f"nodes.{node_name}.{other}": None for other in node_keys if other != key}
     )
@@ -1409,7 +1471,9 @@ SLOT_LIST_SHAPE = (
     "a non-empty list of distinct non-empty strings of ASCII letters, digits, '_', and '-'"
 )
 
-EXACTLY_ONE_KIND_MESSAGE = "declare exactly one of 'agent', 'command', 'script', 'map', or 'gate'"
+EXACTLY_ONE_KIND_MESSAGE = (
+    "declare exactly one of 'agent', 'command', 'script', 'map', 'gate', or 'steer'"
+)
 PASS_AND_FAIL_TO_END = {"pass": "END", "fail": "END"}
 MISSING_SCRIPT_MESSAGE = (
     f"'script': script 'ghost' not found in .workgraph/scripts {LEVELS_MESSAGE}"
@@ -1422,6 +1486,57 @@ VARIABLE_NAME_SHAPE = (
 )
 
 INVALID_WORKFLOWS = [
+    pytest.param(
+        "steer",
+        {"nodes.ask-human.steer": ""},
+        "node 'ask-human': 'steer' must be a non-empty string",
+        id="empty-steer",
+    ),
+    pytest.param(
+        "steer",
+        {"nodes.ask-human": {"gate": "Ship?", "steer": "Fix it, then resume."}},
+        f"node 'ask-human': {EXACTLY_ONE_KIND_MESSAGE}",
+        id="gate-and-steer",
+    ),
+    pytest.param(
+        "steer",
+        {"start": "ask-human"},
+        "start node 'ask-human' is a steer node",
+        id="steer-start-node",
+    ),
+    pytest.param(
+        "steer",
+        {
+            "nodes.first": {
+                "map": ["ask-human"],
+                "resolve": "all",
+                "transitions": {"pass": "END", "fail": "check"},
+            }
+        },
+        "node 'first': fanned-out node 'ask-human' is a steer node",
+        id="fanned-out-steer-node",
+    ),
+    pytest.param(
+        "steer_soft_limit",
+        {"budget.transitions.time_soft": "ask-human"},
+        "[budget.transitions]: 'time_soft': a budget transition cannot target steer node"
+        " 'ask-human'",
+        id="budget-transition-to-a-steer-node",
+    ),
+    pytest.param(
+        "steer_soft_limit",
+        {"budget.transitions.time_soft": [{"to": "ask-human"}]},
+        "[budget.transitions]: 'time_soft': transition entry 1: a budget transition cannot"
+        " target steer node 'ask-human'",
+        id="budget-transition-entry-to-a-steer-node",
+    ),
+    pytest.param(
+        "steer_soft_limit",
+        {"nodes.slow.budget.transitions.visits": "ask-human"},
+        "node 'slow': 'budget.transitions.visits': a budget transition cannot target steer node"
+        " 'ask-human'",
+        id="visit-budget-transition-to-a-steer-node",
+    ),
     pytest.param(
         "budgeted",
         {"budget.time_hard": 1700},
@@ -1720,44 +1835,15 @@ INVALID_WORKFLOWS = [
     pytest.param(
         "transitions_on_fanned_out_node",
         None,
-        "node 'lint': 'transitions.pass': a fanned-out node can transition only to 'ESCALATE'",
+        "node 'lint': a fanned-out node cannot declare 'transitions'",
         id="transitions-on-fanned-out-node",
     ),
     pytest.param(
         "minimal",
-        {"start": "ESCALATE", "nodes": {"ESCALATE": {"command": "true"}}},
-        "node 'ESCALATE': 'ESCALATE' is reserved and cannot name a node",
-        id="escalate-as-node-name",
-    ),
-    pytest.param(
-        "agents",
-        {"nodes.plan.outcomes": ["ESCALATE"]},
-        "node 'plan': 'ESCALATE' is reserved and cannot name an outcome",
-        id="escalate-as-outcome-name",
-    ),
-    pytest.param(
-        "minimal",
-        {"nodes.check.transitions": {"pass": "END", "fail": "END", "ESCALATE": "END"}},
-        "node 'check': transition key 'ESCALATE' is not an outcome of the node",
-        id="escalate-as-transition-key",
-    ),
-    pytest.param(
-        "gated",
-        {"nodes.approve.transitions.reject": "ESCALATE"},
-        "node 'approve': 'transitions.reject': a gate node cannot transition to 'ESCALATE'",
-        id="gate-to-escalate",
-    ),
-    pytest.param(
-        "fan",
-        {"nodes.lint": {"command": "true", "transitions": {"fail": "checks"}}},
-        "node 'lint': 'transitions.fail': a fanned-out node can transition only to 'ESCALATE'",
-        id="fanned-out-transition-to-a-node",
-    ),
-    pytest.param(
-        "fan",
-        {"nodes.lint": {"command": "true", "transitions": {"stale": "ESCALATE"}}},
-        "node 'lint': transition key 'stale' is not an outcome of the node",
-        id="fanned-out-transition-key-not-an-outcome",
+        {"nodes.check.transitions.fail": "ESCALATE"},
+        "node 'check': transition target 'ESCALATE' does not exist;"
+        " declare a steer node and target it",
+        id="escalate-target",
     ),
     pytest.param(
         "handoff_into_fan",
@@ -2242,12 +2328,6 @@ INVALID_WORKFLOWS = [
     ),
     pytest.param(
         "value_names",
-        {"nodes.lint": {"command": "true", "transitions": {"pass": [{"to": "ESCALATE"}]}}},
-        "node 'lint': 'transitions.pass': a fanned-out node can transition only to 'ESCALATE'",
-        id="transition-list-on-a-fanned-out-node",
-    ),
-    pytest.param(
-        "value_names",
         {
             "nodes.checks.transitions.fail": [
                 {"when": "lint.visits < 3", "to": "END"},
@@ -2331,9 +2411,9 @@ INVALID_WORKFLOWS = [
     ),
     pytest.param(
         "gated",
-        {"nodes.approve.transitions.accept": [{"to": "ESCALATE"}]},
-        "node 'approve': 'transitions.accept': transition entry 1:"
-        " a gate node cannot transition to 'ESCALATE'",
+        {"nodes.approve.transitions.reject": [{"to": "ESCALATE"}]},
+        "node 'approve': 'transitions.reject': transition entry 1:"
+        " transition target 'ESCALATE' does not exist; declare a steer node and target it",
         id="transition-entry-of-a-gate-to-escalate",
     ),
     *(
@@ -2402,13 +2482,6 @@ INVALID_WORKFLOWS = [
     ),
     pytest.param(
         "spin",
-        {"nodes.spin.budget.transitions.visits": [{"to": "ESCALATE"}]},
-        "node 'spin': 'budget.transitions.visits': transition entry 1: a budget transition cannot"
-        " target 'ESCALATE'",
-        id="visit-budget-transition-to-escalate",
-    ),
-    pytest.param(
-        "spin",
         {"nodes.spin.budget.transitions.visits": "ghost"},
         "node 'spin': 'budget.transitions.visits': transition target 'ghost' does not exist",
         id="visit-budget-transition-to-a-missing-node",
@@ -2452,7 +2525,7 @@ INVALID_WORKFLOWS = [
     ),
     pytest.param(
         "fan",
-        {"nodes.lint": {"command": "true", "transitions": {"LIMIT": "ESCALATE"}}},
+        {"nodes.lint": {"command": "true", "transitions": {"LIMIT": "END"}}},
         "node 'lint': 'transitions.LIMIT': declare [nodes.lint.budget.transitions] visits",
         id="limit-transition-on-a-fanned-out-node",
     ),
@@ -2659,7 +2732,7 @@ INVALID_WORKFLOWS = [
     pytest.param(
         "budget_transitions",
         {"budget": {"time_soft": 60, "transitions": {"time_soft": "ESCALATE"}}},
-        "[budget.transitions]: 'time_soft': a budget transition cannot target 'ESCALATE'",
+        "[budget.transitions]: 'time_soft': transition target 'ESCALATE' does not exist",
         id="budget-transition-to-escalate",
     ),
     pytest.param(
@@ -2667,12 +2740,6 @@ INVALID_WORKFLOWS = [
         {"budget": {"time_soft": 60, "transitions": {"time_soft": "CONTINUE"}}},
         "[budget.transitions]: 'time_soft': a budget transition cannot target 'CONTINUE'",
         id="budget-transition-to-continue",
-    ),
-    pytest.param(
-        "budget_transitions",
-        {"budget.transitions.cost": [{"to": "ESCALATE"}]},
-        "[budget.transitions]: 'cost': transition entry 1: a budget transition cannot target 'ESCALATE'",
-        id="budget-transition-entry-to-escalate",
     ),
     pytest.param(
         "budget_transitions",
@@ -2767,33 +2834,34 @@ INVALID_WORKFLOWS = [
 ]
 
 
-@pytest.mark.parametrize(
-    ("name", "node_name", "overrides"),
-    [
-        (
-            "agents",
-            "plan",
-            {
-                "nodes.plan.outcomes": ["done", "stale"],
-                "nodes.plan.transitions": {"done": "END", "stale": "ESCALATE"},
-            },
-        ),
-        ("minimal", "check", {"nodes.check.transitions.fail": "ESCALATE"}),
-        ("fan", "checks", {"nodes.checks.transitions.fail": "ESCALATE"}),
-    ],
-)
-def test_an_outcome_may_route_to_escalate(
-    project: Path, name: str, node_name: str, overrides: dict[str, object]
-) -> None:
-    write_workflow(project, name, overrides)
-    assert "ESCALATE" in load_workflow(name, Path())["nodes"][node_name]["transitions"].values()
-
-
-def test_a_fanned_out_node_with_escalate_transitions_loads(project: Path) -> None:
-    write_workflow(project, "escalating_fan")
-    nodes = load_workflow("escalating_fan", Path())["nodes"]
-    assert nodes["review"]["transitions"] == {"stale": "ESCALATE"}
-    assert nodes["lint"]["transitions"] == {}
+def test_a_node_and_an_outcome_named_escalate_load(project: Path) -> None:
+    write_workflow(
+        project,
+        "agents",
+        {
+            "nodes": {
+                "plan": {
+                    "agent": "planner",
+                    "outcomes": ["done", "ESCALATE"],
+                    "transitions": {"done": "END", "ESCALATE": "ESCALATE"},
+                },
+                "ESCALATE": {"command": "true", "transitions": {"pass": "END", "fail": "END"}},
+            }
+        },
+    )
+    assert load_workflow("agents", Path())["nodes"] == {
+        "plan": {
+            "agent": "planner",
+            "outcomes": ["done", "ESCALATE"],
+            "transitions": {"done": "END", "ESCALATE": "ESCALATE"},
+            "budget": {},
+        },
+        "ESCALATE": {
+            "command": "true",
+            "transitions": {"pass": "END", "fail": "END"},
+            "budget": {},
+        },
+    }
 
 
 @pytest.mark.parametrize(("name", "overrides", "message"), INVALID_WORKFLOWS)

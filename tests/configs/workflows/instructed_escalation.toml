@@ -1,8 +1,0 @@
-start = "check"
-
-[nodes.check]
-command = "sh -c 'test -n \"$WORKGRAPH_INSTRUCTION\" && cat \"$WORKGRAPH_INSTRUCTION\"'"
-
-[nodes.check.transitions]
-pass = "END"
-fail = "ESCALATE"

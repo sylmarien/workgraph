@@ -73,8 +73,8 @@ class _LineReader:
 class RunRecord:
     """The journal events of the run record that the state names, read so far, indexed by node run.
 
-    The record refuses a journal whose run event has no start: a record of an older format.
-    read_events() appends the events the run wrote since; a follow calls it on every poll.
+    The record refuses a journal of an older format. read_events() appends the events the run
+    wrote since; a follow calls it on every poll.
     """
 
     def __init__(self, directory: Path) -> None:
@@ -99,7 +99,10 @@ class RunRecord:
         if self._read_state_of_run_record() is None or not self.events:
             raise no_run_error
         if "start" not in self.events[0]:
-            raise RecordError(f"the run record in {directory} predates the current format")
+            raise self._build_older_format_error()
+
+    def _build_older_format_error(self) -> RecordError:
+        return RecordError(f"the run record in {self.directory} predates the current format")
 
     def read_events(self) -> None:
         """Append the events written since the last read; sample the lock first.
@@ -117,6 +120,8 @@ class RunRecord:
                 if event["event"] == "start":
                     self.start_events[event["node"]] = event
                 elif event["event"] == "end":
+                    if "escalation" in event:
+                        raise self._build_older_format_error()
                     self.end_events[event["node"]] = event
                 elif event["event"] == "fallback":
                     self.fallback_events[event["node"]] = event
@@ -556,7 +561,10 @@ class _JournalRenderer:
                 event_text = _render_resume_row_text(event, self.stopped_at_node)
             case "stop":
                 self.stopped_at_node = event["node"]
-                event_text = format_stop_line(event, event["reason"], event.get("question"))
+                park_text = event.get("question", event.get("steer"))
+                event_text = format_stop_line(
+                    event, event["reason"], park_text, event.get("sender")
+                )
             case "mount_skipped":
                 event_text = Text(f"mount '{event['mount']}' skipped: {event['source']} is missing")
             case "variable_skipped":
@@ -826,8 +834,6 @@ def _render_end_text(record: RunRecord, node_run_name: str) -> Text:
     end_event = record.end_events[node_run_name]
     if "failure" in end_event:
         return Text(f"failure: {end_event['failure']}", "red")
-    if "escalation" in end_event:
-        return Text(f"escalation at {end_event['escalation']}", "bold yellow")
     outcome = str(end_event["outcome"])
     text = f"{outcome} → {end_event['target']}" if end_event["target"] else outcome
     if record.start_events[node_run_name]["kind"] == "agent":

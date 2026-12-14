@@ -86,7 +86,6 @@ from tests.util.workflow_files import (
 from workgraph.harness.harness import NodeFailure
 from workgraph.run import (
     BudgetStop,
-    Escalation,
     Park,
     RecordError,
     StoppedRunExists,
@@ -111,7 +110,6 @@ LOOP_RUN_RECORD_FILES = [
 SPAWN_FAILURE_MESSAGE = (
     "node 'check': spawn failure: [Errno 2] No such file or directory: 'workgraph-no-such-cmd'"
 )
-ESCALATION_MESSAGE = "node 'spin': outcome 'pass' routes to ESCALATE"
 SOFT_LIMIT_MESSAGE = "node 'wait': budget.time_soft of 0.1 s reached"
 COST_LIMIT_MESSAGE = "node 'plan': budget.cost of 1 USD reached"
 FIXIT_FAILURE_MESSAGE = (
@@ -709,15 +707,6 @@ def test_run_journals_every_node_run_and_the_stop(
             "check: failure\nfailure at check · spent Ns\n",
             build_stop_event("failure", "check", message=SPAWN_FAILURE_MESSAGE),
             id="failure",
-        ),
-        pytest.param(
-            "spin",
-            {"nodes.spin.transitions.pass": "ESCALATE"},
-            pytest.raises(Escalation),
-            ESCALATION_MESSAGE,
-            "spin: pass\nescalation at spin · spent Ns\n",
-            build_stop_event("escalation", "spin", message=ESCALATION_MESSAGE),
-            id="escalation",
         ),
         pytest.param(
             "soft",

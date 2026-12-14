@@ -24,12 +24,10 @@ from tests.util.recorded_journals import (
     CHECKS_2_CUT_EVENTS,
     CHECKS_2_ENDED_EVENTS,
     ENDED_EVENTS,
-    ESCALATION_STOP_EVENT,
     FAILED_EVENTS,
     FAILURE_OUTCOME_EVENTS,
     FALLBACK_EVENT,
     FALLBACK_EVENTS,
-    FAN_ESCALATION_EVENTS,
     GRAPH_AT_CHECKS_2_OUTPUT,
     GRAPH_CHECKS_2_ENDED_OUTPUT,
     GRAPH_ENDED_OUTPUT,
@@ -43,11 +41,12 @@ from tests.util.recorded_journals import (
     REDRAWS_WITHOUT_A_READ,
     RESUMED_EVENTS,
     RESUMED_EVENTS_AT_PLAN_2,
+    STEER_PARK_EVENTS,
+    STEER_RESUMED_EVENTS,
     UNMATCHED_SESSION_EVENTS,
 )
 from tests.util.run_records import RunLockHolder, find_event_index
 from tests.util.terminal import render_view_lines
-from tests.util.workflow_files import write_workflow
 from workgraph.run import RecordError
 from workgraph.view.graph import GraphFrame, follow_graph, show_graph
 
@@ -115,6 +114,43 @@ def test_the_graph_ignores_the_heads(dev_project: Path) -> None:
 def test_a_parked_run_shows_the_gate_waiting(dev_project: Path, frozen_clock: None) -> None:
     write_record(dev_project, PARKED_EVENTS, {"checks"})
     assert render_view_lines(show_graph(dev_project)) == (GRAPH_PARKED_OUTPUT, "")
+
+
+def test_the_graph_draws_the_park_at_a_steer_node_while_the_run_waits(
+    project: Path, frozen_clock: None
+) -> None:
+    write_record(project, STEER_PARK_EVENTS, set())
+    assert render_view_lines(show_graph(project)) == (
+        "✗ first#1  1s\n"
+        "│ fail\n"
+        "✗ check#1  1s\n"
+        "│ fail\n"
+        "⬡ ask-human  parked 1m58s\n"
+        "\n"
+        'run: steer "issue #9" · spent 2s · '
+        "parked at ask-human from check for 1m58s: Fix it, then resume.\n",
+        "",
+    )
+
+
+def test_the_graph_draws_the_park_at_a_steer_node_after_the_resume_without_the_color_of_a_decision(
+    project: Path,
+) -> None:
+    write_record(project, STEER_RESUMED_EVENTS, set())
+    assert render_view_lines(show_graph(project), color=True) == (
+        "\x1b[31m✗ first#1\x1b[0m\x1b[38;5;248m  1s\x1b[0m\n"
+        "\x1b[38;5;248m│ \x1b[0m\x1b[31mfail\x1b[0m\n"
+        "\x1b[31m✗ check#1\x1b[0m\x1b[38;5;248m  1s\x1b[0m\n"
+        "\x1b[38;5;248m│ \x1b[0m\x1b[31mfail\x1b[0m\n"
+        "⬡ ask-human\x1b[38;5;248m  1m00s\x1b[0m\n"
+        "\x1b[38;5;248m│ \x1b[0m\x1b[38;5;248mresumed\x1b[0m\n"
+        "\x1b[32m✓ check#2\x1b[0m\x1b[38;5;248m  1s\x1b[0m\n"
+        "\x1b[38;5;248m│ \x1b[0m\x1b[32mpass\x1b[0m\n"
+        "\x1b[32mEND\x1b[0m\n"
+        "\n"
+        'run: steer "issue #9" · spent 3s · \x1b[32mEND\x1b[0m\n',
+        "",
+    )
 
 
 def test_a_run_in_progress_shows_the_current_rows_and_the_running_header(
@@ -268,30 +304,6 @@ def test_each_failure_row_reads_the_message_of_its_own_stop(project: Path) -> No
 ✗ failure: node 'check': spawn failure: [Errno 2] No such file or directory: './fixup'
 
 run: broken "input" · spent 0s · failure at check
-""",
-        "",
-    )
-
-
-def test_an_escalation_ends_on_the_warn_row(dev_project: Path) -> None:
-    write_record(
-        dev_project,
-        [
-            *PLAN_2_ENDED_EVENTS,
-            ESCALATION_STOP_EVENT,
-        ],
-        {"checks"},
-    )
-    assert render_view_lines(show_graph(dev_project)) == (
-        """◇ plan#1    30s  $0.42
-│ done
-✗ checks#1  1m00s ─────┬ ✓ lint#1  2s  pass
-│ fail                 └ ✗ test#1  1m00s  $0.50  failure
-◇ plan#2    9s  $0.10
-│ done
-⚠ escalation at checks
-
-run: observed "issue #5" · spent 1m39s · $1.02 · escalation at checks
 """,
         "",
     )
@@ -744,19 +756,6 @@ def test_the_row_suffix_is_colored_on_a_terminal(dev_project: Path, frozen_clock
         "\n"
         'run: observed "issue #5" · spent 1m39s · $1.02 · '
         "\x1b[1;33mparked at ship for 20s: Ship it?\x1b[0m\n",
-        "",
-    )
-
-
-def test_a_fan_out_escalation_draws_the_map_node_run_with_the_warn_glyph(project: Path) -> None:
-    write_workflow(project, "escalating_fan")
-    write_record(project, FAN_ESCALATION_EVENTS, {"checks"})
-    assert render_view_lines(show_graph(project)) == (
-        "⚠ checks#1  30s ┬ ◇ review#1  30s  $0.42  stale\n"
-        "│               └ ✓ lint#1  2s  pass\n"
-        "⚠ escalation at review\n"
-        "\n"
-        'run: escalating_fan "issue #9" · spent 30s · $0.42 · escalation at review\n',
         "",
     )
 

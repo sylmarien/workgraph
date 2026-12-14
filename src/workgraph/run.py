@@ -1,4 +1,4 @@
-"""Run a workflow of agent, command, map, and gate nodes."""
+"""Run a workflow of agent, command, map, gate, and steer nodes."""
 
 import fcntl
 import json
@@ -74,7 +74,6 @@ from workgraph.workflow import (
     COMPARISON_OPERATORS,
     CONTINUE,
     END,
-    ESCALATE,
     SPENT_AMOUNT_NAMES,
     Comparison,
     NodeDefinition,
@@ -149,27 +148,17 @@ _SPAWNS_IN_PROGRESS_LOCK = threading.Lock()
 _SPAWNS_REFUSED = threading.Event()
 
 
-class _EscalationStop(NamedTuple):
-    """The node an escalation names and its stop message."""
-
-    node_name: str
-    message: str
-
-
 @dataclass(frozen=True)
 class _NodeRunResult:
     """What a node run produced: its outcome, its handoff, its USD cost, and its agent session.
 
-    Only an agent node run has a session. A fanned-out node run whose outcome routes to ESCALATE
-    carries an escalation. A map node run carries the escalation of the first such fanned-out
-    node run in map order.
+    Only an agent node run has a session.
     """
 
     outcome: str
     handoff: str | None
     cost: float
     session: str | None = None
-    escalation: _EscalationStop | None = None
 
 
 @dataclass(frozen=True)
@@ -195,12 +184,8 @@ class NothingToResume(Exception):
     """There is no stopped run to resume."""
 
 
-class Escalation(Exception):
-    """The run stops: an outcome routes to ESCALATE."""
-
-
 class Park(Exception):
-    """A gate node waits for a human decision; the run stops."""
+    """A gate node or a steer node waits for the human; the run stops."""
 
 
 class BudgetStop(Exception):
@@ -467,15 +452,18 @@ def _load_state(directory: Path) -> dict[str, Any]:
     """Read the state of a resumable run.
 
     _load_state raises NothingToResume when no state file exists or the run reached END.
-    _load_state raises RecordError for a malformed state file, and for a state without budget,
-    variables, or visit_budgets.
+    _load_state raises RecordError for a malformed state file, and for a state that predates the
+    current format.
     """
     state = read_state(directory)
     if state is None:
         raise NothingToResume(f"no run state at {directory / _STATE_FILE}; nothing to resume")
     if state["node"] == END:
         raise NothingToResume("the run reached END; nothing to resume")
-    if any(key not in state for key in ("budget", "variables", "visit_budgets")):
+    predates_current_format = state.get("stopped") == "escalation" or any(
+        key not in state for key in ("budget", "variables", "visit_budgets")
+    )
+    if predates_current_format:
         raise RecordError(
             f"the run state at {directory / _STATE_FILE} predates the current format;"
             " start a new run with workgraph run --discard"
@@ -484,7 +472,7 @@ def _load_state(directory: Path) -> dict[str, Any]:
 
 
 def format_review_material(handoff: Sequence[str] | None) -> str:
-    """Format the review material a gate shows the human."""
+    """Format the review material a park shows the human."""
     if handoff is None:
         return "No review material."
     source, text = handoff
@@ -509,22 +497,21 @@ def _format_spent_text(state: dict[str, Any]) -> str:
 
 
 def format_stop_line(
-    state: dict[str, Any],
-    stop_reason: str,
-    question: str | None = None,
-    stop_line_node: str | None = None,
+    state: dict[str, Any], stop_reason: str, park_text: str | None = None, sender: str | None = None
 ) -> Text:
     """Format the stop as one line: END, or `<reason> at <node>`, then the spent amounts.
 
-    question is the question of the gate node a parked run stopped at. The line names
-    stop_line_node when given, else the state's node.
+    park_text is the question of the gate node or the text of the steer node that a parked run
+    stopped at, and sender is the sender of the park at a steer node.
     """
-    node_name = stop_line_node or state["node"]
+    node_name = state["node"]
     match stop_reason:
         case "end":
             head, style = END, "green"
         case "gate":
-            head, style = f"parked at {node_name}: {question}", "bold yellow"
+            head, style = f"parked at {node_name}: {park_text}", "bold yellow"
+        case "steer":
+            head, style = f"parked at {node_name} from {sender}: {park_text}", "bold yellow"
         case _:
             head, style = (
                 f"{stop_reason} at {node_name}",
@@ -590,13 +577,15 @@ def resume_run(
 
     The resume reads the configuration files of the target, invocation, and home levels, then
     takes the lock on _LOCK_FILE before it reads the state, so it acts on the state the last
-    run or resume left. After a failure, an escalation, a budget
-    stop, or an interrupt, the run enters the node of the run state with the undelivered
-    handoff. After a park, the run follows the gate's
-    transition for the decision instead: accept forwards the pending handoff,
-    reject delivers the feedback as JSON. A decision counts one visit of the gate.
+    run or resume left. After a failure, a budget stop, or an interrupt, the run enters
+    the node of the run state with the undelivered handoff. After a park, the run
+    follows the gate's transition for the decision instead: accept forwards the pending
+    handoff, reject delivers the feedback as JSON. A decision counts one visit of the gate.
     A decision whose chosen target is CONTINUE enters the node of continue with its
-    handoff. Every decision drops continue.
+    handoff. A decision drops continue, unless its chosen target is a steer node.
+    After a park at a steer node, the run enters the sender with the handoff that the sender
+    received, and the resume takes no decision and no feedback and counts one visit of the
+    steer node.
     The run state keeps the current values of the limits, the variables, the visit
     budgets, and the visit counts. The resume adds a newly declared limit, variable,
     or visit budget at its declared value and drops an undeclared one.
@@ -611,7 +600,7 @@ def resume_run(
     a decision whose transition targets END and, after the value changes, a spent
     amount is at or past a current limit or the visit count is at or past the
     visit budget of the budget stop. resume_run raises
-    RecordError for a run state without budget, variables, or visit_budgets, and
+    RecordError for a run state that predates the current format, and
     UserConfigurationError for an invalid configuration file before the lock.
     With sandboxing "podman", a missing podman on PATH raises SandboxingError before the
     lock, and a failed start check raises SandboxingError before the resume event and
@@ -634,9 +623,9 @@ def resume_run(
         _check_path_placeholders(state["workflow"], workflow, directory)
         current_node = state["node"]
         stop_reason = state.get("stopped")
-        _check_decision(current_node, stop_reason == "gate", decision, feedback)
+        _check_decision(current_node, stop_reason, decision, feedback)
         _sync_declared_values(workflow, state)
-        if decision is not None:
+        if decision is not None or stop_reason == "steer":
             _count_visit(state, current_node)
         changed_values = _apply_value_changes(
             state, _parse_resume_value_changes(workflow, value_changes)
@@ -655,7 +644,9 @@ def resume_run(
             state["workflow"], workflow, user_configuration, directory
         )
         resume_event: dict[str, Any] = dict(
-            _apply_decision(state, current_node, decision, feedback, target)
+            _apply_decision(
+                state, current_node, decision, feedback, target, _is_steer_node(workflow, target)
+            )
         )
         if changed_values:
             resume_event["changed_values"] = changed_values
@@ -671,6 +662,8 @@ def resume_run(
         state.update(stopped=None, reason=None, reached_budget=None)
         _record_event(run_record, current_node, decision, "resume", **resume_event)
         _append_sandboxing_events(run_record, skipped_mounts, skipped_variables, removed_containers)
+        if stop_reason == "steer":
+            _leave_steer_node(state)
         _run_nodes(workflow, state, directory, user_configuration, stop_node=current_node)
 
 
@@ -815,12 +808,17 @@ def _apply_decision(
     decision: str | None,
     feedback: str | None,
     target: str | None,
+    enters_steer_node: bool,
 ) -> dict[str, str | None]:
     """Move the state along the gate transition for the decision and return the event fields."""
     resume_event: dict[str, str | None] = {}
     if decision is not None:
         resume_event.update(decision=decision, feedback=feedback)
-        continued = state.pop("continue", None)
+        continued: Any = state.get("continue")
+        if enters_steer_node:
+            state["steer"] = {"sender": node_name, "handoff": state.get("handoff")}
+        else:
+            state.pop("continue", None)
         if target == CONTINUE:
             target, state["handoff"] = continued["node"], continued["handoff"]
             resume_event["target"] = target
@@ -835,9 +833,21 @@ def _apply_decision(
     return resume_event
 
 
+def _leave_steer_node(state: dict[str, Any]) -> None:
+    """Move the run state from the steer node to the sender and the handoff that it received."""
+    steer = state.pop("steer")
+    state.update(node=steer["sender"], handoff=steer["handoff"])
+
+
 def _check_decision(
-    node_name: str, parked: bool, decision: str | None, feedback: str | None
+    node_name: str, stop_reason: str | None, decision: str | None, feedback: str | None
 ) -> None:
+    if stop_reason == "steer":
+        for option, option_value in (("--decision", decision), ("--feedback", feedback)):
+            if option_value is not None:
+                raise DecisionError(f"the run is parked at steer node '{node_name}'; drop {option}")
+        return
+    parked = stop_reason == "gate"
     if parked and decision is None:
         raise DecisionError(
             f"the run is parked at gate '{node_name}'; pass --decision accept or reject"
@@ -898,6 +908,7 @@ def _run_nodes(
     user_configuration: UserConfiguration,
     stop_node: str,
 ) -> None:
+    """Run the nodes from the node of the run state until END or a stop, such as a park."""
     nodes = workflow["nodes"]
     current_node = state["node"]
     handoff = _read_handoff(state.get("handoff"))
@@ -909,6 +920,9 @@ def _run_nodes(
         node_definition = nodes[current_node]
         if "gate" in node_definition:
             _park_at_gate(run_context, current_node, handoff, node_definition["gate"])
+        if "steer" in node_definition:
+            _park_at_steer(run_context, current_node, handoff, node_definition["steer"])
+        received_handoff = handoff
         try:
             node_run_name, result = _run_node_and_add_spent_amounts(
                 run_context, current_node, node_definition, handoff
@@ -928,21 +942,29 @@ def _run_nodes(
             )
             if not forwards_instruction:
                 state.pop("instruction", None)
-            # The run state holds continue during the node run of the target of a budget transition.
-            ends_budget_target = state.pop("continue", None) is not None
-            reached_budget = None if target == END else _find_reached_budget(state, current_node)
-            if reached_budget is not None:
-                if ends_budget_target or _find_budget_transition(workflow, reached_budget) is None:
-                    _stop_run_on_budget(
-                        run_context,
-                        target,
-                        handoff,
-                        _describe_reached_budget(state, current_node, reached_budget),
-                        reached_budget,
-                    )
-                target = _take_budget_transition(
-                    run_context, current_node, reached_budget, target, handoff
+            if _is_steer_node(workflow, target):
+                # A park at a steer node keeps continue, and workgraph checks no budget before it.
+                state["steer"] = {"sender": current_node, "handoff": received_handoff}
+            else:
+                # The run state holds continue during the node run of the target of a budget
+                # transition.
+                ends_budget_target = state.pop("continue", None) is not None
+                reached_budget = (
+                    None if target == END else _find_reached_budget(state, current_node)
                 )
+                if reached_budget is not None:
+                    budget_transition = _find_budget_transition(workflow, reached_budget)
+                    if ends_budget_target or budget_transition is None:
+                        _stop_run_on_budget(
+                            run_context,
+                            target,
+                            handoff,
+                            _describe_reached_budget(state, current_node, reached_budget),
+                            reached_budget,
+                        )
+                    target = _take_budget_transition(
+                        run_context, current_node, reached_budget, target, handoff
+                    )
         # The state names the node the run enters, so an interrupted run resumes there.
         _write_state(run_context, target, handoff)
         stop_node = current_node
@@ -969,24 +991,29 @@ def _park_at_gate(
     raise Park
 
 
-def _escalate_run(
+def _park_at_steer(
     run_context: _RunContext,
     node_name: str,
     handoff: tuple[str, str] | None,
-    message: str,
-    stop_line_node: str | None = None,
+    steer_text: str,
 ) -> NoReturn:
-    """Stop the run with an escalation and raise it."""
-    error = Escalation(message)
+    """Stop the run at the steer node, print the review material, and raise Park."""
     _stop_run(
         run_context,
         node_name,
         handoff,
-        "escalation",
-        error,
-        stop_line_node=stop_line_node,
+        "steer",
+        progress_word="parked",
+        sender=run_context.state["steer"]["sender"],
+        steer_text=steer_text,
     )
-    raise error
+    print(format_review_material(handoff), flush=True)
+    raise Park
+
+
+def _is_steer_node(workflow: WorkflowDefinition, node_name: str | None) -> bool:
+    """Return whether the workflow declares the node as a steer node."""
+    return node_name is not None and "steer" in workflow["nodes"].get(node_name, {})
 
 
 def _stop_run_on_budget(
@@ -1163,58 +1190,32 @@ def _end_node_run_and_find_target(
 ) -> tuple[str, tuple[str, str] | None]:
     """End the node run and return the node the run enters next with the handoff it receives.
 
-    A chosen target CONTINUE gives the node and the handoff of continue. An escalation stops the
-    run.
+    A chosen target CONTINUE gives the node and the handoff of continue.
     """
     _count_visit(run_context.state, node_name)
-    escalation = result.escalation
-    if escalation is None:
-        chosen_entry = _choose_transition_entry(
-            run_context.state, node_definition["transitions"][result.outcome]
-        )
-        changed_values = _apply_value_changes(run_context.state, chosen_entry.value_changes)
-        target = chosen_entry.target
-        if target == CONTINUE:
-            continued = run_context.state["continue"]
-            target, next_handoff = continued["node"], _read_handoff(continued["handoff"])
-        else:
-            next_handoff = _choose_next_handoff(node_name, node_definition, handoff, result, target)
-        _end_node_run(
-            run_context,
-            node_run_name,
-            node_definition,
-            result.outcome,
-            {"outcome": result.outcome},
-            result.handoff,
-            result.cost,
-            result.session,
-            target,
-            changed_values=changed_values,
-        )
-        if target != ESCALATE:
-            return target, next_handoff
-        escalation = _EscalationStop(
-            node_name,
-            _compose_stop_message(node_name, result.outcome, result.handoff),
-        )
-    else:
-        _end_node_run(
-            run_context,
-            node_run_name,
-            node_definition,
-            "escalation",
-            {"escalation": escalation.node_name},
-            result.handoff,
-            result.cost,
-            result.session,
-        )
-    _escalate_run(
-        run_context,
-        node_name,
-        handoff,
-        escalation.message,
-        stop_line_node=escalation.node_name,
+    chosen_entry = _choose_transition_entry(
+        run_context.state, node_definition["transitions"][result.outcome]
     )
+    changed_values = _apply_value_changes(run_context.state, chosen_entry.value_changes)
+    target = chosen_entry.target
+    if target == CONTINUE:
+        continued = run_context.state["continue"]
+        target, next_handoff = continued["node"], _read_handoff(continued["handoff"])
+    else:
+        next_handoff = _choose_next_handoff(node_name, node_definition, handoff, result, target)
+    _end_node_run(
+        run_context,
+        node_run_name,
+        node_definition,
+        result.outcome,
+        {"outcome": result.outcome},
+        result.handoff,
+        result.cost,
+        result.session,
+        target,
+        changed_values=changed_values,
+    )
+    return target, next_handoff
 
 
 def _count_visit(state: dict[str, Any], node_name: str) -> None:
@@ -1246,13 +1247,6 @@ def _choose_next_handoff(
     return handoff
 
 
-def _compose_stop_message(node_name: str, outcome: str, handoff: str | None) -> str:
-    """Return the handoff of an escalating node run, else a message naming the node and outcome."""
-    if handoff is not None:
-        return handoff
-    return f"node '{node_name}': outcome '{outcome}' routes to {ESCALATE}"
-
-
 def _stop_run(
     run_context: _RunContext,
     node_name: str,
@@ -1261,15 +1255,15 @@ def _stop_run(
     error: Exception | None = None,
     question: str | None = None,
     progress_word: str | None = None,
-    stop_line_node: str | None = None,
+    sender: str | None = None,
+    steer_text: str | None = None,
 ) -> None:
     """Write the state, record the stop with its progress line, then print the stop line.
 
     node_name is the node the run stops at; a run that reaches END names the last node run's node.
-    The stop event and the stop line name stop_line_node, which defaults to node_name: an
-    escalating fanned-out node differs from the map node the state holds.
     The stop event carries the spent amounts, message, and question. The message is the error text,
     or the fixed text of an interrupt, which the run state does not store. The question is the gate's.
+    For a sender, the stop event carries it and steer, the text of the steer node.
     """
     error_message = None if error is None else str(error)
     if stop_reason == "end":
@@ -1282,7 +1276,6 @@ def _stop_run(
             stop_reason=stop_reason,
             error_message=error_message,
         )
-    reported_node = stop_line_node or node_name
     message = f"node '{node_name}': interrupted" if stop_reason == "interrupted" else error_message
     _record_event(
         run_context.run_record,
@@ -1290,12 +1283,13 @@ def _stop_run(
         progress_word,
         "stop",
         reason=stop_reason,
-        node=reported_node,
+        node=node_name,
         **{key: run_context.state[key] for key in SPENT_AMOUNT_NAMES},
         **({} if message is None else {"message": message}),
         **({} if question is None else {"question": question}),
+        **({} if sender is None else {"sender": sender, "steer": steer_text}),
     )
-    echo(format_stop_line(run_context.state, stop_reason, question, reported_node))
+    echo(format_stop_line(run_context.state, stop_reason, question or steer_text, sender))
 
 
 def _record_event(
@@ -1510,14 +1504,18 @@ def _end_node_run(
     """Store the session and the slot handoff of the node run, then record its end with its progress line.
 
     A node with a store slot keeps its handoff there; a node run without a handoff, or whose
-    outcome routes to ESCALATE, leaves the slot.
-    end_fields holds the one key the event ends with: outcome, failure, or escalation. A fanned-out end
+    outcome routes to a steer node, leaves the slot.
+    end_fields holds the one key the event ends with: outcome or failure. A fanned-out end
     carries no spent amounts. The event carries session only when the node run has one,
     changed_values only when the chosen transition entry changed a value, and head, the SHA of
     HEAD, unless the node is a map node or the directory has no HEAD.
     """
     node_name = parse_node_name(node_run_name)
-    writes_slot = "store" in node_definition and handoff is not None and target != ESCALATE
+    writes_slot = (
+        "store" in node_definition
+        and handoff is not None
+        and not _is_steer_node(run_context.workflow, target)
+    )
     if session is not None or writes_slot:
         # A fan-out ends its node runs from several threads.
         with _STATE_LOCK:
@@ -2152,14 +2150,12 @@ def _run_fanned_out_node(
             spent_time,
         )
         end_fields: dict[str, Any] = {"outcome": result.outcome}
-        target = cast(str | None, fanned_out_definition["transitions"].get(result.outcome))
         block_header = f"{fanned_out_node}: {result.outcome}"
         block_body = result.handoff
     except NodeFailure as error:
-        # A fanned-out node's failure counts as not passing and never escalates; the run continues.
+        # A fanned-out node's failure counts as not passing; the run continues.
         result = _NodeRunResult("fail", None, error.cost, error.session)
         end_fields = {"failure": str(error)}
-        target = None
         block_header = f"{fanned_out_node}: failure"
         block_body = str(error)
     _end_node_run(
@@ -2171,13 +2167,9 @@ def _run_fanned_out_node(
         result.handoff,
         result.cost,
         result.session,
-        target,
         map_name=map_name,
     )
     handoff_block = block_header if block_body is None else f"{block_header}\n{block_body}"
-    if target == ESCALATE:
-        stop_message = _compose_stop_message(fanned_out_node, result.outcome, result.handoff)
-        result = replace(result, escalation=_EscalationStop(fanned_out_node, stop_message))
     return result, handoff_block
 
 
@@ -2253,9 +2245,6 @@ def _run_map(
         "pass" if resolve(result.outcome == "pass" for result in fanned_out_results) else "fail",
         "\n\n".join(handoff_blocks),
         sum(result.cost for result in fanned_out_results),
-        escalation=next(
-            (result.escalation for result in fanned_out_results if result.escalation), None
-        ),
     )
 
 

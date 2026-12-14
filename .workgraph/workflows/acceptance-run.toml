@@ -24,7 +24,7 @@ command = "true"
 
 [nodes.check.transitions]
 pass = "approve"
-fail = "ESCALATE"
+fail = "ask-human"
 
 [nodes.approve]
 gate = "Run the map?"
@@ -39,7 +39,7 @@ resolve = "all"
 
 [nodes.fan.transitions]
 pass = "END"
-fail = "ESCALATE"
+fail = "ask-human"
 
 [nodes.choose]
 agent = "choose-outcome-from-handoff"
@@ -49,3 +49,6 @@ outcomes = ["pass", "fail"]
 agent = "run-one-command"
 arguments = ["--tools", "bash"]
 outcomes = ["pass", "fail"]
+
+[nodes.ask-human]
+steer = "The node cannot go on. Remove the cause that its handoff names, then resume."

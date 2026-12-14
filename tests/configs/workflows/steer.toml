@@ -1,0 +1,18 @@
+start = "first"
+
+[nodes.first]
+command = "false"
+
+[nodes.first.transitions]
+pass = "END"
+fail = "check"
+
+[nodes.check]
+command = "sh -c 'cat \"$WORKGRAPH_INSTRUCTION\" 2>/dev/null; test -f fixed'"
+
+[nodes.check.transitions]
+pass = "END"
+fail = "ask-human"
+
+[nodes.ask-human]
+steer = "Fix it, then resume."

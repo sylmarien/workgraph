@@ -30,15 +30,17 @@ passed verbatim as one argument.
    - 0: the run reached END. Run `workgraph show-node <node>` for the node
      of the last progress line, with the same `--directory`, and relay its
      `handoff` section when it has one.
-   - 2 (failure) or 3 (escalation, an outcome routed to `ESCALATE`): the
-     stopped node and the error line;
-     then run `workgraph show-node <node>` with the same `--directory` and
-     relay, on failure, the stopped node's `stderr` section and the last
-     lines of its `stdout` section, or, on escalation, the `outcome` and
-     `handoff` sections of the node of the last progress line; offer to run
-     `workgraph resume` with the same `--directory`.
-   - 4 (park): the gate question and the review material, then ask the
-     user for a decision. When the first line of the review material is a
+   - 2 (failure): the stopped node and the error line; then run
+     `workgraph show-node <node>` with the same `--directory` and relay the
+     stopped node's `stderr` section and the last lines of its `stdout`
+     section; offer to run `workgraph resume` with the same `--directory`.
+   - 4 (park): a stop line `parked at <node> from <sender>: <text>` marks the
+     park of a steer node. Report the text, the sender, and the review
+     material, then offer to run `workgraph resume` with the same
+     `--directory`, and ask for no decision. Add `--instruction` when the user
+     gives one. Every other park is the park of a gate node: report the gate
+     question and the review material, then ask the user for a decision. When
+     the first line of the review material is a
      GitHub issue link (`https://github.com/<owner>/<repo>/issues/<number>`)
      or issue comment link (the same with `#issuecomment-<id>`), and its
      optional second line is `sha256 <hex>`, it points at a specification or
@@ -101,7 +103,7 @@ passed verbatim as one argument.
      `--directory`. Run it as step 1 states.
      Every other error line means nothing is resumable.
 
-   At exit codes 2, 3, 4, 5, and 130, tell the user that the resume you
+   At exit codes 2, 4, 5, and 130, tell the user that the resume you
    offer or ask for can carry an instruction to the node the resume enters.
    When the user gives an instruction, draft the text, show the draft, and
    wait for the user's confirmation. Then add `--instruction "<text>"` to

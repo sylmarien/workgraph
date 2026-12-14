@@ -25,7 +25,7 @@
   [Sandboxing](sandboxing.md#leftover-containers).
 - `workgraph resume` — resume the stopped run in the current directory at the
   node where it stopped. `--decision accept|reject` delivers a decision to a
-  parked run. `reject` requires `--feedback "<text>"`; `accept` does not
+  run parked at a gate node. `reject` requires `--feedback "<text>"`; `accept` does not
   take it. `--add`, `--sub`, and `--set` change the limits, the variables, the
   visit counts, and the visit budgets of the run (see
   [Resume options](#resume-options)).
@@ -63,7 +63,7 @@
 
   A stopped or interrupted run then prints:
   - the stop message when the run recorded one;
-  - the review material for a parked run;
+  - the review material for a run parked at a gate node or a steer node;
   - the spent time and each current time limit;
   - the spent cost and the current cost limit when the run has one;
   - `variable <name>: <value>` for each variable of the run;
@@ -129,7 +129,7 @@
   - `no node run '<node>#<n>'`
   - `no output file <path>`
   - `the run record in <dir> predates the current format`, when the `run`
-    event has no `start`
+    event has no `start` or an `end` event holds `escalation`
   - `malformed run state at <path>: <reason>`, when the state is not a JSON
     object with string `workflow`, `node`, and `run_record`
 
@@ -176,7 +176,8 @@
   - `<gate>: accept` or `<gate>: reject`, or `resumed`; then `<name>=<value>`
     for each value that the resume changed, by an option or by the transition
     entry of the decision. The line reads `<gate>: <decision> → <target>` when
-    the `resume` event carries `target`
+    the `resume` event carries `target`. A resume after a park at a steer node
+    prints `resumed`
   - the stop line
 
   A fanned-out node run reads `<map>/<node run>`. Its `FALLBACK` line and its
@@ -210,7 +211,7 @@
   - `no output file <path>`, under `--with-nodes` when a node run output file
     is gone
   - `the run record in <dir> predates the current format`, when the `run`
-    event has no `start`
+    event has no `start` or an `end` event holds `escalation`
   - `malformed run state at <path>: <reason>`, when the state is not a JSON
     object with string `workflow`, `node`, and `run_record`
 
@@ -232,7 +233,7 @@
   lines: one row per node run in journal order with its glyph, name,
   duration, and `$<cost>` for an agent node run, the outcome on an edge row
   `│ <outcome>`, and fan-outs to the right, one child per row. Node run rows
-  and gate rows pad their name to the name width: the length of the longest
+  and park rows pad their name to the name width: the length of the longest
   node name of `workflow.toml` in the run record plus 2. A longer node run
   name of the chain widens the name width to its length. Without
   `workflow.toml` in the run record, the name width is the length of the
@@ -241,23 +242,29 @@
   `run: <workflow> "<input>" · spent <t> · $<c> · <state>` (`$<c>` only when
   non-zero). Glyphs: `◇` ended agent node run, `✓` coded pass, `✗` coded fail
   or failure, `◆` current, `↻` resumed agent node run, in progress or ended,
-  `⬡` gate, `┆ <node> → <budget>` `budget` event,
-  `⚠` escalation or budget. `⚠` also
-  marks the map node run of an escalated fan-out, which has no outcome edge
-  row. After a fallback the row draws `◆`, then `◇` at the node run's end.
-  The row of a resumed node run carries `resumed <predecessor>`, a row that
-  fell back carries `fallback`, and a row of a node run that made an
+  `⬡` park at a gate node or a steer node, `┆ <node> → <budget>` `budget` event,
+  `⚠` budget or interrupt. After a fallback the row draws `◆`, then `◇` at the
+  node run's end. The row of a resumed node run carries
+  `resumed <predecessor>`, a row that fell back carries `fallback`, and a row
+  of a node run that made an
   [outcome request](workflow-files.md#agent-sessions) carries
   `outcome request`. These suffixes follow the duration and the cost in this
-  order, and precede the outcome of a fanned-out row. The chain ends on
-  `END`, `✗ failure: <message>`, or `⚠ <reason> at <node>`. A cut node run
-  draws `◇`, or `↻` when it resumed a session and did not fall back, with its
-  duration up to the stop that cut it, no cost, and no edge row; a resume that
-  cut it leaves no duration. The header lists under `running` only node runs
-  that are neither ended nor cut. The header's
-  spent time and cost are those of the last event that records them. While a
-  process holds the lock, the spent time adds the elapsed time of the node
-  run in progress. A record with no such event shows `spent 0s`.
+  order, and precede the outcome of a fanned-out row. A park row reads
+  `⬡ <node>  parked <wait>` while the run waits and `⬡ <node>  <wait>` after
+  the resume. The resume of a park at a gate node colors the row with the
+  color of the decision, and a `│ <decision>` row follows. The resume of a
+  park at a steer node leaves the row without color, and a `│ resumed` row
+  follows. While the run waits, `<state>` of the header line is
+  `parked at <gate> for <wait>: <question>` or
+  `parked at <steer node> from <sender> for <wait>: <text>`. The chain ends on
+  `END`, a park row, `✗ failure: <message>`, or `⚠ <reason> at <node>`. A cut
+  node run draws `◇`, or `↻` when it resumed a session and did not fall back,
+  with its duration up to the stop that cut it, no cost, and no edge row; a
+  resume that cut it leaves no duration. The header lists under `running` only
+  node runs that are neither ended nor cut. The header's spent time and cost
+  are those of the last event that records them. While a process holds the
+  lock, the spent time adds the elapsed time of the node run in progress. A
+  record with no such event shows `spent 0s`.
   `--graph --follow` needs a terminal and does not clear the screen. A row is
   finished when no later event of the journal changes it. The follow prints
   each finished row once, as soon as every row above it is finished too. Every
@@ -274,7 +281,8 @@
   (default), `--ascii`, or `--mermaid` for the mermaid source. The graph draws
   one edge per transition entry of a list, labeled `<outcome>: <when>`, or
   `<outcome>: otherwise` for the last
-  [transition entry](workflow-files.md#transition-entries). The unicode and
+  [transition entry](workflow-files.md#transition-entries). A steer node draws
+  as a circle without an outgoing edge. The unicode and
   ascii styles widen the diagram to the terminal width. `--theme <name>` picks
   one of termaid's color themes; `--help` lists them.
 - `workgraph list-workflows` — list every workflow `run` resolves, sorted by
@@ -443,14 +451,14 @@ directory, and that the commands resolve files from first:
 With the flag, `workgraph` can run the workflows of the invocation level in
 another directory.
 
-A run prints one line per node run: `<node>: <outcome>`, `<node>: failure`, or
-`<map>: escalation` for a map node run that ends with the escalation of a
-fanned-out node.
+A run prints one line per node run: `<node>: <outcome>` or `<node>: failure`.
+A park at a steer node prints `<steer node>: parked`.
 A fanned-out node prints as `<map>/<node>: <outcome>`, in completion order.
 The output ends on the stop line:
 
-- `END`, `parked at <gate>: <question>`, `failure at <node>`,
-  `escalation at <node>`, `budget at <node>`, or `interrupted at <node>`;
+- `END`, `parked at <gate>: <question>`,
+  `parked at <steer node> from <sender>: <text>`, `failure at <node>`,
+  `budget at <node>`, or `interrupted at <node>`;
 - then ` · spent <t>`;
 - then ` · $<c>` when the spent cost is non-zero.
 
@@ -464,10 +472,9 @@ The line is colored on a terminal and plain when piped. Exit codes:
   or a malformed run state.
 - `2` — failure: a node run ended without an outcome, for a cause other than
   the hard limit. The error names the node and the failure kind.
-- `3` — escalation: the outcome of a node run routes to `ESCALATE`. The stop
-  message is the error.
-- `4` — park: a gate node waits for a decision. The output is the progress
-  line `<gate>: parked`, the stop line with the gate question, then the
+- `4` — park: a gate node waits for a decision, or a steer node waits for the
+  human. The output is the progress line `<node>: parked`, the stop line with
+  the gate question or with the sender and the text of the steer node, then the
   review material.
 - `5` — budget stop: a node run ended with the spent time or the spent cost at
   or past a limit, or with the visit count of its node at or past the visit
@@ -485,11 +492,28 @@ The line is colored on a terminal and plain when piped. Exit codes:
 `workgraph resume` restarts a stopped run; a run that reached `END` cannot
 be resumed. What the resume does depends on the stop:
 
-- After a failure, an escalation, a budget stop, or an interrupt, the run
-  enters the node of the run state. After the escalation of a fanned-out node, the
-  stopped node is the map node, and the run fans out again.
-- After a park, `--decision accept|reject` prints `<gate>: <decision>` and
-  follows the matching transition without re-running the gate.
+- After a failure, a budget stop, or an interrupt, the run enters the node of
+  the run state.
+- After a park at a gate node, `--decision accept|reject` prints
+  `<gate>: <decision>` and follows the matching transition without re-running
+  the gate.
+- After a park at a steer node, `resume` takes no decision. It refuses
+  `--decision` with `the run is parked at steer node '<node>'; drop --decision`
+  and `--feedback` with
+  `the run is parked at steer node '<node>'; drop --feedback`. Each refusal
+  exits 1 and changes neither the state file nor the journal. The resume counts
+  one visit of the steer node and runs the sender again with the handoff that
+  the sender received, and with the instruction. `--add`, `--sub`, `--set`, and
+  the refusals at a reached limit apply as at every resume. The sender runs
+  again in this way:
+  - An agent node resumes its agent session. Its prompt holds the handoff
+    block of that handoff, then the instruction block when there is an
+    instruction.
+  - A command node finds that handoff in the file that `WORKGRAPH_HANDOFF`
+    names, and the instruction in the file that `WORKGRAPH_INSTRUCTION` names.
+  - A map node fans out again, and each fanned-out agent node resumes its
+    agent session.
+  - A gate node parks again with that handoff as its review material.
 
 The resume delivers the instruction to the node run it starts. The run state
 keeps the instruction until the run follows the transition of a node run's
@@ -499,7 +523,7 @@ outcome:
   node run, unless its `pass` targets `END`.
 - The run drops the instruction when it follows the transition of any other
   outcome, and when the `pass` of a command node run targets `END`.
-- A failure, an escalation, a budget stop, a park, an interrupt, and a
+- A failure, a budget stop, a park, an interrupt, and a
   [budget transition](workflow-files.md#budget-transitions) keep the
   instruction. The node run that the next resume or the budget transition starts
   receives it.
@@ -549,7 +573,8 @@ declared value, and it drops one that the workflow file does not declare.
 - `the visit count of node '<node>' is at or past its visit budget of <n>; pass --add <node>.budget.visits=<count> or --set <node>.visits=<count> to resume`,
   after the budget stop of that visit budget
 - `the run state at <path> predates the current format; start a new run with workgraph run --discard`,
-  when the run state holds no `budget`, no `variables`, or no `visit_budgets`
+  when the run state holds no `budget`, no `variables`, or no `visit_budgets`,
+  or holds `stopped = "escalation"`
 
 A value without `=` is a usage error:
 `invalid value '<value>': expected <name>=<amount>`.

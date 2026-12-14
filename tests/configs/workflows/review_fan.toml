@@ -19,8 +19,5 @@ fail = "END"
 agent = "reviewer"
 outcomes = ["pass", "fail", "stale"]
 
-[nodes.review.transitions]
-stale = "ESCALATE"
-
 [nodes.lint]
 command = "true"

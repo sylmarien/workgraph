@@ -19,6 +19,7 @@ from tests.util.paths import FIXTURES_DIR
 from tests.util.processes import install_script, mask_durations
 from tests.util.run_records import (
     ANY_SPENT_SECONDS,
+    build_command_handoff,
     find_event,
     list_run_records,
     read_node_run_file,
@@ -98,19 +99,6 @@ def list_progress_lines(output: str) -> list[str]:
         )
         for line in (sorted(lines) if is_fanned_out else lines)
     ]
-
-
-def build_command_handoff(command: str, exit_code: int, node_run_name: str) -> str:
-    """Return the handoff of a command node run that exited with the code."""
-    [run_record] = list_run_records()
-    return "\n".join(
-        [
-            command,
-            f"exit {exit_code}",
-            f"{run_record}/{node_run_name}.stdout",
-            f"{run_record}/{node_run_name}.stderr",
-        ]
-    )
 
 
 def drop_event_time(event: dict[str, Any]) -> dict[str, Any]:
@@ -760,6 +748,29 @@ def test_map_fanned_out_nodes_run_in_parallel(
         "END · spent Ns",
     ]
     assert captured.err == ""
+
+
+def test_map_all_fails_when_a_fanned_out_agent_node_reports_an_outcome_other_than_pass(
+    project: Path, fake_claude: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "review_fan")
+    queue_agent_responses(project, "reviewer", build_outcome_response("stale", "Spec changed."))
+    start_run("review_fan", "input", project)
+    captured = capsys.readouterr()
+    assert list_progress_lines(captured.out) == [
+        "checks/lint: pass",
+        "checks/review: stale",
+        "checks: fail",
+        "END · spent Ns",
+    ]
+    assert captured.err == ""
+    checks_end = find_event(project, "checks#1", "end")
+    assert (checks_end["outcome"], checks_end["handoff"]) == (
+        "fail",
+        "review: stale\nSpec changed.\n\nlint: pass",
+    )
+    review_end = find_event(project, "review#1", "end")
+    assert (review_end["outcome"], review_end["target"]) == ("stale", None)
 
 
 def test_map_fanned_out_failure_counts_as_fail_and_never_stops_the_run(

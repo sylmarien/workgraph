@@ -323,6 +323,23 @@ def test_a_resume_keeps_its_run_record_after_a_change_of_the_run_records_directo
     assert (state["node"], state["run_record"]) == ("END", str(moved_run_record))
 
 
+def test_resume_refuses_a_run_state_that_an_escalation_stopped(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "broken_after_test")
+    write_previous_run(project, "broken_after_test", "broken", "escalation")
+    bytes_before = read_run_state_and_run_records_bytes(project)
+    with pytest.raises(RecordError) as error_info:
+        resume_run(project)
+    assert str(error_info.value) == (
+        f"the run state at {project}/.workgraph/run-state/state.json predates the current format;"
+        " start a new run with workgraph run --discard"
+    )
+    assert read_run_state_and_run_records_bytes(project) == bytes_before
+    captured = capsys.readouterr()
+    assert (captured.out, captured.err) == ("", "")
+
+
 def test_resume_replaces_the_copy_of_the_workflow_file(
     project: Path, written_run_record: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -512,16 +529,15 @@ def test_a_resume_after_a_failure_ends_the_prompt_with_the_instruction(
     ]
 
 
-@pytest.mark.parametrize("stop_reason", ["escalation", "interrupted"])
-def test_a_resume_after_an_escalation_or_an_interrupt_ends_the_prompt_with_the_instruction(
-    project: Path, fake_claude: None, capsys: pytest.CaptureFixture[str], stop_reason: str
+def test_a_resume_after_an_interrupt_ends_the_prompt_with_the_instruction(
+    project: Path, fake_claude: None, capsys: pytest.CaptureFixture[str]
 ) -> None:
     write_workflow(project, "rework")
     write_previous_run(
         project,
         "rework",
         "plan",
-        stop_reason,
+        "interrupted",
         sessions={"plan": "plan-1"},
         handoff=["plan", "Again."],
     )

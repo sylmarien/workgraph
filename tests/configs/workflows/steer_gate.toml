@@ -1,0 +1,18 @@
+start = "first"
+
+[nodes.first]
+command = "false"
+
+[nodes.first.transitions]
+pass = "END"
+fail = "approve"
+
+[nodes.approve]
+gate = "Ship?"
+
+[nodes.approve.transitions]
+accept = "END"
+reject = "ask-human"
+
+[nodes.ask-human]
+steer = "Fix it, then resume."

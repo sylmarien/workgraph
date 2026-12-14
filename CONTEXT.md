@@ -27,23 +27,30 @@ _Avoid_: Hook, checker
 A command node that declares a script in place of a command.
 
 **Map node**:
-A node that fans out to a fixed set of nodes, runs them in parallel, and resolves its own `pass`/`fail` outcome from theirs: `all` requires every fanned-out node to report `pass`, `any` requires at least one. A fanned-out node's failure counts as not passing; it never stops the run.
+A node that fans out to a fixed set of nodes, runs them in parallel, and resolves its own `pass`/`fail` outcome from theirs: `all` requires every fanned-out node to report `pass`, `any` requires at least one. An outcome of a fanned-out node other than `pass` counts as not passing, and so does its failure; a failure never stops the run.
 _Avoid_: MapReduce node, parallel node
 
 **Gate node**:
 A node that parks the run and waits for a human decision. Its outcomes are fixed to `accept` and `reject`.
 _Avoid_: Approval node, checkpoint, human-in-the-loop
 
+**Steer node**:
+A node that declares `steer`, a non-empty text, and parks the run for the human.
+_Avoid_: Human node
+
+**Sender**:
+The node whose node run or decision chose the steer node as its target.
+
 **Park**:
-Stopping a run at a gate node to wait for a decision. A park is neither a failure nor an escalation.
+Stopping a run at a gate node to wait for a decision, or at a steer node to wait for the human. A park is not a failure.
 _Avoid_: Pause, suspend, block
 
 **Decision**:
-The outcome a human gives a parked run. `accept` forwards the pending handoff to the target node; `reject` returns feedback. A decision counts one visit of the gate. The resume then takes the transition of the decision, so a condition reads the visit count and the values that the resume changed.
+The outcome a human gives a run parked at a gate node. `accept` forwards the pending handoff to the target node; `reject` returns feedback. A decision counts one visit of the gate. The resume then takes the transition of the decision, so a condition reads the visit count and the values that the resume changed.
 _Avoid_: Approval, verdict
 
 **Review material**:
-The pending handoff a gate node shows the human.
+The pending handoff a gate node shows the human. At a steer node, it is the handoff of the sender.
 _Avoid_: Artifact, payload
 
 **Feedback**:
@@ -217,11 +224,11 @@ The checks `run` and `resume` apply before the first spawn when sandboxing is `"
 _Avoid_: Preflight, start validation
 
 **Run**:
-One execution of a workflow, from its start node until `END`, a failure, an escalation, a park, a budget stop, or an interrupt.
+One execution of a workflow, from its start node until `END`, a failure, a park, a budget stop, or an interrupt.
 _Avoid_: Execution, instance, job
 
 **Node run**:
-One entry of a node by a run, from its start to its outcome or failure. A map node run can instead end with the escalation of a fanned-out node. Named `<node>#<n>`, where `n` counts the node's node runs in the run, starting at 1 and never reset.
+One entry of a node by a run, from its start to its outcome or failure. Named `<node>#<n>`, where `n` counts the node's node runs in the run, starting at 1 and never reset.
 _Avoid_: Visit, execution, attempt
 
 **Agent session**:
@@ -318,7 +325,7 @@ A node run ending without an outcome; the run stops, except when a budget transi
 _Avoid_: Crash
 
 **Resume**:
-Restarting a stopped run at the node where it stopped, from the run's saved state. Resuming a parked run delivers a decision to the gate node instead of re-running it. A decision whose chosen target is `CONTINUE` enters the node that a budget transition routed the run away from. A resume at the target of a budget transition keeps the rules of that node run. A resume changes the limits, the variables, the visit counts, and the visit budgets of the run as its options state. A run at or past a limit resumes only when the resume raises the limit above the spent amount. After the budget stop of a visit budget, a run resumes only when the visit count is below the visit budget.
+Restarting a stopped run at the node where it stopped, from the run's saved state. Resuming a run parked at a gate node delivers a decision to the gate node instead of re-running it. Resuming a run parked at a steer node takes no decision and runs the sender again with the handoff that the sender received. A decision whose chosen target is `CONTINUE` enters the node that a budget transition routed the run away from. A resume at the target of a budget transition keeps the rules of that node run. A resume changes the limits, the variables, the visit counts, and the visit budgets of the run as its options state. A run at or past a limit resumes only when the resume raises the limit above the spent amount. After the budget stop of a visit budget, a run resumes only when the visit count is below the visit budget.
 
 **Outcome**:
 One value from a node's closed set of possible results.
@@ -329,13 +336,13 @@ Optional free text a node run reports alongside its outcome. workgraph delivers 
 _Avoid_: Payload, message, artifact
 
 **Store**:
-The named values a run keeps in its state across node runs and resumes. A node with a slot writes its handoff there, unless the outcome routes to `ESCALATE`. A node that reads a slot receives its value on entry: an agent node in its prompt, a command node in a file.
+The named values a run keeps in its state across node runs and resumes. A node with a slot writes its handoff there, unless the chosen target is a steer node. A node that reads a slot receives its value on entry: an agent node in its prompt, a command node in a file.
 
 **Slot**:
 One named value of the store, written by one node.
 
 **Transition**:
-The routing from an outcome of a node run to a target node, `END`, `ESCALATE`, or `CONTINUE`. A transition is a target or a list of transition entries. A node's transitions are total: every outcome has one. A fanned-out node's transitions hold only outcomes routed to `ESCALATE`. A reached budget can route the run through a budget transition before it enters the target.
+The routing from an outcome of a node run to a target node, `END`, or `CONTINUE`. A transition is a target or a list of transition entries. The transitions of a node that no map node fans out are total: every outcome has one. A fanned-out node declares no transitions. A reached budget can route the run through a budget transition before it enters the target.
 _Avoid_: Edge (in prose; fine in graph rendering), route
 
 **Budget transition**:
@@ -351,10 +358,10 @@ The `when` text of a transition entry: one comparison, or several comparisons jo
 _Avoid_: Guard, predicate, expression
 
 **Reserved name**:
-`END`, `ESCALATE`, and `CONTINUE`. A reserved name cannot name a node or an outcome. A transition target of `END` marks workflow completion. A transition target of `ESCALATE` stops the run with an escalation and is valid only for an outcome, as a target or in a transition entry. A transition target of `CONTINUE` names the node that a budget transition routed the run away from, and only the target of a budget transition may name it.
+`END` and `CONTINUE`. A reserved name cannot name a node or an outcome. A transition target of `END` marks workflow completion. A transition target of `CONTINUE` names the node that a budget transition routed the run away from, and only the target of a budget transition may name it.
 
 **Visit count**:
-The number of node runs of a node that ended since the start of the run. A node run that fails or that is cut counts no visit, and a fanned-out node run counts none. A gate counts one visit for each decision. A transition entry and a resume can change a visit count.
+The number of node runs of a node that ended since the start of the run. A node run that fails or that is cut counts no visit, and a fanned-out node run counts none. A gate counts one visit for each decision, and a steer node counts one visit for each resume. A transition entry and a resume can change a visit count.
 _Avoid_: Entry count
 
 **Budget**:
@@ -364,10 +371,6 @@ _Avoid_: Quota
 **Visit budget**:
 The budget of a node on its visit count: `visits` of `[nodes.<node>.budget]`. workgraph checks it at the end of a node run of the node. A reached visit budget takes its budget transition, else gives the budget stop.
 _Avoid_: Max visits, iteration cap
-
-**Escalate**:
-Stopping a run because a node run's outcome routes to `ESCALATE`.
-_Avoid_: Abort, crash
 
 **Variable**:
 A named number that the `[variables]` table of a workflow file declares. The run state holds its current value, which a transition entry and a resume change.

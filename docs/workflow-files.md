@@ -70,7 +70,8 @@ assignee, it assigns the issue to the user of the `gh` token and sets the Status
 of the issue in the Project "Workgraph Kanban" to `In progress`. It leaves the
 Agent field empty. It changes nothing on an issue that has an assignee, and it
 skips a run input that names no issue. A failed `gh` command routes `blocked` to
-`ESCALATE`.
+`ask-human`, a steer node of these workflows. The review material holds the
+failed command.
 
 A defect without a diagnosis passes through `diagnose` before `design`. The
 `reset-tree` node runs `git reset --hard && git clean -fd -e .workgraph/`
@@ -93,7 +94,7 @@ The `review` node fans out to `spec-review`, `standards-review`,
 `overengineering-review`, and `test-review`. Each reviewer reads the slots
 `design` and `reply` and reports findings, suggestions, and observations. A
 finding or a suggestion with the status `new` or `outstanding` fails the
-review. The `implement` node writes the `reply` slot. The slot lists each
+review. A reviewer that reports `stale` also fails the review. The `implement` node writes the `reply` slot. The slot lists each
 finding and each suggestion that `implement` left, with its reason. A reviewer
 reports such an item `resolved` when the reason holds. The slot also holds the
 decisions of `implement`. A decision records a point that `implement` decided
@@ -124,7 +125,7 @@ equals the tree that `test`, `acceptance`, and the reviewers checked. No node
 watches CI. The human updates the branch when GitHub reports a conflict with
 `main`. When a command of `pr` fails, such as the push, the lookup, the
 creation or the edit of the pull request, or the acceptance comment, `pr`
-reports `blocked`, which routes to `ESCALATE`. The stop message holds the
+reports `blocked`, which routes to `ask-human`. The review material holds the
 failed command and its error output.
 
 The `implement` node discards every uncommitted change and untracked
@@ -133,7 +134,7 @@ discards those present before the run started too.
 
 ## Reference
 
-The `wg` workflow is a full example with the four node kinds; the reference
+The `wg` workflow is a full example with the five node kinds; the reference
 below uses two nodes.
 
 ```toml
@@ -187,6 +188,21 @@ gate = "Ship the plan?"      # the question the human is asked
 [nodes.approve.transitions]
 accept = "build"             # both decisions need a transition
 reject = "implement"
+```
+
+A fifth node kind, the steer node, parks the run for the human:
+
+```toml
+[nodes.implement.transitions]
+done = "find-commit"
+blocked = "ask-human"
+
+[nodes.pr.transitions]
+done = "END"
+blocked = "ask-human"
+
+[nodes.ask-human]
+steer = "A node is blocked. Remove the cause, then resume."
 ```
 
 A command node may declare `script = "<file name>"` in place of `command`.
@@ -730,8 +746,9 @@ letters, digits, `_`, and `-`.
   text.
 - An agent node run that ends with a handoff writes the handoff text to the
   node's slot and replaces the previous value. A node run that ends with no
-  handoff, with a failure, or with an outcome routed to `ESCALATE` leaves the
-  slot unchanged. A fanned-out agent node run writes its slot the same way.
+  handoff or with a failure leaves the slot unchanged, and so does a node run
+  whose chosen target is a steer node. A fanned-out agent node run writes its
+  slot the same way.
 - A new run starts with an empty store. `resume` keeps the store.
 - The delivered slots of a node run are the `read` slots that hold a value, in
   `read` order. workgraph reads them when the node run starts. A slot that no
@@ -824,13 +841,12 @@ changes = [
 - `to` accepts the targets that a target string accepts for that node.
 - An agent node, a command node, and a map node accept a list on every outcome.
   A gate accepts a list on `accept` and `reject`.
-- Every key of a fanned-out node holds the target string `ESCALATE`.
 - At the end of a node run, workgraph evaluates the conditions of the list in
   file order. It chooses the first transition entry whose condition holds, else
   the last one. At a [decision](commands.md), `workgraph resume` does the same
   for the transition of the decision.
-- The handoff, the store, the instruction, and `ESCALATE` follow the target of
-  the chosen transition entry as they follow a target string.
+- The handoff, the store, and the instruction follow the target of the chosen
+  transition entry as they follow a target string.
 - [`workgraph viz`](commands.md) labels the edge of a transition entry
   `<outcome>: <when>`, and the edge of the last one `<outcome>: otherwise`.
 
@@ -895,7 +911,7 @@ fail = "implement"
    `CONTINUE` node.
 4. workgraph applies the `add`, `sub`, and `set` of that transition entry, then
    writes the `end` event.
-5. When the chosen target is neither `END` nor `ESCALATE`, workgraph checks the
+5. When the chosen target is not `END` or a steer node, workgraph checks the
    budgets in this order: `budget.time_hard`, `budget.time_soft`, `budget.cost`,
    and the [visit budget](#visit-budget) of the node. A budget is reached when
    the spent time, the spent cost, or the visit count of the node is at or past
@@ -922,7 +938,7 @@ That resume runs these steps:
 `accept` forwards the pending handoff, and `reject` delivers the feedback, to
 the target of that transition entry. A chosen target `CONTINUE` enters the
 `CONTINUE` node with the handoff of `continue`, for `accept` and for `reject`.
-Every decision drops `continue`.
+A decision drops `continue`, unless its chosen target is a steer node.
 
 ### Refusals of transition entries
 
@@ -930,7 +946,6 @@ The loader refuses the workflow with one of these messages, each after
 `<workflow>: node '<node>': `:
 
 - `'transitions.<key>' must be a target string or a non-empty list of transition entries`
-- `'transitions.<key>': a fanned-out node can transition only to 'ESCALATE'`
 - `'transitions.<key>': transition entry <n>: <reason>`, where `<n>` counts
   from 1. The reason names an unknown key, a value of the wrong shape, a
   missing `to`, a missing or a surplus `when`, or a wrong target. For a refused
@@ -939,30 +954,6 @@ The loader refuses the workflow with one of these messages, each after
   `'<operation>.<name>': <reason>`: a name that the workflow does not declare,
   an amount that does not fit the name, or a name that the transition entry
   names twice.
-
-## Escalation
-
-An outcome routed to `ESCALATE` stops the run with the escalation stop. The
-`end` event of the node run carries `target = "ESCALATE"`.
-
-- The handoff of the node run is the stop message. Without a handoff, the
-  message is `node '<node>': outcome '<outcome>' routes to ESCALATE`. A
-  command node run that ends with `fail` reports a handoff, so that handoff is
-  the stop message. A command node run that ends with `pass` reports none.
-- `resume` enters the node with the handoff the node run received.
-
-An outcome of a fanned-out node routes to `ESCALATE` through the `transitions`
-of that node:
-
-- Every fanned-out node run finishes and records its outcome and handoff.
-- After the fan-out, the first fanned-out node in `map` order whose outcome
-  routes to `ESCALATE` escalates. Its handoff is the stop message. The stop
-  event and the stop line name that fanned-out node.
-- A fanned-out failure never escalates, even when `fail` routes to
-  `ESCALATE`.
-- The map node run reports no outcome. Its `end` event carries
-  `escalation = "<fanned-out node>"` in place of `outcome`.
-- `resume` enters the map node and runs the whole fan-out again.
 
 ## Journal events
 
@@ -1008,18 +999,20 @@ The journal `journal.jsonl` of the run record holds the facts that
   `script`, the absolute path of the resolved script.
 - `stop` carries `spent_time` and `spent_cost`, the spent amounts of the run
   at the stop, on every stop.
-- `stop` carries `message` for the reasons `failure`, `escalation`, `budget`,
-  and `interrupted`. The message is the text the run state stores as `reason`.
-  An interrupt stores no `reason`, so its message is
-  `node '<node>': interrupted`.
+- `stop` carries `message` for the reasons `failure`, `budget`, and
+  `interrupted`. The message is the text the run state stores as `reason`. An
+  interrupt stores no `reason`, so its message is `node '<node>': interrupted`.
 - `stop` carries `question`, the question of the gate, for the reason `gate`.
+- `stop` carries `sender`, the node whose node run or decision chose the steer
+  node as its target, and `steer`, the text of the steer node, for the reason
+  `steer`. Its `node` is the steer node.
 - `budget` records a [budget transition](#budget-transitions). It carries
   `node`, the node whose node run reached the budget, `budget`, the name of the
   budget, `target`, the target of the chosen transition entry, and
   `changed_values` when that transition entry changes a value. It prints no
   progress line.
-- `end` carries `target`, the node that the run enters, `END`, or `ESCALATE`.
-  A chosen target `CONTINUE` gives the `CONTINUE` node.
+- `end` carries `target`, the node that the run enters, or `END`. A chosen
+  target `CONTINUE` gives the `CONTINUE` node.
 - `resume` carries `target`, the `CONTINUE` node, for a decision whose chosen
   target is `CONTINUE`.
 - `end` carries `changed_values` when the chosen transition entry names a
@@ -1035,6 +1028,13 @@ the current value of each variable, `visit_budgets`, the current value of each
 visit budget, and `visits`, the visit count of each node. It holds
 [`continue`](#budget-transitions) while the run follows a budget transition,
 and `reached_budget` after a budget stop until the resume.
+
+When the run state names a steer node, `handoff` holds the handoff of the
+sender, which the run shows as the review material, and `steer` holds
+`{"sender": "<sender>", "handoff": [<source>, <text>]}`. The `handoff` of
+`steer` is the handoff that the sender received, or `null` for no handoff. The
+park at a steer node sets `stopped = "steer"`. The run state keeps `continue`
+through that park.
 
 ## Budget transitions
 
@@ -1065,7 +1065,7 @@ reject = "summary"
   non-empty list of [transition entries](#transition-entries) with `when`,
   `to`, `add`, `sub`, and `set`. The rules of transition entries apply.
 - A target is `END`, or a node that no map node fans out. A budget transition
-  cannot target `ESCALATE` or `CONTINUE`.
+  cannot target `CONTINUE` or a steer node.
 - [`workgraph viz`](commands.md) draws each budget transition as a dotted
   edge. The edge of a limit starts at a box `budget.<key>`. The edge of a visit
   budget starts at its node, with the label `budget.visits`. The edge of a
@@ -1094,8 +1094,9 @@ handoff. `node` is the `CONTINUE` node.
   node run.
 - The target of the budget transition receives the same handoff.
 - The run state holds `continue` until the run follows a transition of the node
-  run of that target. A failure, an escalation, a park, and an interrupt of that
-  node run keep `continue`, so a resume enters the target under the same rules.
+  run of that target. A node run and a decision whose chosen target is a steer
+  node keep `continue`. A failure, a park, and an interrupt of that node run
+  keep `continue`, so a resume enters the target under the same rules.
 - At the end of the node run of that target, a reached budget gives the budget
   stop.
 - The hard limit kills no spawn of that node run.
@@ -1121,12 +1122,16 @@ The loader refuses the workflow with one of these messages:
 - `<workflow>: [budget.transitions]: '<key>': <reason>`, and
   `<workflow>: [budget.transitions]: '<key>': transition entry <n>: <reason>`
   for a transition entry of a list. The reason is
-  `a budget transition cannot target '<target>'` for `ESCALATE` and
-  `CONTINUE`, or a reason of the [transition entries](#refusals-of-transition-entries).
+  `a budget transition cannot target '<target>'` for `CONTINUE`, or a reason of
+  the [transition entries](#refusals-of-transition-entries).
 - `<workflow>: node '<node>': 'budget.transitions.visits': the node declares no visit budget`
 - `<workflow>: node '<node>': 'budget.transitions.visits': <reason>`, and
   `<workflow>: node '<node>': 'budget.transitions.visits': transition entry <n>: <reason>`,
   with the reasons of `[budget.transitions]`
+- `<workflow>: [budget.transitions]: '<key>': a budget transition cannot target steer node '<target>'`,
+  the same after `transition entry <n>: ` for a transition entry, and
+  `<workflow>: node '<node>': 'budget.transitions.visits': a budget transition cannot target steer node '<target>'`
+  for a visit budget
 - `<workflow>: node '<node>': 'transitions.<key>': only the target of a budget transition can transition to 'CONTINUE'`
 - `<workflow>: node '<node>': 'transitions.<key>': node '<target>' transitions to 'CONTINUE', so only a budget transition can target it`
 - `<workflow>: start node '<node>' transitions to 'CONTINUE'`
@@ -1228,7 +1233,7 @@ time_hard = 2700             # hard limit: kill the node run in progress
   - `node '<node>': budget.time_soft of <n> s reached`
   - `node '<node>': budget.cost of <n> USD reached`
   - `node '<node>': <node>.budget.visits of <n> reached`
-- Every failure, escalation, and budget stop stores its message in the run
+- Every failure and budget stop stores its message in the run
   state as `reason`; `workgraph status` prints it.
 - The run state holds the current value of each limit, and `workgraph run`
   copies the declared limits into it. `workgraph resume --add`, `--sub`, and
@@ -1323,9 +1328,9 @@ Rules, all validated at load time:
     `amp`;
   - a harness table, `[defaults.<harness>]`: `model`, `effort`, `arguments`,
     `resume_arguments`;
-  - a node: `agent`, `command`, `script`, `map`, `gate`, `outcomes`, `store`, `read`,
-    `transitions`, `budget`, `resolve`, `harness`, `model`, `effort`,
-    `arguments`, `resume_arguments`, `access`;
+  - a node: `agent`, `command`, `script`, `map`, `gate`, `steer`, `outcomes`,
+    `store`, `read`, `transitions`, `budget`, `resolve`, `harness`, `model`,
+    `effort`, `arguments`, `resume_arguments`, `access`;
   - `[nodes.<node>.budget]`: `visits`, `transitions`;
   - `[nodes.<node>.budget.transitions]`: `visits`;
   - a [transition entry](#transition-entries): `to`, `when`, `add`, `sub`,
@@ -1347,7 +1352,7 @@ Rules, all validated at load time:
 
   | Field | Accepted value |
   | --- | --- |
-  | `start`, `agent`, `command`, `script`, `gate` | non-empty string |
+  | `start`, `agent`, `command`, `script`, `gate`, `steer` | non-empty string |
   | `description`, `resolve`, `harness`, `model`, `effort` | string |
   | `nodes`, `nodes.<node>`, `defaults`, `defaults.<harness>`, `nodes.<node>.budget`, `transitions`, `variables` | table |
   | `outcomes`, `map` | non-empty list of distinct non-empty strings |
@@ -1381,8 +1386,10 @@ Rules, all validated at load time:
     `harness`, `model`, `effort`, `arguments`, and `resume_arguments` on a
     command, script, map, or gate node
 
-- A node declares exactly one of `agent`, `command`, `script`, `map`, or
-  `gate`. A node with `script` is a command node.
+- A node declares exactly one of `agent`, `command`, `script`, `map`, `gate`,
+  or `steer`. A node with `script` is a command node. The loader refuses a node
+  that declares none or several with
+  `<workflow>: node '<node>': declare exactly one of 'agent', 'command', 'script', 'map', 'gate', or 'steer'`.
 - The loader resolves the agent definition of every agent node, fanned-out
   nodes included, and refuses the workflow when one is missing.
 - The loader refuses the workflow when the script of a script node is
@@ -1402,10 +1409,11 @@ Rules, all validated at load time:
   no `store`, no `read`, no `access`, and no agent settings. One fan-out
   counts as one visit to the map node.
 - A fanned-out node must have `pass` among its outcomes and declares no
-  `budget`. It may declare `transitions` whose every target is `ESCALATE`.
-  The table need not cover every outcome. It cannot be the start node, a
-  transition target, a map node, or fanned out twice. Its failure counts as
-  not passing and never stops the run.
+  `budget` and no `transitions`. The loader refuses the key `transitions` with
+  `<workflow>: node '<node>': a fanned-out node cannot declare 'transitions'`.
+  It cannot be the start node, a transition target, a map node, or fanned out
+  twice. An outcome other than `pass` counts as not passing. Its failure also
+  counts as not passing and never stops the run.
 - A map node's handoff holds one block per fanned-out node, in `map`
   order, separated by one blank line. A block opens with
   `<node>: <outcome>`. The node's handoff text follows on the next lines
@@ -1423,22 +1431,44 @@ Rules, all validated at load time:
   review material. `accept` forwards that handoff to the target unchanged.
   `reject` delivers a handoff from the gate whose text is JSON:
   `{"received": <pending handoff text or null>, "feedback": "<text>"}`.
+- Entering a steer node parks the run (exit 4) with the handoff of the sender as
+  the review material. The sender is the node whose node run or decision chose
+  the steer node as its target. The run keeps or drops the instruction by the
+  rules of every transition.
+- `workgraph resume` at a steer node takes no decision. It counts one visit of
+  the steer node and runs the sender again with the handoff that the sender
+  received. When the run state holds `continue`, that node run of the sender
+  follows the rules of the node run of the target of a
+  [budget transition](#budget-transitions).
+- A node with `steer`, a non-empty string, is a steer node. It declares none of
+  `outcomes`, `transitions`, `budget`, `store`, `read`, `access`, `harness`,
+  `model`, `effort`, `arguments`, and `resume_arguments`. It is not the start
+  node, and no map node fans it out. The transition of an outcome and the
+  transition of a decision may target it, as a target string or as `to` of a
+  [transition entry](#transition-entries). One steer node may serve several
+  senders. The loader refuses the workflow with one of these messages:
+  - `<workflow>: node '<node>': 'steer' must be a non-empty string`
+  - `<workflow>: node '<node>': a steer node cannot declare '<key>'`
+  - `<workflow>: start node '<node>' is a steer node`
+  - `<workflow>: node '<map>': fanned-out node '<node>' is a steer node`
 - Only an agent node declares `store`. An agent or command node declares
   `read`, fanned-out nodes included. Two nodes cannot declare one slot, and
   every `read` entry names a slot that some node declares.
-- Transitions are total: every outcome maps to a target or to a list of
-  [transition entries](#transition-entries), except on a fanned-out node. A
-  target is a node name, `END`, `ESCALATE`, or
-  [`CONTINUE`](#budget-transitions).
-- `END`, `ESCALATE`, and `CONTINUE` are reserved. `END` as a transition target
-  completes the run. `ESCALATE` is valid only as a transition target. Neither a
-  budget transition nor a gate decision may target it.
+- Transitions are total on every node that no map node fans out: every outcome
+  maps to a target or to a list of [transition entries](#transition-entries). A
+  target is a node name, `END`, or [`CONTINUE`](#budget-transitions).
+- `END` and `CONTINUE` are reserved. `END` as a transition target completes the
+  run.
+- The loader refuses a target that names no node. It prints these messages for
+  one such target, and the first two name a steer node as its replacement:
+  - `<workflow>: node '<node>': transition target 'ESCALATE' does not exist; declare a steer node and target it`
+  - `<workflow>: node '<node>': 'transitions.<key>': transition entry <n>: transition target 'ESCALATE' does not exist; declare a steer node and target it`
+  - `<workflow>: [budget.transitions]: '<key>': transition target 'ESCALATE' does not exist`
 - The visit count of a node counts its node runs that ended since the start of
-  the run. A node run ends with an outcome. A map node
-  run also ends with the escalation of a fanned-out node. A node run that
+  the run. A node run ends with an outcome. A node run that
   fails, that the hard limit kills, or that an interrupt cuts counts no visit,
   and a fanned-out node run counts no visit. A gate counts one visit for each
-  decision. [`add`, `sub`, and `set`](#add-sub-and-set) and the options of
+  decision, and a steer node counts one visit for each resume. [`add`, `sub`, and `set`](#add-sub-and-set) and the options of
   `workgraph resume` change a visit count.
 - An agent node may report a free-text handoff with its outcome. workgraph
   delivers it to the next node's prompt after the run input and the slot
