@@ -108,8 +108,15 @@ the output of `git rev-parse HEAD` to the file
 `find-commit` node runs `find-commit.py` after each `done` of `implement`.
 When the file holds the current HEAD, `implement` made no commit since the
 review, and the run goes to `summary` and then to `pr`. Otherwise the run goes
-to `test`. One run enters `review` at most 3 times: the first entry and 2
-entries after `review-loop`.
+to `test`. `review-loop` declares a [visit budget](#visit-budget) of 3. Its
+third node run takes the budget transition to `summary`, which receives the
+handoff of `review`. One run enters `review` at most 3 times: the first entry
+and 2 entries after `review-loop`.
+
+`validate-plan` and `validate-acceptance` declare a visit budget of 4, and
+`test` and `acceptance` a visit budget of 6. The `pass` transition of each of
+these nodes sets its visit count to 0. A reached visit budget of one of these
+nodes gives the [budget stop](#time-budget).
 
 The `pr` node squashes the branch onto `git merge-base origin/main HEAD` and
 pushes it once with `--force-with-lease`. It never rebases, so the pushed tree
@@ -145,12 +152,14 @@ agent = "implement"          # agent definition name (see agent-definitions.md)
 outcomes = ["done"]          # closed set; the agent must report one of these
 store = "summary"            # the slot keeps the node's last handoff
 
-[nodes.implement.limits]
-visits = 3                   # at this many ended node runs, the next entry is diverted
+[nodes.implement.budget]
+visits = 3                   # the third ended node run reaches the visit budget
+
+[nodes.implement.budget.transitions]
+visits = "END"               # the run takes it at the reached visit budget
 
 [nodes.implement.transitions]
 done = "test"                # every outcome needs a transition
-LIMIT = "END"                # taken when the visit limit is reached
 
 [nodes.test]
 command = "uv run pytest"    # exit 0 -> pass, anything else -> fail
@@ -487,9 +496,9 @@ and `wg-ds` declare it with `pi` in place of `claude`, and the
 ## Agent sessions
 
 Every path back into an agent node resumes the agent session of the node's
-latest node run in the run: a transition, a `LIMIT` diversion, a gate
-decision, a fan-out, and the grace entry of a `workgraph resume`. A failed
-node run's session is resumed too.
+latest node run in the run: a transition, a
+[budget transition](#budget-transitions), a `CONTINUE`, a gate decision, a
+fan-out, and a `workgraph resume`. A failed node run's session is resumed too.
 
 - A fresh spawn receives the run input, the slot blocks, then the handoff
   block, each part separated by one blank line.
@@ -546,9 +555,9 @@ node run's session is resumed too.
   session the node run's stdout names. When the stdout names none, it stores
   the session the node run resumed. An interruption during an outcome request
   stores the session that the stdout of the outcome request names, else the
-  session that the outcome request resumed. The grace entry of the following
-  `workgraph resume` resumes the stored session, under the message rules and
-  the fallback of a resumed spawn.
+  session that the outcome request resumed. The following `workgraph resume`
+  resumes the stored session, under the message rules and the fallback of a
+  resumed spawn.
 - A cut node run that stores no session, such as one a SIGKILL ends, leaves
   the session in the run record. The entry of an agent node reads it when the
   run state stores no session for the node and the journal holds no `end`
@@ -815,8 +824,7 @@ changes = [
 - `to` accepts the targets that a target string accepts for that node.
 - An agent node, a command node, and a map node accept a list on every outcome.
   A gate accepts a list on `accept` and `reject`.
-- `LIMIT` holds a target string. Every key of a fanned-out node holds the
-  target string `ESCALATE`.
+- Every key of a fanned-out node holds the target string `ESCALATE`.
 - At the end of a node run, workgraph evaluates the conditions of the list in
   file order. It chooses the first transition entry whose condition holds, else
   the last one. At a [decision](commands.md), `workgraph resume` does the same
@@ -836,7 +844,7 @@ token. A condition holds no `or`, no `not`, and no parentheses.
 | --- | --- |
 | value | `<node>.visits`, the visit count of a node that no map node fans out; `spent_time`, the spent time in seconds; `spent_cost`, the spent cost in USD |
 | operator | `<`, `<=`, `>`, or `>=` |
-| threshold | a literal, a limit name, or a variable |
+| threshold | a literal, a limit name, a visit budget, or a variable |
 
 - A literal is a whole number for a visit count, a number of USD for
   `spent_cost`, and a duration of the grammar of the
@@ -845,10 +853,13 @@ token. A condition holds no `or`, no `not`, and no parentheses.
 - A limit name is `budget.cost`, which compares only with `spent_cost`, or
   `budget.time_soft` or `budget.time_hard`, which compare only with
   `spent_time`. `[budget]` declares the limit.
+- A visit budget is `<node>.budget.visits`, which compares only with a visit
+  count, as in `test.visits < test.budget.visits`. It cannot stand on the left
+  side. `[nodes.<node>.budget]` declares the [visit budget](#visit-budget).
 - A variable is a name of [`[variables]`](#variables). Every value compares
   with a variable.
-- A comparison reads the current value of a limit or a variable in the run
-  state.
+- A comparison reads the current value of a limit, a visit budget, or a
+  variable in the run state.
 - The visit count of a node without an ended node run is 0.
 
 ### `add`, `sub`, and `set`
@@ -860,42 +871,58 @@ fail = "implement"
 ```
 
 - `add`, `sub`, and `set` each hold a table from a name to an amount.
-- A name is a variable, a limit name that `[budget]` declares, or
+- A name is a variable, a limit name that `[budget]` declares,
+  `<node>.budget.visits` for a node that declares a visit budget, or
   `<node>.visits` for a node that no map node fans out. The keys of nested
   tables join with `.`, so `test.visits = 0` names `test.visits`.
-- An amount is a whole number for a visit count, a number of USD for
-  `budget.cost`, a duration for `budget.time_soft` and `budget.time_hard`, and
-  a number or a duration for a variable. Each amount is finite and at least 0.
+- An amount is a whole number for a visit count and a visit budget, a number of
+  USD for `budget.cost`, a duration for `budget.time_soft` and
+  `budget.time_hard`, and a number or a duration for a variable. Each amount is
+  finite and at least 0.
 - `add` adds the amount, `sub` subtracts it, and `set` replaces the value with
-  it. A `sub` on a visit count stops at 0. A limit and a variable can go below
-  0.
+  it. A `sub` on a visit count stops at 0. A limit, a visit budget, and a
+  variable can go below 0.
 - One transition entry names a name at most once across the three keys.
-- `limits.reset` clears the visit count of its own node only. A transition entry
-  can change the visit count of every node that no map node fans out.
+- A transition entry can change the visit count of every node that no map node
+  fans out.
 
 ### Order at the end of a node run
 
 1. The node run ends.
-2. workgraph increments the visit count of the node. On the `limits.reset`
-   outcome, it then sets the visit count to 0.
+2. workgraph increments the visit count of the node.
 3. When the transition of the outcome is a list, workgraph chooses a transition
-   entry.
-4. workgraph applies the `add`, `sub`, and `set` of that transition entry.
+   entry. A chosen target [`CONTINUE`](#budget-transitions) resolves to the
+   `CONTINUE` node.
+4. workgraph applies the `add`, `sub`, and `set` of that transition entry, then
+   writes the `end` event.
+5. When the chosen target is neither `END` nor `ESCALATE`, workgraph checks the
+   budgets in this order: `budget.time_hard`, `budget.time_soft`, `budget.cost`,
+   and the [visit budget](#visit-budget) of the node. A budget is reached when
+   the spent time, the spent cost, or the visit count of the node is at or past
+   it. The first reached budget acts:
+   - At the end of the node run of the target of a budget transition, it gives
+     the [budget stop](#time-budget).
+   - At the end of any other node run, it takes its
+     [budget transition](#budget-transitions), and it gives the budget stop
+     without one.
 
-workgraph then writes the `end` event, saves the run state, checks the limits,
-and enters the target. The conditions read the spent amounts that include the
-node run that ended.
+workgraph then saves the run state and enters the node. The conditions and
+step 5 read the spent amounts that include the node run that ended. workgraph
+checks no budget before a node run.
 
 A gate node run ends when `workgraph resume --decision` delivers the decision.
 That resume runs these steps:
 
 1. workgraph increments the visit count of the gate.
 2. workgraph applies the options `--add`, `--sub`, and `--set`.
-3. workgraph chooses the transition entry of the decision.
+3. workgraph chooses the transition entry of the decision. A chosen target
+   `CONTINUE` resolves to the `CONTINUE` node.
 4. workgraph applies the `add`, `sub`, and `set` of that transition entry.
 
 `accept` forwards the pending handoff, and `reject` delivers the feedback, to
-the target of that transition entry.
+the target of that transition entry. A chosen target `CONTINUE` enters the
+`CONTINUE` node with the handoff of `continue`, for `accept` and for `reject`.
+Every decision drops `continue`.
 
 ### Refusals of transition entries
 
@@ -903,7 +930,6 @@ The loader refuses the workflow with one of these messages, each after
 `<workflow>: node '<node>': `:
 
 - `'transitions.<key>' must be a target string or a non-empty list of transition entries`
-- `'transitions.LIMIT' must be a target string`
 - `'transitions.<key>': a fanned-out node can transition only to 'ESCALATE'`
 - `'transitions.<key>': transition entry <n>: <reason>`, where `<n>` counts
   from 1. The reason names an unknown key, a value of the wrong shape, a
@@ -923,8 +949,7 @@ An outcome routed to `ESCALATE` stops the run with the escalation stop. The
   message is `node '<node>': outcome '<outcome>' routes to ESCALATE`. A
   command node run that ends with `fail` reports a handoff, so that handoff is
   the stop message. A command node run that ends with `pass` reports none.
-- `resume` enters the node as a grace entry with the handoff the node run
-  received.
+- `resume` enters the node with the handoff the node run received.
 
 An outcome of a fanned-out node routes to `ESCALATE` through the `transitions`
 of that node:
@@ -988,17 +1013,176 @@ The journal `journal.jsonl` of the run record holds the facts that
   An interrupt stores no `reason`, so its message is
   `node '<node>': interrupted`.
 - `stop` carries `question`, the question of the gate, for the reason `gate`.
+- `budget` records a [budget transition](#budget-transitions). It carries
+  `node`, the node whose node run reached the budget, `budget`, the name of the
+  budget, `target`, the target of the chosen transition entry, and
+  `changed_values` when that transition entry changes a value. It prints no
+  progress line.
+- `end` carries `target`, the node that the run enters, `END`, or `ESCALATE`.
+  A chosen target `CONTINUE` gives the `CONTINUE` node.
+- `resume` carries `target`, the `CONTINUE` node, for a decision whose chosen
+  target is `CONTINUE`.
 - `end` carries `changed_values` when the chosen transition entry names a
   value in `add`, `sub`, or `set`. It is an object from value name to the value
-  after the change. A value name is `budget.<limit>`, `<node>.visits`, or the
-  name of a variable.
+  after the change. A value name is `budget.<limit>`, `<node>.budget.visits`,
+  `<node>.visits`, or the name of a variable.
 - `resume` carries `changed_values` when an option of `workgraph resume` or the
   transition entry of a decision names a value. The object holds each value
   after the resume applied both.
 
 The run state holds `budget`, the current value of each limit, `variables`,
-the current value of each variable, and `visits`, the visit count of each
-node.
+the current value of each variable, `visit_budgets`, the current value of each
+visit budget, and `visits`, the visit count of each node. It holds
+[`continue`](#budget-transitions) while the run follows a budget transition,
+and `reached_budget` after a budget stop until the resume.
+
+## Budget transitions
+
+A budget transition routes the run at a reached budget: a limit of `[budget]`,
+or the [visit budget](#visit-budget) of a node.
+
+```toml
+[budget]
+cost = 30
+
+[budget.transitions]
+cost = "approve-more"
+
+[nodes.approve-more]
+gate = "The cost budget is reached. Add 10 USD?"
+
+[nodes.approve-more.transitions]
+accept = [{ to = "CONTINUE", add = { budget.cost = 10 } }]
+reject = "summary"
+```
+
+- `[budget.transitions]` accepts the keys `cost`, `time_soft`, and
+  `time_hard`. Each key is optional, and it needs its limit `budget.<key>` in
+  `[budget]`.
+- `[nodes.<node>.budget.transitions]` accepts the key `visits`, which needs
+  `visits` in `[nodes.<node>.budget]`.
+- A value has the form of the transition of an outcome: a target string, or a
+  non-empty list of [transition entries](#transition-entries) with `when`,
+  `to`, `add`, `sub`, and `set`. The rules of transition entries apply.
+- A target is `END`, or a node that no map node fans out. A budget transition
+  cannot target `ESCALATE` or `CONTINUE`.
+- [`workgraph viz`](commands.md) draws each budget transition as a dotted
+  edge. The edge of a limit starts at a box `budget.<key>`. The edge of a visit
+  budget starts at its node, with the label `budget.visits`. The edge of a
+  transition entry of a list carries its condition as its label, or `otherwise`
+  for the last one.
+
+workgraph takes a budget transition at
+[step 5](#order-at-the-end-of-a-node-run) of the end of a node run, and, for
+`time_hard`, when the hard limit kills a node run:
+
+1. It chooses the transition entry of the budget transition, and it applies its
+   `add`, `sub`, and `set`.
+2. It writes the `budget` event.
+3. It enters the target of the transition entry, although the budget is still
+   reached.
+
+The run state holds `continue`:
+`{"node": "<node>", "handoff": [<source>, <text>]}`, with `null` for no
+handoff. `node` is the `CONTINUE` node.
+
+- At the end of a node run, the `CONTINUE` node is the node that the outcome
+  chose, and its handoff is the handoff that this node was about to receive.
+- After a hard limit kill, the `CONTINUE` node is the killed node, and its
+  handoff is the handoff that the killed node run received. The node run of the
+  `CONTINUE` node resumes the [agent session](#agent-sessions) of the killed
+  node run.
+- The target of the budget transition receives the same handoff.
+- The run state holds `continue` until the run follows a transition of the node
+  run of that target. A failure, an escalation, a park, and an interrupt of that
+  node run keep `continue`, so a resume enters the target under the same rules.
+- At the end of the node run of that target, a reached budget gives the budget
+  stop.
+- The hard limit kills no spawn of that node run.
+- A budget transition keeps the instruction that the run state holds.
+
+`CONTINUE` is a reserved name. As a target string or as `to` of a transition
+entry, it names the `CONTINUE` node of the run state. The `CONTINUE` node
+receives the handoff of `continue`, whatever the target of the budget
+transition reported. A `reject` to `CONTINUE` delivers that handoff and not the
+feedback.
+
+- Only a node that a budget transition targets may name `CONTINUE` in its
+  transitions.
+- No transition of an outcome and no gate decision may target a node that names
+  `CONTINUE`. That node is not the start node.
+
+The loader refuses the workflow with one of these messages:
+
+- `<workflow>: [budget]: 'transitions' must be a table`
+- `<workflow>: [budget.transitions]: unknown key '<key>'`
+- `<workflow>: [budget.transitions]: '<key>' must be a target string or a non-empty list of transition entries`
+- `<workflow>: [budget.transitions]: '<key>': the workflow declares no limit 'budget.<key>'`
+- `<workflow>: [budget.transitions]: '<key>': <reason>`, and
+  `<workflow>: [budget.transitions]: '<key>': transition entry <n>: <reason>`
+  for a transition entry of a list. The reason is
+  `a budget transition cannot target '<target>'` for `ESCALATE` and
+  `CONTINUE`, or a reason of the [transition entries](#refusals-of-transition-entries).
+- `<workflow>: node '<node>': 'budget.transitions.visits': the node declares no visit budget`
+- `<workflow>: node '<node>': 'budget.transitions.visits': <reason>`, and
+  `<workflow>: node '<node>': 'budget.transitions.visits': transition entry <n>: <reason>`,
+  with the reasons of `[budget.transitions]`
+- `<workflow>: node '<node>': 'transitions.<key>': only the target of a budget transition can transition to 'CONTINUE'`
+- `<workflow>: node '<node>': 'transitions.<key>': node '<target>' transitions to 'CONTINUE', so only a budget transition can target it`
+- `<workflow>: start node '<node>' transitions to 'CONTINUE'`
+- `<workflow>: node '<node>': 'CONTINUE' is reserved and cannot name a node`,
+  and `'CONTINUE' is reserved and cannot name an outcome`
+
+## Visit budget
+
+A node may bound the number of its node runs:
+
+```toml
+[nodes.test.budget]
+visits = 3
+
+[nodes.test.budget.transitions]
+visits = "summary"
+
+[nodes.test.transitions]
+pass = [{ to = "acceptance", set = { test.visits = 0 } }]
+fail = "implement"
+```
+
+- An agent node, a command node, and a map node may declare `budget`. A gate
+  and a fanned-out node cannot.
+- `visits` is an integer of at least 1, not a boolean. `transitions` holds the
+  [budget transition](#budget-transitions) `visits`.
+- The name of the visit budget is `<node>.budget.visits`.
+  [Conditions](#conditions), [`add`, `sub`, and `set`](#add-sub-and-set), and
+  the options of `workgraph resume` accept the name.
+- workgraph checks the visit budget of a node at
+  [step 5](#order-at-the-end-of-a-node-run) of the end of a node run of that
+  node, and at the end of no other node run. A node run that ends at the visit
+  budget reaches it for every outcome, unless its transition entry lowers the
+  visit count, as `set = { test.visits = 0 }` does.
+- A reached visit budget takes its budget transition, or gives the
+  [budget stop](#time-budget). After the budget stop of a visit budget,
+  `resume` refuses, and records nothing, while the visit count is at or past the
+  visit budget.
+- `workgraph run` copies the declared visit budgets into the run state.
+  `resume` keeps the current value of each one. It adds a declared visit budget
+  that the run state lacks at its declared value, and it drops one that the
+  workflow file does not declare.
+
+The loader refuses the workflow with one of these messages:
+
+- `<workflow>: node '<node>': a gate node cannot declare 'budget'`
+- `<workflow>: node '<node>': a fanned-out node cannot declare 'budget'`
+- `<workflow>: node '<node>': 'budget.visits' must be an integer of at least 1`
+- `<workflow>: node '<node>': unknown key 'budget.<key>'`, and
+  `unknown key 'budget.transitions.<key>'`
+
+The reason of a refused condition, `add`, `sub`, or `set` is one of:
+
+- `'<node>.budget.visits': this limit does not compare with '<value>'`
+- `'<node>.budget.visits': a threshold cannot stand on the left side`
+- `the workflow declares no visit budget '<node>.budget.visits'`
 
 ## Time budget
 
@@ -1006,7 +1190,7 @@ A workflow may bound the wall-clock time a run spends in node runs:
 
 ```toml
 [budget]
-time_soft = "30m"            # soft limit: stop before the next node
+time_soft = "30m"            # soft limit: stop at the end of a node run
 time_hard = 2700             # hard limit: kill the node run in progress
 ```
 
@@ -1018,30 +1202,41 @@ time_hard = 2700             # hard limit: kill the node run in progress
   carried across resumes. A map node's run counts once, as the wall-clock of
   the fan-out. Time while the run is stopped does not count. The run state
   stores it as `spent_time`.
-- Soft limit: before entering a node, when the spent time is at or past a
-  limit, the run stops with exit 5 and `stopped = "budget"`. The pending
-  handoff stays in the state;
-  `workgraph resume --add budget.time_soft=<duration>` enters that node as a
-  grace entry.
+- Soft limit: at the end of a node run, when the spent time is at or past the
+  soft limit, the run takes the `time_soft`
+  [budget transition](#budget-transitions), or gets the budget stop. The node run
+  in progress always finishes.
 - Hard limit: when the spent time reaches the hard limit, workgraph sends
   SIGINT to the process group of the node run's spawn and waits up to 5 s for
   the spawn to exit. workgraph then kills the process group and every
   descendant of the spawn. It also kills a descendant that the spawn started
   outside its process group before the SIGINT, even when the spawn exits on
   the SIGINT. The spent time includes the wait. Each fanned-out node gets the
-  time left at the start of the fan-out. A killed
-  node run is a failure (exit 2, `stopped = "failure"`) whose message names
-  the hard limit.
-  `resume --add budget.time_hard=<duration>` re-enters it as a grace entry. A
-  killed fanned-out node counts as not passing.
+  time left at the start of the fan-out. The `end` event of the killed node
+  run carries `failure` with the message
+  `node '<node>': budget.time_hard of <n> s reached`, and the run takes the
+  `time_hard` budget transition. Without one, the run gets the budget stop at the
+  killed node. A killed fanned-out node counts as not passing, and the map node
+  run goes on. The check at its end finds the hard limit reached.
+- Budget stop: the run stops with exit 5 and `stopped = "budget"`, and the run
+  state holds `reached_budget`, the name of the reached budget. The run state
+  names the node that the resume enters, with the handoff that this node was
+  about to receive: the node that the outcome chose, or the node that the hard
+  limit killed. The message names the node whose node run reached the budget,
+  with `<n>` in the `g` format of Python:
+  - `node '<node>': budget.time_hard of <n> s reached`
+  - `node '<node>': budget.time_soft of <n> s reached`
+  - `node '<node>': budget.cost of <n> USD reached`
+  - `node '<node>': <node>.budget.visits of <n> reached`
 - Every failure, escalation, and budget stop stores its message in the run
   state as `reason`; `workgraph status` prints it.
 - The run state holds the current value of each limit, and `workgraph run`
   copies the declared limits into it. `workgraph resume --add`, `--sub`, and
   `--set` change the current value of `budget.time_soft` and
   `budget.time_hard` (see [Commands](commands.md)). `resume` refuses, and
-  records nothing, when the spent time is at or past a limit after the
-  options.
+  records nothing, when the spent time is at or past a limit after the options
+  and, at a decision, after the chosen transition entry. A decision whose
+  chosen target is `END` checks no limit.
 - An edit of a limit in the workflow file applies to the next `workgraph run`.
   `resume` keeps the current value of each limit. It adds a declared limit
   that the run state lacks at its declared value, and it drops a limit that
@@ -1053,7 +1248,7 @@ A workflow may bound the USD a run spends in agent node runs:
 
 ```toml
 [budget]
-cost = 5.0                   # stop before the next node once 5 USD are spent
+cost = 5.0                   # stop at the end of the node run that reaches 5 USD
 ```
 
 - `cost` is a positive, finite number of USD. It may appear with or without
@@ -1097,8 +1292,9 @@ cost = 5.0                   # stop before the next node once 5 USD are spent
   the window from the start of the spawn to the read after the kill. Codex
   reports none, and the next spawn that resumes the Codex agent session
   counts it.
-- Before entering a node, when the spent cost is at or past the limit, the
-  run stops with exit 5 and `stopped = "budget"`, like a soft time limit.
+- At the end of a node run, when the spent cost is at or past the limit, the
+  run takes the `cost` [budget transition](#budget-transitions), or gets the
+  [budget stop](#time-budget), as for a soft time limit.
   The node run in progress always finishes; there is no mid-node cost check.
   A map fan-out can therefore overshoot the limit by the cost of its
   fanned-out nodes.
@@ -1108,7 +1304,7 @@ cost = 5.0                   # stop before the next node once 5 USD are spent
   copies the declared `cost` into it. `workgraph resume --add`, `--sub`, and
   `--set` change the current value of `budget.cost` (see
   [Commands](commands.md)). `resume` refuses, and records nothing, when the
-  spent cost is at or past the limit after the options.
+  spent cost is at or past the limit, under the rule of the time limits.
 - An edit of `cost` in the workflow file applies to the next `workgraph run`.
   `resume` keeps the current value of the limit. It adds a declared `cost`
   that the run state lacks at its declared value, and it drops a `cost` limit
@@ -1128,12 +1324,14 @@ Rules, all validated at load time:
   - a harness table, `[defaults.<harness>]`: `model`, `effort`, `arguments`,
     `resume_arguments`;
   - a node: `agent`, `command`, `script`, `map`, `gate`, `outcomes`, `store`, `read`,
-    `transitions`, `limits`, `resolve`, `harness`, `model`, `effort`,
+    `transitions`, `budget`, `resolve`, `harness`, `model`, `effort`,
     `arguments`, `resume_arguments`, `access`;
-  - `limits`: `visits`, `reset`;
+  - `[nodes.<node>.budget]`: `visits`, `transitions`;
+  - `[nodes.<node>.budget.transitions]`: `visits`;
   - a [transition entry](#transition-entries): `to`, `when`, `add`, `sub`,
     `set`;
-  - `[budget]`: `time_soft`, `time_hard`, `cost`.
+  - `[budget]`: `time_soft`, `time_hard`, `cost`, `transitions`;
+  - `[budget.transitions]`: `cost`, `time_soft`, `time_hard`.
 
   The keys of `[variables]` are the names of the [variables](#variables).
 
@@ -1141,24 +1339,27 @@ Rules, all validated at load time:
   `allowed_tools`, `sandbox`, `web_search`, `trust`, or `tools`. Each of these
   keys fails with the unknown key message of its table.
 
-  The keys of `transitions` are open. Each must be an outcome of the node or
-  `LIMIT`. On a fanned-out node, each must be an outcome of the node.
+  The keys of `transitions` are open. Each must be an outcome of the node.
+
+  A node with the key `limits` fails with
+  `<workflow>: node '<node>': 'limits': declare [nodes.<node>.budget] visits, and set = { <node>.visits = 0 } on the reset outcome`.
 - Each field holds a value of one shape:
 
   | Field | Accepted value |
   | --- | --- |
   | `start`, `agent`, `command`, `script`, `gate` | non-empty string |
-  | `description`, `resolve`, `harness`, `model`, `effort`, `limits.reset` | string |
-  | `nodes`, `nodes.<node>`, `defaults`, `defaults.<harness>`, `limits`, `transitions`, `variables` | table |
+  | `description`, `resolve`, `harness`, `model`, `effort` | string |
+  | `nodes`, `nodes.<node>`, `defaults`, `defaults.<harness>`, `nodes.<node>.budget`, `transitions`, `variables` | table |
   | `outcomes`, `map` | non-empty list of distinct non-empty strings |
   | `store` | non-empty string of ASCII letters, digits, `_`, and `-` |
   | `read` | non-empty list of distinct non-empty strings of ASCII letters, digits, `_`, and `-` |
   | `access` | list of non-empty strings of ASCII letters, digits, `_`, and `-` |
   | `arguments`, `resume_arguments` | list of strings: the empty list, an empty string item, and an item that holds braces load |
-  | `transitions.<key>` | string, or a non-empty list of tables |
+  | `transitions.<key>`, `budget.transitions.<key>` | string, or a non-empty list of tables |
+  | `budget.transitions` | table |
   | `to` and `when` of a transition entry | non-empty string |
   | `add`, `sub`, and `set` of a transition entry | table |
-  | `limits.visits` | integer of at least 1, not a boolean |
+  | `budget.visits` of a node | integer of at least 1, not a boolean |
   | `variables.<name>` | finite number of at least 0, not a boolean, or a duration string |
 
 - The loader refuses the workflow with one of these messages for the harness
@@ -1201,7 +1402,7 @@ Rules, all validated at load time:
   no `store`, no `read`, no `access`, and no agent settings. One fan-out
   counts as one visit to the map node.
 - A fanned-out node must have `pass` among its outcomes and declares no
-  `limits`. It may declare `transitions` whose every target is `ESCALATE`.
+  `budget`. It may declare `transitions` whose every target is `ESCALATE`.
   The table need not cover every outcome. It cannot be the start node, a
   transition target, a map node, or fanned out twice. Its failure counts as
   not passing and never stops the run.
@@ -1216,41 +1417,29 @@ Rules, all validated at load time:
   run receive the instruction as any other node run does.
 - A gate node has the fixed outcomes `accept` and `reject`. `gate` is a
   non-empty question. It declares no `outcomes`, `store`, `read`, `access`,
-  `limits`, or agent settings, and cannot be fanned out. It may be a `LIMIT`
-  transition target.
+  `budget`, or agent settings, and cannot be fanned out. It may be the target
+  of a budget transition.
 - Reaching a gate parks the run (exit 4) with the pending handoff as the
   review material. `accept` forwards that handoff to the target unchanged.
   `reject` delivers a handoff from the gate whose text is JSON:
   `{"received": <pending handoff text or null>, "feedback": "<text>"}`.
-  The entry either decision causes is a grace entry.
 - Only an agent node declares `store`. An agent or command node declares
   `read`, fanned-out nodes included. Two nodes cannot declare one slot, and
   every `read` entry names a slot that some node declares.
 - Transitions are total: every outcome maps to a target or to a list of
   [transition entries](#transition-entries), except on a fanned-out node. A
-  target is a node name, `END`, or `ESCALATE`.
-- `END`, `LIMIT`, and `ESCALATE` are reserved. `END` as a transition target
-  completes the run. `ESCALATE` is valid only as a transition target. Neither
-  a `LIMIT` transition nor a gate decision may target it. A `LIMIT`
-  transition key routes the node when its visit limit is reached; without
-  one, reaching the limit stops the run (escalation). The diversion happens
-  on entry, before the node runs, and the target receives the handoff the
-  node was about to receive.
+  target is a node name, `END`, `ESCALATE`, or
+  [`CONTINUE`](#budget-transitions).
+- `END`, `ESCALATE`, and `CONTINUE` are reserved. `END` as a transition target
+  completes the run. `ESCALATE` is valid only as a transition target. Neither a
+  budget transition nor a gate decision may target it.
 - The visit count of a node counts its node runs that ended since the start of
-  the run or since the last reset. A node run ends with an outcome. A map node
+  the run. A node run ends with an outcome. A map node
   run also ends with the escalation of a fanned-out node. A node run that
   fails, that the hard limit kills, or that an interrupt cuts counts no visit,
   and a fanned-out node run counts no visit. A gate counts one visit for each
   decision. [`add`, `sub`, and `set`](#add-sub-and-set) and the options of
   `workgraph resume` change a visit count.
-- On each entry of a node, workgraph compares the visit count with
-  `limits.visits`. The grace entry skips the check, and its node run counts one
-  visit when it ends. In a run without a failure, an interrupt, and a resume, a
-  node with `limits.visits = <n>` runs `<n>` times, and its next entry takes the
-  `LIMIT` transition.
-- `limits.reset` names an outcome; a node run ending with it returns the
-  node's visit count to zero, so `visits` bounds the node runs since the last
-  reset. `reset` requires `visits` and must be one of the node's outcomes.
 - An agent node may report a free-text handoff with its outcome. workgraph
   delivers it to the next node's prompt after the run input and the slot
   blocks, then discards it. A node with `store` also keeps its handoff in its

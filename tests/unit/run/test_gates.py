@@ -124,6 +124,7 @@ def test_run_parks_at_a_gate(project: Path, capsys: pytest.CaptureFixture[str]) 
         "visits": {"check": 1},
         "budget": {},
         "variables": {},
+        "visit_budgets": {},
         "node_runs": {"check": 1},
         "stopped": "gate",
         "spent_time": ANY_SPENT_SECONDS,
@@ -169,6 +170,7 @@ def test_accept_forwards_the_pending_handoff_unchanged(
         "visits": {"plan": 1, "approve": 1, "build": 1},
         "budget": {},
         "variables": {},
+        "visit_budgets": {"plan": 2},
         "node_runs": {"plan": 1, "build": 1},
         "spent_time": ANY_SPENT_SECONDS,
         "spent_cost": 0,
@@ -176,7 +178,7 @@ def test_accept_forwards_the_pending_handoff_unchanged(
     assert not is_in_progress(project)
 
 
-def test_accept_enters_the_target_as_a_grace_entry(
+def test_accept_enters_the_target_and_counts_one_visit_of_the_gate(
     project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     write_workflow(project, "gated_loop")
@@ -228,44 +230,6 @@ def test_reject_without_review_material_sends_null(
     }
 
 
-def test_a_reject_skips_the_visit_limit_check_and_counts_one_visit_of_the_gate_and_of_the_node_run(
-    project: Path, fake_claude: None, capsys: pytest.CaptureFixture[str]
-) -> None:
-    write_plan_park(project, {"nodes.plan.limits.visits": 1})
-    queue_responses(project, build_outcome_response("done"))
-    with pytest.raises(Park):
-        resume_run(project, decision="reject", feedback="Again.")
-    captured = capsys.readouterr()
-    assert mask_durations(captured.out) == "approve: reject\nplan: done\n" + PARKED_PLAN_OUTPUT
-    assert captured.err == ""
-    assert len(read_spawn_argv(project)) == 1
-    assert read_project_state(project)["visits"] == {"plan": 2, "approve": 1}
-
-
-def test_gate_as_limit_target_reviews_the_pending_handoff(
-    project: Path, fake_claude: None, capsys: pytest.CaptureFixture[str]
-) -> None:
-    write_plan_park(project, {"nodes.plan.limits.visits": 1})
-    queue_responses(project, build_outcome_response("rework", "Too vague."))
-    with pytest.raises(Park):
-        resume_run(project, decision="accept")
-    captured = capsys.readouterr()
-    assert mask_durations(captured.out) == (
-        "approve: accept\nbuild: rework\napprove: parked\n"
-        "parked at approve: Ship the plan? · spent Ns\n"
-        "Review material from build:\nToo vague.\n"
-    )
-    assert captured.err == ""
-    state = read_project_state(project)
-    assert state["handoff"] == ["build", "Too vague."]
-    assert state["stopped"] == "gate"
-    assert [
-        (event["node"], event["target"])
-        for event in read_project_journal(project)
-        if event["event"] == "limit"
-    ] == [("plan", "approve")]
-
-
 def test_accept_into_end_completes_the_run(
     project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -283,10 +247,22 @@ def test_accept_into_end_completes_the_run(
         "visits": {"check": 1, "approve": 1},
         "budget": {},
         "variables": {},
+        "visit_budgets": {},
         "node_runs": {"check": 1},
         "spent_time": ANY_SPENT_SECONDS,
         "spent_cost": 0,
     }
+
+
+def test_a_decision_whose_chosen_target_is_end_ends_the_run_past_a_limit(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_rounds_park(project, {"budget": {"cost": 1, "time_soft": 5}}, spent_time=10)
+    resume_run(project, decision="accept")
+    captured = capsys.readouterr()
+    assert mask_durations(captured.out) == "approve: accept\nEND · spent Ns\n"
+    assert captured.err == ""
+    assert read_project_state(project)["node"] == "END"
 
 
 @pytest.mark.parametrize(
@@ -439,9 +415,7 @@ def test_a_decision_whose_chosen_transition_entry_raises_the_cost_limit_passes_t
     assert resume_event["changed_values"] == {"budget.cost": 2}
 
 
-def test_reject_re_enters_the_target_as_a_grace_entry(
-    project: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_reject_re_enters_the_target(project: Path, capsys: pytest.CaptureFixture[str]) -> None:
     write_check_park(project)
     with pytest.raises(Park):
         resume_run(project, decision="reject", feedback="Not yet.")
@@ -506,6 +480,7 @@ def test_loop_of_shell_commands_runs_to_end(
         "visits": {"check": 2},
         "budget": {},
         "variables": {},
+        "visit_budgets": {},
         "node_runs": {"check": 2},
         "spent_time": ANY_SPENT_SECONDS,
         "spent_cost": 0,
@@ -564,6 +539,7 @@ def test_state_is_written_before_each_node_run(
         "visits": {"first": 1},
         "budget": {},
         "variables": {},
+        "visit_budgets": {},
         "node_runs": {"first": 1, "second": 1},
         "spent_time": ANY_SPENT_SECONDS,
         "spent_cost": 0,
@@ -604,6 +580,7 @@ def test_two_agent_loop_delivers_the_handoff_and_runs_to_end(
         "visits": {"plan": 2, "build": 2},
         "budget": {},
         "variables": {},
+        "visit_budgets": {},
         "node_runs": {"plan": 2, "build": 2},
         "spent_time": ANY_SPENT_SECONDS,
         "spent_cost": 0,
@@ -794,6 +771,7 @@ def test_resume_after_a_failure_completes_the_run(
         "visits": {"check": 2},
         "budget": {},
         "variables": {},
+        "visit_budgets": {},
         "node_runs": {"check": 2},
         "spent_time": ANY_SPENT_SECONDS,
         "spent_cost": 0,
@@ -845,6 +823,7 @@ def test_a_handled_interrupt_records_a_stop_that_adds_the_cut_node_run_to_the_sp
         "visits": {},
         "budget": {},
         "variables": {},
+        "visit_budgets": {},
         "node_runs": {"check": 1},
         "spent_time": AtLeastSeconds(1),
         "spent_cost": 0,
@@ -1205,6 +1184,7 @@ def test_directory_takes_the_workflow_the_agent_definition_and_the_script_from_t
         "visits": {"plan": 1, "report": 1},
         "budget": {},
         "variables": {},
+        "visit_budgets": {},
         "node_runs": {"plan": 1, "report": 1},
         "spent_time": ANY_SPENT_SECONDS,
         "spent_cost": 0,
@@ -1374,7 +1354,7 @@ def test_an_escalation_keeps_the_undelivered_handoff_the_store_and_the_session(
     assert state["sessions"] == {"build": "build-1"}
 
 
-def test_resume_after_an_escalation_re_enters_the_node_as_a_grace_entry(
+def test_resume_after_an_escalation_re_enters_the_node(
     project: Path, fake_claude: None, capsys: pytest.CaptureFixture[str]
 ) -> None:
     write_workflow(project, "store", STALE_BUILD)
@@ -1690,10 +1670,16 @@ def test_resume_after_a_fan_out_escalation_re_enters_the_map_node(
             [
                 {"event": "start", "ago": 20, "node": "verify#1", "kind": "map"},
                 {"event": "end", "ago": 10, "node": "verify#1"},
-                {"event": "limit", "ago": 10, "node": "verify", "target": "END"},
+                {
+                    "event": "budget",
+                    "ago": 10,
+                    "node": "verify",
+                    "budget": "budget.cost",
+                    "target": "END",
+                },
             ],
             "running verify#1 20s… · spent 1m05s",
-            id="ends-on-limit",
+            id="ends-on-budget",
         ),
         pytest.param(
             [

@@ -11,7 +11,7 @@ fail = "END"
 [nodes.lint]
 command = "true"
 
-[nodes.lint.limits]
+[nodes.lint.budget]
 visits = 2
 
 [nodes.typecheck]

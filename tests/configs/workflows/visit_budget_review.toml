@@ -1,0 +1,28 @@
+start = "review"
+
+[nodes.review]
+command = "false"
+
+[nodes.review.transitions]
+pass = "END"
+fail = "loop"
+
+[nodes.loop]
+command = "true"
+
+[nodes.loop.budget]
+visits = 2
+
+[nodes.loop.budget.transitions]
+visits = "summary"
+
+[nodes.loop.transitions]
+pass = "review"
+fail = "END"
+
+[nodes.summary]
+command = "true"
+
+[nodes.summary.transitions]
+pass = "END"
+fail = "END"

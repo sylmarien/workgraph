@@ -9,7 +9,7 @@ A named directed graph of nodes with one start node. Loops are allowed.
 _Avoid_: Pipeline, flow, DAG
 
 **Node**:
-A workflow-local binding of one agent definition, command, or fan-out to outcomes, transitions, and limits.
+A workflow-local binding of one agent definition, command, or fan-out to outcomes, transitions, and a budget.
 _Avoid_: Step, stage, state
 
 **Agent node**:
@@ -39,7 +39,7 @@ Stopping a run at a gate node to wait for a decision. A park is neither a failur
 _Avoid_: Pause, suspend, block
 
 **Decision**:
-The outcome a human gives a parked run. `accept` forwards the pending handoff to the target node; `reject` returns feedback. A decision counts one visit of the gate. The resume then takes the transition of the decision, so a condition reads the visit count and the values that the resume changed. The entry either decision causes is a grace entry.
+The outcome a human gives a parked run. `accept` forwards the pending handoff to the target node; `reject` returns feedback. A decision counts one visit of the gate. The resume then takes the transition of the decision, so a condition reads the visit count and the values that the resume changed.
 _Avoid_: Approval, verdict
 
 **Review material**:
@@ -314,11 +314,11 @@ The line that reports a run in progress: the node run in progress and its elapse
 _Avoid_: Progress bar, spinner, live line
 
 **Failure**:
-A node run ending without an outcome; the run stops.
+A node run ending without an outcome; the run stops, except when a budget transition follows a hard limit kill.
 _Avoid_: Crash
 
 **Resume**:
-Restarting a stopped run at the node where it stopped, from the run's saved state. Resuming a parked run delivers a decision to the gate node instead of re-running it. The first entry of every resume is the grace entry: it skips the visit limit check, and its node run counts one visit when it ends. A resume changes the limits, the variables, and the visit counts of the run as its options state. A run at or past a limit of a budget resumes only when the resume raises the limit above the spent amount.
+Restarting a stopped run at the node where it stopped, from the run's saved state. Resuming a parked run delivers a decision to the gate node instead of re-running it. A decision whose chosen target is `CONTINUE` enters the node that a budget transition routed the run away from. A resume at the target of a budget transition keeps the rules of that node run. A resume changes the limits, the variables, the visit counts, and the visit budgets of the run as its options state. A run at or past a limit resumes only when the resume raises the limit above the spent amount. After the budget stop of a visit budget, a run resumes only when the visit count is below the visit budget.
 
 **Outcome**:
 One value from a node's closed set of possible results.
@@ -335,30 +335,38 @@ The named values a run keeps in its state across node runs and resumes. A node w
 One named value of the store, written by one node.
 
 **Transition**:
-The routing from one way a node run can end — an outcome, or the visit limit tripping — to a target node, `END`, or `ESCALATE`. The transition of an outcome is a target or a list of transition entries, and the transition of the visit limit is a target. A node's transitions are total: every outcome has one. A fanned-out node's transitions hold only outcomes routed to `ESCALATE`.
+The routing from an outcome of a node run to a target node, `END`, `ESCALATE`, or `CONTINUE`. A transition is a target or a list of transition entries. A node's transitions are total: every outcome has one. A fanned-out node's transitions hold only outcomes routed to `ESCALATE`. A reached budget can route the run through a budget transition before it enters the target.
 _Avoid_: Edge (in prose; fine in graph rendering), route
 
+**Budget transition**:
+The routing that a workflow declares for a budget: a target string or a list of transition entries in `[budget.transitions]` or in `[nodes.<node>.budget.transitions]`. Its target is a node or `END`. The run takes it when the budget is reached at the end of a node run, or when the hard limit kills a node run. The transitions of its target may name `CONTINUE`, the node that the run was about to enter or the killed node.
+_Avoid_: Limit transition, budget route
+
 **Transition entry**:
-One table of a transition list: a target, a condition on each but the last one, and optional changes of variables, limits, and visit counts. workgraph takes the first transition entry whose condition holds, else the last one, and applies its changes.
+One table of a transition list: a target, a condition on each but the last one, and optional changes of variables, limits, visit counts, and visit budgets. workgraph takes the first transition entry whose condition holds, else the last one, and applies its changes.
 _Avoid_: Branch, case, rule
 
 **Condition**:
-The `when` text of a transition entry: one comparison, or several comparisons joined by `and`. A comparison compares a visit count, the spent time, or the spent cost with a literal, a limit name, or a variable.
+The `when` text of a transition entry: one comparison, or several comparisons joined by `and`. A comparison compares a visit count, the spent time, or the spent cost with a literal, a limit name, a visit budget, or a variable.
 _Avoid_: Guard, predicate, expression
 
 **Reserved name**:
-`END`, `LIMIT`, and `ESCALATE`. A reserved name cannot name a node or an outcome. A transition target of `END` marks workflow completion. A transition target of `ESCALATE` stops the run with an escalation and is valid only for an outcome, as a target or in a transition entry. A transition key of `LIMIT` routes the node when its visit limit is reached.
+`END`, `ESCALATE`, and `CONTINUE`. A reserved name cannot name a node or an outcome. A transition target of `END` marks workflow completion. A transition target of `ESCALATE` stops the run with an escalation and is valid only for an outcome, as a target or in a transition entry. A transition target of `CONTINUE` names the node that a budget transition routed the run away from, and only the target of a budget transition may name it.
 
 **Visit count**:
-The number of node runs of a node that ended since the start of the run or since the last reset. A node run that fails or that is cut counts no visit, and a fanned-out node run counts none. A gate counts one visit for each decision. A transition entry and a resume can change a visit count.
+The number of node runs of a node that ended since the start of the run. A node run that fails or that is cut counts no visit, and a fanned-out node run counts none. A gate counts one visit for each decision. A transition entry and a resume can change a visit count.
 _Avoid_: Entry count
 
-**Visit limit**:
-The visit count at which the next entry of a node is diverted. Reaching it takes the `LIMIT` transition if one exists; otherwise the run escalates. The diversion happens on entry, before the node runs, and the target receives the handoff the node was about to receive. A node may declare a reset outcome. A node run ending with it returns the visit count to zero, so the limit bounds the node runs since the last reset.
+**Budget**:
+A bound that the run state holds: the soft limit, the hard limit, the cost limit, or the visit budget of a node. A budget is reached when its amount is at or past its current value. The amount is the spent time for a time limit, the spent cost for the cost limit, and the visit count of the node for a visit budget.
+_Avoid_: Quota
+
+**Visit budget**:
+The budget of a node on its visit count: `visits` of `[nodes.<node>.budget]`. workgraph checks it at the end of a node run of the node. A reached visit budget takes its budget transition, else gives the budget stop.
 _Avoid_: Max visits, iteration cap
 
 **Escalate**:
-Stopping a run because a node hit its visit limit and has no `LIMIT` transition, or because a node run's outcome routes to `ESCALATE`.
+Stopping a run because a node run's outcome routes to `ESCALATE`.
 _Avoid_: Abort, crash
 
 **Variable**:
@@ -370,11 +378,11 @@ The wall-clock bound a workflow declares for a run: a soft limit, a hard limit, 
 _Avoid_: Timeout, deadline, time limit
 
 **Soft limit**:
-The spent time past which a run stops before entering its next node: the current value of `budget.time_soft` in the run state. The node run in progress finishes.
+The spent time at which a run takes a budget transition, else gets the budget stop, at the end of a node run: the current value of `budget.time_soft` in the run state. The node run in progress finishes.
 _Avoid_: Warning threshold, grace limit
 
 **Hard limit**:
-The spent time at which a run stops immediately, ending the node run in progress: the current value of `budget.time_hard` in the run state. That node run is a failure.
+The spent time at which workgraph kills the node run in progress: the current value of `budget.time_hard` in the run state. The killed node run counts no visit, and the kill takes the budget transition of the hard limit, else gives the budget stop. The hard limit kills no spawn of the node run of the target of a budget transition.
 _Avoid_: Timeout, kill limit
 
 **Spent time**:
@@ -382,11 +390,11 @@ The sum of the wall-clock durations of a run's node runs, carried across resumes
 _Avoid_: Elapsed time, runtime, duration
 
 **Cost budget**:
-The USD bound a workflow declares for a run, measured against spent cost. A run at or past its cost limit stops before entering its next node; the node run in progress finishes.
+The USD bound a workflow declares for a run, measured against spent cost. A run takes a budget transition, else gets the budget stop, at the end of a node run that leaves the spent cost at or past its cost limit; the node run in progress finishes.
 _Avoid_: Usage budget, money budget, spend limit
 
 **Cost limit**:
-The spent cost at which a run stops before entering its next node: the current value of `budget.cost` in the run state.
+The spent cost at which a run takes a budget transition, else gets the budget stop, at the end of a node run: the current value of `budget.cost` in the run state.
 _Avoid_: Cap, ceiling, spend limit
 
 **Spent cost**:
@@ -394,7 +402,7 @@ The sum of the USD costs the harness reports for a run's agent node runs, carrie
 _Avoid_: Usage, spend, burn
 
 **Budget stop**:
-Stopping a run because a spent amount reached a limit of its budget: spent time against the time budget, or spent cost against the cost budget.
+Stopping a run because it reached a budget and no budget transition applies, or because it reached a budget at the end of the node run of the target of a budget transition. workgraph checks the budgets at the end of a node run and at a hard limit kill.
 _Avoid_: Timeout, abort
 
 **Test interface**:

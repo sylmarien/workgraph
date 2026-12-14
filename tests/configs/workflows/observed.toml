@@ -3,6 +3,9 @@ start = "plan"
 [budget]
 cost = 1.0
 
+[budget.transitions]
+cost = "ship"
+
 [defaults]
 harness = "claude"
 
@@ -22,13 +25,9 @@ done = "checks"
 map = ["lint", "test"]
 resolve = "all"
 
-[nodes.checks.limits]
-visits = 2
-
 [nodes.checks.transitions]
 pass = "ship"
 fail = "plan"
-LIMIT = "ship"
 
 [nodes.lint]
 command = "ruff check ."

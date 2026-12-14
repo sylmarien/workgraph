@@ -1,0 +1,55 @@
+start = "implement"
+
+[budget]
+cost = 30
+
+[budget.transitions]
+cost = "approve-more"
+
+[nodes.approve-more]
+gate = "The cost budget is reached. Add 10 USD?"
+
+[nodes.approve-more.transitions]
+accept = [{ to = "CONTINUE", add = { budget.cost = 10 } }]
+reject = "summary"
+
+[nodes.implement]
+command = "true"
+
+[nodes.implement.transitions]
+pass = "find-commit"
+fail = "END"
+
+[nodes.find-commit]
+command = "true"
+
+[nodes.find-commit.transitions]
+pass = "test"
+fail = "END"
+
+[nodes.test]
+command = "true"
+
+[nodes.test.budget]
+visits = 3
+
+[nodes.test.budget.transitions]
+visits = "summary"
+
+[nodes.test.transitions]
+pass = [{ to = "acceptance", set = { test.visits = 0 } }]
+fail = "implement"
+
+[nodes.acceptance]
+command = "true"
+
+[nodes.acceptance.transitions]
+pass = "END"
+fail = "END"
+
+[nodes.summary]
+command = "true"
+
+[nodes.summary.transitions]
+pass = "END"
+fail = "END"

@@ -3,9 +3,6 @@ start = "check"
 [nodes.check]
 command = "true"
 
-[nodes.check.limits]
-visits = 1
-
 [nodes.check.transitions]
 pass = "approve"
 fail = "END"

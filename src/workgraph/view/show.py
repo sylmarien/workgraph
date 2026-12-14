@@ -543,8 +543,11 @@ class _JournalRenderer:
                 event_text = Text(f"{_format_display_name(event)}: started{resumed_suffix}", GREY)
             case "end":
                 event_text = _render_end_row_text(record, event)
-            case "limit":
-                event_text = Text(f"{event['node']}: LIMIT → {event['target']}", "yellow")
+            case "budget":
+                event_text = Text(
+                    f"{event['node']}: {event['budget']} → {event['target']}", "yellow"
+                )
+                event_text.append(_format_changed_values(event.get("changed_values", {})), GREY)
             case "fallback" | "outcome_request":
                 event_text = _render_marker_text(
                     event, with_error=True, prefix=f"{event['node']}: "
@@ -592,10 +595,11 @@ def _render_end_row_text(record: RunRecord, event: Event) -> Text:
 
 
 def _render_resume_row_text(event: Event, stopped_at_node: str) -> Text:
-    """Render a resume event: the decision or `resumed`, then each changed value."""
+    """Render a resume event: the decision and its target, or `resumed`, then each changed value."""
     if event.get("decision"):
+        target_text = f" → {event['target']}" if "target" in event else ""
         event_text = Text(
-            f"{stopped_at_node}: {event['decision']}",
+            f"{stopped_at_node}: {event['decision']}{target_text}",
             DECISION_STYLE[event["decision"]],
         )
     else:

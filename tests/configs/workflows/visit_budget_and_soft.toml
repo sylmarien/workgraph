@@ -1,0 +1,41 @@
+start = "a"
+
+[budget]
+time_soft = 0.1
+
+[budget.transitions]
+time_soft = "soft-target"
+
+[nodes.a]
+command = "sleep 0.2"
+
+[nodes.a.budget]
+visits = 1
+
+[nodes.a.budget.transitions]
+visits = "visit-target"
+
+[nodes.a.transitions]
+pass = "b"
+fail = "END"
+
+[nodes.b]
+command = "true"
+
+[nodes.b.transitions]
+pass = "END"
+fail = "END"
+
+[nodes.soft-target]
+command = "true"
+
+[nodes.soft-target.transitions]
+pass = "END"
+fail = "END"
+
+[nodes.visit-target]
+command = "true"
+
+[nodes.visit-target.transitions]
+pass = "END"
+fail = "END"

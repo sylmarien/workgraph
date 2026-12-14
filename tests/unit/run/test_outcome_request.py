@@ -37,7 +37,7 @@ from tests.util.run_records import (
 )
 from tests.util.workflow_files import write_and_load_workflow
 from workgraph.harness.harness import NodeFailure
-from workgraph.run import run_workflow
+from workgraph.run import BudgetStop, run_workflow
 
 NO_OUTCOME_MESSAGE = "node 'plan': agent reported no outcome from ['done']"
 # The stream of a spawn that names the session s1, costs 0.5, and reports no outcome.
@@ -597,11 +597,14 @@ def test_the_outcome_request_starts_with_the_time_of_the_earlier_spawns_spent(
     workflow = write_and_load_workflow(project, "rework_hard_limit", {"budget.time_hard": 2})
     # Each sleep is shorter than the hard limit of 2 s, and the two sleeps together exceed it.
     queue_responses(project, f"SLEEP1.2\t{NO_OUTCOME_RESPONSE}", f"SLEEP1.5\t{DONE_RESPONSE}")
-    limit_message = "node 'plan': hard time limit of 2 s reached"
-    with pytest.raises(NodeFailure) as error_info:
+    limit_message = "node 'plan': budget.time_hard of 2 s reached"
+    with pytest.raises(BudgetStop) as error_info:
         run_workflow("rework_hard_limit", workflow, "issue #9", Path())
     assert str(error_info.value) == limit_message
-    assert read_masked_output(capsys) == ("plan: failure\nfailure at plan · spent Ns · $0.50\n", "")
+    assert read_masked_output(capsys) == (
+        "plan: failure\nplan: budget\nbudget at plan · spent Ns · $0.50\n",
+        "",
+    )
     first_argv, second_argv = read_spawn_argv(project)
     assert second_argv == [*first_argv, "--resume", "s1"]
     assert read_spawn_prompts(project) == ["issue #9", OUTCOME_REQUEST_MESSAGE]
@@ -624,12 +627,12 @@ def test_the_outcome_request_starts_with_the_time_of_the_earlier_spawns_spent(
             "spent_time": ANY_SPENT_SECONDS,
             "spent_cost": 0.5,
         },
-        build_stop_event("failure", "plan", 0.5, message=limit_message),
+        build_stop_event("budget", "plan", 0.5, message=limit_message),
     ]
     assert read_node_run_events("plan#1", "no-outcome.stdout") == NO_OUTCOME_EVENTS
     assert read_node_run_file("plan#1", "stdout") == ""
     state = read_project_state()
-    assert state["stopped"] == "failure"
+    assert (state["stopped"], state["reached_budget"]) == ("budget", "budget.time_hard")
     assert state["visits"] == {}
     assert state["spent_cost"] == 0.5
     assert state["sessions"] == {"plan": "s1"}

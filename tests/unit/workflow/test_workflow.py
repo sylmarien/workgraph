@@ -10,6 +10,7 @@ import tomlkit
 
 from tests.util.paths import WORKFLOW_CONFIGS_DIR
 from tests.util.workflow_files import (
+    PLANNER_DEFINITION,
     build_missing_agent_definition_message,
     map_levels_to_base_directories,
     remove_agent,
@@ -39,13 +40,42 @@ VALID_MERMAID = """\
 flowchart TD
     implement([implement])
     implement -->|done| test
-    implement -->|LIMIT| END
+    implement -.->|budget.visits| END
     test -->|pass| review
     test -->|fail| implement
     review -->|approved| END
     review -->|changes_requested| implement"""
 
 LEVELS_MESSAGE = "of the target directory, the invocation directory, or the home directory"
+# The mermaid lines of the nodes of budget_transitions up to the transition lines of test.
+BUDGET_TRANSITIONS_LINES_THROUGH_TEST = """\
+flowchart TD
+    implement([implement])
+    approve-more{{approve-more}}
+    approve-more -->|accept: otherwise| CONTINUE
+    approve-more -->|reject| summary
+    implement -->|pass| find-commit
+    implement -->|fail| END
+    find-commit -->|pass| test
+    find-commit -->|fail| END
+    test -->|pass: otherwise| acceptance
+    test -->|fail| implement"""
+# The mermaid lines of the nodes of budget_transitions after test.
+BUDGET_TRANSITIONS_LINES_AFTER_TEST = """\
+    acceptance -->|pass| END
+    acceptance -->|fail| END
+    summary -->|pass| END
+    summary -->|fail| END
+"""
+BUDGET_TRANSITIONS_NODE_LINES = (
+    f"{BUDGET_TRANSITIONS_LINES_THROUGH_TEST}\n"
+    "    test -.->|budget.visits| summary\n"
+    f"{BUDGET_TRANSITIONS_LINES_AFTER_TEST}"
+)
+COST_TRANSITION_LIST = [
+    {"when": "spent_cost < 50", "to": "approve-more"},
+    {"to": "summary"},
+]
 
 
 def test_valid_workflow_renders_expected_mermaid(project: Path) -> None:
@@ -173,6 +203,101 @@ def test_a_transition_entry_loads_its_value_changes_in_the_order_add_sub_set(
         ("sub", "max_rounds", 1.0),
         ("set", "implement.visits", 0),
     ]
+
+
+@pytest.mark.parametrize(
+    ("overrides", "cost_transition"),
+    [
+        pytest.param({}, "approve-more", id="target-string"),
+        pytest.param(
+            {"budget.transitions.cost": COST_TRANSITION_LIST},
+            [
+                ("approve-more", "spent_cost < 50", (("spent_cost", "<", 50.0),), ()),
+                ("summary", None, (), ()),
+            ],
+            id="transition-entries",
+        ),
+    ],
+)
+def test_the_budget_transitions_load_as_a_target_string_or_a_list_of_transition_entries(
+    project: Path, overrides: dict[str, object], cost_transition: object
+) -> None:
+    write_workflow(project, "budget_transitions", overrides)
+    workflow = load_workflow("budget_transitions", Path())
+    [(limit_key, transition)] = workflow["budget_transitions"].items()
+    assert limit_key == "cost"
+    assert (
+        transition if isinstance(transition, str) else [astuple(entry) for entry in transition]
+    ) == cost_transition
+    assert workflow["budget"] == {"cost": 30.0}
+
+
+def test_a_workflow_without_budget_transitions_loads_no_budget_transition(project: Path) -> None:
+    write_workflow(project, "minimal")
+    assert load_workflow("minimal", Path())["budget_transitions"] == {}
+
+
+def test_render_mermaid_draws_each_budget_transition_of_the_budget_table_as_a_dotted_edge_after_the_lines_of_the_nodes(
+    project: Path,
+) -> None:
+    write_workflow(project, "budget_transitions")
+    assert render_mermaid(load_workflow("budget_transitions", Path())) == (
+        BUDGET_TRANSITIONS_NODE_LINES + "    budget.cost -.-> approve-more"
+    )
+
+
+def test_render_mermaid_labels_each_transition_entry_of_a_budget_transition_with_its_condition_or_otherwise(
+    project: Path,
+) -> None:
+    write_workflow(project, "budget_transitions", {"budget.transitions.cost": COST_TRANSITION_LIST})
+    assert render_mermaid(load_workflow("budget_transitions", Path())) == (
+        BUDGET_TRANSITIONS_NODE_LINES
+        + "    budget.cost -.->|spent_cost < 50| approve-more\n"
+        + "    budget.cost -.->|otherwise| summary"
+    )
+
+
+def test_render_mermaid_gives_the_box_of_a_budget_an_id_that_no_node_has_and_labels_it_with_the_budget(
+    project: Path,
+) -> None:
+    write_workflow(project, "nodes_named_after_budget")
+    assert render_mermaid(load_workflow("nodes_named_after_budget", Path())) == (
+        "flowchart TD\n"
+        "    budget.cost([budget.cost])\n"
+        "    budget.cost -->|pass| budget.cost_\n"
+        "    budget.cost -->|fail| END\n"
+        "    budget.cost_ -->|pass| END\n"
+        "    budget.cost_ -->|fail| END\n"
+        '    budget.cost__["budget.cost"]\n'
+        "    budget.cost__ -.-> END"
+    )
+
+
+@pytest.mark.parametrize(
+    ("overrides", "budget_lines"),
+    [
+        pytest.param({}, "    test -.->|budget.visits| summary", id="target-string"),
+        pytest.param(
+            {
+                "nodes.test.budget.transitions.visits": [
+                    {"when": "test.visits < 5", "to": "summary"},
+                    {"to": "END"},
+                ]
+            },
+            "    test -.->|budget.visits: test.visits < 5| summary\n"
+            "    test -.->|budget.visits: otherwise| END",
+            id="transition-entries",
+        ),
+    ],
+)
+def test_render_mermaid_draws_the_budget_transition_of_a_visit_budget_after_the_transition_lines_of_its_node(
+    project: Path, overrides: dict[str, object], budget_lines: str
+) -> None:
+    write_workflow(project, "budget_transitions", overrides)
+    assert render_mermaid(load_workflow("budget_transitions", Path())) == (
+        f"{BUDGET_TRANSITIONS_LINES_THROUGH_TEST}\n{budget_lines}\n"
+        f"{BUDGET_TRANSITIONS_LINES_AFTER_TEST}    budget.cost -.-> approve-more"
+    )
 
 
 def test_render_mermaid_labels_a_list_of_one_transition_entry_otherwise(project: Path) -> None:
@@ -380,13 +505,13 @@ AGENT_KEYS = ("outcomes", "harness", "model", "effort", "arguments", "resume_arg
         *(("command_node_with_agent_keys", "check", "command", key) for key in AGENT_KEYS),
         *(("script_node_with_agent_keys", "check", "command", key) for key in AGENT_KEYS),
         *(("map_node_with_agent_keys", "checks", "map", key) for key in AGENT_KEYS),
-        *(("gate_node_with_agent_keys", "approve", "gate", key) for key in (*AGENT_KEYS, "limits")),
+        *(("gate_node_with_agent_keys", "approve", "gate", key) for key in (*AGENT_KEYS, "budget")),
     ],
 )
 def test_non_agent_node_rejects_agent_keys(
     project: Path, name: str, node_name: str, kind: str, key: str
 ) -> None:
-    node_keys = (*AGENT_KEYS, "limits") if kind == "gate" else AGENT_KEYS
+    node_keys = (*AGENT_KEYS, "budget") if kind == "gate" else AGENT_KEYS
     write_workflow(
         project, name, {f"nodes.{node_name}.{other}": None for other in node_keys if other != key}
     )
@@ -454,7 +579,7 @@ def test_resolve_access_takes_the_node_value_over_the_defaults_and_lists_each_na
     defaults_access: list[str] | None,
     expected_access: list[str],
 ) -> None:
-    node_definition = NodeDefinition(command="true", transitions={}, limits={})
+    node_definition = NodeDefinition(command="true", transitions={}, budget={})
     if node_access is not None:
         node_definition["access"] = node_access
     assert (
@@ -565,7 +690,7 @@ def test_resolve_access_takes_the_node_value_over_the_defaults_and_lists_each_na
 def test_resolve_agent_settings_takes_each_key_from_the_node_else_from_the_harness_table_of_its_harness(
     node_settings: Any, defaults: Any, expected_settings: dict[str, Any]
 ) -> None:
-    node_definition = NodeDefinition(agent="planner", outcomes=["done"], transitions={}, limits={})
+    node_definition = NodeDefinition(agent="planner", outcomes=["done"], transitions={}, budget={})
     node_definition.update(node_settings)
     assert resolve_agent_settings(node_definition, defaults) == expected_settings
 
@@ -803,7 +928,7 @@ def test_resolve_agent_settings_takes_each_key_from_the_node_else_from_the_harne
 def test_resolve_agent_settings_takes_the_fresh_and_the_resume_argument_list_from_the_first_list_that_is_set(
     node_settings: Any, defaults: Any, expected_settings: dict[str, Any]
 ) -> None:
-    node_definition = NodeDefinition(agent="planner", outcomes=["done"], transitions={}, limits={})
+    node_definition = NodeDefinition(agent="planner", outcomes=["done"], transitions={}, budget={})
     node_definition.update(node_settings)
     assert resolve_agent_settings(node_definition, defaults) == expected_settings
 
@@ -884,7 +1009,7 @@ def test_a_script_node_loads_with_the_path_of_its_script(project: Path) -> None:
     assert node_definition == {
         "script": "probe.sh",
         "script_path": str(project / ".workgraph" / "scripts" / "probe.sh"),
-        "limits": {},
+        "budget": {},
         "transitions": {"pass": "END", "fail": "check"},
     }
     assert find_node_kind(node_definition) == "command"
@@ -1084,7 +1209,7 @@ def test_loaded_workflow_holds_empty_optional_tables(project: Path) -> None:
     assert workflow["defaults"] == {}
     assert workflow["budget"] == {}
     assert workflow["variables"] == {}
-    assert workflow["nodes"]["lint"] == {"command": "true", "limits": {}, "transitions": {}}
+    assert workflow["nodes"]["lint"] == {"command": "true", "budget": {}, "transitions": {}}
 
 
 def test_budget_limits_load_as_seconds(project: Path) -> None:
@@ -1181,6 +1306,7 @@ def test_parse_duration_rejects_other_input(value: object, reason: str) -> None:
     ("value_name", "table_and_key"),
     [
         ("validate-plan.visits", ("visits", "validate-plan")),
+        ("test.budget.visits", ("visit_budgets", "test")),
         ("budget.visits", ("visits", "budget")),
         ("budget.cost", ("budget", "cost")),
         ("max_rounds", ("variables", "max_rounds")),
@@ -1204,6 +1330,7 @@ def test_split_value_name_returns_the_run_state_table_of_the_name_and_its_key_th
         ("add", "budget.time_soft", "30m", 1800.0),
         ("sub", "max_rounds", "30m", 1800.0),
         ("sub", "max_rounds", 1, 1.0),
+        ("add", "check.budget.visits", "2", 2),
     ],
 )
 def test_parse_value_change_returns_the_amount_in_visits_usd_or_seconds(
@@ -1219,6 +1346,11 @@ def test_parse_value_change_returns_the_amount_in_visits_usd_or_seconds(
     [
         (None, "ghost.visits", "the workflow declares no node 'ghost'"),
         (None, "lint.visits", "node 'lint' is fanned out and has no visit count"),
+        (
+            None,
+            "lint.budget.visits",
+            "the workflow declares no visit budget 'lint.budget.visits'",
+        ),
         (None, "budget.time_hard", "the workflow declares no limit 'budget.time_hard'"),
         ({"budget.cost": None}, "budget.cost", "the workflow declares no limit 'budget.cost'"),
         (None, "budget.tokens", "the workflow declares no limit 'budget.tokens'"),
@@ -1245,6 +1377,7 @@ VISIT_COUNT_REASON = "expected a whole number of at least 0"
         ("check.visits", 1.5, f"invalid visit count 1.5: {VISIT_COUNT_REASON}"),
         ("check.visits", "1.5", f"invalid visit count '1.5': {VISIT_COUNT_REASON}"),
         ("check.visits", -1, f"invalid visit count -1: {VISIT_COUNT_REASON}"),
+        ("check.budget.visits", 1.5, f"invalid visit count 1.5: {VISIT_COUNT_REASON}"),
         ("check.visits", True, f"invalid visit count True: {VISIT_COUNT_REASON}"),
         pytest.param(
             "check.visits",
@@ -1445,12 +1578,6 @@ INVALID_WORKFLOWS = [
         id="start-node-missing",
     ),
     pytest.param(
-        "node_named_limit",
-        None,
-        "node 'LIMIT': 'LIMIT' is reserved and cannot name a node",
-        id="limit-as-node-name",
-    ),
-    pytest.param(
         "node_named_end",
         None,
         "node 'END': 'END' is reserved and cannot name a node",
@@ -1485,12 +1612,6 @@ INVALID_WORKFLOWS = [
         {"nodes.plan.outcomes": ["END"]},
         "node 'plan': 'END' is reserved and cannot name an outcome",
         id="end-as-outcome-name",
-    ),
-    pytest.param(
-        "agents",
-        {"nodes.plan.outcomes": ["LIMIT"]},
-        "node 'plan': 'LIMIT' is reserved and cannot name an outcome",
-        id="limit-as-outcome-name",
     ),
     pytest.param(
         "agents",
@@ -1553,12 +1674,6 @@ INVALID_WORKFLOWS = [
         None,
         "node 'check': transition key 'END' is not an outcome of the node",
         id="end-as-transition-key",
-    ),
-    pytest.param(
-        "minimal",
-        {"nodes.check.transitions.fail": "LIMIT"},
-        "node 'check': transition target 'LIMIT' does not exist",
-        id="limit-as-transition-target",
     ),
     pytest.param(
         "map_and_command",
@@ -1627,13 +1742,6 @@ INVALID_WORKFLOWS = [
         id="escalate-as-transition-key",
     ),
     pytest.param(
-        "spin",
-        {"nodes.spin.transitions.LIMIT": "ESCALATE"},
-        "node 'spin': 'transitions.LIMIT': a LIMIT transition cannot target 'ESCALATE';"
-        " omit it to escalate at the visit limit",
-        id="limit-to-escalate",
-    ),
-    pytest.param(
         "gated",
         {"nodes.approve.transitions.reject": "ESCALATE"},
         "node 'approve': 'transitions.reject': a gate node cannot transition to 'ESCALATE'",
@@ -1650,24 +1758,6 @@ INVALID_WORKFLOWS = [
         {"nodes.lint": {"command": "true", "transitions": {"stale": "ESCALATE"}}},
         "node 'lint': transition key 'stale' is not an outcome of the node",
         id="fanned-out-transition-key-not-an-outcome",
-    ),
-    pytest.param(
-        "limits_on_fanned_out_node",
-        None,
-        "node 'lint': a fanned-out node cannot declare 'limits'",
-        id="limits-on-fanned-out-node",
-    ),
-    pytest.param(
-        "spin_with_reset",
-        {"nodes.spin.limits.visits": None},
-        "node 'spin': 'reset' requires 'visits' in the same limits table",
-        id="reset-without-visits",
-    ),
-    pytest.param(
-        "spin_with_reset",
-        {"nodes.spin.limits.reset": "done"},
-        "node 'spin': reset outcome 'done' is not an outcome of the node",
-        id="reset-outcome-not-in-outcome-set",
     ),
     pytest.param(
         "handoff_into_fan",
@@ -2151,18 +2241,6 @@ INVALID_WORKFLOWS = [
         id="undeclared-limit",
     ),
     pytest.param(
-        "routed",
-        {
-            "nodes.review": {
-                "command": "false",
-                "limits": {"visits": 2},
-                "transitions": {"pass": "END", "fail": "fix", "LIMIT": [{"to": "END"}]},
-            }
-        },
-        "node 'review': 'transitions.LIMIT' must be a target string",
-        id="transition-list-on-limit",
-    ),
-    pytest.param(
         "value_names",
         {"nodes.lint": {"command": "true", "transitions": {"pass": [{"to": "ESCALATE"}]}}},
         "node 'lint': 'transitions.pass': a fanned-out node can transition only to 'ESCALATE'",
@@ -2258,32 +2336,172 @@ INVALID_WORKFLOWS = [
         " a gate node cannot transition to 'ESCALATE'",
         id="transition-entry-of-a-gate-to-escalate",
     ),
-    pytest.param(
-        "spin",
-        {"nodes.spin.limits": 5},
-        "node 'spin': 'limits' must be a table",
-        id="scalar-limits",
-    ),
-    pytest.param(
-        "spin",
-        {"nodes.spin.limits": {"visit": 3}},
-        "node 'spin': unknown key 'limits.visit'",
-        id="unknown-limits-key",
-    ),
     *(
         pytest.param(
             "spin",
-            {"nodes.spin.limits.visits": visits},
-            "node 'spin': 'limits.visits' must be an integer of at least 1",
+            {"nodes.spin.budget.visits": visits},
+            "node 'spin': 'budget.visits' must be an integer of at least 1",
             id=f"visits-{visits!r}",
         )
         for visits in ("3", True, 0, 2.5)
     ),
     pytest.param(
-        "spin_with_reset",
-        {"nodes.spin.limits.reset": 1},
-        "node 'spin': 'limits.reset' must be a string",
-        id="non-string-reset",
+        "gated",
+        {
+            "nodes.approve": {
+                "gate": "Ship it?",
+                "budget": {"visits": 2},
+                "transitions": {"accept": "END", "reject": "check"},
+            }
+        },
+        "node 'approve': a gate node cannot declare 'budget'",
+        id="budget-on-a-gate",
+    ),
+    pytest.param(
+        "budget_on_fanned_out_node",
+        None,
+        "node 'lint': a fanned-out node cannot declare 'budget'",
+        id="budget-on-a-fanned-out-node",
+    ),
+    pytest.param(
+        "spin",
+        {"nodes.spin.budget": 1},
+        "node 'spin': 'budget' must be a table",
+        id="scalar-node-budget",
+    ),
+    pytest.param(
+        "spin",
+        {"nodes.spin.budget": {"cost": 1}},
+        "node 'spin': unknown key 'budget.cost'",
+        id="unknown-node-budget-key",
+    ),
+    pytest.param(
+        "spin",
+        {"nodes.spin.budget.transitions": 1},
+        "node 'spin': 'budget.transitions' must be a table",
+        id="scalar-node-budget-transitions",
+    ),
+    pytest.param(
+        "spin",
+        {"nodes.spin.budget.transitions": {"cost": "END"}},
+        "node 'spin': unknown key 'budget.transitions.cost'",
+        id="unknown-node-budget-transition-key",
+    ),
+    pytest.param(
+        "spin",
+        {"nodes.spin.budget.transitions.visits": 1},
+        "node 'spin': 'budget.transitions.visits' must be a target string or a non-empty list of"
+        " transition entries",
+        id="scalar-visit-budget-transition",
+    ),
+    pytest.param(
+        "spin",
+        {"nodes.spin.budget.visits": None},
+        "node 'spin': 'budget.transitions.visits': the node declares no visit budget",
+        id="visit-budget-transition-without-its-budget",
+    ),
+    pytest.param(
+        "spin",
+        {"nodes.spin.budget.transitions.visits": [{"to": "ESCALATE"}]},
+        "node 'spin': 'budget.transitions.visits': transition entry 1: a budget transition cannot"
+        " target 'ESCALATE'",
+        id="visit-budget-transition-to-escalate",
+    ),
+    pytest.param(
+        "spin",
+        {"nodes.spin.budget.transitions.visits": "ghost"},
+        "node 'spin': 'budget.transitions.visits': transition target 'ghost' does not exist",
+        id="visit-budget-transition-to-a-missing-node",
+    ),
+    pytest.param(
+        "spin",
+        {"nodes.spin.budget.transitions.visits": [{"to": "END", "from": "spin"}]},
+        "node 'spin': 'budget.transitions.visits': transition entry 1: unknown key 'from'",
+        id="visit-budget-transition-entry-with-an-unknown-key",
+    ),
+    pytest.param(
+        "spin",
+        {
+            "nodes.spin.budget.transitions.visits": [
+                {"when": "ghost < 1", "to": "END"},
+                {"to": "spin"},
+            ]
+        },
+        "node 'spin': 'budget.transitions.visits': transition entry 1: 'when':"
+        " unknown value 'ghost'",
+        id="visit-budget-transition-entry-with-a-refused-condition",
+    ),
+    pytest.param(
+        "minimal",
+        {
+            "nodes.check": {
+                "command": "true",
+                "limits": {"visits": 2},
+                "transitions": {"pass": "END", "fail": "END"},
+            }
+        },
+        "node 'check': 'limits': declare [nodes.check.budget] visits, and set = { check.visits = 0 }"
+        " on the reset outcome",
+        id="limits-table",
+    ),
+    pytest.param(
+        "minimal",
+        {"nodes.check.transitions": {"pass": "END", "fail": "END", "LIMIT": "END"}},
+        "node 'check': 'transitions.LIMIT': declare [nodes.check.budget.transitions] visits",
+        id="limit-transition",
+    ),
+    pytest.param(
+        "fan",
+        {"nodes.lint": {"command": "true", "transitions": {"LIMIT": "ESCALATE"}}},
+        "node 'lint': 'transitions.LIMIT': declare [nodes.lint.budget.transitions] visits",
+        id="limit-transition-on-a-fanned-out-node",
+    ),
+    *(
+        pytest.param(
+            "value_names",
+            {"nodes.check.transitions.pass": [{"when": condition, "to": "END"}, {"to": "END"}]},
+            f"node 'check': 'transitions.pass': transition entry 1: 'when': {reason}",
+            id=case_id,
+        )
+        for case_id, condition, reason in (
+            (
+                "visit-budget-for-the-spent-cost",
+                "spent_cost < check.budget.visits",
+                "'check.budget.visits': this limit does not compare with 'spent_cost'",
+            ),
+            (
+                "visit-budget-on-the-left",
+                "check.budget.visits < 3",
+                "'check.budget.visits': a threshold cannot stand on the left side",
+            ),
+            (
+                "undeclared-visit-budget-as-threshold",
+                "check.visits < checks.budget.visits",
+                "the workflow declares no visit budget 'checks.budget.visits'",
+            ),
+        )
+    ),
+    *(
+        pytest.param(
+            "value_names",
+            {"nodes.check.transitions.pass": [{"to": "END", **value_changes}]},
+            f"node 'check': 'transitions.pass': transition entry 1: {rule}",
+            id=case_id,
+        )
+        for case_id, value_changes, rule in (
+            (
+                "value-change-of-an-undeclared-visit-budget",
+                {"set": {"checks": {"budget": {"visits": 1}}}},
+                "'set.checks.budget.visits': the workflow declares no visit budget"
+                " 'checks.budget.visits'",
+            ),
+            (
+                "value-change-of-a-visit-budget-by-half-a-visit",
+                {"add": {"check": {"budget": {"visits": 1.5}}}},
+                "'add.check.budget.visits': invalid visit count 1.5:"
+                " expected a whole number of at least 0",
+            ),
+        )
     ),
     *(
         pytest.param(
@@ -2426,6 +2644,126 @@ INVALID_WORKFLOWS = [
         "node 'check': unknown key 'variables'",
         id="variables-on-a-node",
     ),
+    pytest.param(
+        "budget_transitions",
+        {"budget.transitions": {"visits": "END"}},
+        "[budget.transitions]: unknown key 'visits'",
+        id="unknown-budget-transition-key",
+    ),
+    pytest.param(
+        "budget_transitions",
+        {"budget": {"transitions": {"cost": "END"}}},
+        "[budget.transitions]: 'cost': the workflow declares no limit 'budget.cost'",
+        id="budget-transition-without-its-limit",
+    ),
+    pytest.param(
+        "budget_transitions",
+        {"budget": {"time_soft": 60, "transitions": {"time_soft": "ESCALATE"}}},
+        "[budget.transitions]: 'time_soft': a budget transition cannot target 'ESCALATE'",
+        id="budget-transition-to-escalate",
+    ),
+    pytest.param(
+        "budget_transitions",
+        {"budget": {"time_soft": 60, "transitions": {"time_soft": "CONTINUE"}}},
+        "[budget.transitions]: 'time_soft': a budget transition cannot target 'CONTINUE'",
+        id="budget-transition-to-continue",
+    ),
+    pytest.param(
+        "budget_transitions",
+        {"budget.transitions.cost": [{"to": "ESCALATE"}]},
+        "[budget.transitions]: 'cost': transition entry 1: a budget transition cannot target 'ESCALATE'",
+        id="budget-transition-entry-to-escalate",
+    ),
+    pytest.param(
+        "budget_transitions",
+        {"budget.transitions.cost": [{"to": "ghost"}]},
+        "[budget.transitions]: 'cost': transition entry 1: transition target 'ghost' does not exist",
+        id="budget-transition-entry-to-a-missing-node",
+    ),
+    pytest.param(
+        "budget_transitions",
+        {"budget.transitions.cost": [{"when": "ghost < 1", "to": "approve-more"}, {"to": "END"}]},
+        "[budget.transitions]: 'cost': transition entry 1: 'when': unknown value 'ghost'",
+        id="budget-transition-entry-with-a-refused-condition",
+    ),
+    pytest.param(
+        "budget_transitions",
+        {"budget.transitions.cost": [{"to": "END", "from": "test"}]},
+        "[budget.transitions]: 'cost': transition entry 1: unknown key 'from'",
+        id="budget-transition-entry-with-an-unknown-key",
+    ),
+    pytest.param(
+        "budget_transitions",
+        {
+            "budget.transitions.cost": "summary",
+            "nodes.approve-more.transitions.reject": "END",
+            "nodes.test.budget.transitions.visits": "END",
+            "nodes.acceptance": {
+                "map": ["summary"],
+                "resolve": "all",
+                "transitions": {"pass": "END", "fail": "END"},
+            },
+            "nodes.summary": {"command": "true"},
+        },
+        "[budget.transitions]: 'cost': transition target 'summary' is fanned out by map node 'acceptance'",
+        id="budget-transition-to-a-fanned-out-node",
+    ),
+    pytest.param(
+        "budget_transitions",
+        {"budget.transitions": 1},
+        "[budget]: 'transitions' must be a table",
+        id="scalar-budget-transitions",
+    ),
+    pytest.param(
+        "budget_transitions",
+        {"budget.transitions.cost": 1},
+        "[budget.transitions]: 'cost' must be a target string or a non-empty list of transition entries",
+        id="scalar-budget-transition",
+    ),
+    pytest.param(
+        "budget_transitions",
+        {"budget.transitions.cost": "summary"},
+        "node 'approve-more': 'transitions.accept': only the target of a budget transition can"
+        " transition to 'CONTINUE'",
+        id="continue-without-a-budget-transition",
+    ),
+    pytest.param(
+        "budget_transitions",
+        {"nodes.implement.transitions.pass": "approve-more"},
+        "node 'implement': 'transitions.pass': node 'approve-more' transitions to 'CONTINUE', so"
+        " only a budget transition can target it",
+        id="outcome-to-a-node-that-names-continue",
+    ),
+    pytest.param(
+        "budget_transitions",
+        {
+            "nodes.acceptance": {
+                "gate": "Ok?",
+                "transitions": {"accept": "approve-more", "reject": "END"},
+            }
+        },
+        "node 'acceptance': 'transitions.accept': node 'approve-more' transitions to 'CONTINUE', so"
+        " only a budget transition can target it",
+        id="decision-to-a-node-that-names-continue",
+    ),
+    pytest.param(
+        "budget_transitions",
+        {"start": "approve-more"},
+        "start node 'approve-more' transitions to 'CONTINUE'",
+        id="start-node-that-names-continue",
+    ),
+    pytest.param(
+        "minimal",
+        {"start": "CONTINUE", "nodes": {"CONTINUE": {"command": "true"}}},
+        "node 'CONTINUE': 'CONTINUE' is reserved and cannot name a node",
+        id="continue-as-node-name",
+    ),
+    pytest.param(
+        "agents",
+        {"nodes.plan.outcomes": ["CONTINUE"]},
+        "node 'plan': 'CONTINUE' is reserved and cannot name an outcome",
+        id="continue-as-outcome-name",
+    ),
 ]
 
 
@@ -2468,12 +2806,47 @@ def test_invalid_workflow_names_node_and_rule(
     assert str(excinfo.value) == f"{name}: {message}"
 
 
-def test_a_node_with_a_reset_outcome_loads_with_its_limits(project: Path) -> None:
-    write_workflow(project, "spin_with_reset")
-    assert load_workflow("spin_with_reset", project)["nodes"]["spin"]["limits"] == {
+def test_a_node_with_a_visit_budget_loads_its_visits_and_its_budget_transition(
+    project: Path,
+) -> None:
+    write_workflow(project, "spin")
+    assert load_workflow("spin", project)["nodes"]["spin"]["budget"] == {
         "visits": 2,
-        "reset": "fail",
+        "transitions": {"visits": "END"},
     }
+
+
+def test_an_agent_node_with_the_outcome_limit_and_its_transition_loads(project: Path) -> None:
+    write_workflow(
+        project,
+        "rework",
+        {
+            "nodes.plan.outcomes": ["done", "LIMIT"],
+            "nodes.plan.transitions": {"done": "END", "LIMIT": "END"},
+        },
+    )
+    write_agent(project, "planner", PLANNER_DEFINITION)
+    node_definition = load_workflow("rework", project)["nodes"]["plan"]
+    assert node_definition["outcomes"] == ["done", "LIMIT"]
+    assert node_definition["transitions"] == {"done": "END", "LIMIT": "END"}
+
+
+def test_a_condition_compares_a_visit_count_with_a_visit_budget(project: Path) -> None:
+    write_workflow(
+        project,
+        "value_names",
+        {
+            "nodes.check.transitions.pass": [
+                {"when": "check.visits < check.budget.visits", "to": "checks"},
+                {"to": "END"},
+            ]
+        },
+    )
+    transition = load_workflow("value_names", project)["nodes"]["check"]["transitions"]["pass"]
+    assert isinstance(transition, list)
+    assert [astuple(comparison) for comparison in transition[0].comparisons] == [
+        ("check.visits", "<", "check.budget.visits")
+    ]
 
 
 @pytest.mark.parametrize(

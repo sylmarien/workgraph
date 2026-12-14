@@ -5,7 +5,7 @@ import operator
 import os
 import re
 import tomllib
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, NoReturn, NotRequired, Required, TypedDict, cast
@@ -23,9 +23,9 @@ from workgraph.validation import (
 )
 
 END = "END"
-LIMIT = "LIMIT"
 ESCALATE = "ESCALATE"
-_RESERVED_NAMES = frozenset({END, LIMIT, ESCALATE})
+CONTINUE = "CONTINUE"
+_RESERVED_NAMES = frozenset({END, ESCALATE, CONTINUE})
 COMPARISON_OPERATORS = {"<": operator.lt, "<=": operator.le, ">": operator.gt, ">=": operator.ge}
 _AGENT_SETTINGS = ("harness", "model", "effort", "arguments", "resume_arguments")
 _NODE_KINDS = ("agent", "command", "script", "map", "gate")
@@ -66,13 +66,14 @@ _NODE_SHAPES = {
     "store": ASCII_NAME_SHAPE,
     "read": SLOT_LIST_SHAPE,
     "transitions": "a table",
-    "limits": "a table",
+    "budget": "a table",
     "resolve": "a string",
     "harness": "a string",
     **_HARNESS_TABLE_SHAPES,
     "access": ACCESS_SHAPE,
 }
-_LIMITS_SHAPES = {"visits": "an integer of at least 1", "reset": "a string"}
+_NODE_BUDGET_SHAPES = {"visits": "an integer of at least 1", "transitions": "a table"}
+_NODE_BUDGET_TRANSITION_SHAPES = {"visits": TRANSITION_SHAPE}
 # The operations of a transition entry, in the order in which workgraph applies them.
 _VALUE_CHANGE_OPERATIONS = ("add", "sub", "set")
 _TRANSITION_ENTRY_SHAPES = {
@@ -114,11 +115,11 @@ class _AgentSettings(_HarnessTable, total=False):
     access: list[str]
 
 
-class _NodeLimits(TypedDict, total=False):
-    """The limits table of a node."""
+class _NodeBudget(TypedDict, total=False):
+    """The budget table of a node: its visit budget and its budget transition."""
 
     visits: int
-    reset: str
+    transitions: dict[str, "str | list[TransitionEntry]"]
 
 
 class _Budget(TypedDict, total=False):
@@ -130,7 +131,7 @@ class _Budget(TypedDict, total=False):
 
 
 class NodeDefinition(_AgentSettings, total=False):
-    """A node as load_workflow returns it: every node holds transitions and limits."""
+    """A node as load_workflow returns it: every node holds transitions and budget."""
 
     agent: str
     command: str
@@ -143,12 +144,12 @@ class NodeDefinition(_AgentSettings, total=False):
     read: list[str]
     resolve: str
     transitions: Required[dict[str, "str | list[TransitionEntry]"]]
-    limits: Required[_NodeLimits]
+    budget: Required[_NodeBudget]
 
 
 @dataclass(frozen=True)
 class ValueChange:
-    """One add, sub, or set of a limit, a variable, or a visit count."""
+    """One add, sub, or set of a limit, a variable, a visit count, or a visit budget."""
 
     operation: str
     name: str
@@ -182,6 +183,7 @@ class WorkflowDefinition(TypedDict):
     defaults: _Defaults
     nodes: dict[str, NodeDefinition]
     budget: _Budget
+    budget_transitions: dict[str, "str | list[TransitionEntry]"]
     variables: dict[str, float]
     path: str
 
@@ -200,10 +202,11 @@ def load_workflow(workflow_name: str, target_directory: Path) -> WorkflowDefinit
     _resolve_script_paths(workflow_name, workflow["nodes"], target_directory)
     workflow.setdefault("defaults", {})
     workflow.setdefault("budget", {})
+    workflow.setdefault("budget_transitions", {})
     workflow.setdefault("variables", {})
     workflow["path"] = str(path.absolute())
     for node_definition in workflow["nodes"].values():
-        node_definition.setdefault("limits", {})
+        node_definition.setdefault("budget", {})
         node_definition.setdefault("transitions", {})
     workflow_definition = cast(WorkflowDefinition, workflow)
     _build_transition_entries(workflow_name, workflow_definition)
@@ -213,26 +216,52 @@ def load_workflow(workflow_name: str, target_directory: Path) -> WorkflowDefinit
 def _build_transition_entries(workflow_name: str, workflow: WorkflowDefinition) -> None:
     """Replace each transition list of tables with a list of transition entries."""
     for node_name, node_definition in workflow["nodes"].items():
-        for transition_key, transition in node_definition["transitions"].items():
-            if isinstance(transition, str):
-                continue
-            transition_entries = []
-            entry_tables = cast(list[dict[str, Any]], transition)
-            for entry_number, entry_table in enumerate(entry_tables, start=1):
-                entry_prefix = (
-                    f"{workflow_name}: node '{node_name}': 'transitions.{transition_key}':"
-                    f" transition entry {entry_number}: "
-                )
-                condition = entry_table.get("when")
-                try:
-                    comparisons = () if condition is None else _parse_condition(workflow, condition)
-                except ValueError as error:
-                    raise WorkflowError(f"{entry_prefix}'when': {error}") from error
-                value_changes = _build_value_changes(entry_prefix, workflow, entry_table)
-                transition_entries.append(
-                    TransitionEntry(entry_table["to"], condition, comparisons, value_changes)
-                )
-            node_definition["transitions"][transition_key] = transition_entries
+        node_prefix = f"{workflow_name}: node '{node_name}': "
+        _build_transition_table(
+            f"{node_prefix}'transitions.", workflow, node_definition["transitions"]
+        )
+        _build_transition_table(
+            f"{node_prefix}'budget.transitions.",
+            workflow,
+            node_definition["budget"].get("transitions", {}),
+        )
+    _build_transition_table(
+        f"{workflow_name}: [budget.transitions]: '", workflow, workflow["budget_transitions"]
+    )
+
+
+def _build_transition_table(
+    key_prefix: str,
+    workflow: WorkflowDefinition,
+    transitions: dict[str, str | list[TransitionEntry]],
+) -> None:
+    """Replace each transition list of the table; key_prefix starts the quoted key of a message."""
+    for transition_key, transition in transitions.items():
+        transitions[transition_key] = _build_transition(
+            f"{key_prefix}{transition_key}': ", workflow, transition
+        )
+
+
+def _build_transition(
+    message_prefix: str, workflow: WorkflowDefinition, transition: str | list[TransitionEntry]
+) -> str | list[TransitionEntry]:
+    """Return a target string as it is, and a list of tables as a list of transition entries."""
+    if isinstance(transition, str):
+        return transition
+    transition_entries = []
+    entry_tables = cast(list[dict[str, Any]], transition)
+    for entry_number, entry_table in enumerate(entry_tables, start=1):
+        entry_prefix = f"{message_prefix}transition entry {entry_number}: "
+        condition = entry_table.get("when")
+        try:
+            comparisons = () if condition is None else _parse_condition(workflow, condition)
+        except ValueError as error:
+            raise WorkflowError(f"{entry_prefix}'when': {error}") from error
+        value_changes = _build_value_changes(entry_prefix, workflow, entry_table)
+        transition_entries.append(
+            TransitionEntry(entry_table["to"], condition, comparisons, value_changes)
+        )
+    return transition_entries
 
 
 def _build_value_changes(
@@ -298,7 +327,7 @@ def _parse_comparison(
     if operator_token not in COMPARISON_OPERATORS:
         raise ValueError(f"'{operator_token}': expected '<', '<=', '>', or '>='")
     threshold: float | str = threshold_token
-    if split_value_name(threshold_token)[0] == "budget":
+    if split_value_name(threshold_token)[0] in ("budget", "visit_budgets"):
         if _find_value_kind(workflow, threshold_token) != value_kind:
             raise ValueError(
                 f"'{threshold_token}': this limit does not compare with '{value_name}'"
@@ -322,7 +351,7 @@ def _find_compared_value_kind(workflow: WorkflowDefinition, value_name: str) -> 
             raise ValueError(f"'{value_name}': {error}") from error
     if (
         value_name in workflow["variables"]
-        or table_name == "budget"
+        or table_name in ("budget", "visit_budgets")
         or _DURATION_PATTERN.fullmatch(value_name)
     ):
         raise ValueError(f"'{value_name}': a threshold cannot stand on the left side")
@@ -420,10 +449,13 @@ def parse_value_change(
 def split_value_name(value_name: str) -> tuple[str | None, str]:
     """Return the table of the run state that holds the value of the name, and its key there.
 
-    The table is visits, budget, or variables. A spent amount has no table, and its name is its key.
+    The table is visit_budgets, visits, budget, or variables. A spent amount has no table, and its
+    name is its key.
     """
     if value_name in SPENT_AMOUNT_NAMES:
         return None, value_name
+    if value_name.endswith(".budget.visits"):
+        return "visit_budgets", value_name.removesuffix(".budget.visits")
     if value_name.endswith(".visits"):
         return "visits", value_name.removesuffix(".visits")
     if value_name.startswith("budget."):
@@ -434,6 +466,11 @@ def split_value_name(value_name: str) -> tuple[str | None, str]:
 def _find_value_kind(workflow: WorkflowDefinition, name: str) -> str:
     """Return the kind of the value that the name denotes: visits, cost, time, or variable."""
     table_name, key = split_value_name(name)
+    if table_name == "visit_budgets":
+        node_definition = workflow["nodes"].get(key)
+        if node_definition is None or "visits" not in node_definition["budget"]:
+            raise ValueError(f"the workflow declares no visit budget '{name}'")
+        return "visits"
     if table_name == "visits":
         node_name = key
         if node_name not in workflow["nodes"]:
@@ -523,13 +560,32 @@ def render_mermaid(workflow: WorkflowDefinition) -> str:
         for fanned_out_node in node_definition.get("map", []):
             lines.append(f"    {node_name} --> {fanned_out_node}")
         for outcome, transition in node_definition["transitions"].items():
-            if isinstance(transition, str):
-                lines.append(f"    {node_name} -->|{outcome}| {transition}")
-                continue
-            for transition_entry in transition:
-                label = transition_entry.condition or "otherwise"
-                lines.append(f"    {node_name} -->|{outcome}: {label}| {transition_entry.target}")
+            lines += _render_edges(f"{node_name} -->", outcome, transition)
+        for budget_key, transition in node_definition["budget"].get("transitions", {}).items():
+            lines += _render_edges(f"{node_name} -.->", f"budget.{budget_key}", transition)
+    for limit_key, transition in workflow["budget_transitions"].items():
+        budget_name = f"budget.{limit_key}"
+        budget_box_id = budget_name
+        # A node may bear the name of the budget, so the box takes an id that no node has.
+        while budget_box_id in workflow["nodes"]:
+            budget_box_id += "_"
+        if budget_box_id != budget_name:
+            lines.append(f'    {budget_box_id}["{budget_name}"]')
+        lines += _render_edges(f"{budget_box_id} -.->", None, transition)
     return "\n".join(lines)
+
+
+def _render_edges(
+    edge_start: str, label: str | None, transition: str | list[TransitionEntry]
+) -> list[str]:
+    """Return one mermaid line per target of a transition, with the label and the condition."""
+    if isinstance(transition, str):
+        return [f"    {edge_start}{'' if label is None else f'|{label}|'} {transition}"]
+    label_prefix = "" if label is None else f"{label}: "
+    return [
+        f"    {edge_start}|{label_prefix}{entry.condition or 'otherwise'}| {entry.target}"
+        for entry in transition
+    ]
 
 
 def list_levels(target_directory: Path) -> list[tuple[str, Path]]:
@@ -629,20 +685,23 @@ def _validate_shapes(workflow_name: str, workflow: dict[str, Any]) -> None:
             _HARNESS_TABLE_SHAPES,
             error_type=WorkflowError,
         )
+    budget = workflow.get("budget")
+    if isinstance(budget, dict) and "transitions" in budget:
+        workflow["budget_transitions"] = budget.pop("transitions")
+        _validate_budget_transition_shapes(prefix, workflow["budget_transitions"])
     if "budget" in workflow:
         workflow["budget"] = _validate_budget(workflow_name, workflow["budget"])
     if "variables" in workflow:
         workflow["variables"] = _validate_variables(workflow_name, workflow["variables"])
     for node_name, node_definition in nodes.items():
         node_prefix = f"{prefix}node '{node_name}': "
+        if "limits" in node_definition:
+            raise WorkflowError(
+                f"{node_prefix}'limits': declare [nodes.{node_name}.budget] visits, and"
+                f" set = {{ {node_name}.visits = 0 }} on the reset outcome"
+            )
         validate_table(node_prefix, node_definition, _NODE_SHAPES, error_type=WorkflowError)
-        validate_table(
-            node_prefix,
-            node_definition.get("limits", {}),
-            _LIMITS_SHAPES,
-            "limits.",
-            error_type=WorkflowError,
-        )
+        _validate_node_budget_shapes(node_prefix, node_definition.get("budget", {}))
         transitions = node_definition.get("transitions", {})
         validate_table(
             node_prefix,
@@ -652,15 +711,50 @@ def _validate_shapes(workflow_name: str, workflow: dict[str, Any]) -> None:
             error_type=WorkflowError,
         )
         for transition_key, transition in transitions.items():
-            entry_tables = transition if isinstance(transition, list) else []
-            for entry_number, entry_table in enumerate(entry_tables, start=1):
-                validate_table(
-                    f"{node_prefix}'transitions.{transition_key}':"
-                    f" transition entry {entry_number}: ",
-                    entry_table,
-                    _TRANSITION_ENTRY_SHAPES,
-                    error_type=WorkflowError,
-                )
+            _validate_entry_shapes(f"{node_prefix}'transitions.{transition_key}': ", transition)
+
+
+def _validate_node_budget_shapes(node_prefix: str, node_budget: dict[str, Any]) -> None:
+    """Check the key set and the shapes of [nodes.<node>.budget] and of its transitions."""
+    validate_table(
+        node_prefix, node_budget, _NODE_BUDGET_SHAPES, "budget.", error_type=WorkflowError
+    )
+    transitions = node_budget.get("transitions", {})
+    validate_table(
+        node_prefix,
+        transitions,
+        _NODE_BUDGET_TRANSITION_SHAPES,
+        "budget.transitions.",
+        error_type=WorkflowError,
+    )
+    for budget_key, transition in transitions.items():
+        _validate_entry_shapes(f"{node_prefix}'budget.transitions.{budget_key}': ", transition)
+
+
+def _validate_budget_transition_shapes(prefix: str, budget_transitions: object) -> None:
+    """Check the key set and the shapes of [budget.transitions]."""
+    if not isinstance(budget_transitions, dict):
+        raise WorkflowError(f"{prefix}[budget]: 'transitions' must be a table")
+    validate_table(
+        f"{prefix}[budget.transitions]: ",
+        budget_transitions,
+        dict.fromkeys(_BUDGET_KEYS, TRANSITION_SHAPE),
+        error_type=WorkflowError,
+    )
+    for limit_key, transition in budget_transitions.items():
+        _validate_entry_shapes(f"{prefix}[budget.transitions]: '{limit_key}': ", transition)
+
+
+def _validate_entry_shapes(message_prefix: str, transition: object) -> None:
+    """Check the key set and the shapes of each transition entry of a transition."""
+    entry_tables = transition if isinstance(transition, list) else []
+    for entry_number, entry_table in enumerate(entry_tables, start=1):
+        validate_table(
+            f"{message_prefix}transition entry {entry_number}: ",
+            entry_table,
+            _TRANSITION_ENTRY_SHAPES,
+            error_type=WorkflowError,
+        )
 
 
 def _validate_agent_definitions(
@@ -718,7 +812,104 @@ def _validate_workflow(workflow_name: str, workflow: dict[str, Any]) -> None:
     defaults = workflow.get("defaults", {})
     for node_name, node_definition in nodes.items():
         _validate_node(workflow_name, nodes, defaults, fanned_out_by, node_name, node_definition)
+    _validate_budget_transitions(workflow_name, workflow, fanned_out_by)
+    _validate_continue_targets(workflow_name, workflow)
     _validate_slots(workflow_name, nodes)
+
+
+def _validate_budget_transitions(
+    workflow_name: str, workflow: dict[str, Any], fanned_out_by: dict[str, str]
+) -> None:
+    """Check that each budget transition of [budget.transitions] has its limit and a valid target."""
+
+    def fail(rule: str) -> NoReturn:
+        raise WorkflowError(f"{workflow_name}: {rule}")
+
+    for limit_key, transition in workflow.get("budget_transitions", {}).items():
+        message_prefix = f"[budget.transitions]: '{limit_key}': "
+        if limit_key not in workflow.get("budget", {}):
+            fail(f"{message_prefix}the workflow declares no limit 'budget.{limit_key}'")
+        _validate_budget_transition(
+            message_prefix, transition, workflow["nodes"], fanned_out_by, fail
+        )
+
+
+def _validate_budget_transition(
+    message_prefix: str,
+    transition: str | list[dict[str, str]],
+    nodes: dict[str, NodeDefinition],
+    fanned_out_by: dict[str, str],
+    fail: Callable[[str], NoReturn],
+) -> None:
+    """Check the transition entries and the targets of one budget transition."""
+    targets = (
+        [(message_prefix, transition)]
+        if isinstance(transition, str)
+        else _check_transition_entries(message_prefix, transition, fail)
+    )
+    for target_prefix, target in targets:
+        if target in (ESCALATE, CONTINUE):
+            fail(f"{target_prefix}a budget transition cannot target '{target}'")
+        _validate_target(target_prefix, target, nodes, fanned_out_by, fail)
+
+
+def _list_transition_targets(transition: str | list[dict[str, str]]) -> list[str]:
+    """Return the target string, or the target of each transition entry."""
+    if isinstance(transition, str):
+        return [transition]
+    return [entry_table["to"] for entry_table in transition]
+
+
+def _collect_budget_transition_targets(workflow: dict[str, Any]) -> set[str]:
+    """Return the targets of every budget transition, those of the visit budgets included."""
+    budget_transitions = [
+        *workflow.get("budget_transitions", {}).values(),
+        *(
+            transition
+            for node_definition in workflow["nodes"].values()
+            for transition in node_definition.get("budget", {}).get("transitions", {}).values()
+        ),
+    ]
+    return {
+        target
+        for transition in budget_transitions
+        for target in _list_transition_targets(transition)
+    }
+
+
+def _validate_continue_targets(workflow_name: str, workflow: dict[str, Any]) -> None:
+    """Check that only a budget transition can enter a node that names CONTINUE."""
+    nodes = workflow["nodes"]
+    node_targets = {
+        node_name: [
+            (transition_key, target)
+            for transition_key, transition in node_definition.get("transitions", {}).items()
+            for target in _list_transition_targets(transition)
+        ]
+        for node_name, node_definition in nodes.items()
+    }
+    continue_nodes = {
+        node_name
+        for node_name, targets in node_targets.items()
+        if any(target == CONTINUE for _, target in targets)
+    }
+    if workflow["start"] in continue_nodes:
+        raise WorkflowError(
+            f"{workflow_name}: start node '{workflow['start']}' transitions to '{CONTINUE}'"
+        )
+    budget_targets = _collect_budget_transition_targets(workflow)
+    for node_name, targets in node_targets.items():
+        for transition_key, target in targets:
+            prefix = f"{workflow_name}: node '{node_name}': 'transitions.{transition_key}': "
+            if target == CONTINUE and node_name not in budget_targets:
+                raise WorkflowError(
+                    f"{prefix}only the target of a budget transition can transition to '{CONTINUE}'"
+                )
+            if target in continue_nodes:
+                raise WorkflowError(
+                    f"{prefix}node '{target}' transitions to '{CONTINUE}', so only a budget"
+                    " transition can target it"
+                )
 
 
 def _validate_slots(workflow_name: str, nodes: dict[str, NodeDefinition]) -> None:
@@ -834,8 +1025,8 @@ def _validate_non_agent_node(
             fail(f"a {kind} node cannot declare '{setting}'")
     if kind == "map" and node_definition.get("resolve") not in ("any", "all"):
         fail("'resolve' must be 'any' or 'all'")
-    if kind == "gate" and "limits" in node_definition:
-        fail("a gate node cannot declare 'limits'")
+    if kind == "gate" and "budget" in node_definition:
+        fail("a gate node cannot declare 'budget'")
     return ["accept", "reject"] if kind == "gate" else ["pass", "fail"]
 
 
@@ -869,9 +1060,9 @@ def _validate_fanned_out_node(
     outcomes: list[str],
     fail: Callable[[str], NoReturn],
 ) -> None:
-    """Check the limits, the pass outcome, and the transitions of a fanned-out node."""
-    if "limits" in node_definition:
-        fail("a fanned-out node cannot declare 'limits'")
+    """Check the budget, the pass outcome, and the transitions of a fanned-out node."""
+    if "budget" in node_definition:
+        fail("a fanned-out node cannot declare 'budget'")
     if "pass" not in outcomes:
         fail("a fanned-out node must have 'pass' in its outcomes")
     for outcome, target in node_definition.get("transitions", {}).items():
@@ -881,54 +1072,66 @@ def _validate_fanned_out_node(
             fail(f"'transitions.{outcome}': a fanned-out node can transition only to '{ESCALATE}'")
 
 
-def _validate_reset_and_transitions(
+def _validate_transitions(
     node_definition: NodeDefinition,
     outcomes: list[str],
     nodes: dict[str, NodeDefinition],
     fanned_out_by: dict[str, str],
     fail: Callable[[str], NoReturn],
 ) -> None:
-    """Check the reset outcome and the transitions of a node that is not fanned out."""
-    limits = node_definition.get("limits", {})
-    if "reset" in limits:
-        if "visits" not in limits:
-            fail("'reset' requires 'visits' in the same limits table")
-        if limits["reset"] not in outcomes:
-            fail(f"reset outcome '{limits['reset']}' is not an outcome of the node")
+    """Check the transitions and the budget transition of a node that is not fanned out."""
     transitions = node_definition.get("transitions", {})
     for outcome in outcomes:
         if outcome not in transitions:
             fail(f"missing a transition for outcome '{outcome}'")
     for transition_key, transition in transitions.items():
-        if transition_key != LIMIT and transition_key not in outcomes:
+        if transition_key not in outcomes:
             fail(f"transition key '{transition_key}' is not an outcome of the node")
         if isinstance(transition, str):
-            if transition == ESCALATE and transition_key == LIMIT:
-                fail(
-                    f"'transitions.LIMIT': a LIMIT transition cannot target '{ESCALATE}';"
-                    " omit it to escalate at the visit limit"
-                )
             if transition == ESCALATE and "gate" in node_definition:
                 fail(
                     f"'transitions.{transition_key}': a gate node cannot transition to '{ESCALATE}'"
                 )
             _validate_target("", transition, nodes, fanned_out_by, fail)
             continue
-        if transition_key == LIMIT:
-            fail("'transitions.LIMIT' must be a target string")
-        entry_tables = cast(list[dict[str, str]], transition)
-        for entry_number, entry_table in enumerate(entry_tables, start=1):
-            entry_prefix = f"'transitions.{transition_key}': transition entry {entry_number}: "
-            if "to" not in entry_table:
-                fail(f"{entry_prefix}missing 'to'")
-            is_last_entry = entry_number == len(entry_tables)
-            if not is_last_entry and "when" not in entry_table:
-                fail(f"{entry_prefix}every transition entry but the last holds 'when'")
-            if is_last_entry and "when" in entry_table:
-                fail(f"{entry_prefix}the last transition entry holds no 'when'")
-            if entry_table["to"] == ESCALATE and "gate" in node_definition:
+        for entry_prefix, target in _check_transition_entries(
+            f"'transitions.{transition_key}': ",
+            cast(list[dict[str, str]], transition),
+            fail,
+        ):
+            if target == ESCALATE and "gate" in node_definition:
                 fail(f"{entry_prefix}a gate node cannot transition to '{ESCALATE}'")
-            _validate_target(entry_prefix, entry_table["to"], nodes, fanned_out_by, fail)
+            _validate_target(entry_prefix, target, nodes, fanned_out_by, fail)
+    node_budget = node_definition.get("budget", {})
+    for budget_key, transition in node_budget.get("transitions", {}).items():
+        message_prefix = f"'budget.transitions.{budget_key}': "
+        if budget_key not in node_budget:
+            fail(f"{message_prefix}the node declares no visit budget")
+        _validate_budget_transition(
+            message_prefix,
+            cast(str | list[dict[str, str]], transition),
+            nodes,
+            fanned_out_by,
+            fail,
+        )
+
+
+def _check_transition_entries(
+    message_prefix: str,
+    entry_tables: list[dict[str, str]],
+    fail: Callable[[str], NoReturn],
+) -> Iterator[tuple[str, str]]:
+    """Check 'to' and 'when' of each transition entry and yield its message prefix and target."""
+    for entry_number, entry_table in enumerate(entry_tables, start=1):
+        entry_prefix = f"{message_prefix}transition entry {entry_number}: "
+        if "to" not in entry_table:
+            fail(f"{entry_prefix}missing 'to'")
+        is_last_entry = entry_number == len(entry_tables)
+        if not is_last_entry and "when" not in entry_table:
+            fail(f"{entry_prefix}every transition entry but the last holds 'when'")
+        if is_last_entry and "when" in entry_table:
+            fail(f"{entry_prefix}the last transition entry holds no 'when'")
+        yield entry_prefix, entry_table["to"]
 
 
 def _validate_target(
@@ -938,8 +1141,8 @@ def _validate_target(
     fanned_out_by: dict[str, str],
     fail: Callable[[str], NoReturn],
 ) -> None:
-    """Check that a target is END, ESCALATE, or a node that no map node fans out."""
-    if target not in (END, ESCALATE) and target not in nodes:
+    """Check that a target is END, ESCALATE, CONTINUE, or a node that no map node fans out."""
+    if target not in (END, ESCALATE, CONTINUE) and target not in nodes:
         fail(f"{message_prefix}transition target '{target}' does not exist")
     if target in fanned_out_by:
         fail(
@@ -968,7 +1171,9 @@ def _validate_node(
         outcomes = _validate_non_agent_node(node_definition, fail)
     else:
         outcomes = _validate_agent_node(node_definition, defaults, fail)
+    if "LIMIT" in node_definition.get("transitions", {}) and "LIMIT" not in outcomes:
+        fail(f"'transitions.LIMIT': declare [nodes.{node_name}.budget.transitions] visits")
     if node_name in fanned_out_by:
         _validate_fanned_out_node(node_definition, outcomes, fail)
         return
-    _validate_reset_and_transitions(node_definition, outcomes, nodes, fanned_out_by, fail)
+    _validate_transitions(node_definition, outcomes, nodes, fanned_out_by, fail)

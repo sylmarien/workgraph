@@ -54,6 +54,7 @@ from tests.util.workflow_files import (
 )
 from workgraph.harness.harness import NodeFailure
 from workgraph.run import (
+    BudgetStop,
     DecisionError,
     NothingToResume,
     Park,
@@ -1248,7 +1249,7 @@ def test_fanned_out_agent_nodes_resume_their_own_agent_sessions(
     assert read_project_state(project)["sessions"] == {"lint": "lint-2", "review": "review-2"}
 
 
-def test_a_resumed_spawn_cut_at_the_hard_time_limit_fails_the_node(
+def test_a_resumed_spawn_killed_at_the_hard_time_limit_gives_the_budget_stop(
     project: Path, fake_claude: None, capsys: pytest.CaptureFixture[str]
 ) -> None:
     write_workflow(project, "rework_hard_limit")
@@ -1261,10 +1262,12 @@ def test_a_resumed_spawn_cut_at_the_hard_time_limit_fails_the_node(
         handoff=["plan", "Again."],
     )
     queue_responses(project, "SLEEP10")
-    with pytest.raises(NodeFailure) as raised:
+    with pytest.raises(BudgetStop) as raised:
         resume_run(project)
-    assert str(raised.value) == "node 'plan': hard time limit of 0.3 s reached"
-    assert mask_durations(capsys.readouterr().out) == "plan: failure\nfailure at plan · spent Ns\n"
+    assert str(raised.value) == "node 'plan': budget.time_hard of 0.3 s reached"
+    assert mask_durations(capsys.readouterr().out) == (
+        "plan: failure\nplan: budget\nbudget at plan · spent Ns\n"
+    )
     assert read_resumed_sessions(project) == ["plan-1"]
     assert read_project_journal_events(project, "fallback") == []
     assert find_event(project, "plan#1", "end")["session"] == "plan-1"
@@ -1627,7 +1630,7 @@ def test_a_cut_fanned_out_node_run_is_resumed_from_the_agent_session_it_resumed(
     assert find_event(project, "lint#3", "start")["session"] == "lint-1"
 
 
-@pytest.mark.parametrize("missing_key", ["budget", "variables"])
+@pytest.mark.parametrize("missing_key", ["budget", "variables", "visit_budgets"])
 def test_resume_refuses_a_run_state_that_predates_the_current_format(
     project: Path, capsys: pytest.CaptureFixture[str], missing_key: str
 ) -> None:

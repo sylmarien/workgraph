@@ -22,11 +22,12 @@ from tests.util.run_records import (
     find_event,
     list_run_records,
     read_node_run_file,
+    read_project_journal_events,
     read_project_state,
 )
 from tests.util.workflow_files import PLANNER_DEFINITION, write_agent, write_workflow
 from workgraph.harness.harness import NodeFailure
-from workgraph.run import Escalation, resume_run, run_workflow
+from workgraph.run import BudgetStop, resume_run, run_workflow
 from workgraph.workflow import load_workflow
 
 BRIEF_BLOCK = "Store brief:\nBrief."
@@ -645,6 +646,7 @@ def test_map_all_passes_when_every_fanned_out_node_passes(
         "visits": {"checks": 1},
         "budget": {},
         "variables": {},
+        "visit_budgets": {},
         "node_runs": {"checks": 1, "lint": 1, "typecheck": 1},
         "spent_time": ANY_SPENT_SECONDS,
         "spent_cost": 0,
@@ -787,7 +789,7 @@ def test_map_fanned_out_failure_counts_as_fail_and_never_stops_the_run(
     )
 
 
-def test_map_visit_limit_takes_the_limit_transition(
+def test_a_map_node_run_that_reaches_its_visit_budget_takes_its_budget_transition(
     project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     write_workflow(project, "fan_loop")
@@ -804,17 +806,21 @@ def test_map_visit_limit_takes_the_limit_transition(
     ]
     assert captured.err == ""
     assert read_project_state()["visits"] == {"checks": 2}
+    [budget_event] = read_project_journal_events(Path(), "budget")
+    assert (budget_event["node"], budget_event["budget"], budget_event["target"]) == (
+        "checks",
+        "checks.budget.visits",
+        "END",
+    )
 
 
 def test_resume_reruns_the_entire_fan_out(
     project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    write_workflow(project, "fan_loop", {"nodes.checks.transitions.LIMIT": None})
-    with pytest.raises(Escalation) as raised_error:
+    write_workflow(project, "fan_loop", {"nodes.checks.budget.transitions": None})
+    with pytest.raises(BudgetStop) as raised_error:
         start_run("fan_loop", "input", project)
-    assert str(raised_error.value) == (
-        "node 'checks' reached its visit limit of 2 and has no LIMIT transition"
-    )
+    assert str(raised_error.value) == "node 'checks': checks.budget.visits of 2 reached"
     captured = capsys.readouterr()
     assert list_progress_lines(captured.out) == [
         "checks/lint: pass",
@@ -823,20 +829,20 @@ def test_resume_reruns_the_entire_fan_out(
         "checks/lint: pass",
         "checks/typecheck: pass",
         "checks: pass",
-        "escalation at checks · spent Ns",
+        "checks: budget",
+        "budget at checks · spent Ns",
     ]
     assert captured.err == ""
-    with pytest.raises(Escalation) as raised_error:
-        resume_run(project)
-    assert str(raised_error.value) == (
-        "node 'checks' reached its visit limit of 2 and has no LIMIT transition"
-    )
+    with pytest.raises(BudgetStop) as raised_error:
+        resume_run(project, value_changes=[("add", "checks.budget.visits", "1")])
+    assert str(raised_error.value) == "node 'checks': checks.budget.visits of 3 reached"
     captured = capsys.readouterr()
     assert list_progress_lines(captured.out) == [
         "checks/lint: pass",
         "checks/typecheck: pass",
         "checks: pass",
-        "escalation at checks · spent Ns",
+        "checks: budget",
+        "budget at checks · spent Ns",
     ]
     assert captured.err == ""
     assert read_project_state()["visits"] == {"checks": 3}

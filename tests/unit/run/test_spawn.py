@@ -111,9 +111,9 @@ LOOP_RUN_RECORD_FILES = [
 SPAWN_FAILURE_MESSAGE = (
     "node 'check': spawn failure: [Errno 2] No such file or directory: 'workgraph-no-such-cmd'"
 )
-ESCALATION_MESSAGE = "node 'spin' reached its visit limit of 2 and has no LIMIT transition"
-SOFT_LIMIT_MESSAGE = "node 'wait': soft time limit of 0.1 s reached"
-COST_LIMIT_MESSAGE = "node 'build': cost limit of 1 USD reached"
+ESCALATION_MESSAGE = "node 'spin': outcome 'pass' routes to ESCALATE"
+SOFT_LIMIT_MESSAGE = "node 'wait': budget.time_soft of 0.1 s reached"
+COST_LIMIT_MESSAGE = "node 'plan': budget.cost of 1 USD reached"
 FIXIT_FAILURE_MESSAGE = (
     "node 'check': spawn failure: [Errno 2] No such file or directory: './fixit'"
 )
@@ -712,10 +712,10 @@ def test_run_journals_every_node_run_and_the_stop(
         ),
         pytest.param(
             "spin",
-            {"nodes.spin.transitions.LIMIT": None},
+            {"nodes.spin.transitions.pass": "ESCALATE"},
             pytest.raises(Escalation),
             ESCALATION_MESSAGE,
-            "spin: pass\nspin: pass\nescalation at spin · spent Ns\n",
+            "spin: pass\nescalation at spin · spent Ns\n",
             build_stop_event("escalation", "spin", message=ESCALATION_MESSAGE),
             id="escalation",
         ),
@@ -1083,7 +1083,7 @@ def test_fanned_out_ends_carry_map_and_no_spent_amounts_and_a_gate_parks(
     assert list_file_names(RUN_STATE_DIR) == ["state.json"]
 
 
-def test_limit_diversion_journals_a_limit_event(
+def test_a_budget_transition_journals_a_budget_event(
     project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     write_workflow(project, "spin")
@@ -1094,7 +1094,7 @@ def test_limit_diversion_journals_a_limit_event(
         "",
     )
     assert read_journal_events()[5:] == [
-        {"event": "limit", "node": "spin", "target": "END"},
+        {"event": "budget", "node": "spin", "budget": "spin.budget.visits", "target": "END"},
         build_stop_event("end", "spin"),
     ]
 
@@ -2466,6 +2466,7 @@ def test_a_reader_sees_the_previous_state_until_the_run_replaces_it(
         "visits": {},
         "budget": {},
         "variables": {},
+        "visit_budgets": {},
         "run_record": str(run_record),
     }
     state_after_check = {
@@ -2514,6 +2515,7 @@ def test_a_failed_replace_keeps_the_previous_state_and_leaves_no_temporary_file(
         "visits": {},
         "budget": {},
         "variables": {},
+        "visit_budgets": {},
         "run_record": str(run_record),
     }
     assert list_file_names(RUN_STATE_DIR) == ["state.json"]

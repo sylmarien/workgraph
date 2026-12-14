@@ -33,7 +33,7 @@ _GLYPH_RESUMED = "↻"
 _GLYPH_PASS = "✓"
 _GLYPH_FAIL = "✗"
 _GLYPH_GATE = "⬡"
-_GLYPH_LIMIT = "┆"
+_GLYPH_BUDGET = "┆"
 _GLYPH_WARN = "⚠"
 
 
@@ -64,7 +64,7 @@ class _NodeRun:
         return self.end_time is None and not self.cut
 
 
-# The chain in journal order: node runs, and the limit, stop, and resume events.
+# The chain in journal order: node runs, and the budget, stop, and resume events.
 _ChainEntry = _NodeRun | Event
 
 
@@ -179,7 +179,7 @@ def _build_chain(record: RunRecord) -> list[_ChainEntry]:
                 runs_by_name[event["node"]].fell_back = True
             case "outcome_request":
                 runs_by_name[event["node"]].made_outcome_request = True
-            case "limit" | "stop" | "resume":
+            case "budget" | "stop" | "resume":
                 chain.append(event)
     return chain
 
@@ -267,8 +267,10 @@ def _render_chain(
     for index, entry in enumerate(chain):
         if isinstance(entry, _NodeRun):
             rows += _render_node_run(record, entry, now, pulse, name_width)
-        elif entry["event"] == "limit":
-            rows.append(_Row(Text(f"{_GLYPH_LIMIT} {entry['node']} → LIMIT", "yellow")))
+        elif entry["event"] == "budget":
+            rows.append(
+                _Row(Text(f"{_GLYPH_BUDGET} {entry['node']} → {entry['budget']}", "yellow"))
+            )
         elif entry["event"] == "stop":
             following_entry = chain[index + 1] if index + 1 < len(chain) else None
             rows.append(_render_stop(entry, following_entry, name_width))

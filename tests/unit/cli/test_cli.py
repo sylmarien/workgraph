@@ -208,12 +208,12 @@ def test_resume_help_lists_the_add_sub_and_set_options(
         "  --decision {accept,reject}\n"
         "                        Decision for the gate the run parked at.\n"
         "  --feedback FEEDBACK   Feedback delivered with a reject.\n"
-        "  --add NAME=AMOUNT     Add to a limit, a variable, or a visit count:\n"
-        "                        <name>=<amount>.\n"
-        "  --sub NAME=AMOUNT     Subtract from a limit, a variable, or a visit count:\n"
-        "                        <name>=<amount>.\n"
-        "  --set NAME=AMOUNT     Set a limit, a variable, or a visit count:\n"
-        "                        <name>=<amount>.\n"
+        "  --add NAME=AMOUNT     Add to a limit, a variable, a visit count, or a visit\n"
+        "                        budget: <name>=<amount>.\n"
+        "  --sub NAME=AMOUNT     Subtract from a limit, a variable, a visit count, or a\n"
+        "                        visit budget: <name>=<amount>.\n"
+        "  --set NAME=AMOUNT     Set a limit, a variable, a visit count, or a visit\n"
+        "                        budget: <name>=<amount>.\n"
         "  --instruction INSTRUCTION\n"
         "                        Instruction delivered to the node run the resume\n"
         "                        starts.\n"
@@ -400,6 +400,148 @@ def test_viz_renders_a_workflow_with_transition_entries(
     assert main(["viz", "routed_review"]) == 0
     captured = capsys.readouterr()
     assert captured.out == ROUTED_REVIEW_VIZ_OUTPUT
+    assert captured.err == ""
+
+
+BUDGET_TRANSITIONS_VIZ_OUTPUT = """\
+╭────────────────╮      pass        ┌────────────────┐              ┌────────────────┐     ┌────────────────┐    ┌────────────────┐
+(   implement    )◄────────┬───────►│  find-commit   ├───────┬─────►┤      test      ├────►│   acceptance   │    │  budget.cost   │
+╰────────┬───────╯         │        └────────┬───────┘    pass      └────────┬───────┘     └────────┬───────┘    └────────┬───────┘
+         │             fail│                 │               │               ┆                      │                     ┆
+         │                 │                 │               │               ┆                      │                     ┆
+         │                 │                 │               │               ┆                      │                     ┆
+         │                 ╰─────────────────┼───────────────╯               ┆       ╭──────────────┤                     ┆
+         │                                   │                               ┆       │              │                     ┆
+         │                                   │                               ┆       │              │                     ┆
+         │                                   │                               ┆       │              │                     ┆
+         │                                   │                               ┆       │              │                     ┆
+         │                                   │                               ┆       │              │                     ┆
+         │                                   │                               ┆       │              │                     ┆
+         │                                   │                               ┆       │              │                     ┆
+         │                                   │                               ┆       │              │                     ┆
+         │                                   │                               ┆       │              │                     ┆
+         │                                   │                               ┆       │              │                     ┆
+         ├┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┼┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┼┄┄┄┄┄┄┄┼┄┄┄┄┄┄┄┄┄┄┄┄┄┄┼┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄╯
+         │                                   │                               ┆       │              │
+         │                                   │                               ┆       │              │
+         ├─────────────────╮                 │                               ┆       │              │
+         ▼                 │                 │                               ┆       │              │
+ /──────────────\\          │                 │                               ┆       │              │
+│  approve-more  │         │                 │                               ┆       │              │
+ \\───────┬──────/          │                 ╰───────────────╮               ┆       │              │
+         │                 │                                 │               ┆       │              │
+         │                 │                                 │               ┆       │              │
+         ├─────────────────┼────────────────╮                │               ┆       │              │
+         │                 │                │                │               ┆       │              │
+         │                 │                │                │               ┆       │              │
+         │                 │                │                │               ┆       │              │
+         │                 │                │                │               ┆       │              │
+         │                 │                │                │               ┆       │              │
+         │                 │                │                │               ┆       │              │
+         │                 │                │reject          │               ┆       │              │
+         │                 │                │                │               ┆       │              │
+         │accept: otherwise│                │                │               ┆       │              │
+         │                 │                │                │               ┆       │              │
+         │                 │                │                │               ┆       │              │
+         │                 │                │                │               ┆       │              │
+         │                 │                │ ╭┄┄┄┄┄┄┄┄┄┄┄┄┄┄┼┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄╯       │              │
+         ▼                 │     budget.visits▼              │                       │              │
+┌────────────────┐         │        ┌────────────────┐       │                       │              │
+│    CONTINUE    │         │        │    summary     │       │                       │              │
+└────────────────┘         │        └────────┬───────┘       │                       │              │
+                           │                 │               │                       │              │
+                           │                 │               │                       │              │
+    ╭─────────┬────────────┴─────────────────┤               │                       │              │
+    │         │                              │               │                       │              │
+    │         │                              │               │                       │              │
+    │         │                              │               │                       │              │
+╭───┼─────────┼──────────────────────────────╯               │                       │              │
+│   │         │                                              │                       │              │
+│   │     fail│                                              │                       │              │
+fail│     ╭───┼──────────────────────────────────────────────┼───────────────────────╯              │
+│   │     │   │                                              │                                      │
+│   │     │   │                                              │                                      │
+│   │   ╭─┼───┼──────────────────────────────────────────────┼──────────────────────────────────────╯
+│   │ fail│   │                                              │
+│   pass│ │   │                                              │
+╰───┼─┬─┼─┼─┬pass────────────────────────────────────────────╯
+  fail▼ ▼ ▼ ▼ ▼
+┌────────────────┐
+│      END       │
+└────────────────┘
+"""  # noqa: E501
+BUDGET_TRANSITION_ENTRIES_VIZ_OUTPUT = """\
+╭────────────────╮      pass        ┌────────────────┐                  ┌────────────────┐                ┌────────────────┐                ┌────────────────┐
+(   implement    )◄────────┬───────►┤  find-commit   ├─────────┬───────►┤      test      ├───────────────►│   acceptance   │                │  budget.cost   │
+╰────────┬───────╯         │        └────────────────┘      pass        └────────┬───────┘                └────────┬───────┘                └────────┬───────┘
+         │             fail│                                   │                 ┆                                 │                                 │
+         │                 │                                   │                 ┆                                 │                                 │
+         │                 │                                   │                 ┆                                 │                                 │
+         │                 ├───────────────────────────────────╯                 ┆       ╭─────────────────────────┤       ╭┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┤
+         │                 │                                                     ┆       │                         │       ┆                         ┆
+         │                 │                                                     ┆       │                         │       ┆                         ┆
+         │                 │                                                     ┆       │                         │       ┆                         ┆
+         │                 │                                                     ┆       │                         │       ┆                         ┆
+         │                 │                                                     ┆       │                         │       ┆                         ┆
+         │                 │                                                     ┆       │                         │       ┆                         ┆
+         │                 │                                                     ┆       │                         │       ┆                         ┆
+         │                 │                                                     ┆       │                         │       ┆                         ┆
+         │                 │                                                     ┆       │                         │       ┆                         ┆
+         │                 │                                                     ┆       │                         │       ┆                         ┆
+         │       ╭┄┄┄┄┄┄┄┄┄┼┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┼┄┄┄┄┄┄┄┼┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┼┄┄┄┄┄┄┄╯                         ┆
+         │       ┆         │                                                     ┆       │                         │                                 ┆
+         │       ┆         │                                                     ┆       │                         │                                 ┆
+         │       ┆         │                 ╭┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┼┄┄┄┄┄┄┄┼┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┼┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄╯
+         │       ┆         │                 ┆                                   ┆       │                         │
+         │       ┆         │  spent_cost < 50┆                                   ┆       │                         │
+ otherwise┬──────┴─────────┼┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┼┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄╯       │                         │
+        ▼budget.visits     │                 ▼                                           │                         │
+┌────────────────┐     reject        /──────────────\\                                    │                         │
+│    summary     │◄────────┼────────┤  approve-more  │                                   │                         │
+└──────────┬─┬───┘         │         \\───────┬──────/                                    │                         │
+           │ │             │                 │                                           │                         │
+           │ │             │                 │                                           │                         │
+     ╭─────┼─┼─────────────┤                 │                                           │                         │
+     │     │ │             │                 │                                           │                         │
+     │     │ │             │                 │                                           │                         │
+     │ pass│ │             │                 │                                           │                         │
+ fail│   ╭─┼─┼─────────────┼─────────────────┼───────────────────────────────────────────╯                         │
+     │   │ │ │             │accept: otherwise│                                                                     │
+     fail│ │ │             │                 │                                                                     │
+     │ ╭─fail┼─────────────┼─────────────────┼─────────────────────────────────────────────────────────────────────╯
+   pass▼ ▼ ▼ ▼             │                 ▼
+┌────────────────┐  fail   │        ┌────────────────┐
+│      END       │◄────────╯        │    CONTINUE    │
+└────────────────┘                  └────────────────┘
+"""  # noqa: E501
+
+
+@pytest.mark.parametrize(
+    ("overrides", "expected_output"),
+    [
+        pytest.param({}, BUDGET_TRANSITIONS_VIZ_OUTPUT, id="target-string"),
+        pytest.param(
+            {
+                "budget.transitions.cost": [
+                    {"when": "spent_cost < 50", "to": "approve-more"},
+                    {"to": "summary"},
+                ]
+            },
+            BUDGET_TRANSITION_ENTRIES_VIZ_OUTPUT,
+            id="transition-entries",
+        ),
+    ],
+)
+def test_viz_renders_a_workflow_with_budget_transitions(
+    project: Path,
+    capsys: pytest.CaptureFixture[str],
+    overrides: dict[str, object],
+    expected_output: str,
+) -> None:
+    write_workflow(project, "budget_transitions", overrides)
+    assert main(["viz", "budget_transitions"]) == 0
+    captured = capsys.readouterr()
+    assert captured.out == expected_output
     assert captured.err == ""
 
 
@@ -681,9 +823,9 @@ def test_status_prints_the_stop_line_plain_with_no_color(
             "spin",
             "spin",
             "escalation",
-            {"reason": "node 'spin' reached its visit limit of 2 and has no LIMIT transition"},
+            {"reason": "node 'spin': outcome 'pass' routes to ESCALATE"},
             "escalation at spin · spent 0s\n"
-            "node 'spin' reached its visit limit of 2 and has no LIMIT transition\n"
+            "node 'spin': outcome 'pass' routes to ESCALATE\n"
             "spent time: 0 s\n",
         ),
         (
@@ -890,6 +1032,28 @@ def test_status_prints_the_limits_and_each_variable_of_the_run_state(
     assert captured.out == (
         "budget at check · spent 0s\nspent time: 0 s\nsoft limit: 3 s\n"
         "spent cost: 0.00 USD\ncost limit: 15 USD\nvariable rounds: 1\nvariable extra: 3\n"
+    )
+    assert captured.err == ""
+
+
+def test_status_prints_each_visit_budget_with_the_visit_count_of_its_node_after_the_variables(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "value_names")
+    write_previous_run(
+        project,
+        "value_names",
+        "check",
+        "failure",
+        variables={"rounds": 1},
+        visit_budgets={"test": 3, "lint": 2},
+        visits={"test": 3},
+    )
+    assert main(["status"]) == 0
+    captured = capsys.readouterr()
+    assert captured.out == (
+        "failure at check · spent 0s\nspent time: 0 s\nvariable rounds: 1\n"
+        "visit budget test: 3 of 3\nvisit budget lint: 0 of 2\n"
     )
     assert captured.err == ""
 
@@ -1106,10 +1270,10 @@ def test_resume_with_an_invalid_configuration_file_keeps_the_run_state_and_the_r
         ),
         (
             "spin",
-            {"nodes.spin.transitions.LIMIT": None},
+            {"nodes.spin.transitions.pass": "ESCALATE"},
             3,
-            "spin: pass\nspin: pass\nescalation at spin · spent Ns\n",
-            "node 'spin' reached its visit limit of 2 and has no LIMIT transition\n",
+            "spin: pass\nescalation at spin · spent Ns\n",
+            "node 'spin': outcome 'pass' routes to ESCALATE\n",
         ),
         (
             "gated",
@@ -1124,7 +1288,7 @@ def test_resume_with_an_invalid_configuration_file_keeps_the_run_state_and_the_r
             None,
             5,
             "wait: pass\nwait: budget\nbudget at wait · spent Ns\n",
-            "node 'wait': soft time limit of 0.1 s reached\n",
+            "node 'wait': budget.time_soft of 0.1 s reached\n",
         ),
     ],
     ids=["failure", "escalation", "park", "budget"],
