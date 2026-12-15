@@ -79,6 +79,7 @@ def test_a_spawn_without_outcome_gets_one_outcome_request_that_ends_the_node_run
             "event": "end",
             "node": "plan#1",
             "outcome": "done",
+            "tone": "neutral",
             "handoff": "h",
             "target": "END",
             "map": None,
@@ -225,6 +226,7 @@ def test_each_node_run_of_a_loop_makes_its_own_outcome_request(
             "event": "end",
             "node": "plan#1",
             "outcome": "rework",
+            "tone": "neutral",
             "handoff": "Again.",
             "target": "plan",
             "map": None,
@@ -251,6 +253,7 @@ def test_each_node_run_of_a_loop_makes_its_own_outcome_request(
             "event": "end",
             "node": "plan#2",
             "outcome": "done",
+            "tone": "neutral",
             "handoff": "h",
             "target": "END",
             "map": None,
@@ -453,6 +456,7 @@ def test_an_outcome_request_follows_the_fresh_spawn_of_a_fallback(
             "event": "end",
             "node": "plan#2",
             "outcome": "done",
+            "tone": "neutral",
             "handoff": "h",
             "target": "END",
             "map": None,
@@ -531,6 +535,7 @@ def test_the_outcome_request_takes_the_resume_argument_list_and_the_fallback_tak
             "event": "end",
             "node": "plan#1",
             "outcome": "rework",
+            "tone": "neutral",
             "handoff": "Again.",
             "target": "plan",
             "map": None,
@@ -558,6 +563,7 @@ def test_the_outcome_request_takes_the_resume_argument_list_and_the_fallback_tak
             "event": "end",
             "node": "plan#2",
             "outcome": "done",
+            "tone": "neutral",
             "handoff": "h",
             "target": "build",
             "map": None,
@@ -577,6 +583,7 @@ def test_the_outcome_request_takes_the_resume_argument_list_and_the_fallback_tak
             "event": "end",
             "node": "build#1",
             "outcome": "done",
+            "tone": "neutral",
             "handoff": None,
             "target": "END",
             "map": None,
@@ -735,6 +742,7 @@ def test_an_outcome_request_resumes_the_agent_session_of_each_harness(
             "event": "end",
             "node": "plan#1",
             "outcome": "done",
+            "tone": "neutral",
             "handoff": "h",
             "target": "END",
             "map": None,
@@ -791,6 +799,7 @@ def test_a_fanned_out_agent_node_run_makes_its_own_outcome_request(
     fanned_out_start = {"event": "start", "handoff": None, "map": "checks"}
     claude_start = {**fanned_out_start, "kind": "agent", "harness": "claude"}
     fanned_out_end = {"event": "end", "outcome": "pass", "target": None, "map": "checks"}
+    agent_fanned_out_end = {**fanned_out_end, "tone": "neutral"}
     assert events_by_node_run == {
         "checks#1": [
             {"event": "start", "node": "checks#1", "kind": "map", "handoff": None},
@@ -798,6 +807,7 @@ def test_a_fanned_out_agent_node_run_makes_its_own_outcome_request(
                 "event": "end",
                 "node": "checks#1",
                 "outcome": "pass",
+                "tone": "success",
                 "handoff": checks_handoff,
                 "target": "summarize",
                 "map": None,
@@ -815,7 +825,7 @@ def test_a_fanned_out_agent_node_run_makes_its_own_outcome_request(
                 "session": "s1",
             },
             {
-                **fanned_out_end,
+                **agent_fanned_out_end,
                 "node": "lint#1",
                 "handoff": "Lint clean.",
                 "cost": 0.8,
@@ -825,7 +835,7 @@ def test_a_fanned_out_agent_node_run_makes_its_own_outcome_request(
         "review#1": [
             {**claude_start, "node": "review#1"},
             {
-                **fanned_out_end,
+                **agent_fanned_out_end,
                 "node": "review#1",
                 "handoff": "Two nits.",
                 "cost": 0.25,
@@ -834,7 +844,7 @@ def test_a_fanned_out_agent_node_run_makes_its_own_outcome_request(
         ],
         "smoke#1": [
             {**fanned_out_start, "node": "smoke#1", "kind": "command"},
-            {**fanned_out_end, "node": "smoke#1", "handoff": None, "cost": 0},
+            {**fanned_out_end, "tone": "success", "node": "smoke#1", "handoff": None, "cost": 0},
         ],
         "summarize#1": [
             {
@@ -848,6 +858,7 @@ def test_a_fanned_out_agent_node_run_makes_its_own_outcome_request(
                 "event": "end",
                 "node": "summarize#1",
                 "outcome": "done",
+                "tone": "neutral",
                 "handoff": None,
                 "target": "END",
                 "map": None,

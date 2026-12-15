@@ -14,10 +14,11 @@ from rich.text import Text
 from workgraph.run import GREY, WORKFLOW_FILE_NAME, format_duration, parse_node_name
 from workgraph.view import show
 from workgraph.view.show import (
-    DECISION_STYLE,
+    TONE_STYLES,
     Event,
     RunRecord,
     format_resumed_suffix,
+    read_tone,
     wait_for_run_record,
 )
 from workgraph.workflow import END
@@ -30,11 +31,12 @@ _PULSE_PERIOD = 2.0
 _GLYPH_CURRENT = "◆"
 _GLYPH_PAST = "◇"
 _GLYPH_RESUMED = "↻"
-_GLYPH_PASS = "✓"
 _GLYPH_FAIL = "✗"
 _GLYPH_PARK = "⬡"
 _GLYPH_BUDGET = "┆"
 _GLYPH_WARN = "⚠"
+# The glyph of a node run that ended with an outcome, by the tone of the outcome.
+_TONE_GLYPHS = {"success": "✓", "attention": "!", "failure": _GLYPH_FAIL, "neutral": "·"}
 
 
 @dataclass
@@ -47,6 +49,7 @@ class _NodeRun:
     kind: str
     end_time: datetime | None = None
     outcome: str | None = None
+    tone: str = "neutral"
     failure: str | None = None
     cost: float = 0.0
     resumed_session: bool = False
@@ -171,6 +174,7 @@ def _build_chain(record: RunRecord) -> list[_ChainEntry]:
                 node_run = runs_by_name[event["node"]]
                 node_run.end_time = datetime.fromisoformat(event["time"])
                 node_run.outcome = event.get("outcome")
+                node_run.tone = read_tone(event)
                 node_run.failure = event.get("failure")
                 node_run.cost = event["cost"]
             case "fallback":
@@ -350,9 +354,8 @@ def _render_node_row(
             "bold",
         )
         return _append_resumed_suffix(record, row, node_run)
-    style = _pick_outcome_style(node_run)
-    glyph = {"green": _GLYPH_PASS, "red": _GLYPH_FAIL}.get(style, resumed_glyph or _GLYPH_PAST)
-    row.append(f"{glyph} {node_run.node_run_name.ljust(name_width)}", style)
+    glyph = _GLYPH_FAIL if node_run.failure is not None else _TONE_GLYPHS[node_run.tone]
+    row.append(f"{glyph} {node_run.node_run_name.ljust(name_width)}", _pick_outcome_style(node_run))
     row.append("  " + _format_node_run_duration(node_run, now), GREY)
     if node_run.kind == "agent":
         row.append(f"  ${node_run.cost:.2f}", GREY)
@@ -370,12 +373,8 @@ def _append_resumed_suffix(record: RunRecord, row: Text, node_run: _NodeRun) -> 
 
 
 def _pick_outcome_style(node_run: _NodeRun) -> str:
-    """Color only coded outcomes: command and map pass and fail, and a failure."""
-    if node_run.failure is not None:
-        return "red"
-    if node_run.kind == "agent":
-        return ""
-    return "green" if node_run.outcome == "pass" else "red"
+    """Return the color of the tone of the outcome, and red for a failure."""
+    return "red" if node_run.failure is not None else TONE_STYLES[node_run.tone]
 
 
 def _render_edge(label: str, style: str) -> Text:
@@ -410,7 +409,7 @@ def _render_park(event: Event, resume_event: Event | None, name_width: int) -> T
         decision = resume_event.get("decision")
         row = Text(
             f"{_GLYPH_PARK} {event['node'].ljust(name_width)}",
-            DECISION_STYLE[decision] if decision else "",
+            TONE_STYLES[read_tone(resume_event)] if decision else "",
         )
         return row.append(f"  {format_duration(waited_seconds)}", GREY)
     waited_seconds = (datetime.now(UTC) - stop_time).total_seconds()
@@ -422,7 +421,7 @@ def _render_park(event: Event, resume_event: Event | None, name_width: int) -> T
 
 def _render_resume(event: Event) -> Text:
     if event.get("decision"):
-        return _render_edge(event["decision"], DECISION_STYLE[event["decision"]])
+        return _render_edge(event["decision"], TONE_STYLES[read_tone(event)])
     return _render_edge("resumed", GREY)
 
 

@@ -1397,11 +1397,42 @@ h
         run_workgraph(project, "show-journal", "--graph"),
         0,
         """\
-◇ plan#1  Ns  $0.80  outcome request
+· plan#1  Ns  $0.80  outcome request
 │ done
 END
 
 run: agents "input" · spent Ns · $0.80 · END
+""",
+    )
+
+
+def test_a_run_with_toned_outcome_entries_draws_each_node_run_with_the_glyph_of_its_tone(
+    project: Path, fake_claude: None
+) -> None:
+    """The tone of an outcome entry decides the glyph of the node run in show-journal --graph."""
+    write_workflow(project, "toned")
+    queue_responses(project, build_outcome_response("stale"), build_outcome_response("done"))
+
+    assert_cli_call(
+        run_workgraph(project, "run", "toned", "issue #9"),
+        0,
+        """\
+implement: stale
+implement: done
+END · spent Ns
+""",
+    )
+    assert_cli_call(
+        run_workgraph(project, "show-journal", "--graph"),
+        0,
+        """\
+! implement#1  Ns  $0.00
+│ stale
+· implement#2  Ns  $0.00
+│ done
+END
+
+run: toned "issue #9" · spent Ns · END
 """,
     )
 

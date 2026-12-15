@@ -649,6 +649,7 @@ def test_run_journals_every_node_run_and_the_stop(
             "event": "end",
             "node": "check#1",
             "outcome": "fail",
+            "tone": "failure",
             "target": "check",
             **{**COMMAND_END_FIELDS, "handoff": handoff_text},
         },
@@ -662,12 +663,52 @@ def test_run_journals_every_node_run_and_the_stop(
             "event": "end",
             "node": "check#2",
             "outcome": "pass",
+            "tone": "success",
             "target": "END",
             **COMMAND_END_FIELDS,
         },
         build_stop_event("end", "check"),
     ]
     assert read_project_state()["node_runs"] == {"check": 2}
+
+
+def test_the_end_event_of_an_agent_node_run_carries_the_tone_of_its_outcome_entry(
+    project: Path, fake_claude: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    workflow = write_and_load_workflow(project, "toned")
+    queue_responses(project, build_outcome_response("stale"), build_outcome_response("done"))
+    run_workflow("toned", workflow, "issue #9", Path())
+    assert read_masked_output(capsys) == (
+        "implement: stale\nimplement: done\nEND · spent Ns\n",
+        "",
+    )
+    assert [
+        (event["node"], event["outcome"], event["tone"])
+        for event in read_journal_events()
+        if event["event"] == "end"
+    ] == [("implement#1", "stale", "attention"), ("implement#2", "done", "neutral")]
+
+
+def test_an_agent_node_run_receives_the_outcome_names_of_its_outcome_entries_and_no_tone(
+    project: Path, fake_claude: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    workflow = write_and_load_workflow(project, "toned")
+    queue_responses(project, build_outcome_response("done"))
+    run_workflow("toned", workflow, "issue #9", Path())
+    assert read_masked_output(capsys) == ("implement: done\nEND · spent Ns\n", "")
+    [spawn_argv] = read_spawn_argv(project)
+    assert json.loads(find_flag_value(spawn_argv, "--json-schema")) == {
+        "type": "object",
+        "properties": {
+            "outcome": {"enum": ["done", "blocked", "stale", "skip"]},
+            "handoff": {
+                "type": "string",
+                "description": "Optional free text delivered to the next node of the workflow.",
+            },
+        },
+        "required": ["outcome"],
+    }
+    assert read_spawn_prompts(project) == ["issue #9"]
 
 
 @pytest.mark.parametrize(
@@ -904,6 +945,7 @@ def test_agent_node_runs_keep_the_raw_stream_json(
         "event": "end",
         "node": "plan#1",
         "outcome": "done",
+        "tone": "neutral",
         "handoff": "Plan.",
         "target": "END",
         "map": None,
@@ -1009,7 +1051,14 @@ def test_fanned_out_ends_carry_map_and_no_spent_amounts_and_a_gate_parks(
         events[2:8], key=lambda event: (str(event["node"]), event["event"] != "start")
     ) == [
         {"event": "start", "node": "lint#1", "kind": "command", "handoff": None, "map": "checks"},
-        {"event": "end", "node": "lint#1", "outcome": "pass", "cost": 0, **fanned_out_fields},
+        {
+            "event": "end",
+            "node": "lint#1",
+            "outcome": "pass",
+            "tone": "success",
+            "cost": 0,
+            **fanned_out_fields,
+        },
         {
             "event": "start",
             "node": "review#1",
@@ -1035,6 +1084,7 @@ def test_fanned_out_ends_carry_map_and_no_spent_amounts_and_a_gate_parks(
             "event": "end",
             "node": "test#1",
             "outcome": "pass",
+            "tone": "neutral",
             "cost": 0.75,
             **{**fanned_out_fields, "handoff": "Tests green."},
         },
@@ -1044,6 +1094,7 @@ def test_fanned_out_ends_carry_map_and_no_spent_amounts_and_a_gate_parks(
             "event": "end",
             "node": "checks#1",
             "outcome": "fail",
+            "tone": "failure",
             "handoff": (
                 "lint: pass\n\ntest: pass\nTests green.\n\n"
                 "review: failure\nnode 'review': agent reported an error"
@@ -1139,6 +1190,7 @@ def test_a_fallback_journals_its_event_and_moves_the_resume_output_aside(
             "event": "end",
             "node": "plan#2",
             "outcome": "done",
+            "tone": "neutral",
             "handoff": None,
             "target": "END",
             "map": None,
@@ -1187,6 +1239,7 @@ def test_command_node_runs_record_the_head_at_start_and_end(
             "event": "end",
             "node": "check#1",
             "outcome": "pass",
+            "tone": "success",
             "target": "END",
             **COMMAND_END_FIELDS,
             "head": end_head,

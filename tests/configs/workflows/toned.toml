@@ -1,0 +1,19 @@
+start = "implement"
+
+[defaults]
+harness = "claude"
+access = []
+
+[defaults.claude]
+model = "opus"
+effort = "high"
+
+[nodes.implement]
+agent = "planner"
+outcomes = ["done", { name = "blocked", tone = "failure" }, { name = "stale", tone = "attention" }, { name = "skip" }]
+
+[nodes.implement.transitions]
+done = "END"
+blocked = "END"
+stale = "implement"
+skip = "END"

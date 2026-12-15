@@ -328,8 +328,12 @@ _Avoid_: Crash
 Restarting a stopped run at the node where it stopped, from the run's saved state. Resuming a run parked at a gate node delivers a decision to the gate node instead of re-running it. Resuming a run parked at a steer node takes no decision and runs the sender again with the handoff that the sender received. A decision whose chosen target is `CONTINUE` enters the node that a budget transition routed the run away from. A resume at the target of a budget transition keeps the rules of that node run. A resume changes the limits, the variables, the visit counts, and the visit budgets of the run as its options state. A run at or past a limit resumes only when the resume raises the limit above the spent amount. After the budget stop of a visit budget, a run resumes only when the visit count is below the visit budget.
 
 **Outcome**:
-One value from a node's closed set of possible results.
+One value from a node's closed set of possible results. An agent node declares its outcomes as outcome entries: a name, or a table with a name and a tone.
 _Avoid_: Result, status, exit state
+
+**Tone**:
+The verdict of an outcome: `success`, `attention`, `failure`, or `neutral`. An outcome entry without a tone has `neutral`. `pass` and `accept` have `success`, `fail` has `failure`, and `reject` has `attention`. The journal records the tone of each outcome and decision, and the views draw a node run that ended with an outcome by its tone.
+_Avoid_: Severity, level, status
 
 **Handoff**:
 Optional free text a node run reports alongside its outcome. workgraph delivers it to the node the taken transition targets, then discards it. A command node reports one when it ends with `fail`, and forwards the incoming one unchanged when it ends with `pass`. A map node composes its handoff from one block per fanned-out node. A gate node shows it to the human. A node with a slot also keeps its handoff there. A command node receives the handoff in the file `WORKGRAPH_HANDOFF` names.

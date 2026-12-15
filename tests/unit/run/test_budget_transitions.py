@@ -94,6 +94,7 @@ def test_an_accept_to_continue_enters_the_continue_node_with_the_handoff_of_cont
     assert resume_event == {
         "event": "resume",
         "decision": "accept",
+        "tone": "success",
         "feedback": None,
         "target": "next",
         "changed_values": {"budget.time_soft": 3600.1},
@@ -117,6 +118,7 @@ def test_a_reject_to_continue_delivers_the_handoff_of_continue_and_not_the_feedb
     assert resume_event == {
         "event": "resume",
         "decision": "reject",
+        "tone": "attention",
         "feedback": "no",
         "target": "next",
         "changed_values": {"budget.time_soft": 3600.1},
@@ -137,6 +139,7 @@ def test_a_reject_to_another_node_delivers_the_feedback_and_drops_continue(
     assert resume_event == {
         "event": "resume",
         "decision": "reject",
+        "tone": "attention",
         "feedback": "no",
         "changed_values": {"budget.time_soft": 3600.1},
     }

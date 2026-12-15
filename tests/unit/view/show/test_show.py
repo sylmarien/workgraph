@@ -42,6 +42,7 @@ from tests.util.recorded_journals import (
     FALLBACK_EVENT,
     FALLBACK_EVENTS,
     FAN_ESCALATION_EVENTS,
+    GATED_EVENTS,
     IN_PROGRESS_EVENTS,
     INTERRUPTED_EVENTS,
     INTERRUPTED_PR_RESUMED_EVENTS,
@@ -56,6 +57,7 @@ from tests.util.recorded_journals import (
     RESUMED_EVENTS_AT_PLAN_2,
     STEER_RESUMED_EVENTS,
     TEST_2_ENDED_EVENTS,
+    TONES_EVENTS,
     UNMATCHED_SESSION_EVENTS,
 )
 from tests.util.run_records import (
@@ -68,7 +70,7 @@ from tests.util.run_records import (
 from tests.util.terminal import render_view_lines
 from tests.util.workflow_files import write_workflow
 from workgraph.run import RecordError
-from workgraph.view.show import follow_journal, follow_node, show_journal, show_node
+from workgraph.view.show import follow_journal, follow_node, read_tone, show_journal, show_node
 
 PLAN_1_STARTED_EVENTS = PARKED_EVENTS[:2]
 AT_PLAN_2_EVENTS = PARKED_EVENTS[:10]
@@ -1101,7 +1103,7 @@ resumed warn
 \x1b[38;5;248m(none)\x1b[0m
 
 \x1b[38;5;248m── outcome ──\x1b[0m
-done → checks
+\x1b[37mdone → checks\x1b[0m
 
 \x1b[38;5;248m── handoff ──\x1b[0m
 \x1b[38;5;248m(none)\x1b[0m
@@ -1600,6 +1602,7 @@ PLAN_2_ENDED_AFTER_FALLBACK_EVENTS = [
         "plan#2",
         100,
         outcome="done",
+        tone="neutral",
         target="checks",
         cost=0.1,
         session="plan-2",
@@ -1936,7 +1939,7 @@ def test_a_run_notice_renders_on_its_own_line_after_the_run_line(
             '\x1b[38;5;248m2026-08-31T12:00:00+02:00  \x1b[0mrun: observed "issue #5"\n'
             "\x1b[38;5;248m2026-08-31T12:00:01+02:00  \x1b[0m\x1b[38;5;248mplan#1: started\x1b[0m\n"
             "\x1b[38;5;248m2026-08-31T12:00:31+02:00  \x1b[0m"
-            "plan#1: failure → plan\x1b[38;5;248m  30s\x1b[0m\x1b[38;5;248m  $0.42\x1b[0m\n"
+            "plan#1: \x1b[37mfailure → plan\x1b[0m\x1b[38;5;248m  30s\x1b[0m\x1b[38;5;248m  $0.42\x1b[0m\n"
             "\x1b[38;5;248m2026-08-31T12:00:31+02:00  \x1b[0m\x1b[38;5;248mplan#2: started\x1b[0m\n"
             "\x1b[38;5;248m2026-08-31T12:01:01+02:00  \x1b[0m"
             "plan#2: \x1b[31mfailure: node 'plan': agent exited with code 1\x1b[0m"
@@ -2348,7 +2351,7 @@ def test_show_journal_colors_its_lines_on_a_terminal(dev_project: Path) -> None:
         '\x1b[38;5;248m2026-08-31T12:00:00+02:00  \x1b[0mrun: observed "issue #5"\n'
         "\x1b[38;5;248m2026-08-31T12:00:01+02:00  \x1b[0m\x1b[38;5;248mplan#1: started\x1b[0m\n"
         "\x1b[38;5;248m2026-08-31T12:00:31+02:00  \x1b[0m"
-        "plan#1: done → checks\x1b[38;5;248m  30s\x1b[0m\x1b[38;5;248m  $0.42\x1b[0m\n"
+        "plan#1: \x1b[37mdone → checks\x1b[0m\x1b[38;5;248m  30s\x1b[0m\x1b[38;5;248m  $0.42\x1b[0m\n"
         "\x1b[38;5;248m2026-08-31T12:00:31+02:00  \x1b[0m\x1b[38;5;248mchecks#1: started\x1b[0m\n"
         "\x1b[38;5;248m2026-08-31T12:00:31+02:00  \x1b[0m"
         "\x1b[38;5;248mchecks/lint#1: started\x1b[0m\n"
@@ -2363,15 +2366,15 @@ def test_show_journal_colors_its_lines_on_a_terminal(dev_project: Path) -> None:
         "checks#1: \x1b[31mfail → plan\x1b[0m\x1b[38;5;248m  1m00s\x1b[0m\n"
         "\x1b[38;5;248m2026-08-31T12:01:31+02:00  \x1b[0m\x1b[38;5;248mplan#2: started\x1b[0m\n"
         "\x1b[38;5;248m2026-08-31T12:01:40+02:00  \x1b[0m"
-        "plan#2: done → checks\x1b[38;5;248m  9s\x1b[0m\x1b[38;5;248m  $0.10\x1b[0m\n"
+        "plan#2: \x1b[37mdone → checks\x1b[0m\x1b[38;5;248m  9s\x1b[0m\x1b[38;5;248m  $0.10\x1b[0m\n"
         "\x1b[38;5;248m2026-08-31T12:01:40+02:00  \x1b[0m\x1b[33mplan: budget.cost → ship\x1b[0m\n"
         "\x1b[38;5;248m2026-08-31T12:01:40+02:00  \x1b[0m"
         "\x1b[1;33mparked at ship: Ship it?\x1b[0m\x1b[1;38;5;248m · spent 1m39s · $1.02\x1b[0m\n"
         "\x1b[38;5;248m2026-08-31T12:03:20+02:00  \x1b[0m"
-        "\x1b[31mship: reject\x1b[0m\x1b[38;5;248m  budget.cost=2\x1b[0m\n"
+        "\x1b[33mship: reject\x1b[0m\x1b[38;5;248m  budget.cost=2\x1b[0m\n"
         "\x1b[38;5;248m2026-08-31T12:03:20+02:00  \x1b[0m\x1b[38;5;248mplan#3: started\x1b[0m\n"
         "\x1b[38;5;248m2026-08-31T12:03:50+02:00  \x1b[0m"
-        "plan#3: done → checks\x1b[38;5;248m  30s\x1b[0m\x1b[38;5;248m  $0.50\x1b[0m\n"
+        "plan#3: \x1b[37mdone → checks\x1b[0m\x1b[38;5;248m  30s\x1b[0m\x1b[38;5;248m  $0.50\x1b[0m\n"
         "\x1b[38;5;248m2026-08-31T12:03:50+02:00  \x1b[0m\x1b[38;5;248mchecks#2: started\x1b[0m\n"
         "\x1b[38;5;248m2026-08-31T12:03:50+02:00  \x1b[0m"
         "\x1b[38;5;248mchecks/lint#2: started\x1b[0m\n"
@@ -2380,7 +2383,7 @@ def test_show_journal_colors_its_lines_on_a_terminal(dev_project: Path) -> None:
         "\x1b[38;5;248m2026-08-31T12:03:51+02:00  \x1b[0m"
         "checks/lint#2: \x1b[32mpass\x1b[0m\x1b[38;5;248m  1s\x1b[0m\n"
         "\x1b[38;5;248m2026-08-31T13:03:50+02:00  \x1b[0m"
-        "checks/test#2: pass\x1b[38;5;248m  1h00m\x1b[0m\x1b[38;5;248m  $0.75\x1b[0m\n"
+        "checks/test#2: \x1b[37mpass\x1b[0m\x1b[38;5;248m  1h00m\x1b[0m\x1b[38;5;248m  $0.75\x1b[0m\n"
         "\x1b[38;5;248m2026-08-31T13:03:50+02:00  \x1b[0m"
         "checks#2: \x1b[32mpass → ship\x1b[0m\x1b[38;5;248m  1h00m\x1b[0m\n"
         "\x1b[38;5;248m2026-08-31T13:03:50+02:00  \x1b[0m"
@@ -2388,9 +2391,164 @@ def test_show_journal_colors_its_lines_on_a_terminal(dev_project: Path) -> None:
         "\x1b[38;5;248m2026-08-31T13:06:40+02:00  \x1b[0m\x1b[32mship: accept\x1b[0m\n"
         "\x1b[38;5;248m2026-08-31T13:06:40+02:00  \x1b[0m\x1b[38;5;248mpr#1: started\x1b[0m\n"
         "\x1b[38;5;248m2026-08-31T13:06:50+02:00  \x1b[0m"
-        "pr#1: done → END\x1b[38;5;248m  10s\x1b[0m\x1b[38;5;248m  $0.20\x1b[0m\n"
+        "pr#1: \x1b[37mdone → END\x1b[0m\x1b[38;5;248m  10s\x1b[0m\x1b[38;5;248m  $0.20\x1b[0m\n"
         "\x1b[38;5;248m2026-08-31T13:06:50+02:00  \x1b[0m"
         "\x1b[32mEND\x1b[0m\x1b[38;5;248m · spent 1h02m · $2.47\x1b[0m\n"
+    )
+    assert stderr_text == ""
+
+
+GREY_TIME = "\x1b[38;5;248m2026-08-31T12:0{minute}:{second}+02:00  \x1b[0m"
+
+
+def build_colored_journal_line(time: str, line: str) -> str:
+    """Return a show-journal line of a terminal: the grey time column, then the line text."""
+    minute, second = time.split(":")
+    return GREY_TIME.format(minute=minute, second=second) + line + "\n"
+
+
+def test_show_journal_colors_each_end_line_with_the_color_of_its_tone(dev_project: Path) -> None:
+    write_record(dev_project, TONES_EVENTS, {"checks"})
+    stdout_text, stderr_text = render_view_lines(
+        show_journal(dev_project, False, False), color=True
+    )
+    assert stdout_text == (
+        build_colored_journal_line("0:00", 'run: tones "issue #9"')
+        + build_colored_journal_line("0:01", "\x1b[38;5;248mimplement#1: started\x1b[0m")
+        + build_colored_journal_line(
+            "0:11",
+            "implement#1: \x1b[33mstale → implement\x1b[0m"
+            "\x1b[38;5;248m  10s\x1b[0m\x1b[38;5;248m  $0.10\x1b[0m",
+        )
+        + build_colored_journal_line("0:11", "\x1b[38;5;248mimplement#2: started\x1b[0m")
+        + build_colored_journal_line(
+            "0:21",
+            "implement#2: \x1b[31mblocked → implement\x1b[0m"
+            "\x1b[38;5;248m  10s\x1b[0m\x1b[38;5;248m  $0.10\x1b[0m",
+        )
+        + build_colored_journal_line("0:21", "\x1b[38;5;248mimplement#3: started\x1b[0m")
+        + build_colored_journal_line(
+            "0:31",
+            "implement#3: \x1b[37mskip → implement\x1b[0m"
+            "\x1b[38;5;248m  10s\x1b[0m\x1b[38;5;248m  $0.10\x1b[0m",
+        )
+        + build_colored_journal_line("0:31", "\x1b[38;5;248mimplement#4: started\x1b[0m")
+        + build_colored_journal_line(
+            "0:41",
+            "implement#4: \x1b[32mdone → checks\x1b[0m"
+            "\x1b[38;5;248m  10s\x1b[0m\x1b[38;5;248m  $0.10\x1b[0m",
+        )
+        + build_colored_journal_line("0:41", "\x1b[38;5;248mchecks#1: started\x1b[0m")
+        + build_colored_journal_line("0:41", "\x1b[38;5;248mchecks/lint#1: started\x1b[0m")
+        + build_colored_journal_line("0:41", "\x1b[38;5;248mchecks/review#1: started\x1b[0m")
+        + build_colored_journal_line(
+            "0:43", "checks/lint#1: \x1b[32mpass\x1b[0m\x1b[38;5;248m  2s\x1b[0m"
+        )
+        + build_colored_journal_line(
+            "0:51",
+            "checks/review#1: \x1b[33mstale\x1b[0m"
+            "\x1b[38;5;248m  10s\x1b[0m\x1b[38;5;248m  $0.20\x1b[0m",
+        )
+        + build_colored_journal_line(
+            "0:51", "checks#1: \x1b[31mfail → fix\x1b[0m\x1b[38;5;248m  10s\x1b[0m"
+        )
+        + build_colored_journal_line("0:51", "\x1b[38;5;248mfix#1: started\x1b[0m")
+        + build_colored_journal_line(
+            "0:52", "fix#1: \x1b[32mpass → END\x1b[0m\x1b[38;5;248m  1s\x1b[0m"
+        )
+        + build_colored_journal_line(
+            "0:52", "\x1b[32mEND\x1b[0m\x1b[38;5;248m · spent 51s · $0.60\x1b[0m"
+        )
+    )
+    assert stderr_text == ""
+
+
+@pytest.mark.parametrize(
+    ("event", "expected_tone"),
+    [
+        pytest.param(
+            {"event": "end", "outcome": "stale", "tone": "attention"}, "attention", id="end"
+        ),
+        pytest.param(
+            {"event": "resume", "decision": "accept", "tone": "success"}, "success", id="resume"
+        ),
+        pytest.param({"event": "end", "outcome": "stale"}, "neutral", id="end-without-tone"),
+        pytest.param(
+            {"event": "resume", "decision": "reject"}, "neutral", id="resume-without-tone"
+        ),
+    ],
+)
+def test_read_tone_returns_the_tone_of_an_event_and_neutral_for_an_event_without_tone(
+    event: dict[str, Any], expected_tone: str
+) -> None:
+    assert read_tone(event) == expected_tone
+
+
+def test_show_journal_colors_an_end_line_and_a_decision_line_without_tone_in_white(
+    dev_project: Path,
+) -> None:
+    events = [
+        {key: value for key, value in event.items() if key != "tone"} for event in GATED_EVENTS
+    ]
+    write_record(dev_project, events, set())
+    stdout_text, stderr_text = render_view_lines(
+        show_journal(dev_project, False, False), color=True
+    )
+    assert stdout_text == (
+        build_colored_journal_line("0:00", 'run: gated "issue #9"')
+        + build_colored_journal_line("0:01", "\x1b[38;5;248mcheck#1: started\x1b[0m")
+        + build_colored_journal_line(
+            "0:02", "check#1: \x1b[37mpass → approve\x1b[0m\x1b[38;5;248m  1s\x1b[0m"
+        )
+        + build_colored_journal_line(
+            "0:02",
+            "\x1b[1;33mparked at approve: Ship it?\x1b[0m\x1b[1;38;5;248m · spent 1s\x1b[0m",
+        )
+        + build_colored_journal_line("1:02", "\x1b[37mapprove: reject\x1b[0m")
+        + build_colored_journal_line("1:02", "\x1b[38;5;248mcheck#2: started\x1b[0m")
+        + build_colored_journal_line(
+            "1:03", "check#2: \x1b[37mpass → approve\x1b[0m\x1b[38;5;248m  1s\x1b[0m"
+        )
+        + build_colored_journal_line(
+            "1:03",
+            "\x1b[1;33mparked at approve: Ship it?\x1b[0m\x1b[1;38;5;248m · spent 2s\x1b[0m",
+        )
+        + build_colored_journal_line("2:03", "\x1b[37mapprove: accept\x1b[0m")
+        + build_colored_journal_line("2:03", "\x1b[32mEND\x1b[0m\x1b[38;5;248m · spent 2s\x1b[0m")
+    )
+    assert stderr_text == ""
+
+
+def test_show_node_colors_the_outcome_section_and_each_fanned_out_line_with_the_color_of_its_tone(
+    dev_project: Path,
+) -> None:
+    write_record(dev_project, TONES_EVENTS, {"checks"})
+    stdout_text, stderr_text = render_view_lines(
+        show_node(dev_project, "checks#1", False), color=True
+    )
+    assert stdout_text == (
+        "\x1b[1mchecks#1\x1b[0m\n"
+        "\x1b[38;5;248mstarted  2026-08-31T12:00:41+02:00\x1b[0m\n"
+        "\x1b[38;5;248mended    2026-08-31T12:00:51+02:00  10s\x1b[0m\n"
+        "\x1b[38;5;248mcost     $0.20  spent $0.60\x1b[0m\n"
+        "\n"
+        "\x1b[38;5;248m── input ──\x1b[0m\n"
+        "issue #9\n"
+        "\n"
+        "\x1b[38;5;248m── stdout ──\x1b[0m\n"
+        "\x1b[38;5;248m(none: map node)\x1b[0m\n"
+        "\n"
+        "\x1b[38;5;248m── stderr ──\x1b[0m\n"
+        "\x1b[38;5;248m(none: map node)\x1b[0m\n"
+        "\n"
+        "\x1b[38;5;248m── outcome ──\x1b[0m\n"
+        "\x1b[31mfail → fix\x1b[0m\n"
+        "  checks/lint#1  \x1b[32mpass\x1b[0m\x1b[38;5;248m  2s\x1b[0m\n"
+        "  checks/review#1  \x1b[33mstale\x1b[0m\x1b[38;5;248m  10s\x1b[0m\n"
+        "\n"
+        "\x1b[38;5;248m── handoff ──\x1b[0m\n"
+        "\x1b[38;5;248m(none)\x1b[0m\n"
+        "\n"
     )
     assert stderr_text == ""
 
@@ -2454,7 +2612,7 @@ def test_a_fallback_prints_its_line_between_the_start_and_the_end(dev_project: P
         '\x1b[38;5;248m2026-08-31T12:00:00+02:00  \x1b[0mrun: observed "issue #5"\n'
         "\x1b[38;5;248m2026-08-31T12:00:01+02:00  \x1b[0m\x1b[38;5;248mplan#1: started\x1b[0m\n"
         "\x1b[38;5;248m2026-08-31T12:00:31+02:00  \x1b[0m"
-        "plan#1: done → checks\x1b[38;5;248m  30s\x1b[0m\x1b[38;5;248m  $0.42\x1b[0m\n"
+        "plan#1: \x1b[37mdone → checks\x1b[0m\x1b[38;5;248m  30s\x1b[0m\x1b[38;5;248m  $0.42\x1b[0m\n"
         "\x1b[38;5;248m2026-08-31T12:00:31+02:00  \x1b[0m\x1b[38;5;248mchecks#1: started\x1b[0m\n"
         "\x1b[38;5;248m2026-08-31T12:00:31+02:00  \x1b[0m"
         "\x1b[38;5;248mchecks/lint#1: started\x1b[0m\n"
@@ -2472,7 +2630,7 @@ def test_a_fallback_prints_its_line_between_the_start_and_the_end(dev_project: P
         "\x1b[38;5;248m2026-08-31T12:01:35+02:00  \x1b[0m"
         "\x1b[33mplan#2: FALLBACK → fresh spawn\x1b[0m\x1b[38;5;248m  boom\x1b[0m\n"
         "\x1b[38;5;248m2026-08-31T12:01:40+02:00  \x1b[0m"
-        "plan#2: done → checks\x1b[38;5;248m  9s\x1b[0m\x1b[38;5;248m  $0.10\x1b[0m\n"
+        "plan#2: \x1b[37mdone → checks\x1b[0m\x1b[38;5;248m  9s\x1b[0m\x1b[38;5;248m  $0.10\x1b[0m\n"
         "\x1b[38;5;248m2026-08-31T12:01:40+02:00  \x1b[0m\x1b[33mplan: budget.cost → ship\x1b[0m\n"
         "\x1b[38;5;248m2026-08-31T12:01:40+02:00  \x1b[0m"
         "\x1b[1;33mparked at ship: Ship it?\x1b[0m\x1b[1;38;5;248m · spent 1m39s · $1.02\x1b[0m\n"
@@ -2548,7 +2706,7 @@ def test_an_outcome_request_prints_its_line_between_the_start_and_the_end(
         "\x1b[33mplan#1: OUTCOME REQUEST → same session\x1b[0m"
         "\x1b[38;5;248m  node 'plan': agent reported no outcome from ['done']\x1b[0m\n"
         "\x1b[38;5;248m2026-08-31T12:00:31+02:00  \x1b[0m"
-        "plan#1: done → checks\x1b[38;5;248m  30s\x1b[0m\x1b[38;5;248m  $0.42\x1b[0m\n"
+        "plan#1: \x1b[37mdone → checks\x1b[0m\x1b[38;5;248m  30s\x1b[0m\x1b[38;5;248m  $0.42\x1b[0m\n"
         "\x1b[38;5;248m2026-08-31T12:00:31+02:00  \x1b[0m\x1b[38;5;248mchecks#1: started\x1b[0m\n"
         "\x1b[38;5;248m2026-08-31T12:00:31+02:00  \x1b[0m"
         "\x1b[38;5;248mchecks/lint#1: started\x1b[0m\n"
@@ -2564,7 +2722,7 @@ def test_an_outcome_request_prints_its_line_between_the_start_and_the_end(
         "\x1b[38;5;248m2026-08-31T12:01:31+02:00  \x1b[0m"
         "\x1b[38;5;248mplan#2: started  resumed plan#1\x1b[0m\n"
         "\x1b[38;5;248m2026-08-31T12:01:40+02:00  \x1b[0m"
-        "plan#2: done → checks\x1b[38;5;248m  9s\x1b[0m\x1b[38;5;248m  $0.10\x1b[0m\n"
+        "plan#2: \x1b[37mdone → checks\x1b[0m\x1b[38;5;248m  9s\x1b[0m\x1b[38;5;248m  $0.10\x1b[0m\n"
         "\x1b[38;5;248m2026-08-31T12:01:40+02:00  \x1b[0m\x1b[33mplan: budget.cost → ship\x1b[0m\n"
         "\x1b[38;5;248m2026-08-31T12:01:40+02:00  \x1b[0m"
         "\x1b[1;33mparked at ship: Ship it?\x1b[0m\x1b[1;38;5;248m · spent 1m39s · $1.02\x1b[0m\n"
@@ -2637,6 +2795,7 @@ COMMITTING_CHECK_EVENTS = [
         "check#1",
         3,
         outcome="pass",
+        tone="success",
         target="END",
         cost=0,
         spent_time=2,
@@ -2652,7 +2811,7 @@ COMMITTING_CHECK_EVENTS = [
     [
         (
             {"head": START_HEAD},
-            {"outcome": "done", "target": "checks", "head": END_HEAD},
+            {"outcome": "done", "tone": "neutral", "target": "checks", "head": END_HEAD},
             """2026-08-31T12:00:00+02:00  run: observed "issue #5"
 2026-08-31T12:00:01+02:00  plan#1: started
 2026-08-31T12:00:31+02:00  plan#1: done → checks  30s  $0.42  aaaaaaa..bbbbbbb
@@ -2670,7 +2829,7 @@ COMMITTING_CHECK_EVENTS = [
         ),
         (
             {"head": START_HEAD},
-            {"outcome": "done", "target": "checks", "head": START_HEAD},
+            {"outcome": "done", "tone": "neutral", "target": "checks", "head": START_HEAD},
             """2026-08-31T12:00:00+02:00  run: observed "issue #5"
 2026-08-31T12:00:01+02:00  plan#1: started
 2026-08-31T12:00:31+02:00  plan#1: done → checks  30s  $0.42
@@ -2679,7 +2838,7 @@ COMMITTING_CHECK_EVENTS = [
         ),
         (
             {},
-            {"outcome": "done", "target": "checks", "head": END_HEAD},
+            {"outcome": "done", "tone": "neutral", "target": "checks", "head": END_HEAD},
             """2026-08-31T12:00:00+02:00  run: observed "issue #5"
 2026-08-31T12:00:01+02:00  plan#1: started
 2026-08-31T12:00:31+02:00  plan#1: done → checks  30s  $0.42
@@ -2688,7 +2847,7 @@ COMMITTING_CHECK_EVENTS = [
         ),
         (
             {"head": START_HEAD},
-            {"outcome": "done", "target": "checks"},
+            {"outcome": "done", "tone": "neutral", "target": "checks"},
             """2026-08-31T12:00:00+02:00  run: observed "issue #5"
 2026-08-31T12:00:01+02:00  plan#1: started
 2026-08-31T12:00:31+02:00  plan#1: done → checks  30s  $0.42
@@ -2739,6 +2898,7 @@ def test_an_end_line_ends_with_each_changed_value_after_the_duration_the_cost_an
                 "plan#1",
                 31,
                 outcome="done",
+                tone="neutral",
                 target="checks",
                 cost=0.42,
                 spent_time=30,
@@ -2779,6 +2939,7 @@ def test_the_outcome_section_of_show_node_ends_with_each_changed_value(dev_proje
                 "plan#1",
                 31,
                 outcome="fail",
+                tone="neutral",
                 target="implement",
                 cost=0.42,
                 changed_values={"max_rounds": 2.0},
