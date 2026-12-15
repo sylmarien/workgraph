@@ -69,6 +69,7 @@ STEER_PARK_EVENTS = [
         "first#1",
         1,
         outcome="fail",
+        tone="failure",
         handoff="first failed",
         target="check",
         cost=0.0,
@@ -80,6 +81,7 @@ STEER_PARK_EVENTS = [
         "check#1",
         2,
         outcome="fail",
+        tone="failure",
         handoff="check failed",
         target="ask-human",
         cost=0.0,
@@ -105,7 +107,14 @@ STEER_RESUMED_EVENTS = [
     build_event("resume", 62, instruction="retry"),
     build_start_event("check#2", 62, {"source": "first", "text": "first failed"}, kind="command"),
     build_end_event(
-        "check#2", 63, outcome="pass", target="END", cost=0.0, spent_time=3, spent_cost=0
+        "check#2",
+        63,
+        outcome="pass",
+        tone="success",
+        target="END",
+        cost=0.0,
+        spent_time=3,
+        spent_cost=0,
     ),
     build_event("stop", 63, reason="end", node="check", spent_time=3, spent_cost=0),
 ]
@@ -141,22 +150,22 @@ JOURNAL_ENDED_OUTPUT = """2026-08-31T12:00:00+02:00  run: observed "issue #5"
 """
 
 
-GRAPH_ENDED_OUTPUT = """◇ plan#1    30s  $0.42
+GRAPH_ENDED_OUTPUT = """· plan#1    30s  $0.42
 │ done
 ✗ checks#1  1m00s ─────┬ ✓ lint#1  2s  pass
 │ fail                 └ ✗ test#1  1m00s  $0.50  failure
-◇ plan#2    9s  $0.10
+· plan#2    9s  $0.10
 │ done
 ┆ plan → budget.cost
 ⬡ ship      1m40s
 │ reject
-◇ plan#3    30s  $0.50
+· plan#3    30s  $0.50
 │ done
 ✓ checks#2  1h00m ─────┬ ✓ lint#2  1s  pass
-│ pass                 └ ◇ test#2  1h00m  $0.75  pass
+│ pass                 └ · test#2  1h00m  $0.75  pass
 ⬡ ship      2m50s
 │ accept
-◇ pr#1      10s  $0.20
+· pr#1      10s  $0.20
 │ done
 END
 
@@ -225,11 +234,11 @@ AT_CHECKS_2_EVENTS = IN_PROGRESS_EVENTS[:-1]
 
 
 # The graph of AT_CHECKS_2_EVENTS under frozen_clock, without a workflow copy.
-GRAPH_AT_CHECKS_2_OUTPUT = """◇ plan#1    30s  $0.42
+GRAPH_AT_CHECKS_2_OUTPUT = """· plan#1    30s  $0.42
 │ done
 ✗ checks#1  1m00s ─────┬ ✓ lint#1  2s  pass
 │ fail                 └ ✗ test#1  1m00s  $0.50  failure
-◇ plan#2    9s  $0.10
+· plan#2    9s  $0.10
 │ done
 ◆ checks#2  20s… ──────┬ ◆ lint#2  20s…
                        └ ◆ test#2  20s…
@@ -240,23 +249,30 @@ run: observed "issue #5" · spent 1m59s · $1.02 · running checks#2 20s…
 
 CHECKS_2_ENDED_EVENTS = [
     IN_PROGRESS_EVENTS[-1],
-    build_end_event("test#2", 102, outcome="pass", map="checks", cost=0.75),
+    build_end_event("test#2", 102, outcome="pass", tone="neutral", map="checks", cost=0.75),
     build_end_event(
-        "checks#2", 102, outcome="pass", target="END", cost=0.75, spent_time=101, spent_cost=1.7713
+        "checks#2",
+        102,
+        outcome="pass",
+        tone="success",
+        target="END",
+        cost=0.75,
+        spent_time=101,
+        spent_cost=1.7713,
     ),
     build_event("stop", 102, reason="end", node="checks", spent_time=101, spent_cost=1.7713),
 ]
 
 
 # The graph of AT_CHECKS_2_EVENTS and CHECKS_2_ENDED_EVENTS, without a workflow copy.
-GRAPH_CHECKS_2_ENDED_OUTPUT = """◇ plan#1    30s  $0.42
+GRAPH_CHECKS_2_ENDED_OUTPUT = """· plan#1    30s  $0.42
 │ done
 ✗ checks#1  1m00s ─────┬ ✓ lint#1  2s  pass
 │ fail                 └ ✗ test#1  1m00s  $0.50  failure
-◇ plan#2    9s  $0.10
+· plan#2    9s  $0.10
 │ done
 ✓ checks#2  2s ────────┬ ✓ lint#2  1s  pass
-│ pass                 └ ◇ test#2  2s  $0.75  pass
+│ pass                 └ · test#2  2s  $0.75  pass
 END
 
 run: observed "issue #5" · spent 1m41s · $1.77 · END
@@ -273,7 +289,7 @@ CHECKS_2_CUT_EVENTS = [
     build_start_event("checks#2", 100, kind="map"),
     build_start_event("lint#2", 100, kind="command", map="checks"),
     build_start_event("test#2", 100, kind="agent", harness="claude", map="checks"),
-    build_end_event("lint#2", 101, outcome="pass", map="checks", cost=0),
+    build_end_event("lint#2", 101, outcome="pass", tone="success", map="checks", cost=0),
     build_event(
         "stop",
         105,
@@ -299,7 +315,14 @@ INTERRUPTED_PR_RESUMED_EVENTS = [
     build_event("resume", 4020),
     build_start_event("pr#2", 4020, kind="agent", harness="claude"),
     build_end_event(
-        "pr#2", 4030, outcome="done", target="END", cost=0.2, spent_time=3739, spent_cost=2.4713
+        "pr#2",
+        4030,
+        outcome="done",
+        tone="neutral",
+        target="END",
+        cost=0.2,
+        spent_time=3739,
+        spent_cost=2.4713,
     ),
     build_event("stop", 4030, reason="end", node="pr", spent_time=3739, spent_cost=2.4713),
 ]
@@ -350,6 +373,7 @@ FAILURE_OUTCOME_EVENTS = [
         "plan#1",
         31,
         outcome="failure",
+        tone="neutral",
         target="plan",
         cost=0.42,
         spent_time=30,
@@ -373,4 +397,120 @@ FAILURE_OUTCOME_EVENTS = [
         spent_cost=0.52,
         message="node 'plan': agent exited with code 1",
     ),
+]
+
+
+# The run of the tones workflow: four agent node runs end with each tone, checks#1 fans out a
+# command and an agent node and ends with fail into fix, and fix#1 passes into END.
+TONES_EVENTS = [
+    build_event("run", 0, workflow="tones", input="issue #9", start="implement"),
+    build_start_event("implement#1", 1, kind="agent", harness="claude"),
+    build_end_event(
+        "implement#1",
+        11,
+        outcome="stale",
+        tone="attention",
+        target="implement",
+        cost=0.1,
+        spent_time=10,
+        spent_cost=0.1,
+    ),
+    build_start_event("implement#2", 11, kind="agent", harness="claude"),
+    build_end_event(
+        "implement#2",
+        21,
+        outcome="blocked",
+        tone="failure",
+        target="implement",
+        cost=0.1,
+        spent_time=20,
+        spent_cost=0.2,
+    ),
+    build_start_event("implement#3", 21, kind="agent", harness="claude"),
+    build_end_event(
+        "implement#3",
+        31,
+        outcome="skip",
+        tone="neutral",
+        target="implement",
+        cost=0.1,
+        spent_time=30,
+        spent_cost=0.3,
+    ),
+    build_start_event("implement#4", 31, kind="agent", harness="claude"),
+    build_end_event(
+        "implement#4",
+        41,
+        outcome="done",
+        tone="success",
+        target="checks",
+        cost=0.1,
+        spent_time=40,
+        spent_cost=0.4,
+    ),
+    build_start_event("checks#1", 41, kind="map"),
+    build_start_event("lint#1", 41, kind="command", map="checks"),
+    build_start_event("review#1", 41, kind="agent", harness="claude", map="checks"),
+    build_end_event("lint#1", 43, outcome="pass", tone="success", map="checks", cost=0),
+    build_end_event("review#1", 51, outcome="stale", tone="attention", map="checks", cost=0.2),
+    build_end_event(
+        "checks#1",
+        51,
+        outcome="fail",
+        tone="failure",
+        target="fix",
+        cost=0.2,
+        spent_time=50,
+        spent_cost=0.6,
+    ),
+    build_start_event("fix#1", 51, kind="command"),
+    build_end_event(
+        "fix#1",
+        52,
+        outcome="pass",
+        tone="success",
+        target="END",
+        cost=0.0,
+        spent_time=51,
+        spent_cost=0.6,
+    ),
+    build_event("stop", 52, reason="end", node="fix", spent_time=51, spent_cost=0.6),
+]
+
+
+# The run of the gated workflow: check passes, the gate parks, a reject sends the run back to
+# check, check passes, the gate parks again, and an accept ends the run.
+GATED_EVENTS = [
+    build_event("run", 0, workflow="gated", input="issue #9", start="check"),
+    build_start_event("check#1", 1, kind="command"),
+    build_end_event(
+        "check#1",
+        2,
+        outcome="pass",
+        tone="success",
+        target="approve",
+        cost=0.0,
+        spent_time=1,
+        spent_cost=0,
+    ),
+    build_event(
+        "stop", 2, reason="gate", node="approve", question="Ship it?", spent_time=1, spent_cost=0
+    ),
+    build_event("resume", 62, decision="reject", tone="attention", feedback="Not yet."),
+    build_start_event("check#2", 62, {"source": "approve", "text": "Not yet."}, kind="command"),
+    build_end_event(
+        "check#2",
+        63,
+        outcome="pass",
+        tone="success",
+        target="approve",
+        cost=0.0,
+        spent_time=2,
+        spent_cost=0,
+    ),
+    build_event(
+        "stop", 63, reason="gate", node="approve", question="Ship it?", spent_time=2, spent_cost=0
+    ),
+    build_event("resume", 123, decision="accept", tone="success", feedback=None),
+    build_event("stop", 123, reason="end", node="approve", spent_time=2, spent_cost=0),
 ]

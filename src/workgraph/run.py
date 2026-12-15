@@ -645,7 +645,13 @@ def resume_run(
         )
         resume_event: dict[str, Any] = dict(
             _apply_decision(
-                state, current_node, decision, feedback, target, _is_steer_node(workflow, target)
+                state,
+                current_node,
+                decision,
+                feedback,
+                target,
+                _is_steer_node(workflow, target),
+                {} if decision is None else workflow["nodes"][current_node]["outcome_tones"],
             )
         )
         if changed_values:
@@ -809,11 +815,12 @@ def _apply_decision(
     feedback: str | None,
     target: str | None,
     enters_steer_node: bool,
+    outcome_tones: dict[str, str],
 ) -> dict[str, str | None]:
     """Move the state along the gate transition for the decision and return the event fields."""
     resume_event: dict[str, str | None] = {}
     if decision is not None:
-        resume_event.update(decision=decision, feedback=feedback)
+        resume_event.update(decision=decision, tone=outcome_tones[decision], feedback=feedback)
         continued: Any = state.get("continue")
         if enters_steer_node:
             state["steer"] = {"sender": node_name, "handoff": state.get("handoff")}
@@ -1208,7 +1215,7 @@ def _end_node_run_and_find_target(
         node_run_name,
         node_definition,
         result.outcome,
-        {"outcome": result.outcome},
+        _build_outcome_end_fields(node_definition, result.outcome),
         result.handoff,
         result.cost,
         result.session,
@@ -1216,6 +1223,11 @@ def _end_node_run_and_find_target(
         changed_values=changed_values,
     )
     return target, next_handoff
+
+
+def _build_outcome_end_fields(node_definition: NodeDefinition, outcome: str) -> dict[str, Any]:
+    """Return the outcome and its tone, the fields that the end event of an outcome carries."""
+    return {"outcome": outcome, "tone": node_definition["outcome_tones"][outcome]}
 
 
 def _count_visit(state: dict[str, Any], node_name: str) -> None:
@@ -1505,7 +1517,7 @@ def _end_node_run(
 
     A node with a store slot keeps its handoff there; a node run without a handoff, or whose
     outcome routes to a steer node, leaves the slot.
-    end_fields holds the one key the event ends with: outcome or failure. A fanned-out end
+    end_fields holds outcome and tone, or failure. A fanned-out end
     carries no spent amounts. The event carries session only when the node run has one,
     changed_values only when the chosen transition entry changed a value, and head, the SHA of
     HEAD, unless the node is a map node or the directory has no HEAD.
@@ -2149,7 +2161,7 @@ def _run_fanned_out_node(
             resumed_session,
             spent_time,
         )
-        end_fields: dict[str, Any] = {"outcome": result.outcome}
+        end_fields = _build_outcome_end_fields(fanned_out_definition, result.outcome)
         block_header = f"{fanned_out_node}: {result.outcome}"
         block_body = result.handoff
     except NodeFailure as error:

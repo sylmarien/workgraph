@@ -27,7 +27,7 @@ from workgraph.run import (
 
 # No node run name ends with '#'.
 _WORKGRAPH_ORIGIN = "workgraph#"
-DECISION_STYLE = {"accept": "green", "reject": "red"}
+TONE_STYLES = {"success": "green", "attention": "yellow", "failure": "red", "neutral": "white"}
 # Seconds between two polls of the run record under follow.
 POLL_INTERVAL = 0.5
 # The bound in seconds of the start wait, from the command's first read of the run record.
@@ -336,6 +336,11 @@ def _render_header(record: RunRecord, node_run_name: str) -> list[Text]:
     ]
 
 
+def read_tone(event: Event) -> str:
+    """Return the tone of an end or resume event; an event without `tone` reads as neutral."""
+    return str(event.get("tone", "neutral"))
+
+
 def format_resumed_suffix(record: RunRecord, node_run_name: str) -> str:
     """Return `  resumed <predecessor>`; empty when the node run resumed no session."""
     predecessor_name = record.find_predecessor_name(node_run_name)
@@ -608,7 +613,7 @@ def _render_resume_row_text(event: Event, stopped_at_node: str) -> Text:
         target_text = f" → {event['target']}" if "target" in event else ""
         event_text = Text(
             f"{stopped_at_node}: {event['decision']}{target_text}",
-            DECISION_STYLE[event["decision"]],
+            TONE_STYLES[read_tone(event)],
         )
     else:
         event_text = Text("resumed", GREY)
@@ -830,12 +835,10 @@ def _render_marker_text(marker_event: Event, with_error: bool, prefix: str = "")
 
 
 def _render_end_text(record: RunRecord, node_run_name: str) -> Text:
-    """Render the outcome and target. Color only coded outcomes: pass, fail, and failure."""
+    """Render the outcome and target in the color of the tone of the outcome, a failure in red."""
     end_event = record.end_events[node_run_name]
     if "failure" in end_event:
         return Text(f"failure: {end_event['failure']}", "red")
     outcome = str(end_event["outcome"])
     text = f"{outcome} → {end_event['target']}" if end_event["target"] else outcome
-    if record.start_events[node_run_name]["kind"] == "agent":
-        return Text(text)
-    return Text(text, "green" if outcome == "pass" else "red")
+    return Text(text, TONE_STYLES[read_tone(end_event)])

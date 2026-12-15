@@ -207,6 +207,55 @@ steer = "A node is blocked. Remove the cause, then resume."
 
 A command node may declare `script = "<file name>"` in place of `command`.
 
+## Outcome entries and tones
+
+The `outcomes` of an agent node is a non-empty list of outcome entries. An
+outcome entry is a non-empty string or a table. The string `"x"` is short for
+`{ name = "x" }`. A table holds `name`, a non-empty string, and may hold `tone`.
+One list may mix both forms.
+
+```toml
+[nodes.implement]
+agent = "implement"
+outcomes = ["done", { name = "blocked", tone = "failure" }, { name = "stale", tone = "attention" }, { name = "skip" }]
+```
+
+`tone` takes one of four values:
+
+| Tone | Meaning | Color | Glyph |
+| --- | --- | --- | --- |
+| `success` | The node did its job. | green | `✓` |
+| `attention` | The run goes on, but something deserves a look. | yellow | `!` |
+| `failure` | The node did not do its job. | red | `✗` |
+| `neutral` | A routing choice with no verdict. | white | `·` |
+
+`show-journal --graph` draws a node run that ended with an outcome with the
+glyph and the color of the tone of its outcome. The `show-journal` event lines
+and `show-node` use the color (see [Commands](commands.md)).
+
+- An outcome entry without `tone` has the tone `neutral`.
+- The fixed outcomes have these tones: `pass` and `accept` are `success`,
+  `fail` is `failure`, and `reject` is `attention`. An outcome of an agent node
+  named `pass`, `fail`, `accept`, or `reject` takes the tone of its own outcome
+  entry.
+- The outcome schema and the prompt of an agent node run list the outcome names
+  only, in the order of the outcome entries. workgraph checks the reported
+  outcome against the names. The message
+  `node '<node>': agent reported no outcome from [<outcomes>]` lists the names.
+- The loader refuses the workflow with one of these messages, each after
+  `<workflow>: node '<node>': `. `<n>` counts the outcome entries from 1.
+  - `'outcomes' must be a non-empty list of non-empty strings and tables`, for
+    a value that is not a list, for an empty list, and for a list with an item
+    that is neither a non-empty string nor a table
+  - `'outcomes': outcome entry <n>: unknown key '<key>'`
+  - `'outcomes': outcome entry <n>: missing 'name'`
+  - `'outcomes': outcome entry <n>: 'name' must be a non-empty string`
+  - `'outcomes': outcome entry <n>: 'tone' must be "success", "attention", "failure", or "neutral"`
+  - `'outcomes': outcome entry <n>: outcome '<name>' is already declared`, for a
+    name that an earlier outcome entry declares, in either form
+  - `'<name>' is reserved and cannot name an outcome`, for the name of both
+    forms
+
 ## Harness tables and argument lists
 
 A harness table is the table `[defaults.<harness>]` of one harness:
@@ -1011,6 +1060,13 @@ The journal `journal.jsonl` of the run record holds the facts that
   budget, `target`, the target of the chosen transition entry, and
   `changed_values` when that transition entry changes a value. It prints no
   progress line.
+- `end` carries `tone`, the [tone](#outcome-entries-and-tones) of its
+  `outcome`, on every node run that ends with an outcome: agent, command, and
+  map node runs, fanned-out node runs included. An `end` that carries `failure`
+  carries no `tone`.
+- `resume` carries `tone`, the tone of its `decision`: `success` for `accept`
+  and `attention` for `reject`. A `resume` without a decision carries no
+  `tone`.
 - `end` carries `target`, the node that the run enters, or `END`. A chosen
   target `CONTINUE` gives the `CONTINUE` node.
 - `resume` carries `target`, the `CONTINUE` node, for a decision whose chosen
@@ -1331,6 +1387,7 @@ Rules, all validated at load time:
   - a node: `agent`, `command`, `script`, `map`, `gate`, `steer`, `outcomes`,
     `store`, `read`, `transitions`, `budget`, `resolve`, `harness`, `model`,
     `effort`, `arguments`, `resume_arguments`, `access`;
+  - an [outcome entry](#outcome-entries-and-tones) table: `name`, `tone`;
   - `[nodes.<node>.budget]`: `visits`, `transitions`;
   - `[nodes.<node>.budget.transitions]`: `visits`;
   - a [transition entry](#transition-entries): `to`, `when`, `add`, `sub`,
@@ -1355,7 +1412,10 @@ Rules, all validated at load time:
   | `start`, `agent`, `command`, `script`, `gate`, `steer` | non-empty string |
   | `description`, `resolve`, `harness`, `model`, `effort` | string |
   | `nodes`, `nodes.<node>`, `defaults`, `defaults.<harness>`, `nodes.<node>.budget`, `transitions`, `variables` | table |
-  | `outcomes`, `map` | non-empty list of distinct non-empty strings |
+  | `map` | non-empty list of distinct non-empty strings |
+  | `outcomes` | non-empty list of non-empty strings and tables |
+  | `name` of an outcome entry | non-empty string |
+  | `tone` of an outcome entry | `"success"`, `"attention"`, `"failure"`, or `"neutral"` |
   | `store` | non-empty string of ASCII letters, digits, `_`, and `-` |
   | `read` | non-empty list of distinct non-empty strings of ASCII letters, digits, `_`, and `-` |
   | `access` | list of non-empty strings of ASCII letters, digits, `_`, and `-` |
@@ -1396,7 +1456,8 @@ Rules, all validated at load time:
   missing.
 - The loader refuses the workflow when the user that runs workgraph cannot
   execute the script file of a script node.
-- An agent node declares a non-empty `outcomes` list. `harness` must resolve
+- An agent node declares a non-empty `outcomes` list of
+  [outcome entries](#outcome-entries-and-tones). `harness` must resolve
   from the node or `[defaults]`, and it is `claude`, `codex`, `pi`, `copilot`,
   or `amp`. `model` and `effort` must each resolve from the node or from the
   harness table of its harness; the harness table of another harness does not

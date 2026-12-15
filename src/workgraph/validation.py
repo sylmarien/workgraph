@@ -7,6 +7,8 @@ from typing import Any, TypeGuard, cast
 from workgraph.harness.harness import HARNESS_NAMES
 
 NAME_LIST_SHAPE = "a non-empty list of distinct non-empty strings"
+OUTCOME_LIST_SHAPE = "a non-empty list of non-empty strings and tables"
+TONE_SHAPE = '"success", "attention", "failure", or "neutral"'
 HARNESS_COMMAND_SHAPE = "a non-empty string or a non-empty list of non-empty strings"
 _ASCII_NAME_PATTERN = re.compile(r"[A-Za-z0-9_-]+")
 _ASCII_NAME_CHARACTERS = "ASCII letters, digits, '_', and '-'"
@@ -55,6 +57,14 @@ def _is_string_list(value: object) -> bool:
 
 def _is_name_list(value: object) -> bool:
     return _is_non_empty_string_list(value) and len(set(value)) == len(value)
+
+
+def _is_outcome_list(value: object) -> bool:
+    return (
+        isinstance(value, list)
+        and len(value) > 0
+        and all(isinstance(item, dict) or _is_non_empty_string(item) for item in value)
+    )
 
 
 def _is_harness_command(value: object) -> bool:
@@ -164,6 +174,8 @@ _SHAPE_CHECKS: dict[str, Callable[[object], bool]] = {
     "a table": lambda value: isinstance(value, dict),
     "a list of strings": _is_string_list,
     NAME_LIST_SHAPE: _is_name_list,
+    OUTCOME_LIST_SHAPE: _is_outcome_list,
+    TONE_SHAPE: lambda value: value in ("success", "attention", "failure", "neutral"),
     HARNESS_COMMAND_SHAPE: _is_harness_command,
     ASCII_NAME_SHAPE: is_ascii_name,
     SLOT_LIST_SHAPE: _is_slot_list,

@@ -114,7 +114,9 @@
     such section.
   - `outcome`: `<outcome> → <target>`, then `<name>=<value>` for each value
     that the transition entry of the node run changed; a map node run lists its
-    children.
+    children. The section takes the text and the color of the `show-journal`
+    event line of the node run, and each line of a fanned-out node run takes
+    the color of its tone.
   - `handoff`: the emitted handoff.
 
   The command waits up to 10 s for the start event of the node run it names,
@@ -166,7 +168,8 @@
     on `<start head>..<end head>`, seven characters each, when the node run's
     `start` and `end` events both carry `head` and the two differ. A node run
     line then ends on `<name>=<value>` for each value that its transition entry
-    changed.
+    changed. The text `<outcome> → <target>` takes the color of the tone of the
+    outcome on every node kind.
   - `<node>: <budget> → <target>` for a `budget` event, then `<name>=<value>`
     for each value that the event carries
   - `<node run>: FALLBACK → fresh spawn  <error>` when a resumed spawn exits
@@ -176,12 +179,21 @@
   - `<gate>: accept` or `<gate>: reject`, or `resumed`; then `<name>=<value>`
     for each value that the resume changed, by an option or by the transition
     entry of the decision. The line reads `<gate>: <decision> → <target>` when
-    the `resume` event carries `target`. A resume after a park at a steer node
+    the `resume` event carries `target`. The line `<gate>: <decision>` takes
+    the color of the tone of the decision. A resume after a park at a steer node
     prints `resumed`
   - the stop line
 
   A fanned-out node run reads `<map>/<node run>`. Its `FALLBACK` line and its
   `OUTCOME REQUEST` line read `<node run>`.
+
+  On a terminal, the event lines and the `outcome` section of `show-node`
+  take the color of a [tone](workflow-files.md#outcome-entries-and-tones):
+  green for `success`, yellow for `attention`, red for `failure`, and white
+  for `neutral`. An `end` event with an outcome and no `tone`, and a `resume`
+  event with a decision and no `tone`, read as `neutral`. The line
+  `failure: <message>` is red.
+
   A run without a stop ends on an untimestamped line:
   `running <node run> <elapsed>… · spent <t>` while the run is in progress,
   `interrupted at <node> · …` otherwise.
@@ -240,21 +252,28 @@
   longest node run name of the chain. A fanned-out row carries no padding. An
   empty line follows the chain. The last line is the header line
   `run: <workflow> "<input>" · spent <t> · $<c> · <state>` (`$<c>` only when
-  non-zero). Glyphs: `◇` ended agent node run, `✓` coded pass, `✗` coded fail
-  or failure, `◆` current, `↻` resumed agent node run, in progress or ended,
-  `⬡` park at a gate node or a steer node, `┆ <node> → <budget>` `budget` event,
-  `⚠` budget or interrupt. After a fallback the row draws `◆`, then `◇` at the
-  node run's end. The row of a resumed node run carries
+  non-zero). A node run that ended with an outcome draws the glyph of the
+  [tone](workflow-files.md#outcome-entries-and-tones) of its outcome on every
+  node kind: `✓` for `success`, `!` for `attention`, `✗` for `failure`, and `·`
+  for `neutral`. The glyph and the name of that row, its `│ <outcome>` row, and
+  the outcome of a fanned-out row take the color of the tone: green, yellow,
+  red, and white. The row of a resumed node run that ended draws the glyph of
+  its tone too. The other glyphs: `✗` in red for a failure, `◇` for a cut node
+  run, `◆` for a node run in progress, `↻` for a cut or in-progress node run
+  that resumed an agent session, `⬡` park at a gate node or a steer node,
+  `┆ <node> → <budget>` `budget` event, `⚠` budget or interrupt. After a
+  fallback the row draws `◆`, then the glyph of its tone at the node run's end.
+  The row of a resumed node run carries
   `resumed <predecessor>`, a row that fell back carries `fallback`, and a row
   of a node run that made an
   [outcome request](workflow-files.md#agent-sessions) carries
   `outcome request`. These suffixes follow the duration and the cost in this
   order, and precede the outcome of a fanned-out row. A park row reads
   `⬡ <node>  parked <wait>` while the run waits and `⬡ <node>  <wait>` after
-  the resume. The resume of a park at a gate node colors the row with the
-  color of the decision, and a `│ <decision>` row follows. The resume of a
-  park at a steer node leaves the row without color, and a `│ resumed` row
-  follows. While the run waits, `<state>` of the header line is
+  the resume. After the resume of a park at a gate node, the park row and the
+  `│ <decision>` row that follows take the color of the tone of the decision.
+  The resume of a park at a steer node leaves the row without color, and a
+  `│ resumed` row follows. While the run waits, `<state>` of the header line is
   `parked at <gate> for <wait>: <question>` or
   `parked at <steer node> from <sender> for <wait>: <text>`. The chain ends on
   `END`, a park row, `✗ failure: <message>`, or `⚠ <reason> at <node>`. A cut

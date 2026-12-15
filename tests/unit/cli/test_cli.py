@@ -1410,7 +1410,13 @@ def test_show_node_follow_prints_the_output_as_it_arrives_then_the_end_and_the_o
             "test#2.stdout",
             "\n" + build_permission_denials_event("Bash", command="git push") + "\n",
             build_end_event(
-                "test#2", 102, outcome="pass", handoff="Green.", map="checks", cost=0.75
+                "test#2",
+                102,
+                outcome="pass",
+                tone="neutral",
+                handoff="Green.",
+                map="checks",
+                cost=0.75,
             ),
         ),
     )

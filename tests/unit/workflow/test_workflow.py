@@ -179,12 +179,75 @@ def test_render_mermaid_draws_a_steer_node_as_a_circle_without_an_outgoing_edge(
     )
 
 
+@pytest.mark.parametrize(
+    ("name", "overrides", "node_name", "expected_outcomes", "expected_tones"),
+    [
+        pytest.param(
+            "agents",
+            {
+                "nodes.plan.outcomes": ["done", "blocked"],
+                "nodes.plan.transitions": {"done": "END", "blocked": "END"},
+            },
+            "plan",
+            ["done", "blocked"],
+            {"done": "neutral", "blocked": "neutral"},
+            id="strings",
+        ),
+        pytest.param(
+            "toned",
+            None,
+            "implement",
+            ["done", "blocked", "stale", "skip"],
+            {"done": "neutral", "blocked": "failure", "stale": "attention", "skip": "neutral"},
+            id="strings-and-tables",
+        ),
+        pytest.param(
+            "fan_agents",
+            None,
+            "lint",
+            ["pass", "fail"],
+            {"pass": "neutral", "fail": "neutral"},
+            id="fanned-out-agent-node-with-pass-and-fail",
+        ),
+    ],
+)
+def test_an_agent_node_loads_the_name_and_the_tone_of_each_outcome_entry(
+    project: Path,
+    name: str,
+    overrides: dict[str, object] | None,
+    node_name: str,
+    expected_outcomes: list[str],
+    expected_tones: dict[str, str],
+) -> None:
+    write_workflow(project, name, overrides)
+    node_definition = load_workflow(name, Path())["nodes"][node_name]
+    assert node_definition["outcomes"] == expected_outcomes
+    assert node_definition["outcome_tones"] == expected_tones
+
+
+@pytest.mark.parametrize(
+    ("name", "node_name", "expected_tones"),
+    [
+        pytest.param("fan", "checks", {"pass": "success", "fail": "failure"}, id="map-node"),
+        pytest.param(
+            "gated", "approve", {"accept": "success", "reject": "attention"}, id="gate-node"
+        ),
+    ],
+)
+def test_a_map_node_and_a_gate_node_load_the_tones_of_their_fixed_outcomes(
+    project: Path, name: str, node_name: str, expected_tones: dict[str, str]
+) -> None:
+    write_workflow(project, name)
+    assert load_workflow(name, Path())["nodes"][node_name]["outcome_tones"] == expected_tones
+
+
 def test_a_steer_node_loads_with_its_text(project: Path) -> None:
     write_workflow(project, "steer")
     assert load_workflow("steer", Path())["nodes"]["ask-human"] == {
         "steer": "Fix it, then resume.",
         "transitions": {},
         "budget": {},
+        "outcome_tones": {},
     }
 
 
@@ -641,7 +704,7 @@ def test_resolve_access_takes_the_node_value_over_the_defaults_and_lists_each_na
     defaults_access: list[str] | None,
     expected_access: list[str],
 ) -> None:
-    node_definition = NodeDefinition(command="true", transitions={}, budget={})
+    node_definition = NodeDefinition(command="true", transitions={}, budget={}, outcome_tones={})
     if node_access is not None:
         node_definition["access"] = node_access
     assert (
@@ -752,7 +815,9 @@ def test_resolve_access_takes_the_node_value_over_the_defaults_and_lists_each_na
 def test_resolve_agent_settings_takes_each_key_from_the_node_else_from_the_harness_table_of_its_harness(
     node_settings: Any, defaults: Any, expected_settings: dict[str, Any]
 ) -> None:
-    node_definition = NodeDefinition(agent="planner", outcomes=["done"], transitions={}, budget={})
+    node_definition = NodeDefinition(
+        agent="planner", outcomes=["done"], transitions={}, budget={}, outcome_tones={}
+    )
     node_definition.update(node_settings)
     assert resolve_agent_settings(node_definition, defaults) == expected_settings
 
@@ -990,7 +1055,9 @@ def test_resolve_agent_settings_takes_each_key_from_the_node_else_from_the_harne
 def test_resolve_agent_settings_takes_the_fresh_and_the_resume_argument_list_from_the_first_list_that_is_set(
     node_settings: Any, defaults: Any, expected_settings: dict[str, Any]
 ) -> None:
-    node_definition = NodeDefinition(agent="planner", outcomes=["done"], transitions={}, budget={})
+    node_definition = NodeDefinition(
+        agent="planner", outcomes=["done"], transitions={}, budget={}, outcome_tones={}
+    )
     node_definition.update(node_settings)
     assert resolve_agent_settings(node_definition, defaults) == expected_settings
 
@@ -1073,6 +1140,7 @@ def test_a_script_node_loads_with_the_path_of_its_script(project: Path) -> None:
         "script_path": str(project / ".workgraph" / "scripts" / "probe.sh"),
         "budget": {},
         "transitions": {"pass": "END", "fail": "check"},
+        "outcome_tones": {"pass": "success", "fail": "failure"},
     }
     assert find_node_kind(node_definition) == "command"
 
@@ -1271,7 +1339,12 @@ def test_loaded_workflow_holds_empty_optional_tables(project: Path) -> None:
     assert workflow["defaults"] == {}
     assert workflow["budget"] == {}
     assert workflow["variables"] == {}
-    assert workflow["nodes"]["lint"] == {"command": "true", "budget": {}, "transitions": {}}
+    assert workflow["nodes"]["lint"] == {
+        "command": "true",
+        "budget": {},
+        "transitions": {},
+        "outcome_tones": {"pass": "success", "fail": "failure"},
+    }
 
 
 def test_budget_limits_load_as_seconds(project: Path) -> None:
@@ -1996,10 +2069,47 @@ INVALID_WORKFLOWS = [
         pytest.param(
             "agents",
             {"nodes.plan.outcomes": outcomes},
-            "node 'plan': 'outcomes' must be a non-empty list of distinct non-empty strings",
+            "node 'plan': 'outcomes' must be a non-empty list of non-empty strings and tables",
             id=f"outcomes-{outcomes!r}",
         )
-        for outcomes in ("done", ["done", 1], ["done", ""], ["done", "done"], [["done"]])
+        for outcomes in ("done", [], ["done", 1], ["done", ""], [["done"]])
+    ),
+    *(
+        pytest.param(
+            "agents",
+            {"nodes.plan.outcomes": outcomes},
+            f"node 'plan': 'outcomes': outcome entry {entry_number}: {rule}",
+            id=f"outcome-entry-{outcomes!r}",
+        )
+        for outcomes, entry_number, rule in (
+            ([{"name": "done", "exit": 0}], 1, "unknown key 'exit'"),
+            ([{"tone": "success"}], 1, "missing 'name'"),
+            ([{}], 1, "missing 'name'"),
+            (
+                ["done", {"name": "done", "tone": "success"}],
+                2,
+                "outcome 'done' is already declared",
+            ),
+            (["done", "done"], 2, "outcome 'done' is already declared"),
+            (
+                [{"name": "done", "tone": "warning"}],
+                1,
+                '\'tone\' must be "success", "attention", "failure", or "neutral"',
+            ),
+            (
+                [{"name": "done", "tone": 1}],
+                1,
+                '\'tone\' must be "success", "attention", "failure", or "neutral"',
+            ),
+            ([{"name": ""}], 1, "'name' must be a non-empty string"),
+            ([{"name": 1}], 1, "'name' must be a non-empty string"),
+        )
+    ),
+    pytest.param(
+        "agents",
+        {"nodes.plan.outcomes": [{"name": "END"}]},
+        "node 'plan': 'END' is reserved and cannot name an outcome",
+        id="end-as-outcome-entry-name",
     ),
     pytest.param(
         "agents",
@@ -2855,11 +2965,13 @@ def test_a_node_and_an_outcome_named_escalate_load(project: Path) -> None:
             "outcomes": ["done", "ESCALATE"],
             "transitions": {"done": "END", "ESCALATE": "ESCALATE"},
             "budget": {},
+            "outcome_tones": {"done": "neutral", "ESCALATE": "neutral"},
         },
         "ESCALATE": {
             "command": "true",
             "transitions": {"pass": "END", "fail": "END"},
             "budget": {},
+            "outcome_tones": {"pass": "success", "fail": "failure"},
         },
     }
 

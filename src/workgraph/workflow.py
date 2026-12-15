@@ -15,7 +15,9 @@ from workgraph.validation import (
     ACCESS_SHAPE,
     ASCII_NAME_SHAPE,
     NAME_LIST_SHAPE,
+    OUTCOME_LIST_SHAPE,
     SLOT_LIST_SHAPE,
+    TONE_SHAPE,
     TRANSITION_SHAPE,
     VARIABLE_NAME_SHAPE,
     is_variable_name,
@@ -62,7 +64,7 @@ _NODE_SHAPES = {
     "gate": "a non-empty question",
     "steer": "a non-empty string",
     "map": NAME_LIST_SHAPE,
-    "outcomes": NAME_LIST_SHAPE,
+    "outcomes": OUTCOME_LIST_SHAPE,
     "store": ASCII_NAME_SHAPE,
     "read": SLOT_LIST_SHAPE,
     "transitions": "a table",
@@ -71,6 +73,14 @@ _NODE_SHAPES = {
     "harness": "a string",
     **_HARNESS_TABLE_SHAPES,
     "access": ACCESS_SHAPE,
+}
+_OUTCOME_ENTRY_SHAPES = {"name": "a non-empty string", "tone": TONE_SHAPE}
+# The tone of each fixed outcome, by node kind.
+_FIXED_OUTCOME_TONES = {
+    "command": {"pass": "success", "fail": "failure"},
+    "map": {"pass": "success", "fail": "failure"},
+    "gate": {"accept": "success", "reject": "attention"},
+    "steer": {},
 }
 _NODE_BUDGET_SHAPES = {"visits": "an integer of at least 1", "transitions": "a table"}
 _NODE_BUDGET_TRANSITION_SHAPES = {"visits": TRANSITION_SHAPE}
@@ -131,7 +141,7 @@ class _Budget(TypedDict, total=False):
 
 
 class NodeDefinition(_AgentSettings, total=False):
-    """A node as load_workflow returns it: every node holds transitions and budget."""
+    """A node as load_workflow returns it: every node holds transitions, budget, and outcome_tones."""
 
     agent: str
     command: str
@@ -146,6 +156,7 @@ class NodeDefinition(_AgentSettings, total=False):
     resolve: str
     transitions: Required[dict[str, "str | list[TransitionEntry]"]]
     budget: Required[_NodeBudget]
+    outcome_tones: Required[dict[str, str]]
 
 
 @dataclass(frozen=True)
@@ -209,6 +220,10 @@ def load_workflow(workflow_name: str, target_directory: Path) -> WorkflowDefinit
     for node_definition in workflow["nodes"].values():
         node_definition.setdefault("budget", {})
         node_definition.setdefault("transitions", {})
+        if "agent" not in node_definition:
+            node_definition["outcome_tones"] = dict(
+                _FIXED_OUTCOME_TONES[find_node_kind(node_definition)]
+            )
     workflow_definition = cast(WorkflowDefinition, workflow)
     _build_transition_entries(workflow_name, workflow_definition)
     return workflow_definition
@@ -672,7 +687,7 @@ def _find_workflow_file(workflow_name: str, target_directory: Path) -> Path:
 
 
 def _validate_shapes(workflow_name: str, workflow: dict[str, Any]) -> None:
-    """Check the key set and the shapes of every table, and convert the budget and the variables."""
+    """Check the key set and the shapes of every table, and convert the budget, variables, and outcome entries."""
     prefix = f"{workflow_name}: "
     validate_table(prefix, workflow, _TOP_LEVEL_SHAPES, error_type=WorkflowError)
     nodes = workflow.get("nodes", {})
@@ -704,6 +719,11 @@ def _validate_shapes(workflow_name: str, workflow: dict[str, Any]) -> None:
                 f" set = {{ {node_name}.visits = 0 }} on the reset outcome"
             )
         validate_table(node_prefix, node_definition, _NODE_SHAPES, error_type=WorkflowError)
+        if "outcomes" in node_definition:
+            node_definition["outcome_tones"] = _build_outcome_tones(
+                node_prefix, node_definition["outcomes"]
+            )
+            node_definition["outcomes"] = list(node_definition["outcome_tones"])
         _validate_node_budget_shapes(node_prefix, node_definition.get("budget", {}))
         transitions = node_definition.get("transitions", {})
         validate_table(
@@ -715,6 +735,24 @@ def _validate_shapes(workflow_name: str, workflow: dict[str, Any]) -> None:
         )
         for transition_key, transition in transitions.items():
             _validate_entry_shapes(f"{node_prefix}'transitions.{transition_key}': ", transition)
+
+
+def _build_outcome_tones(
+    message_prefix: str, outcome_entries: list[str | dict[str, Any]]
+) -> dict[str, str]:
+    """Check each outcome entry and return the tone of each outcome name, in entry order."""
+    outcome_tones: dict[str, str] = {}
+    for entry_number, outcome_entry in enumerate(outcome_entries, start=1):
+        entry_prefix = f"{message_prefix}'outcomes': outcome entry {entry_number}: "
+        entry_table = {"name": outcome_entry} if isinstance(outcome_entry, str) else outcome_entry
+        validate_table(entry_prefix, entry_table, _OUTCOME_ENTRY_SHAPES, error_type=WorkflowError)
+        if "name" not in entry_table:
+            raise WorkflowError(f"{entry_prefix}missing 'name'")
+        outcome_name = entry_table["name"]
+        if outcome_name in outcome_tones:
+            raise WorkflowError(f"{entry_prefix}outcome '{outcome_name}' is already declared")
+        outcome_tones[outcome_name] = entry_table.get("tone", "neutral")
+    return outcome_tones
 
 
 def _validate_node_budget_shapes(node_prefix: str, node_budget: dict[str, Any]) -> None:
@@ -1034,11 +1072,9 @@ def _validate_non_agent_node(
         fail("'resolve' must be 'any' or 'all'")
     if kind in ("gate", "steer") and "budget" in node_definition:
         fail(f"a {kind} node cannot declare 'budget'")
-    if kind == "steer":
-        if "transitions" in node_definition:
-            fail("a steer node cannot declare 'transitions'")
-        return []
-    return ["accept", "reject"] if kind == "gate" else ["pass", "fail"]
+    if kind == "steer" and "transitions" in node_definition:
+        fail("a steer node cannot declare 'transitions'")
+    return list(_FIXED_OUTCOME_TONES[kind])
 
 
 def _validate_agent_node(
