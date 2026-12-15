@@ -2,6 +2,30 @@
 
 <!-- version list -->
 
+## v7.0.0 (2026-12-15)
+
+### Features
+
+- Add the wg-ds workflow that runs every agent node on Pi with DeepSeek V4.1 Flash
+  ([`d398d5b`](https://github.com/sylmarien/workgraph/commit/d398d5b6cec425aab647f47297bed257c8b9dc4f))
+
+- Check budgets at the end of a node run and add budget transitions
+  ([`1d5515b`](https://github.com/sylmarien/workgraph/commit/1d5515bc37f9e81f861dd9384f7d194ecc5c75b0))
+
+- Route outcomes through transition entries and change run values
+  ([`9b30404`](https://github.com/sylmarien/workgraph/commit/9b30404dffca947f8eda17d736fd7163ffa0eac0))
+
+### Breaking Changes
+
+- `[nodes.<node>.limits] visits = <n>` maps to `[nodes.<node>.budget] visits = <n + 1>`, which
+  allows the same number of rounds. `limits.reset = "<outcome>"` maps to `set = { <node>.visits = 0
+  }` on the transition entry of that outcome. `transitions.LIMIT = "<target>"` maps to
+  `[nodes.<node>.budget.transitions] visits = "<target>"`. A reached visit budget without a budget
+  transition gives the budget stop (exit 5), and a hard limit kill without one gives the budget stop
+  (exit 5). The `budget` event takes the place of the `limit` event. `CONTINUE` is a reserved name,
+  and `LIMIT` is none. `workgraph resume` refuses a run that an older version stopped.
+
+
 ## v6.0.3 (2026-12-13)
 
 ### Bug Fixes
