@@ -5,6 +5,10 @@ time_hard = 0.3
 
 [nodes.wait]
 command = "sh -c 'test -f flag || { touch flag; exec sleep 10; }'"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
 
 [nodes.wait.transitions]
 pass = "END"

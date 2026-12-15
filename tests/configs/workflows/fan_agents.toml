@@ -26,6 +26,10 @@ outcomes = ["pass", "fail"]
 
 [nodes.smoke]
 command = "true"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
 
 [nodes.summarize]
 agent = "summarizer"

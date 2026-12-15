@@ -22,7 +22,14 @@ def test_overrides_set_and_delete_keys_of_the_written_file(project: Path) -> Non
         project, "minimal", {"nodes.check.command": "false", "nodes.check.transitions.fail": None}
     )
     written = tomllib.loads((project / WORKFLOWS_DIRECTORY / "minimal.toml").read_text())
-    assert written["nodes"]["check"] == {"command": "false", "transitions": {"pass": "END"}}
+    assert written["nodes"]["check"] == {
+        "command": "false",
+        "outcomes": [
+            {"name": "pass", "exit": 0, "tone": "success", "handoff": "forward"},
+            {"name": "fail", "exit": "catchall", "tone": "failure"},
+        ],
+        "transitions": {"pass": "END"},
+    }
 
 
 def test_missing_agents_get_a_one_line_definition_and_written_ones_are_kept(

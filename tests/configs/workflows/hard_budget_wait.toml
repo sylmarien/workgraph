@@ -8,6 +8,10 @@ time_hard = "wait"
 
 [nodes.first]
 command = "false"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
 
 [nodes.first.transitions]
 pass = "END"
@@ -15,6 +19,10 @@ fail = "slow"
 
 [nodes.slow]
 command = "sh -c 'test -f flag || { touch flag; exec sleep 10; }'"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
 
 [nodes.slow.transitions]
 pass = "END"
@@ -22,6 +30,10 @@ fail = "END"
 
 [nodes.wait]
 command = "sleep 0.4"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
 
 [nodes.wait.transitions]
 pass = [{ to = "CONTINUE", add = { budget.time_hard = 3600 } }]

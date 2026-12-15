@@ -172,13 +172,15 @@ def build_stop_event(
     }
 
 
-def build_command_handoff(command: str, exit_code: int, node_run_name: str) -> str:
-    """Return the handoff of a command node run that exited with the code and printed nothing."""
+def build_command_handoff(
+    command: str, exit_code: int, outcome_name: str, node_run_name: str
+) -> str:
+    """Return the handoff of a command node run that exited with the code, chose the outcome, and printed nothing."""
     [run_record] = list_run_records()
     return "\n".join(
         [
             command,
-            f"exit {exit_code}",
+            f"exit {exit_code} -> {outcome_name}",
             f"{run_record}/{node_run_name}.stdout",
             f"{run_record}/{node_run_name}.stderr",
         ]

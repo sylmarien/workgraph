@@ -8,6 +8,10 @@ max_rounds = 3
 
 [nodes.implement]
 command = "true"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
 
 [nodes.implement.transitions]
 pass = "review"
@@ -15,6 +19,10 @@ fail = "END"
 
 [nodes.review]
 command = "false"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
 
 [nodes.review.transitions]
 pass = "END"
@@ -26,6 +34,10 @@ fail = [
 
 [nodes.fix]
 command = "true"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
 
 [nodes.fix.transitions]
 pass = "implement"

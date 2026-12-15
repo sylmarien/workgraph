@@ -35,6 +35,10 @@ read = ["brief", "critique"]
 
 [nodes.probe]
 command = "true"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
 read = ["brief"]
 
 [nodes.summarize]

@@ -54,6 +54,10 @@ reject = "diagnose"
 # Discards every uncommitted change and untracked file, even from before the run, but keeps ignored files and untracked files under .workgraph/.
 [nodes.reset-tree]
 command = "sh -c 'git reset --hard && git clean -fd -e .workgraph/'"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
 access = ["system", "tree-rw", "git-rw"]
 
 [nodes.reset-tree.transitions]
@@ -91,6 +95,10 @@ stale = "ask-human"
 
 [nodes.validate-plan]
 script = "validate-plan.py"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
 read = ["design", "plan"]
 access = ["system", "github-read"]
 
@@ -117,6 +125,10 @@ stale = "ask-human"
 
 [nodes.find-commit]
 script = "find-commit.py"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
 access = ["system", "tree-ro", "git-ro"]
 
 [nodes.find-commit.transitions]
@@ -125,6 +137,10 @@ fail = "summary"
 
 [nodes.test]
 command = "sh -c '! git status --porcelain -- \":!.workgraph\" | grep . && uv run ruff check && uv run ruff format --check && uv run mypy && uv run pytest --cov'"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
 access = ["system", "tree-rw", "git-ro", "uv", "podman"]
 
 [nodes.test.budget]
@@ -151,6 +167,10 @@ stale = "ask-human"
 
 [nodes.validate-acceptance]
 script = "validate-acceptance.py"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
 read = ["design"]
 access = ["system", "tree-ro", "git-ro", "github-read"]
 
@@ -173,6 +193,10 @@ fail = "review-loop"
 # Records the reviewed HEAD for find-commit. It always passes, so implement receives the handoff of review.
 [nodes.review-loop]
 command = "sh -c 'git rev-parse HEAD > .workgraph/run-state/reviewed-head || true'"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
 access = ["system", "tree-rw", "git-ro"]
 
 [nodes.review-loop.budget]

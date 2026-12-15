@@ -9,6 +9,10 @@ effort = "high"
 
 [nodes.first]
 command = "false"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
 
 [nodes.first.transitions]
 pass = "END"

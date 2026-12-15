@@ -16,6 +16,10 @@ done = "report"
 
 [nodes.report]
 script = "report.py"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
 
 [nodes.report.transitions]
 pass = "END"

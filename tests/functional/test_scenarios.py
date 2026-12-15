@@ -293,7 +293,7 @@ def test_a_run_parks_at_a_steer_node_and_a_resume_with_an_instruction_runs_the_s
     review_material = f"""\
 Review material from check:
 sh -c 'cat "$WORKGRAPH_INSTRUCTION" 2>/dev/null; test -f fixed'
-exit 1
+exit 1 -> fail
 {run_record}/check#1.stdout
 {run_record}/check#1.stderr
 """
@@ -361,7 +361,7 @@ issue #9
 
 Handoff from first:
 false
-exit 1
+exit 1 -> fail
 {run_record}/first#1.stdout
 {run_record}/first#1.stderr
 
@@ -943,7 +943,7 @@ def test_a_failed_command_hands_off_to_an_agent_and_a_script_node_runs_after_an_
     run_record = f"{home}/.workgraph/run-records/default/<run id>"
     failure_handoff = f"""\
 sh -c 'echo 2 tests failed; exit 1'
-exit 1
+exit 1 -> fail
 {run_record}/test#1.stdout
 {run_record}/test#1.stderr
 
@@ -1299,7 +1299,7 @@ ask-human: parked
 parked at ask-human from check: Fix it, then resume. · spent Ns
 Review material from check:
 sh -c 'test -f parked || {{ touch parked; exit 1; }}'
-exit 1
+exit 1 -> fail
 {masked_run_record}/check#1.stdout
 {masked_run_record}/check#1.stderr
 """,
@@ -1437,6 +1437,49 @@ run: toned "issue #9" · spent Ns · END
     )
 
 
+def test_a_script_node_chooses_its_outcome_by_the_exit_code_of_its_script(project: Path) -> None:
+    """The exit code of the script selects the outcome entry, and the catch-all entry takes any other code."""
+    write_workflow(project, "review_tier")
+    tier_script = "#!/bin/sh\necho tier out\necho tier err >&2\nexit {exit_code}\n"
+    write_script(project, "tier.py", tier_script.format(exit_code=11))
+
+    assert_cli_call(
+        run_workgraph(project, "viz", "review_tier", "--mermaid"),
+        0,
+        """\
+flowchart TD
+    review-tier([review-tier])
+    review-tier -->|low| END
+    review-tier -->|standard| END
+    review-tier -->|high| END
+    review-tier -->|error| END
+""",
+    )
+    assert_cli_call(
+        run_workgraph(project, "run", "review_tier", "input"),
+        0,
+        "review-tier: high\nEND · spent Ns\n",
+    )
+    assert_cli_call(
+        run_workgraph(project, "show-journal", "--graph"),
+        0,
+        """\
+! review-tier#1  Ns
+│ high
+END
+
+run: review_tier "input" · spent Ns · END
+""",
+    )
+    for exit_code, outcome in ((0, "low"), (10, "standard"), (1, "error")):
+        write_script(project, "tier.py", tier_script.format(exit_code=exit_code))
+        assert_cli_call(
+            run_workgraph(project, "run", "review_tier", "input"),
+            0,
+            f"review-tier: {outcome}\nEND · spent Ns\n",
+        )
+
+
 def test_a_stopped_run_keeps_its_limits_and_variables_after_an_edit_and_an_add_raises_the_soft_limit(
     project: Path,
 ) -> None:
@@ -1553,7 +1596,7 @@ fail → implement  max_rounds=2
 
 ── handoff ──
 false
-exit 1
+exit 1 -> fail
 {run_record}/review#1.stdout
 {run_record}/review#1.stderr
 
@@ -1585,7 +1628,7 @@ approve-more: parked
 {parked_line}
 Review material from first:
 sh -c 'sleep 0.2; exit 1'
-exit 1
+exit 1 -> fail
 {run_record}/first#1.stdout
 {run_record}/first#1.stderr
 """,

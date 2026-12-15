@@ -5,6 +5,10 @@ cost = 5
 
 [nodes.test]
 command = "true"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
 
 [nodes.test.transitions]
 pass = "broken"
@@ -12,6 +16,10 @@ fail = "END"
 
 [nodes.broken]
 command = "workgraph-no-such-cmd"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
 
 [nodes.broken.transitions]
 pass = "END"

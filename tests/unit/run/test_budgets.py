@@ -118,7 +118,7 @@ def test_a_node_run_that_reaches_the_visit_budget_of_its_node_gives_the_budget_s
         "node": "fix",
         "handoff": [
             "test",
-            f"false\nexit 1\n{run_record}/test#3.stdout\n{run_record}/test#3.stderr",
+            f"false\nexit 1 -> fail\n{run_record}/test#3.stdout\n{run_record}/test#3.stderr",
         ],
         "visits": {"test": 3, "fix": 2},
         "budget": {},
@@ -960,7 +960,7 @@ def test_a_map_node_run_whose_fanned_out_node_run_the_hard_limit_killed_gives_th
     assert str(error_info.value) == "node 'checks': budget.time_hard of 0.5 s reached"
     assert sorted(mask_durations(capsys.readouterr().out).splitlines()) == [
         "budget at checks · spent Ns",
-        "checks/slow: fail",
+        "checks/slow: failure",
         "checks/slower: pass",
         "checks: budget",
         "checks: fail",

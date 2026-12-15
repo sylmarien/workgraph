@@ -2,6 +2,10 @@ start = "first"
 
 [nodes.first]
 command = "false"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
 
 [nodes.first.transitions]
 pass = "END"
@@ -9,6 +13,10 @@ fail = "check"
 
 [nodes.check]
 command = "sh -c 'cat \"$WORKGRAPH_INSTRUCTION\" 2>/dev/null; test -f fixed'"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
 
 [nodes.check.transitions]
 pass = "END"

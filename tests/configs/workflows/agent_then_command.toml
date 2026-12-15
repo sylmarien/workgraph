@@ -16,6 +16,10 @@ done = "snapshot"
 
 [nodes.snapshot]
 command = "cp .workgraph/run-state/state.json snapshot.json"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
 
 [nodes.snapshot.transitions]
 pass = "END"

@@ -25,6 +25,10 @@ changes = [
 
 [nodes.implement]
 command = "true"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
 
 [nodes.implement.transitions]
 pass = "review"
@@ -32,6 +36,10 @@ fail = "END"
 
 [nodes.pr]
 command = "true"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
 
 [nodes.pr.transitions]
 pass = "END"
@@ -39,6 +47,10 @@ fail = "END"
 
 [nodes.summary]
 command = "true"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
 
 [nodes.summary.transitions]
 pass = "END"

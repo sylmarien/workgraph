@@ -8,6 +8,10 @@ time_soft = "soft-target"
 
 [nodes.a]
 command = "sleep 0.2"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
 
 [nodes.a.budget]
 visits = 1
@@ -21,6 +25,10 @@ fail = "END"
 
 [nodes.b]
 command = "true"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
 
 [nodes.b.transitions]
 pass = "END"
@@ -28,6 +36,10 @@ fail = "END"
 
 [nodes.soft-target]
 command = "true"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
 
 [nodes.soft-target.transitions]
 pass = "END"
@@ -35,6 +47,10 @@ fail = "END"
 
 [nodes.visit-target]
 command = "true"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
 
 [nodes.visit-target.transitions]
 pass = "END"

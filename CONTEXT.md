@@ -16,7 +16,7 @@ _Avoid_: Step, stage, state
 A node that runs an agent. It references an agent definition by name and declares its own outcome set.
 
 **Command node**:
-A node that runs a command. The node reports `pass` when the command exits with code 0 and `fail` otherwise.
+A node that runs a command and declares its outcomes as outcome entries, each with an `exit` that lists exit codes or is `"catchall"`. A node run ends with the outcome entry that lists the exit code of the command, else with the catch-all entry, the one outcome entry that declares `exit = "catchall"`. A command that a signal kills, when workgraph did not send the signal, has the exit code `-<n>` for signal `<n>` and takes the catch-all entry. With sandboxing `"podman"`, the exit code is the exit code of the `podman` process.
 _Avoid_: Check node, deterministic check
 
 **Script**:
@@ -58,7 +58,7 @@ Free text a human attaches to a `reject`. The gate node delivers it as its hando
 _Avoid_: Comment, note
 
 **Instruction**:
-Free text a human attaches to a resume. Every node run that starts while the run state holds an instruction receives it: an agent node run as the last part of its prompt, in the block that starts with the line `Instruction from the human:`, and a command node run in the file that `WORKGRAPH_INSTRUCTION` names. The handoff and the feedback stay unchanged. The run drops the instruction when it follows the transition of a node run's outcome. A command node run that ends with `pass` keeps it for the next node run.
+Free text a human attaches to a resume. Every node run that starts while the run state holds an instruction receives it: an agent node run as the last part of its prompt, in the block that starts with the line `Instruction from the human:`, and a command node run in the file that `WORKGRAPH_INSTRUCTION` names. The handoff and the feedback stay unchanged. The run drops the instruction when it follows the transition of a node run's outcome. A command node run whose chosen outcome entry has `handoff = "forward"` keeps it for the next node run, unless its chosen target is `END`.
 _Avoid_: Note, comment, message
 
 **Defect**:
@@ -328,19 +328,19 @@ _Avoid_: Crash
 Restarting a stopped run at the node where it stopped, from the run's saved state. Resuming a run parked at a gate node delivers a decision to the gate node instead of re-running it. Resuming a run parked at a steer node takes no decision and runs the sender again with the handoff that the sender received. A decision whose chosen target is `CONTINUE` enters the node that a budget transition routed the run away from. A resume at the target of a budget transition keeps the rules of that node run. A resume changes the limits, the variables, the visit counts, and the visit budgets of the run as its options state. A run at or past a limit resumes only when the resume raises the limit above the spent amount. After the budget stop of a visit budget, a run resumes only when the visit count is below the visit budget.
 
 **Outcome**:
-One value from a node's closed set of possible results. An agent node declares its outcomes as outcome entries: a name, or a table with a name and a tone.
+One value from a node's closed set of possible results. An agent node declares its outcomes as outcome entries: a name, or a table with a name and a tone. A command node declares each outcome entry as a table with a name and an `exit`, and optionally a tone and a `handoff`. A map node and a gate node have fixed outcomes, and a steer node has none.
 _Avoid_: Result, status, exit state
 
 **Tone**:
-The verdict of an outcome: `success`, `attention`, `failure`, or `neutral`. An outcome entry without a tone has `neutral`. `pass` and `accept` have `success`, `fail` has `failure`, and `reject` has `attention`. The journal records the tone of each outcome and decision, and the views draw a node run that ended with an outcome by its tone.
+The verdict of an outcome: `success`, `attention`, `failure`, or `neutral`. An outcome entry without a tone has `neutral`. The fixed outcomes of the map node, `pass` and `fail`, have `success` and `failure`. The fixed outcomes of the gate node, `accept` and `reject`, have `success` and `attention`. An outcome entry of an agent node or a command node has its own tone, whatever its name. The journal records the tone of each outcome and decision, and the views draw a node run that ended with an outcome by its tone.
 _Avoid_: Severity, level, status
 
 **Handoff**:
-Optional free text a node run reports alongside its outcome. workgraph delivers it to the node the taken transition targets, then discards it. A command node reports one when it ends with `fail`, and forwards the incoming one unchanged when it ends with `pass`. A map node composes its handoff from one block per fanned-out node. A gate node shows it to the human. A node with a slot also keeps its handoff there. A command node receives the handoff in the file `WORKGRAPH_HANDOFF` names.
+Optional free text a node run reports alongside its outcome. workgraph delivers it to the node the taken transition targets, then discards it. A command node writes no handoff. workgraph builds one from the node run output, as the `handoff` of the chosen outcome entry selects: `output` selects the header, the `stdout:` section, and the `stderr:` section, `stdout` and `stderr` select the header and one section, `forward` passes on the handoff that the node run received, unchanged, with its original source, and `none` passes on no handoff. The header holds the command, the line `exit <code> -> <outcome>`, and the absolute paths of the stdout file and the stderr file. A section holds the last 100 lines of its output file. A map node composes its handoff from one block per fanned-out node. The block of a fanned-out command node run with `forward` or `none` is its first line, `<node>: <outcome>`, alone. A gate node shows it to the human. A node with a slot also keeps the text of its passed handoff there. A command node receives the handoff in the file `WORKGRAPH_HANDOFF` names.
 _Avoid_: Payload, message, artifact
 
 **Store**:
-The named values a run keeps in its state across node runs and resumes. A node with a slot writes its handoff there, unless the chosen target is a steer node. A node that reads a slot receives its value on entry: an agent node in its prompt, a command node in a file.
+The named values a run keeps in its state across node runs and resumes. A node with a slot, an agent node or a command node, writes the text of the handoff that its node run passes on there: the handoff that the node run built, or the handoff that it received for a command node run with `handoff = "forward"`. The slot stays unchanged when the node run passes no handoff, after a failure, and when the chosen target is a steer node. A node that reads a slot receives its value on entry: an agent node in its prompt, a command node in a file.
 
 **Slot**:
 One named value of the store, written by one node.

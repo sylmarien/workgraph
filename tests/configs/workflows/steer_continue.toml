@@ -8,6 +8,10 @@ time_soft = "note"
 
 [nodes.first]
 command = "sh -c 'sleep 0.2; exit 1'"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
 
 [nodes.first.transitions]
 pass = "END"
@@ -15,6 +19,10 @@ fail = "next"
 
 [nodes.note]
 command = "sh -c 'test -f fixed'"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
 
 [nodes.note.transitions]
 pass = "CONTINUE"
@@ -22,6 +30,10 @@ fail = "ask-human"
 
 [nodes.next]
 command = "true"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
 
 [nodes.next.transitions]
 pass = "END"

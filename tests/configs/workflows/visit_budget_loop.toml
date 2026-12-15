@@ -2,6 +2,10 @@ start = "test"
 
 [nodes.test]
 command = "false"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
 
 [nodes.test.budget]
 visits = 3
@@ -12,6 +16,10 @@ fail = "fix"
 
 [nodes.fix]
 command = "true"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
 
 [nodes.fix.transitions]
 pass = "test"
@@ -19,6 +27,10 @@ fail = "END"
 
 [nodes.after]
 command = "true"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
 
 [nodes.after.transitions]
 pass = "END"

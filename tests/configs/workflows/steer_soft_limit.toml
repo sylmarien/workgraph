@@ -8,6 +8,10 @@ time_soft = "note"
 
 [nodes.slow]
 command = "sh -c 'sleep 0.2; exit 1'"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
 
 [nodes.slow.budget]
 visits = 1
@@ -21,6 +25,10 @@ fail = "ask-human"
 
 [nodes.note]
 command = "true"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
 
 [nodes.note.transitions]
 pass = "END"
