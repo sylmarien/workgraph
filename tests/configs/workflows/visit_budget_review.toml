@@ -2,6 +2,10 @@ start = "review"
 
 [nodes.review]
 command = "false"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
 
 [nodes.review.transitions]
 pass = "END"
@@ -9,6 +13,10 @@ fail = "loop"
 
 [nodes.loop]
 command = "true"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
 
 [nodes.loop.budget]
 visits = 2
@@ -22,6 +30,10 @@ fail = "END"
 
 [nodes.summary]
 command = "true"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
 
 [nodes.summary.transitions]
 pass = "END"

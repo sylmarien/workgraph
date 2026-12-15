@@ -8,6 +8,10 @@ time_soft = "approve-more"
 
 [nodes.first]
 command = "sh -c 'sleep 0.2; exit 1'"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
 
 [nodes.first.transitions]
 pass = "END"
@@ -22,6 +26,10 @@ reject = "next"
 
 [nodes.next]
 command = "true"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
 
 [nodes.next.transitions]
 pass = "END"

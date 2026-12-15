@@ -74,6 +74,7 @@ from tests.util.run_records import (
     read_run_state_and_run_records_bytes,
 )
 from tests.util.workflow_files import (
+    PASS_AND_FAIL_OUTCOME_ENTRIES,
     PLANNER_DEFINITION,
     remove_agent,
     write_agent,
@@ -155,7 +156,13 @@ def set_up_script_loop(
     write_workflow(
         project,
         "loop",
-        {"nodes.check": {"script": script_name, "transitions": {"pass": "END", "fail": "check"}}},
+        {
+            "nodes.check": {
+                "script": script_name,
+                "outcomes": PASS_AND_FAIL_OUTCOME_ENTRIES,
+                "transitions": {"pass": "END", "fail": "check"},
+            }
+        },
     )
     write_script(project, script_name, script_text)
     return project / ".workgraph" / "scripts" / script_name
@@ -632,7 +639,7 @@ def test_run_journals_every_node_run_and_the_stop(
     [run_record] = list_run_records()
     handoff_text = (
         "sh -c 'test -f flag || { touch flag; exit 1; }'\n"
-        "exit 1\n"
+        "exit 1 -> fail\n"
         f"{run_record / 'check#1.stdout'}\n"
         f"{run_record / 'check#1.stderr'}"
     )
@@ -1009,7 +1016,7 @@ def test_fanned_out_ends_carry_map_and_no_spent_amounts_and_a_gate_parks(
     write_workflow(project, "gated_fan")
     queue_agent_responses(project, "tester", build_outcome_response("pass", "Tests green.", 0.75))
     queue_agent_responses(
-        project, "reviewer", json.dumps({"type": "result", "is_error": True, "total_cost_usd": 0.5})
+        project, "reviewer", json.dumps({"type": "result", "total_cost_usd": 0.5}) + "\tEXIT1"
     )
     workflow = load_workflow("gated_fan", Path())
     with pytest.raises(Park):
@@ -1018,7 +1025,7 @@ def test_fanned_out_ends_carry_map_and_no_spent_amounts_and_a_gate_parks(
     output_lines = mask_durations(captured.out).splitlines()
     assert sorted(output_lines[:3]) == [
         "checks/lint: pass",
-        "checks/review: fail",
+        "checks/review: failure",
         "checks/test: pass",
     ]
     assert output_lines[3:] == [
@@ -1032,7 +1039,7 @@ def test_fanned_out_ends_carry_map_and_no_spent_amounts_and_a_gate_parks(
         "Tests green.",
         "",
         "review: failure",
-        "node 'review': agent reported an error",
+        "node 'review': agent exited with code 1",
     ]
     assert captured.err == ""
     events = read_journal_events()
@@ -1069,7 +1076,7 @@ def test_fanned_out_ends_carry_map_and_no_spent_amounts_and_a_gate_parks(
         {
             "event": "end",
             "node": "review#1",
-            "failure": "node 'review': agent reported an error",
+            "failure": "node 'review': agent exited with code 1",
             "cost": 0.5,
             **fanned_out_fields,
         },
@@ -1097,7 +1104,7 @@ def test_fanned_out_ends_carry_map_and_no_spent_amounts_and_a_gate_parks(
             "tone": "failure",
             "handoff": (
                 "lint: pass\n\ntest: pass\nTests green.\n\n"
-                "review: failure\nnode 'review': agent reported an error"
+                "review: failure\nnode 'review': agent exited with code 1"
             ),
             "target": "approve",
             "map": None,
@@ -1336,7 +1343,7 @@ def test_the_handoff_of_a_failed_command_node_run_names_the_output_files_of_the_
     assert find_run_record() == run_record
     handoff_text = (
         f"{command}\n"
-        "exit 1\n"
+        "exit 1 -> fail\n"
         f"{run_record}/check#1.stdout\n"
         f"{run_record}/check#1.stderr\n"
         "\n"
@@ -1404,6 +1411,7 @@ def test_a_script_node_finds_the_slots_and_the_handoff_in_files(
         {
             "nodes.check": {
                 "script": "record.py",
+                "outcomes": PASS_AND_FAIL_OUTCOME_ENTRIES,
                 "read": ["brief"],
                 "transitions": {"pass": "END", "fail": "END"},
             }
@@ -1436,7 +1444,7 @@ def test_a_failed_script_delivers_the_command_handoff_to_its_fail_target(
         "source": "check",
         "text": (
             f"{script_path}\n"
-            "exit 1\n"
+            "exit 1 -> fail\n"
             f"{run_record / 'check#1.stdout'}\n"
             f"{run_record / 'check#1.stderr'}"
         ),
@@ -1449,7 +1457,13 @@ def test_a_script_deleted_after_the_load_stops_the_run_with_a_spawn_failure(
     write_workflow(
         project,
         "loop",
-        {"nodes.check": {"script": "vanish.py", "transitions": {"pass": "check", "fail": "END"}}},
+        {
+            "nodes.check": {
+                "script": "vanish.py",
+                "outcomes": PASS_AND_FAIL_OUTCOME_ENTRIES,
+                "transitions": {"pass": "check", "fail": "END"},
+            }
+        },
     )
     write_script(
         project,
@@ -1490,7 +1504,13 @@ def test_a_script_that_cannot_start_stops_the_run_with_a_spawn_failure(
     write_workflow(
         project,
         "minimal",
-        {"nodes.check": {"script": "check.sh", "transitions": {"pass": "END", "fail": "END"}}},
+        {
+            "nodes.check": {
+                "script": "check.sh",
+                "outcomes": PASS_AND_FAIL_OUTCOME_ENTRIES,
+                "transitions": {"pass": "END", "fail": "END"},
+            }
+        },
     )
     write_script(project, "check.sh", script_text)
     script_path = project / ".workgraph" / "scripts" / "check.sh"
@@ -2805,7 +2825,7 @@ def test_a_command_that_fails_in_a_container_hands_off_its_exit_code_and_output(
     assert end_event["outcome"] == "fail"
     assert end_event["handoff"] == (
         "sh -c 'echo broken >&2; exit 1'\n"
-        "exit 1\n"
+        "exit 1 -> fail\n"
         f"{run_record / 'check#1.stdout'}\n"
         f"{run_record / 'check#1.stderr'}\n"
         "\n"

@@ -472,7 +472,8 @@ another directory.
 
 A run prints one line per node run: `<node>: <outcome>` or `<node>: failure`.
 A park at a steer node prints `<steer node>: parked`.
-A fanned-out node prints as `<map>/<node>: <outcome>`, in completion order.
+A fanned-out node prints as `<map>/<node>: <outcome>`, in completion order. A fanned-out node run
+that fails prints `<map>/<node>: failure`, and its map node counts it as not passing.
 The output ends on the stop line:
 
 - `END`, `parked at <gate>: <question>`,
@@ -538,10 +539,12 @@ The resume delivers the instruction to the node run it starts. The run state
 keeps the instruction until the run follows the transition of a node run's
 outcome:
 
-- A command node run that ends with `pass` passes the instruction to the next
-  node run, unless its `pass` targets `END`.
+- A command node run passes the instruction to the next node run when its
+  chosen [outcome entry](workflow-files.md#outcome-entries-and-tones) declares
+  `handoff = "forward"` and its chosen target is not `END`.
 - The run drops the instruction when it follows the transition of any other
-  outcome, and when the `pass` of a command node run targets `END`.
+  outcome, and when the chosen target of a command node run with
+  `handoff = "forward"` is `END`.
 - A failure, a budget stop, a park, an interrupt, and a
   [budget transition](workflow-files.md#budget-transitions) keep the
   instruction. The node run that the next resume or the budget transition starts

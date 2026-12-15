@@ -680,27 +680,47 @@ def test_a_failure_keeps_the_instruction_until_a_resume_replaces_it(
     assert "instruction" not in read_project_state(project)
 
 
-def test_a_command_node_run_that_ends_with_fail_drops_the_instruction(
+@pytest.mark.parametrize(
+    ("overrides", "progress_output", "expected_handoff_block"),
+    [
+        pytest.param(
+            {"nodes.reset.command": "false", "nodes.reset.transitions.fail": "design"},
+            "approve: accept\nreset: fail\ndesign: done\nsnapshot: pass\nEND · spent Ns\n",
+            "\n\nHandoff from reset:\nfalse\nexit 1 -> fail\n"
+            "{run_record}/reset#1.stdout\n{run_record}/reset#1.stderr",
+            id="fail-entry-with-the-output-handoff",
+        ),
+        pytest.param(
+            {
+                "nodes.reset.outcomes": [
+                    {"name": "pass", "exit": 0, "handoff": "none"},
+                    {"name": "fail", "exit": "catchall"},
+                ]
+            },
+            "approve: accept\nreset: pass\ndesign: done\nsnapshot: pass\nEND · spent Ns\n",
+            "",
+            id="pass-entry-with-the-none-handoff",
+        ),
+    ],
+)
+def test_a_command_node_run_whose_outcome_entry_does_not_forward_drops_the_instruction(
     project: Path,
     fake_claude: None,
     written_run_record: Path,
     capsys: pytest.CaptureFixture[str],
+    overrides: dict[str, object],
+    progress_output: str,
+    expected_handoff_block: str,
 ) -> None:
-    write_workflow(
-        project,
-        "gated_reset",
-        {"nodes.reset.command": "false", "nodes.reset.transitions.fail": "design"},
-    )
+    write_workflow(project, "gated_reset", overrides)
     write_previous_run(project, "gated_reset", "approve", "gate")
     queue_responses(project, build_outcome_response("done"))
     resume_run(project, decision="accept", instruction="I")
-    assert mask_durations(capsys.readouterr().out) == (
-        "approve: accept\nreset: fail\ndesign: done\nsnapshot: pass\nEND · spent Ns\n"
-    )
-    assert read_node_run_file("design#1", "prompt", project) == (
-        "input\n\nHandoff from reset:\nfalse\nexit 1\n"
-        f"{written_run_record}/reset#1.stdout\n{written_run_record}/reset#1.stderr"
-    )
+    assert mask_durations(capsys.readouterr().out) == progress_output
+    assert read_node_run_file(
+        "design#1", "prompt", project
+    ) == "input" + expected_handoff_block.format(run_record=written_run_record)
+    assert "instruction" not in read_project_state(project)
 
 
 def test_a_command_node_run_that_ends_with_pass_into_end_drops_the_instruction(

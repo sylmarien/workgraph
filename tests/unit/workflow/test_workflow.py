@@ -10,6 +10,7 @@ import tomlkit
 
 from tests.util.paths import WORKFLOW_CONFIGS_DIR
 from tests.util.workflow_files import (
+    PASS_AND_FAIL_OUTCOME_ENTRIES,
     PLANNER_DEFINITION,
     build_missing_agent_definition_message,
     map_levels_to_base_directories,
@@ -21,6 +22,7 @@ from tests.util.workflow_files import (
 )
 from workgraph.workflow import (
     NodeDefinition,
+    OutcomeEntry,
     TransitionEntry,
     WorkflowError,
     find_agent_definition_file,
@@ -71,6 +73,10 @@ BUDGET_TRANSITIONS_NODE_LINES = (
     f"{BUDGET_TRANSITIONS_LINES_THROUGH_TEST}\n"
     "    test -.->|budget.visits| summary\n"
     f"{BUDGET_TRANSITIONS_LINES_AFTER_TEST}"
+)
+PASS_AND_FAIL_LOADED_ENTRIES = (
+    OutcomeEntry("pass", "success", (0,), "forward"),
+    OutcomeEntry("fail", "failure", "catchall", "output"),
 )
 COST_TRANSITION_LIST = [
     {"when": "spent_cost < 50", "to": "approve-more"},
@@ -180,7 +186,7 @@ def test_render_mermaid_draws_a_steer_node_as_a_circle_without_an_outgoing_edge(
 
 
 @pytest.mark.parametrize(
-    ("name", "overrides", "node_name", "expected_outcomes", "expected_tones"),
+    ("name", "overrides", "node_name", "expected_outcomes"),
     [
         pytest.param(
             "agents",
@@ -189,24 +195,26 @@ def test_render_mermaid_draws_a_steer_node_as_a_circle_without_an_outgoing_edge(
                 "nodes.plan.transitions": {"done": "END", "blocked": "END"},
             },
             "plan",
-            ["done", "blocked"],
-            {"done": "neutral", "blocked": "neutral"},
+            (OutcomeEntry("done", "neutral"), OutcomeEntry("blocked", "neutral")),
             id="strings",
         ),
         pytest.param(
             "toned",
             None,
             "implement",
-            ["done", "blocked", "stale", "skip"],
-            {"done": "neutral", "blocked": "failure", "stale": "attention", "skip": "neutral"},
+            (
+                OutcomeEntry("done", "neutral"),
+                OutcomeEntry("blocked", "failure"),
+                OutcomeEntry("stale", "attention"),
+                OutcomeEntry("skip", "neutral"),
+            ),
             id="strings-and-tables",
         ),
         pytest.param(
             "fan_agents",
             None,
             "lint",
-            ["pass", "fail"],
-            {"pass": "neutral", "fail": "neutral"},
+            (OutcomeEntry("pass", "neutral"), OutcomeEntry("fail", "neutral")),
             id="fanned-out-agent-node-with-pass-and-fail",
         ),
     ],
@@ -216,39 +224,99 @@ def test_an_agent_node_loads_the_name_and_the_tone_of_each_outcome_entry(
     name: str,
     overrides: dict[str, object] | None,
     node_name: str,
-    expected_outcomes: list[str],
-    expected_tones: dict[str, str],
+    expected_outcomes: tuple[OutcomeEntry, ...],
 ) -> None:
     write_workflow(project, name, overrides)
-    node_definition = load_workflow(name, Path())["nodes"][node_name]
-    assert node_definition["outcomes"] == expected_outcomes
-    assert node_definition["outcome_tones"] == expected_tones
+    assert load_workflow(name, Path())["nodes"][node_name]["outcomes"] == expected_outcomes
 
 
 @pytest.mark.parametrize(
-    ("name", "node_name", "expected_tones"),
+    ("name", "node_name", "expected_outcomes"),
     [
-        pytest.param("fan", "checks", {"pass": "success", "fail": "failure"}, id="map-node"),
         pytest.param(
-            "gated", "approve", {"accept": "success", "reject": "attention"}, id="gate-node"
+            "fan",
+            "checks",
+            (OutcomeEntry("pass", "success"), OutcomeEntry("fail", "failure")),
+            id="map-node",
+        ),
+        pytest.param(
+            "gated",
+            "approve",
+            (OutcomeEntry("accept", "success"), OutcomeEntry("reject", "attention")),
+            id="gate-node",
         ),
     ],
 )
-def test_a_map_node_and_a_gate_node_load_the_tones_of_their_fixed_outcomes(
-    project: Path, name: str, node_name: str, expected_tones: dict[str, str]
+def test_a_map_node_and_a_gate_node_load_their_fixed_outcome_entries(
+    project: Path, name: str, node_name: str, expected_outcomes: tuple[OutcomeEntry, ...]
 ) -> None:
     write_workflow(project, name)
-    assert load_workflow(name, Path())["nodes"][node_name]["outcome_tones"] == expected_tones
+    assert load_workflow(name, Path())["nodes"][node_name]["outcomes"] == expected_outcomes
 
 
 def test_a_steer_node_loads_with_its_text(project: Path) -> None:
     write_workflow(project, "steer")
-    assert load_workflow("steer", Path())["nodes"]["ask-human"] == {
+    expected_node: dict[str, object] = {
         "steer": "Fix it, then resume.",
         "transitions": {},
         "budget": {},
-        "outcome_tones": {},
+        "outcomes": (),
     }
+    assert load_workflow("steer", Path())["nodes"]["ask-human"] == expected_node
+
+
+@pytest.mark.parametrize(
+    ("name", "overrides", "node_name", "expected_outcomes"),
+    [
+        pytest.param(
+            "review_tier",
+            None,
+            "review-tier",
+            (
+                OutcomeEntry("low", "neutral", (0,), "output"),
+                OutcomeEntry("standard", "neutral", (10,), "output"),
+                OutcomeEntry("high", "attention", (11,), "output"),
+                OutcomeEntry("error", "failure", "catchall", "output"),
+            ),
+            id="script-node-with-four-outcome-entries",
+        ),
+        pytest.param(
+            "minimal",
+            None,
+            "check",
+            (
+                OutcomeEntry("pass", "success", (0,), "forward"),
+                OutcomeEntry("fail", "failure", "catchall", "output"),
+            ),
+            id="command-node-with-tone-and-handoff",
+        ),
+        pytest.param(
+            "minimal",
+            {
+                "nodes.check.outcomes": [
+                    {"name": "pass", "exit": [3, 1], "handoff": "none"},
+                    {"name": "fail", "exit": "catchall"},
+                ]
+            },
+            "check",
+            (
+                OutcomeEntry("pass", "neutral", (3, 1), "none"),
+                OutcomeEntry("fail", "neutral", "catchall", "output"),
+            ),
+            id="exit-list-and-handoff-none",
+        ),
+    ],
+)
+def test_a_command_node_loads_its_outcome_entries(
+    project: Path,
+    name: str,
+    overrides: dict[str, object] | None,
+    node_name: str,
+    expected_outcomes: tuple[OutcomeEntry, ...],
+) -> None:
+    write_script(project, "tier.py", "#!/bin/sh\n")
+    write_workflow(project, name, overrides)
+    assert load_workflow(name, Path())["nodes"][node_name]["outcomes"] == expected_outcomes
 
 
 @pytest.mark.parametrize(
@@ -487,6 +555,7 @@ def test_a_condition_names_the_visit_count_of_a_node_with_a_hyphen(project: Path
             "nodes": {
                 "implement": {
                     "command": "true",
+                    "outcomes": PASS_AND_FAIL_OUTCOME_ENTRIES,
                     "transitions": {
                         "pass": [{"when": "validate-plan.visits < 1", "to": "END"}, {"to": "END"}],
                         "fail": "END",
@@ -494,6 +563,7 @@ def test_a_condition_names_the_visit_count_of_a_node_with_a_hyphen(project: Path
                 },
                 "validate-plan": {
                     "command": "true",
+                    "outcomes": PASS_AND_FAIL_OUTCOME_ENTRIES,
                     "transitions": {"pass": "END", "fail": "END"},
                 },
             }
@@ -617,14 +687,18 @@ def test_load_rejects_a_tool_permission_or_sandbox_key_in_defaults_a_harness_tab
 
 
 AGENT_KEYS = ("outcomes", "harness", "model", "effort", "arguments", "resume_arguments")
+COMMAND_REFUSED_KEYS = tuple(key for key in AGENT_KEYS if key != "outcomes")
 STEER_REFUSED_KEYS = (*AGENT_KEYS, "budget", "transitions", "store", "read", "access")
 
 
 @pytest.mark.parametrize(
     ("name", "node_name", "kind", "key"),
     [
-        *(("command_node_with_agent_keys", "check", "command", key) for key in AGENT_KEYS),
-        *(("script_node_with_agent_keys", "check", "command", key) for key in AGENT_KEYS),
+        *(
+            ("command_node_with_agent_keys", "check", "command", key)
+            for key in COMMAND_REFUSED_KEYS
+        ),
+        *(("script_node_with_agent_keys", "check", "command", key) for key in COMMAND_REFUSED_KEYS),
         *(("map_node_with_agent_keys", "checks", "map", key) for key in AGENT_KEYS),
         *(("gate_node_with_agent_keys", "approve", "gate", key) for key in (*AGENT_KEYS, "budget")),
         *(
@@ -636,7 +710,11 @@ STEER_REFUSED_KEYS = (*AGENT_KEYS, "budget", "transitions", "store", "read", "ac
 def test_non_agent_node_rejects_agent_keys(
     project: Path, name: str, node_name: str, kind: str, key: str
 ) -> None:
-    node_keys = {"gate": (*AGENT_KEYS, "budget"), "steer": STEER_REFUSED_KEYS}.get(kind, AGENT_KEYS)
+    node_keys = {
+        "command": COMMAND_REFUSED_KEYS,
+        "gate": (*AGENT_KEYS, "budget"),
+        "steer": STEER_REFUSED_KEYS,
+    }.get(kind, AGENT_KEYS)
     write_workflow(
         project, name, {f"nodes.{node_name}.{other}": None for other in node_keys if other != key}
     )
@@ -655,6 +733,7 @@ def test_non_agent_node_rejects_agent_keys(
         ("store_fan", "critique", "critique", None),
         ("store_fan", "audit", None, ["brief", "critique"]),
         ("store_fan", "probe", None, ["brief"]),
+        ("command_store", "probe", "result", None),
     ],
 )
 def test_store_and_read_load_on_agent_and_command_nodes(
@@ -704,7 +783,7 @@ def test_resolve_access_takes_the_node_value_over_the_defaults_and_lists_each_na
     defaults_access: list[str] | None,
     expected_access: list[str],
 ) -> None:
-    node_definition = NodeDefinition(command="true", transitions={}, budget={}, outcome_tones={})
+    node_definition = NodeDefinition(command="true", transitions={}, budget={}, outcomes=())
     if node_access is not None:
         node_definition["access"] = node_access
     assert (
@@ -816,7 +895,10 @@ def test_resolve_agent_settings_takes_each_key_from_the_node_else_from_the_harne
     node_settings: Any, defaults: Any, expected_settings: dict[str, Any]
 ) -> None:
     node_definition = NodeDefinition(
-        agent="planner", outcomes=["done"], transitions={}, budget={}, outcome_tones={}
+        agent="planner",
+        outcomes=(OutcomeEntry("done", "neutral"),),
+        transitions={},
+        budget={},
     )
     node_definition.update(node_settings)
     assert resolve_agent_settings(node_definition, defaults) == expected_settings
@@ -1056,7 +1138,10 @@ def test_resolve_agent_settings_takes_the_fresh_and_the_resume_argument_list_fro
     node_settings: Any, defaults: Any, expected_settings: dict[str, Any]
 ) -> None:
     node_definition = NodeDefinition(
-        agent="planner", outcomes=["done"], transitions={}, budget={}, outcome_tones={}
+        agent="planner",
+        outcomes=(OutcomeEntry("done", "neutral"),),
+        transitions={},
+        budget={},
     )
     node_definition.update(node_settings)
     assert resolve_agent_settings(node_definition, defaults) == expected_settings
@@ -1132,7 +1217,13 @@ def test_a_script_node_loads_with_the_path_of_its_script(project: Path) -> None:
     write_workflow(
         project,
         "minimal",
-        {"nodes.check": {"script": "probe.sh", "transitions": {"pass": "END", "fail": "check"}}},
+        {
+            "nodes.check": {
+                "script": "probe.sh",
+                "outcomes": PASS_AND_FAIL_OUTCOME_ENTRIES,
+                "transitions": {"pass": "END", "fail": "check"},
+            }
+        },
     )
     node_definition = load_workflow("minimal", Path())["nodes"]["check"]
     assert node_definition == {
@@ -1140,14 +1231,18 @@ def test_a_script_node_loads_with_the_path_of_its_script(project: Path) -> None:
         "script_path": str(project / ".workgraph" / "scripts" / "probe.sh"),
         "budget": {},
         "transitions": {"pass": "END", "fail": "check"},
-        "outcome_tones": {"pass": "success", "fail": "failure"},
+        "outcomes": PASS_AND_FAIL_LOADED_ENTRIES,
     }
     assert find_node_kind(node_definition) == "command"
 
 
 def test_a_fanned_out_script_node_loads_with_the_path_of_its_script(project: Path) -> None:
     write_script(project, "probe.sh", "#!/bin/sh\n")
-    write_workflow(project, "fan", {"nodes.lint": {"script": "probe.sh"}})
+    write_workflow(
+        project,
+        "fan",
+        {"nodes.lint": {"script": "probe.sh", "outcomes": PASS_AND_FAIL_OUTCOME_ENTRIES}},
+    )
     node_definition = load_workflow("fan", Path())["nodes"]["lint"]
     assert node_definition["script_path"] == str(project / ".workgraph" / "scripts" / "probe.sh")
 
@@ -1171,7 +1266,13 @@ def test_script_lookup_takes_the_strongest_level_that_holds_it(
     write_workflow(
         project,
         "minimal",
-        {"nodes.check": {"script": "check.sh", "transitions": PASS_AND_FAIL_TO_END}},
+        {
+            "nodes.check": {
+                "script": "check.sh",
+                "outcomes": PASS_AND_FAIL_OUTCOME_ENTRIES,
+                "transitions": PASS_AND_FAIL_TO_END,
+            }
+        },
     )
     base_directories = map_levels_to_base_directories(target_directory, project, home)
     for level in levels_with_script:
@@ -1343,7 +1444,7 @@ def test_loaded_workflow_holds_empty_optional_tables(project: Path) -> None:
         "command": "true",
         "budget": {},
         "transitions": {},
-        "outcome_tones": {"pass": "success", "fail": "failure"},
+        "outcomes": PASS_AND_FAIL_LOADED_ENTRIES,
     }
 
 
@@ -2082,7 +2183,13 @@ INVALID_WORKFLOWS = [
             id=f"outcome-entry-{outcomes!r}",
         )
         for outcomes, entry_number, rule in (
-            ([{"name": "done", "exit": 0}], 1, "unknown key 'exit'"),
+            ([{"name": "done", "exit": 0}], 1, "an agent node cannot declare 'exit'"),
+            ([{"name": "done", "handoff": "none"}], 1, "an agent node cannot declare 'handoff'"),
+            (
+                [{"name": "done", "exit": 0, "handoff": "none"}],
+                1,
+                "an agent node cannot declare 'exit'",
+            ),
             ([{"tone": "success"}], 1, "missing 'name'"),
             ([{}], 1, "missing 'name'"),
             (
@@ -2104,6 +2211,117 @@ INVALID_WORKFLOWS = [
             ([{"name": ""}], 1, "'name' must be a non-empty string"),
             ([{"name": 1}], 1, "'name' must be a non-empty string"),
         )
+    ),
+    *(
+        pytest.param(
+            "minimal",
+            {"nodes.check.outcomes": outcomes},
+            f"node 'check': 'outcomes': outcome entry {entry_number}: {rule}",
+            id=f"command-outcomes-{outcomes!r}",
+        )
+        for outcomes, entry_number, rule in (
+            (
+                ["pass", {"name": "fail", "exit": "catchall"}],
+                1,
+                "a command node declares each outcome entry as a table",
+            ),
+            (
+                [{"name": "pass", "tone": "success"}, {"name": "fail", "exit": "catchall"}],
+                1,
+                "missing 'exit'",
+            ),
+            (
+                [{"name": "pass", "exit": [0, 1]}, {"name": "retry", "exit": 1}],
+                2,
+                "exit code 1 is already declared",
+            ),
+            (
+                [{"name": "pass", "exit": [0, 0]}, {"name": "fail", "exit": "catchall"}],
+                1,
+                "exit code 0 is already declared",
+            ),
+            (
+                [{"name": "pass", "exit": 0}, {"name": "retry", "exit": 0}],
+                2,
+                "exit code 0 is already declared",
+            ),
+            (
+                [{"name": "low", "exit": "catchall"}, {"name": "high", "exit": "catchall"}],
+                2,
+                'exit = "catchall" is already declared',
+            ),
+            (
+                [
+                    {"name": "pass", "exit": 0, "handoff": "all"},
+                    {"name": "fail", "exit": "catchall"},
+                ],
+                1,
+                '\'handoff\' must be "output", "stdout", "stderr", "forward", or "none"',
+            ),
+            (
+                [{"name": "pass", "exit": 0, "code": 1}, {"name": "fail", "exit": "catchall"}],
+                1,
+                "unknown key 'code'",
+            ),
+            (
+                [{"name": "pass", "exit": 0}, {"name": "pass", "exit": "catchall"}],
+                2,
+                "outcome 'pass' is already declared",
+            ),
+        )
+    ),
+    *(
+        pytest.param(
+            "minimal",
+            {"nodes.check.outcomes": [{"name": "pass", "exit": exit_value}]},
+            "node 'check': 'outcomes': outcome entry 1: 'exit' must be an integer from 0 to 255,"
+            ' a non-empty list of integers from 0 to 255, or "catchall"',
+            id=f"command-exit-{exit_value!r}",
+        )
+        for exit_value in (256, -1, [], "other", [0, "catchall"], True, [True], 1.0)
+    ),
+    pytest.param(
+        "minimal",
+        {"nodes.check.outcomes": [{"name": "pass", "exit": 0}]},
+        "node 'check': 'outcomes': no outcome entry declares exit = \"catchall\"",
+        id="command-outcomes-without-a-catch-all-entry",
+    ),
+    *(
+        pytest.param(
+            "minimal",
+            {
+                "nodes.check.outcomes": [
+                    {"name": reserved_name, "exit": 0},
+                    {"name": "fail", "exit": "catchall"},
+                ]
+            },
+            f"node 'check': '{reserved_name}' is reserved and cannot name an outcome",
+            id=f"command-outcome-named-{reserved_name}",
+        )
+        for reserved_name in ("END", "CONTINUE")
+    ),
+    pytest.param(
+        "minimal",
+        {"nodes.check.outcomes": None},
+        "node 'check': a command node must declare a non-empty 'outcomes' list",
+        id="command-node-without-outcomes",
+    ),
+    pytest.param(
+        "minimal",
+        {"nodes.check": {"script": "probe.sh", "transitions": PASS_AND_FAIL_TO_END}},
+        "node 'check': a command node must declare a non-empty 'outcomes' list",
+        id="script-node-without-outcomes",
+    ),
+    pytest.param(
+        "fan",
+        {
+            "nodes.lint.outcomes": [
+                {"name": "done", "exit": 0},
+                {"name": "fail", "exit": "catchall"},
+            ]
+        },
+        "node 'lint': a fanned-out node must have 'pass' in its outcomes",
+        id="fanned-out-command-node-without-pass",
     ),
     pytest.param(
         "agents",
@@ -2185,7 +2403,13 @@ INVALID_WORKFLOWS = [
     *(
         pytest.param(
             "minimal",
-            {"nodes.check": {"script": script, "transitions": PASS_AND_FAIL_TO_END}},
+            {
+                "nodes.check": {
+                    "script": script,
+                    "outcomes": PASS_AND_FAIL_OUTCOME_ENTRIES,
+                    "transitions": PASS_AND_FAIL_TO_END,
+                }
+            },
             "node 'check': 'script' must be a non-empty string",
             id=f"script-{script!r}",
         )
@@ -2193,21 +2417,15 @@ INVALID_WORKFLOWS = [
     ),
     pytest.param(
         "minimal",
-        {"nodes.check": {"script": "ghost", "transitions": PASS_AND_FAIL_TO_END}},
-        f"node 'check': {MISSING_SCRIPT_MESSAGE}",
-        id="missing-script",
-    ),
-    pytest.param(
-        "minimal",
         {
             "nodes.check": {
-                "script": "probe.sh",
-                "outcomes": ["pass", "fail"],
+                "script": "ghost",
+                "outcomes": PASS_AND_FAIL_OUTCOME_ENTRIES,
                 "transitions": PASS_AND_FAIL_TO_END,
             }
         },
-        "node 'check': a command node cannot declare 'outcomes'",
-        id="outcomes-on-script-node",
+        f"node 'check': {MISSING_SCRIPT_MESSAGE}",
+        id="missing-script",
     ),
     pytest.param(
         "minimal",
@@ -2395,6 +2613,7 @@ INVALID_WORKFLOWS = [
             "nodes": {
                 "implement": {
                     "command": "true",
+                    "outcomes": PASS_AND_FAIL_OUTCOME_ENTRIES,
                     "transitions": {
                         "pass": [
                             {"when": "implement.visits < budget.visits", "to": "budget"},
@@ -2403,7 +2622,11 @@ INVALID_WORKFLOWS = [
                         "fail": "END",
                     },
                 },
-                "budget": {"command": "true", "transitions": {"pass": "END", "fail": "END"}},
+                "budget": {
+                    "command": "true",
+                    "outcomes": PASS_AND_FAIL_OUTCOME_ENTRIES,
+                    "transitions": {"pass": "END", "fail": "END"},
+                },
             }
         },
         "node 'implement': 'transitions.pass': transition entry 1: 'when':"
@@ -2635,7 +2858,13 @@ INVALID_WORKFLOWS = [
     ),
     pytest.param(
         "fan",
-        {"nodes.lint": {"command": "true", "transitions": {"LIMIT": "END"}}},
+        {
+            "nodes.lint": {
+                "command": "true",
+                "outcomes": PASS_AND_FAIL_OUTCOME_ENTRIES,
+                "transitions": {"LIMIT": "END"},
+            }
+        },
         "node 'lint': 'transitions.LIMIT': declare [nodes.lint.budget.transitions] visits",
         id="limit-transition-on-a-fanned-out-node",
     ),
@@ -2703,18 +2932,6 @@ INVALID_WORKFLOWS = [
             id=f"read-{read!r}",
         )
         for read in ("brief", [], ["brief", "brief"], ["a/b"], [""], [1])
-    ),
-    pytest.param(
-        "store",
-        {"nodes.check": {"command": "true", "store": "probe"}},
-        "node 'check': a command node cannot declare 'store'",
-        id="store-on-command-node",
-    ),
-    pytest.param(
-        "store_fan",
-        {"nodes.probe": {"command": "true", "store": "probe"}},
-        "node 'probe': a command node cannot declare 'store'",
-        id="store-on-fanned-out-command-node",
     ),
     *(
         pytest.param(
@@ -2880,7 +3097,7 @@ INVALID_WORKFLOWS = [
                 "resolve": "all",
                 "transitions": {"pass": "END", "fail": "END"},
             },
-            "nodes.summary": {"command": "true"},
+            "nodes.summary": {"command": "true", "outcomes": PASS_AND_FAIL_OUTCOME_ENTRIES},
         },
         "[budget.transitions]: 'cost': transition target 'summary' is fanned out by map node 'acceptance'",
         id="budget-transition-to-a-fanned-out-node",
@@ -2955,23 +3172,26 @@ def test_a_node_and_an_outcome_named_escalate_load(project: Path) -> None:
                     "outcomes": ["done", "ESCALATE"],
                     "transitions": {"done": "END", "ESCALATE": "ESCALATE"},
                 },
-                "ESCALATE": {"command": "true", "transitions": {"pass": "END", "fail": "END"}},
+                "ESCALATE": {
+                    "command": "true",
+                    "outcomes": PASS_AND_FAIL_OUTCOME_ENTRIES,
+                    "transitions": {"pass": "END", "fail": "END"},
+                },
             }
         },
     )
     assert load_workflow("agents", Path())["nodes"] == {
         "plan": {
             "agent": "planner",
-            "outcomes": ["done", "ESCALATE"],
+            "outcomes": (OutcomeEntry("done", "neutral"), OutcomeEntry("ESCALATE", "neutral")),
             "transitions": {"done": "END", "ESCALATE": "ESCALATE"},
             "budget": {},
-            "outcome_tones": {"done": "neutral", "ESCALATE": "neutral"},
         },
         "ESCALATE": {
             "command": "true",
             "transitions": {"pass": "END", "fail": "END"},
             "budget": {},
-            "outcome_tones": {"pass": "success", "fail": "failure"},
+            "outcomes": PASS_AND_FAIL_LOADED_ENTRIES,
         },
     }
 
@@ -3007,7 +3227,10 @@ def test_an_agent_node_with_the_outcome_limit_and_its_transition_loads(project: 
     )
     write_agent(project, "planner", PLANNER_DEFINITION)
     node_definition = load_workflow("rework", project)["nodes"]["plan"]
-    assert node_definition["outcomes"] == ["done", "LIMIT"]
+    assert node_definition["outcomes"] == (
+        OutcomeEntry("done", "neutral"),
+        OutcomeEntry("LIMIT", "neutral"),
+    )
     assert node_definition["transitions"] == {"done": "END", "LIMIT": "END"}
 
 
@@ -3095,7 +3318,11 @@ def test_missing_agent_definition_is_a_load_error(
 
 
 def test_missing_script_is_a_load_error(project: Path) -> None:
-    write_workflow(project, "fan", {"nodes.lint": {"script": "ghost"}})
+    write_workflow(
+        project,
+        "fan",
+        {"nodes.lint": {"script": "ghost", "outcomes": PASS_AND_FAIL_OUTCOME_ENTRIES}},
+    )
     with pytest.raises(WorkflowError) as excinfo:
         load_workflow("fan", Path())
     assert str(excinfo.value) == f"fan: node 'lint': {MISSING_SCRIPT_MESSAGE}"
@@ -3114,7 +3341,13 @@ def test_a_script_file_that_is_not_executable_is_a_load_error(
     write_workflow(
         project,
         "minimal",
-        {"nodes.check": {"script": script_name, "transitions": PASS_AND_FAIL_TO_END}},
+        {
+            "nodes.check": {
+                "script": script_name,
+                "outcomes": PASS_AND_FAIL_OUTCOME_ENTRIES,
+                "transitions": PASS_AND_FAIL_TO_END,
+            }
+        },
     )
     write_script(project, script_name, script_text)
     (project / ".workgraph" / "scripts" / script_name).chmod(0o644)
@@ -3133,7 +3366,13 @@ def test_a_script_of_the_target_level_that_is_not_executable_is_a_load_error(
     write_workflow(
         project,
         "minimal",
-        {"nodes.check": {"script": "check.sh", "transitions": PASS_AND_FAIL_TO_END}},
+        {
+            "nodes.check": {
+                "script": "check.sh",
+                "outcomes": PASS_AND_FAIL_OUTCOME_ENTRIES,
+                "transitions": PASS_AND_FAIL_TO_END,
+            }
+        },
     )
     write_script(target_directory, "check.sh", "#!/bin/sh\n")
     (target_directory / ".workgraph" / "scripts" / "check.sh").chmod(0o644)
@@ -3152,10 +3391,21 @@ def test_a_script_of_the_target_level_that_is_not_executable_is_a_load_error(
         pytest.param(
             "minimal",
             "check",
-            {"nodes.check": {"script": "check", "transitions": PASS_AND_FAIL_TO_END}},
+            {
+                "nodes.check": {
+                    "script": "check",
+                    "outcomes": PASS_AND_FAIL_OUTCOME_ENTRIES,
+                    "transitions": PASS_AND_FAIL_TO_END,
+                }
+            },
             id="top-level-node",
         ),
-        pytest.param("fan", "lint", {"nodes.lint": {"script": "check"}}, id="fanned-out-node"),
+        pytest.param(
+            "fan",
+            "lint",
+            {"nodes.lint": {"script": "check", "outcomes": PASS_AND_FAIL_OUTCOME_ENTRIES}},
+            id="fanned-out-node",
+        ),
     ],
 )
 def test_a_script_value_without_its_extension_is_a_load_error(

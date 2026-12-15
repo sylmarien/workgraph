@@ -15,6 +15,10 @@ reject = "summary"
 
 [nodes.implement]
 command = "true"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
 
 [nodes.implement.transitions]
 pass = "find-commit"
@@ -22,6 +26,10 @@ fail = "END"
 
 [nodes.find-commit]
 command = "true"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
 
 [nodes.find-commit.transitions]
 pass = "test"
@@ -29,6 +37,10 @@ fail = "END"
 
 [nodes.test]
 command = "true"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
 
 [nodes.test.budget]
 visits = 3
@@ -42,6 +54,10 @@ fail = "implement"
 
 [nodes.acceptance]
 command = "true"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
 
 [nodes.acceptance.transitions]
 pass = "END"
@@ -49,6 +65,10 @@ fail = "END"
 
 [nodes.summary]
 command = "true"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
 
 [nodes.summary.transitions]
 pass = "END"

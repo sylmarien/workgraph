@@ -38,6 +38,10 @@ done = "test"
 
 [nodes.test]
 command = "pytest"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
 
 [nodes.test.transitions]
 pass = "review"

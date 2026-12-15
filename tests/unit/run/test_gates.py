@@ -39,7 +39,13 @@ from tests.util.run_records import (
     read_project_state,
     read_run_state_and_run_records_bytes,
 )
-from tests.util.workflow_files import PLANNER_DEFINITION, write_agent, write_script, write_workflow
+from tests.util.workflow_files import (
+    PASS_AND_FAIL_OUTCOME_ENTRIES,
+    PLANNER_DEFINITION,
+    write_agent,
+    write_script,
+    write_workflow,
+)
 from workgraph.harness.harness import NodeFailure
 from workgraph.run import (
     DecisionError,
@@ -54,6 +60,7 @@ from workgraph.run import (
 )
 from workgraph.workflow import load_workflow
 
+SPLIT_HANDOFF_PROMPT = "issue #9\n\nHandoff from plan:\nSplit the work in two."
 PARKED_OUTPUT = "approve: parked\nparked at approve: Ship it? · spent Ns\nNo review material.\n"
 
 PARKED_PLAN_OUTPUT = (
@@ -441,6 +448,29 @@ def test_resume_refuses_a_decision_that_does_not_fit_the_park(
     assert read_run_state_and_run_records_bytes(project) == bytes_before
 
 
+def test_resume_refuses_a_decision_that_names_no_outcome_of_the_parked_node(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_check_park(project)
+    write_workflow(
+        project,
+        "gated",
+        {
+            "nodes.approve": {
+                "command": "true",
+                "outcomes": PASS_AND_FAIL_OUTCOME_ENTRIES,
+                "transitions": {"pass": "END", "fail": "END"},
+            }
+        },
+    )
+    bytes_before = read_run_state_and_run_records_bytes(project)
+    with pytest.raises(DecisionError) as refusal:
+        resume_run(project, decision="accept")
+    assert str(refusal.value) == "node 'approve' has no outcome 'accept'"
+    assert capsys.readouterr() == ("", "")
+    assert read_run_state_and_run_records_bytes(project) == bytes_before
+
+
 def test_loop_of_shell_commands_runs_to_end(
     project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -626,23 +656,37 @@ def test_command_before_end_discards_the_handoff(
     assert "handoff" not in read_project_state(project)
 
 
+@pytest.mark.parametrize(
+    ("plan_handoff", "expected_build_prompt", "expected_start_handoff"),
+    [
+        pytest.param(
+            "Split the work in two.",
+            SPLIT_HANDOFF_PROMPT,
+            {"source": "plan", "text": "Split the work in two."},
+            id="with-a-handoff",
+        ),
+        pytest.param(None, "issue #9", None, id="without-a-handoff"),
+    ],
+)
 def test_command_forwards_the_handoff_it_received(
-    project: Path, fake_claude: None, capsys: pytest.CaptureFixture[str]
+    project: Path,
+    fake_claude: None,
+    capsys: pytest.CaptureFixture[str],
+    plan_handoff: str | None,
+    expected_build_prompt: str,
+    expected_start_handoff: dict[str, str] | None,
 ) -> None:
     write_workflow(project, "sandwich")
     queue_responses(
-        project,
-        build_outcome_response("done", "Split the work in two."),
-        build_outcome_response("done"),
+        project, build_outcome_response("done", plan_handoff), build_outcome_response("done")
     )
     run_workflow("sandwich", load_workflow("sandwich", project), "issue #9", project)
     captured = capsys.readouterr()
     assert mask_durations(captured.out) == ("plan: done\ntest: pass\nbuild: done\nEND · spent Ns\n")
     assert captured.err == ""
-    assert read_spawn_prompts(project) == [
-        "issue #9",
-        "issue #9\n\nHandoff from plan:\nSplit the work in two.",
-    ]
+    assert read_spawn_prompts(project) == ["issue #9", expected_build_prompt]
+    assert find_event(project, "test#1", "end")["handoff"] is None
+    assert find_event(project, "build#1", "start")["handoff"] == expected_start_handoff
     assert "handoff" not in read_project_state(project)
 
 
@@ -672,7 +716,7 @@ def test_command_forwards_the_handoff_it_received(
             "plan: done\ntest: fail\n",
             [
                 "test",
-                "sh -c 'exit 3'\nexit 3\n{run_record}/test#1.stdout\n{run_record}/test#1.stderr",
+                "sh -c 'exit 3'\nexit 3 -> fail\n{run_record}/test#1.stdout\n{run_record}/test#1.stderr",
             ],
             id="handoff-of-a-failed-command",
         ),
@@ -834,7 +878,7 @@ def test_a_failed_command_delivers_its_handoff_to_the_agent_it_routes_to(
     assert read_spawn_prompts(project)[1] == (
         "issue #9\n\nHandoff from test:\n"
         "sh -c 'exit 3'\n"
-        "exit 3\n"
+        "exit 3 -> fail\n"
         f"{run_record}/test#1.stdout\n"
         f"{run_record}/test#1.stderr"
     )
@@ -856,7 +900,7 @@ def test_a_failed_command_delivers_the_last_lines_of_each_node_run_output(
     assert read_spawn_prompts(project)[1] == (
         "issue #9\n\nHandoff from test:\n"
         "sh -c 'echo out; echo err >&2; exit 3'\n"
-        "exit 3\n"
+        "exit 3 -> fail\n"
         f"{run_record}/test#1.stdout\n"
         f"{run_record}/test#1.stderr"
         "\n\nstdout:\nout\n\nstderr:\nerr"
@@ -874,7 +918,7 @@ def test_a_failed_command_reports_the_last_100_lines_and_no_section_for_an_empty
     [run_record] = list_run_records()
     assert find_event(project, "check#1", "end")["handoff"] == (
         "sh -c 'seq 1 150; exit 1'\n"
-        "exit 1\n"
+        "exit 1 -> fail\n"
         f"{run_record}/check#1.stdout\n"
         f"{run_record}/check#1.stderr"
         "\n\nstdout:\n" + "\n".join(str(number) for number in range(51, 151))
@@ -894,7 +938,7 @@ def test_a_failed_command_reads_bytes_that_are_not_utf8_as_the_replacement_chara
     [run_record] = list_run_records()
     assert find_event(project, "check#1", "end")["handoff"] == (
         "sh -c 'printf \"a\\377b\"; exit 1'\n"
-        "exit 1\n"
+        "exit 1 -> fail\n"
         f"{run_record}/check#1.stdout\n"
         f"{run_record}/check#1.stderr"
         "\n\nstdout:\na�b"
@@ -915,7 +959,7 @@ def test_a_command_on_the_host_that_writes_the_catatonit_line_and_exits_1_fails_
     assert end_event["outcome"] == "fail"
     assert end_event["handoff"] == (
         f"{command}\n"
-        "exit 1\n"
+        "exit 1 -> fail\n"
         f"{run_record}/check#1.stdout\n"
         f"{run_record}/check#1.stderr"
         f"\n\nstderr:\n{CATATONIT_EXEC_FAILURE_LINE}"

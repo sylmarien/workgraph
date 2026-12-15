@@ -29,7 +29,11 @@ from tests.util.run_records import (
     read_project_journal,
     read_project_state,
 )
-from tests.util.workflow_files import write_and_load_workflow, write_workflow
+from tests.util.workflow_files import (
+    PASS_AND_FAIL_OUTCOME_ENTRIES,
+    write_and_load_workflow,
+    write_workflow,
+)
 from workgraph.harness.harness import NodeFailure
 from workgraph.run import resume_run, run_workflow
 from workgraph.workflow import WorkflowError
@@ -288,7 +292,11 @@ def test_run_ignores_a_path_placeholder_in_the_harness_table_that_only_a_command
                 "outcomes": ["done"],
                 "transitions": {"done": "build"},
             },
-            "nodes.build": {"command": "true", "transitions": {"pass": "END", "fail": "END"}},
+            "nodes.build": {
+                "command": "true",
+                "outcomes": PASS_AND_FAIL_OUTCOME_ENTRIES,
+                "transitions": {"pass": "END", "fail": "END"},
+            },
         },
     )
     queue_responses(project, build_codex_response("done"))
@@ -357,6 +365,7 @@ def test_run_passes_a_path_placeholder_unchanged_to_a_spawn_after_the_target_dir
         {
             "nodes.plan": {
                 "command": "rm -rf .git",
+                "outcomes": PASS_AND_FAIL_OUTCOME_ENTRIES,
                 "transitions": {"pass": "build", "fail": "END"},
             },
             "nodes.build.arguments": [

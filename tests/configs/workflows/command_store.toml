@@ -1,0 +1,36 @@
+start = "plan"
+
+[defaults]
+harness = "claude"
+access = []
+
+[defaults.claude]
+model = "opus"
+effort = "high"
+
+[nodes.plan]
+agent = "planner"
+outcomes = ["done"]
+
+[nodes.plan.transitions]
+done = "probe"
+
+[nodes.probe]
+command = "sh -c 'test -f flag || { touch flag; exit 1; }'"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
+store = "result"
+
+[nodes.probe.transitions]
+pass = "build"
+fail = "plan"
+
+[nodes.build]
+agent = "builder"
+outcomes = ["done"]
+read = ["result"]
+
+[nodes.build.transitions]
+done = "END"

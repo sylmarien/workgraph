@@ -2,6 +2,10 @@ start = "check"
 
 [nodes.check]
 script = "probe.py"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
 access = ["cache"]
 
 [nodes.check.transitions]

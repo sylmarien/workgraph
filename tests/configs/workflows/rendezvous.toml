@@ -10,6 +10,14 @@ fail = "END"
 
 [nodes.left]
 command = "sh -c 'touch left-here; ./await right-here'"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
 
 [nodes.right]
 command = "sh -c 'touch right-here; ./await left-here'"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]

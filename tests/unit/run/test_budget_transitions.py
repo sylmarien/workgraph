@@ -37,7 +37,7 @@ def read_start_handoff(project: Path, node_run_name: str) -> object:
 
 def build_failure_handoff_of_a(run_record: Path) -> str:
     """Return the handoff of the failed node run a#1 of soft_budget_note."""
-    return f"sh -c 'sleep 0.2; exit 1'\nexit 1\n{run_record}/a#1.stdout\n{run_record}/a#1.stderr"
+    return f"sh -c 'sleep 0.2; exit 1'\nexit 1 -> fail\n{run_record}/a#1.stdout\n{run_record}/a#1.stderr"
 
 
 def write_parked_budget_gate(project: Path, overrides: dict[str, object] | None = None) -> None:
@@ -63,7 +63,10 @@ def test_a_reached_limit_with_a_budget_transition_writes_the_budget_event_and_en
     with pytest.raises(Park):
         run_workflow("soft_budget_gate", workflow, "input", project)
     [run_record] = list_run_records()
-    first_handoff = f"sh -c 'sleep 0.2; exit 1'\nexit 1\n{run_record}/first#1.stdout\n{run_record}/first#1.stderr"
+    first_handoff = (
+        f"sh -c 'sleep 0.2; exit 1'\nexit 1 -> fail\n"
+        f"{run_record}/first#1.stdout\n{run_record}/first#1.stderr"
+    )
     assert mask_durations(capsys.readouterr().out) == (
         "first: fail\napprove-more: parked\n"
         "parked at approve-more: The soft time limit is reached. Add 1 hour? · spent Ns\n"
@@ -459,7 +462,7 @@ def test_a_reached_visit_budget_takes_its_budget_transition_and_the_target_recei
     [run_record] = list_run_records()
     assert read_start_handoff(project, "summary#1") == {
         "source": "review",
-        "text": f"false\nexit 1\n{run_record}/review#2.stdout\n{run_record}/review#2.stderr",
+        "text": f"false\nexit 1 -> fail\n{run_record}/review#2.stdout\n{run_record}/review#2.stderr",
     }
     assert "continue" not in read_project_state()
 

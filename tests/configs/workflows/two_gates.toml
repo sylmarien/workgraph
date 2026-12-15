@@ -9,6 +9,10 @@ reject = "END"
 
 [nodes.hold]
 command = "sh -c 'echo entered >> marker; while [ ! -e release ]; do sleep 0.01; done'"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
 
 [nodes.hold.transitions]
 pass = "second"

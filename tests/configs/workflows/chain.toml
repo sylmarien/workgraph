@@ -2,6 +2,10 @@ start = "first"
 
 [nodes.first]
 command = "true"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
 access = []
 
 [nodes.first.transitions]
@@ -10,6 +14,10 @@ fail = "second"
 
 [nodes.second]
 command = "cp .workgraph/run-state/state.json snapshot.json"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
 access = []
 
 [nodes.second.transitions]

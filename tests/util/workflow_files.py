@@ -19,6 +19,11 @@ def write_workflow_text(base_directory: Path, workflow_name: str, workflow_toml:
     (directory / f"{workflow_name}.toml").write_text(workflow_toml)
 
 
+PASS_AND_FAIL_OUTCOME_ENTRIES: list[dict[str, object]] = [
+    {"name": "pass", "exit": 0, "tone": "success", "handoff": "forward"},
+    {"name": "fail", "exit": "catchall", "tone": "failure"},
+]
+
 PLANNER_DEFINITION = (
     Path(__file__).parent.parent / "configs" / "agents" / "planner.md"
 ).read_text()

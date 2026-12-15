@@ -1,0 +1,16 @@
+start = "review-tier"
+
+[nodes.review-tier]
+script = "tier.py"
+outcomes = [
+  { name = "low", exit = 0 },
+  { name = "standard", exit = 10 },
+  { name = "high", exit = 11, tone = "attention" },
+  { name = "error", exit = "catchall", tone = "failure" },
+]
+
+[nodes.review-tier.transitions]
+low = "END"
+standard = "END"
+high = "END"
+error = "END"

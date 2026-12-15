@@ -1,5 +1,6 @@
 """Run a workflow of agent, command, map, gate, and steer nodes."""
 
+import collections
 import fcntl
 import json
 import os
@@ -74,9 +75,12 @@ from workgraph.workflow import (
     COMPARISON_OPERATORS,
     CONTINUE,
     END,
+    MAP_FAIL_ENTRY,
+    MAP_PASS_ENTRY,
     SPENT_AMOUNT_NAMES,
     Comparison,
     NodeDefinition,
+    OutcomeEntry,
     TransitionEntry,
     ValueChange,
     WorkflowDefinition,
@@ -150,15 +154,24 @@ _SPAWNS_REFUSED = threading.Event()
 
 @dataclass(frozen=True)
 class _NodeRunResult:
-    """What a node run produced: its outcome, its handoff, its USD cost, and its agent session.
+    """What a node run produced: its outcome entry, its handoff, its USD cost, and its agent session.
 
     Only an agent node run has a session.
     """
 
-    outcome: str
+    outcome: OutcomeEntry
     handoff: str | None
     cost: float
     session: str | None = None
+
+
+@dataclass(frozen=True)
+class _FannedOutRunSummary:
+    """What a map node reads of a fanned-out node run: whether it passed, its USD cost, and its handoff block."""
+
+    passed: bool
+    cost: float
+    handoff_block: str
 
 
 @dataclass(frozen=True)
@@ -624,6 +637,13 @@ def resume_run(
         current_node = state["node"]
         stop_reason = state.get("stopped")
         _check_decision(current_node, stop_reason, decision, feedback)
+        decision_entry = None
+        if decision is not None:
+            decision_entry = _find_outcome_entry(
+                workflow["nodes"][current_node]["outcomes"], decision
+            )
+            if decision_entry is None:
+                raise DecisionError(f"node '{current_node}' has no outcome '{decision}'")
         _sync_declared_values(workflow, state)
         if decision is not None or stop_reason == "steer":
             _count_visit(state, current_node)
@@ -631,9 +651,9 @@ def resume_run(
             state, _parse_resume_value_changes(workflow, value_changes)
         )
         target = None
-        if decision is not None:
+        if decision_entry is not None:
             chosen_entry = _choose_transition_entry(
-                state, workflow["nodes"][current_node]["transitions"][decision]
+                state, workflow["nodes"][current_node]["transitions"][decision_entry.name]
             )
             changed_values.update(_apply_value_changes(state, chosen_entry.value_changes))
             target = chosen_entry.target
@@ -647,11 +667,10 @@ def resume_run(
             _apply_decision(
                 state,
                 current_node,
-                decision,
+                decision_entry,
                 feedback,
                 target,
                 _is_steer_node(workflow, target),
-                {} if decision is None else workflow["nodes"][current_node]["outcome_tones"],
             )
         )
         if changed_values:
@@ -808,19 +827,25 @@ def _check_budgets_at_resume(state: dict[str, Any]) -> None:
         raise DecisionError("\n".join(refusals))
 
 
+def _find_outcome_entry(
+    outcome_entries: tuple[OutcomeEntry, ...], outcome_name: object
+) -> OutcomeEntry | None:
+    """Return the outcome entry that the name denotes, or None."""
+    return next((entry for entry in outcome_entries if entry.name == outcome_name), None)
+
+
 def _apply_decision(
     state: dict[str, Any],
     node_name: str,
-    decision: str | None,
+    decision: OutcomeEntry | None,
     feedback: str | None,
     target: str | None,
     enters_steer_node: bool,
-    outcome_tones: dict[str, str],
 ) -> dict[str, str | None]:
     """Move the state along the gate transition for the decision and return the event fields."""
     resume_event: dict[str, str | None] = {}
     if decision is not None:
-        resume_event.update(decision=decision, tone=outcome_tones[decision], feedback=feedback)
+        resume_event.update(decision=decision.name, tone=decision.tone, feedback=feedback)
         continued: Any = state.get("continue")
         if enters_steer_node:
             state["steer"] = {"sender": node_name, "handoff": state.get("handoff")}
@@ -829,7 +854,7 @@ def _apply_decision(
         if target == CONTINUE:
             target, state["handoff"] = continued["node"], continued["handoff"]
             resume_event["target"] = target
-        elif decision == "reject":
+        elif decision.name == "reject":
             saved_handoff = state.get("handoff")
             received_text = saved_handoff[1] if saved_handoff else None
             state["handoff"] = [
@@ -942,11 +967,7 @@ def _run_nodes(
             target, handoff = _end_node_run_and_find_target(
                 run_context, current_node, node_run_name, node_definition, handoff, result
             )
-            forwards_instruction = (
-                find_node_kind(node_definition) == "command"
-                and result.outcome == "pass"
-                and target != END
-            )
+            forwards_instruction = result.outcome.handoff == "forward" and target != END
             if not forwards_instruction:
                 state.pop("instruction", None)
             if _is_steer_node(workflow, target):
@@ -1170,8 +1191,7 @@ def _run_node_and_add_spent_amounts(
             run_context,
             node_run_name,
             node_definition,
-            "failure",
-            {"failure": str(error)},
+            str(error),
             None,
             error.cost,
             error.session,
@@ -1197,37 +1217,33 @@ def _end_node_run_and_find_target(
 ) -> tuple[str, tuple[str, str] | None]:
     """End the node run and return the node the run enters next with the handoff it receives.
 
-    A chosen target CONTINUE gives the node and the handoff of continue.
+    The next node receives the passed handoff of the node run. A chosen target END gives no
+    handoff, and a chosen target CONTINUE gives the node and the handoff of continue.
     """
     _count_visit(run_context.state, node_name)
     chosen_entry = _choose_transition_entry(
-        run_context.state, node_definition["transitions"][result.outcome]
+        run_context.state, node_definition["transitions"][result.outcome.name]
     )
     changed_values = _apply_value_changes(run_context.state, chosen_entry.value_changes)
     target = chosen_entry.target
+    passed_handoff = _choose_passed_handoff(node_name, handoff, result)
     if target == CONTINUE:
         continued = run_context.state["continue"]
         target, next_handoff = continued["node"], _read_handoff(continued["handoff"])
     else:
-        next_handoff = _choose_next_handoff(node_name, node_definition, handoff, result, target)
+        next_handoff = None if target == END else passed_handoff
     _end_node_run(
         run_context,
         node_run_name,
         node_definition,
         result.outcome,
-        _build_outcome_end_fields(node_definition, result.outcome),
-        result.handoff,
+        passed_handoff,
         result.cost,
         result.session,
         target,
         changed_values=changed_values,
     )
     return target, next_handoff
-
-
-def _build_outcome_end_fields(node_definition: NodeDefinition, outcome: str) -> dict[str, Any]:
-    """Return the outcome and its tone, the fields that the end event of an outcome carries."""
-    return {"outcome": outcome, "tone": node_definition["outcome_tones"][outcome]}
 
 
 def _count_visit(state: dict[str, Any], node_name: str) -> None:
@@ -1240,23 +1256,19 @@ def _read_handoff(saved_handoff: Sequence[str] | None) -> tuple[str, str] | None
     return (saved_handoff[0], saved_handoff[1]) if saved_handoff else None
 
 
-def _choose_next_handoff(
-    node_name: str,
-    node_definition: NodeDefinition,
-    handoff: tuple[str, str] | None,
-    result: _NodeRunResult,
-    target: str,
+def _choose_passed_handoff(
+    node_name: str, received_handoff: tuple[str, str] | None, result: _NodeRunResult
 ) -> tuple[str, str] | None:
-    """Return the handoff the next node receives."""
-    if target == END:
-        return None
+    """Return the handoff that the node run passes on.
+
+    It is the handoff that the node run built, with the node as its source. An outcome entry that
+    forwards passes the handoff that the node run received, and any other node run passes none.
+    """
     if result.handoff is not None:
         return (node_name, result.handoff)
-    if "agent" in node_definition:
-        # workgraph discards the handoff after delivering it to an agent.
-        return None
-    # A command node run that ends with pass reports no handoff and forwards the one it received.
-    return handoff
+    if result.outcome.handoff == "forward":
+        return received_handoff
+    return None
 
 
 def _stop_run(
@@ -1504,9 +1516,8 @@ def _end_node_run(
     run_context: _RunContext,
     node_run_name: str,
     node_definition: NodeDefinition,
-    progress_word: str,
-    end_fields: dict[str, Any],
-    handoff: str | None,
+    outcome_or_failure: OutcomeEntry | str,
+    passed_handoff: tuple[str, str] | None,
     cost: float,
     session: str | None,
     target: str | None = None,
@@ -1515,17 +1526,28 @@ def _end_node_run(
 ) -> None:
     """Store the session and the slot handoff of the node run, then record its end with its progress line.
 
-    A node with a store slot keeps its handoff there; a node run without a handoff, or whose
-    outcome routes to a steer node, leaves the slot.
-    end_fields holds outcome and tone, or failure. A fanned-out end
+    A node with a store slot keeps the text of the passed handoff there; a node run that passes
+    no handoff, or whose outcome routes to a steer node, leaves the slot.
+    The progress word is the name of the outcome entry, or `failure`. The event carries outcome and
+    tone of the outcome entry, or failure with the failure text. It carries the text of the passed
+    handoff as handoff, and null for an outcome entry that forwards. A fanned-out end
     carries no spent amounts. The event carries session only when the node run has one,
     changed_values only when the chosen transition entry changed a value, and head, the SHA of
     HEAD, unless the node is a map node or the directory has no HEAD.
     """
     node_name = parse_node_name(node_run_name)
+    handoff_text = None if passed_handoff is None else passed_handoff[1]
+    if isinstance(outcome_or_failure, OutcomeEntry):
+        progress_word = outcome_or_failure.name
+        end_fields = {"outcome": outcome_or_failure.name, "tone": outcome_or_failure.tone}
+        event_handoff = None if outcome_or_failure.handoff == "forward" else handoff_text
+    else:
+        progress_word = "failure"
+        end_fields = {"failure": outcome_or_failure}
+        event_handoff = handoff_text
     writes_slot = (
         "store" in node_definition
-        and handoff is not None
+        and handoff_text is not None
         and not _is_steer_node(run_context.workflow, target)
     )
     if session is not None or writes_slot:
@@ -1534,7 +1556,7 @@ def _end_node_run(
             if session is not None:
                 run_context.state.setdefault("sessions", {})[node_name] = session
             if writes_slot:
-                run_context.state.setdefault("store", {})[node_definition["store"]] = handoff
+                run_context.state.setdefault("store", {})[node_definition["store"]] = handoff_text
             _save_state(run_context.state, run_context.directory)
     spent_amounts = (
         {} if map_name is not None else {key: run_context.state[key] for key in SPENT_AMOUNT_NAMES}
@@ -1546,7 +1568,7 @@ def _end_node_run(
         "end",
         node=node_run_name,
         **end_fields,
-        handoff=handoff,
+        handoff=event_handoff,
         target=target,
         map=map_name,
         cost=cost,
@@ -1984,9 +2006,14 @@ def _read_environment_without_node_run_file_variables() -> dict[str, str]:
     }
 
 
-def _read_node_run_output_text(output_path: Path) -> str:
-    """Return the text of a node run output file, with each invalid UTF-8 byte replaced."""
-    return output_path.read_bytes().decode("utf-8", errors="replace")
+def _read_last_node_run_output_lines(output_path: Path) -> list[str]:
+    """Return the last lines of a node run output file, with each invalid UTF-8 byte replaced.
+
+    The file is read line by line, so only the kept lines stay in memory.
+    """
+    with output_path.open("rb") as output_file:
+        last_lines = collections.deque(output_file, maxlen=_COMMAND_HANDOFF_OUTPUT_LINE_LIMIT)
+    return [line.removesuffix(b"\n").decode("utf-8", errors="replace") for line in last_lines]
 
 
 def _read_container_start_failure_reason(
@@ -1997,8 +2024,11 @@ def _read_container_start_failure_reason(
     catatonit gives it with exit code 1 when it cannot start the command. podman gives it with a
     _PODMAN_ERROR_EXIT_CODES code on its own error.
     """
+    if exit_code != 1 and exit_code not in _PODMAN_ERROR_EXIT_CODES:
+        return None
     stderr_path = build_run_record_file_path(run_record, node_run_name, "stderr")
-    first_line = _read_node_run_output_text(stderr_path).partition("\n")[0]
+    with stderr_path.open("rb") as stderr_file:
+        first_line = stderr_file.readline().removesuffix(b"\n").decode("utf-8", errors="replace")
     if exit_code == 1 and first_line.startswith(_CATATONIT_LINE_PREFIX):
         _, marker, reason = first_line.partition(_CATATONIT_EXEC_FAILURE_MARKER)
         return reason if marker else None
@@ -2008,19 +2038,30 @@ def _read_container_start_failure_reason(
 
 
 def _format_command_handoff(
-    node_run_name: str, command: str, exit_code: int, run_record: Path
+    node_run_name: str,
+    command: str,
+    exit_code: int,
+    outcome_entry: OutcomeEntry,
+    run_record: Path,
 ) -> str:
-    """Return the handoff of a failed command node run, with the last lines of each non-empty node run output."""
+    """Return the handoff of a command node run: the header, then the sections that the outcome entry selects.
+
+    A section holds the last lines of a non-empty node run output file.
+    """
     output_paths = {
         stream: build_run_record_file_path(run_record, node_run_name, stream)
         for stream in ("stdout", "stderr")
     }
-    header = "\n".join([command, f"exit {exit_code}", *map(str, output_paths.values())])
+    header = "\n".join(
+        [command, f"exit {exit_code} -> {outcome_entry.name}", *map(str, output_paths.values())]
+    )
     sections = [header]
     for stream, path in output_paths.items():
-        lines = split_at_newlines(_read_node_run_output_text(path))
+        if outcome_entry.handoff not in ("output", stream):
+            continue
+        lines = _read_last_node_run_output_lines(path)
         if lines:
-            sections.append("\n".join([f"{stream}:", *lines[-_COMMAND_HANDOFF_OUTPUT_LINE_LIMIT:]]))
+            sections.append("\n".join([f"{stream}:", *lines]))
     return "\n\n".join(sections)
 
 
@@ -2031,6 +2072,16 @@ def _write_node_run_text_file(directory: Path, node_run_name: str, suffix: str, 
     return str(file_path)
 
 
+def _choose_outcome_entry(
+    outcome_entries: tuple[OutcomeEntry, ...], exit_code: int
+) -> OutcomeEntry:
+    """Return the outcome entry that lists the exit code, else the catch-all entry."""
+    for outcome_entry in outcome_entries:
+        if isinstance(outcome_entry.exit_codes, tuple) and exit_code in outcome_entry.exit_codes:
+            return outcome_entry
+    return next(entry for entry in outcome_entries if entry.exit_codes == "catchall")
+
+
 def _run_command(
     run_context: _RunContext,
     node_run_name: str,
@@ -2039,7 +2090,10 @@ def _run_command(
     delivered_slots: dict[str, str],
     spent_time: float,
 ) -> _NodeRunResult:
-    """Run the command. A node run that ends with `fail` reports a handoff. A command node reports no cost.
+    """Run the command and end with the outcome entry that lists its exit code, else the catch-all entry.
+
+    An outcome entry whose `handoff` is `forward` or `none` reports no handoff. Any other outcome
+    entry reports the handoff that the command run built. A command node reports no cost.
 
     A script node spawns its resolved script file, and the shebang of the file selects the
     interpreter. With sandboxing "podman", the command runs in a container. A container spawn that
@@ -2083,17 +2137,20 @@ def _run_command(
         )
     else:
         process = _spawn(run_context, node_run_name, command, spent_time, env)
-    if process.returncode == 0:
-        return _NodeRunResult("pass", None, 0.0)
     if in_container:
         reason = _read_container_start_failure_reason(
             run_context.run_record, node_run_name, process.returncode
         )
         if reason is not None:
             raise _build_spawn_failure(node_run_name, reason)
+    outcome_entry = _choose_outcome_entry(node_definition["outcomes"], process.returncode)
+    if outcome_entry.handoff in ("forward", "none"):
+        return _NodeRunResult(outcome_entry, None, 0.0)
     return _NodeRunResult(
-        "fail",
-        _format_command_handoff(node_run_name, command, process.returncode, run_context.run_record),
+        outcome_entry,
+        _format_command_handoff(
+            node_run_name, command, process.returncode, outcome_entry, run_context.run_record
+        ),
         0.0,
     )
 
@@ -2139,8 +2196,11 @@ def _run_fanned_out_node(
     map_name: str,
     handoff: tuple[str, str] | None,
     spent_time: float,
-) -> tuple[_NodeRunResult, str]:
-    """Run one fanned-out node and return its node run result and its handoff block."""
+) -> _FannedOutRunSummary:
+    """Run one fanned-out node and return its summary.
+
+    A fanned-out node run that fails did not pass and ends with no outcome entry; the run continues.
+    """
     fanned_out_definition = run_context.workflow["nodes"][fanned_out_node]
     _start_node_run(
         run_context,
@@ -2161,28 +2221,31 @@ def _run_fanned_out_node(
             resumed_session,
             spent_time,
         )
-        end_fields = _build_outcome_end_fields(fanned_out_definition, result.outcome)
-        block_header = f"{fanned_out_node}: {result.outcome}"
-        block_body = result.handoff
     except NodeFailure as error:
-        # A fanned-out node's failure counts as not passing; the run continues.
-        result = _NodeRunResult("fail", None, error.cost, error.session)
-        end_fields = {"failure": str(error)}
-        block_header = f"{fanned_out_node}: failure"
-        block_body = str(error)
+        _end_node_run(
+            run_context,
+            fanned_out_run_name,
+            fanned_out_definition,
+            str(error),
+            None,
+            error.cost,
+            error.session,
+            map_name=map_name,
+        )
+        return _FannedOutRunSummary(False, error.cost, f"{fanned_out_node}: failure\n{error}")
     _end_node_run(
         run_context,
         fanned_out_run_name,
         fanned_out_definition,
         result.outcome,
-        end_fields,
-        result.handoff,
+        _choose_passed_handoff(fanned_out_node, handoff, result),
         result.cost,
         result.session,
         map_name=map_name,
     )
-    handoff_block = block_header if block_body is None else f"{block_header}\n{block_body}"
-    return result, handoff_block
+    block_header = f"{fanned_out_node}: {result.outcome.name}"
+    handoff_block = block_header if result.handoff is None else f"{block_header}\n{result.handoff}"
+    return _FannedOutRunSummary(result.outcome.name == "pass", result.cost, handoff_block)
 
 
 def _run_fan_out(
@@ -2194,8 +2257,8 @@ def _run_fan_out(
     fanned_out_runs: list[str],
     fanned_out_sessions: list[str | None],
     fanned_out_delivered_slots: list[dict[str, str]],
-) -> tuple[tuple[_NodeRunResult, ...], tuple[str, ...]]:
-    """Run the fanned-out nodes in parallel and return their node run results and handoff blocks."""
+) -> tuple[_FannedOutRunSummary, ...]:
+    """Run the fanned-out nodes in parallel and return the summary of each fanned-out node run, in map order."""
     with _open_spawn_thread_pool(len(fanned_out_nodes)) as pool:
         fanned_out_futures = [
             pool.submit(
@@ -2215,10 +2278,7 @@ def _run_fan_out(
             )
         ]
         _wait_for_futures(fanned_out_futures)
-        fanned_out_results, handoff_blocks = zip(
-            *(future.result() for future in fanned_out_futures), strict=True
-        )
-    return fanned_out_results, handoff_blocks
+        return tuple(future.result() for future in fanned_out_futures)
 
 
 def _run_map(
@@ -2242,7 +2302,7 @@ def _run_map(
     fanned_out_runs = [
         _name_next_node_run(run_context, fanned_out_node) for fanned_out_node in fanned_out_nodes
     ]
-    fanned_out_results, handoff_blocks = _run_fan_out(
+    fanned_out_summaries = _run_fan_out(
         run_context,
         map_name,
         handoff,
@@ -2254,9 +2314,11 @@ def _run_map(
     )
     resolve = all if node_definition["resolve"] == "all" else any
     return _NodeRunResult(
-        "pass" if resolve(result.outcome == "pass" for result in fanned_out_results) else "fail",
-        "\n\n".join(handoff_blocks),
-        sum(result.cost for result in fanned_out_results),
+        MAP_PASS_ENTRY
+        if resolve(summary.passed for summary in fanned_out_summaries)
+        else MAP_FAIL_ENTRY,
+        "\n\n".join(summary.handoff_block for summary in fanned_out_summaries),
+        sum(summary.cost for summary in fanned_out_summaries),
     )
 
 
@@ -2483,7 +2545,7 @@ def _build_agent_invocation(
         ),
         model=settings["model"],
         effort=settings["effort"],
-        outcomes=node_definition["outcomes"],
+        outcomes=[entry.name for entry in node_definition["outcomes"]],
         outcome_schema_path=outcome_schema_path,
         agent_directory=agent_directory,
         arguments=_replace_path_placeholders(settings["arguments"], path_placeholder_values),
@@ -2649,13 +2711,13 @@ def _read_outcome_and_handoff(
     run_context: _RunContext,
     harness: Harness,
     invocation: AgentInvocation,
-    node_definition: NodeDefinition,
+    outcome_entries: tuple[OutcomeEntry, ...],
     node_run_name: str,
     exit_code: int,
     earlier_spawns_cost: float,
     spawn_usage_cost: float,
 ) -> _NodeRunResult:
-    """Return the outcome, the handoff, the cost, and the agent session of a finished spawn.
+    """Return the outcome entry, the handoff, the cost, and the agent session of a finished spawn.
 
     The returned cost includes the cost of the earlier spawns, and the cost of a NodeFailure
     excludes it. The failure of a spawn that exits with a non-zero code ends with the agent error
@@ -2680,19 +2742,21 @@ def _read_outcome_and_handoff(
     session = harness.read_session(stdout_lines)
     if session is not None:
         _store_spawn_session_cost(run_context.state, invocation, session, cost)
-    if (
-        not isinstance(structured_output, dict)
-        or structured_output.get("outcome") not in node_definition["outcomes"]
-    ):
+    outcome_entry = (
+        _find_outcome_entry(outcome_entries, structured_output.get("outcome"))
+        if isinstance(structured_output, dict)
+        else None
+    )
+    if outcome_entry is None:
         no_outcome_failure = _NoOutcomeFailure(
-            f"node '{invocation.agent_node_name}': agent reported no outcome from {node_definition['outcomes']}",
+            f"node '{invocation.agent_node_name}': agent reported no outcome from {invocation.outcomes}",
             cost,
         )
         no_outcome_failure.session = session
         raise no_outcome_failure
     handoff_text = structured_output.get("handoff")
     return _NodeRunResult(
-        structured_output["outcome"],
+        outcome_entry,
         str(handoff_text) if handoff_text is not None else None,
         cost + earlier_spawns_cost,
         session,
@@ -2790,7 +2854,7 @@ def _run_agent(
                 run_context,
                 harness,
                 invocation,
-                node_definition,
+                node_definition["outcomes"],
                 node_run_name,
                 exit_code,
                 earlier_spawns_cost,
@@ -2814,7 +2878,7 @@ def _run_agent(
                 run_context,
                 harness,
                 invocation,
-                node_definition,
+                node_definition["outcomes"],
                 node_run_name,
                 exit_code,
                 earlier_spawns_cost,

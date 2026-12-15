@@ -22,6 +22,10 @@ done = "END"
 
 [nodes.wait]
 command = "true"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
 
 [nodes.wait.transitions]
 pass = [{ to = "CONTINUE", add = { budget.time_hard = 3600 } }]

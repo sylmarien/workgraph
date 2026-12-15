@@ -19,6 +19,10 @@ done = "wait"
 
 [nodes.wait]
 command = "sleep 0.2"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
 
 [nodes.wait.transitions]
 pass = "build"

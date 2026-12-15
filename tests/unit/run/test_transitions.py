@@ -6,7 +6,7 @@ import pytest
 
 from tests.util.processes import mask_durations
 from tests.util.run_records import find_event, read_project_state
-from tests.util.workflow_files import write_and_load_workflow
+from tests.util.workflow_files import PASS_AND_FAIL_OUTCOME_ENTRIES, write_and_load_workflow
 from workgraph.run import run_workflow
 
 
@@ -147,8 +147,16 @@ def test_a_run_enters_a_node_named_escalate(
         "minimal",
         {
             "nodes": {
-                "check": {"command": "true", "transitions": {"pass": "ESCALATE", "fail": "END"}},
-                "ESCALATE": {"command": "true", "transitions": {"pass": "END", "fail": "END"}},
+                "check": {
+                    "command": "true",
+                    "outcomes": PASS_AND_FAIL_OUTCOME_ENTRIES,
+                    "transitions": {"pass": "ESCALATE", "fail": "END"},
+                },
+                "ESCALATE": {
+                    "command": "true",
+                    "outcomes": PASS_AND_FAIL_OUTCOME_ENTRIES,
+                    "transitions": {"pass": "END", "fail": "END"},
+                },
             }
         },
     )

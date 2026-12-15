@@ -18,6 +18,10 @@ done = "empty_access"
 
 [nodes.empty_access]
 command = "true"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
 access = []
 
 [nodes.empty_access.transitions]
@@ -26,6 +30,10 @@ fail = "END"
 
 [nodes.repeated_access]
 command = "true"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
 access = ["source", "source"]
 
 [nodes.repeated_access.transitions]
@@ -34,6 +42,10 @@ fail = "END"
 
 [nodes.no_access]
 command = "true"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
 
 [nodes.no_access.transitions]
 pass = "END"

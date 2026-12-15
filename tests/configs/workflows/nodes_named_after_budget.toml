@@ -8,6 +8,10 @@ cost = "END"
 
 [nodes."budget.cost"]
 command = "true"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
 
 [nodes."budget.cost".transitions]
 pass = "budget.cost_"
@@ -15,6 +19,10 @@ fail = "END"
 
 [nodes."budget.cost_"]
 command = "true"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
 
 [nodes."budget.cost_".transitions]
 pass = "END"

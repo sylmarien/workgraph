@@ -9,6 +9,8 @@ from workgraph.harness.harness import HARNESS_NAMES
 NAME_LIST_SHAPE = "a non-empty list of distinct non-empty strings"
 OUTCOME_LIST_SHAPE = "a non-empty list of non-empty strings and tables"
 TONE_SHAPE = '"success", "attention", "failure", or "neutral"'
+EXIT_SHAPE = 'an integer from 0 to 255, a non-empty list of integers from 0 to 255, or "catchall"'
+HANDOFF_MODE_SHAPE = '"output", "stdout", "stderr", "forward", or "none"'
 HARNESS_COMMAND_SHAPE = "a non-empty string or a non-empty list of non-empty strings"
 _ASCII_NAME_PATTERN = re.compile(r"[A-Za-z0-9_-]+")
 _ASCII_NAME_CHARACTERS = "ASCII letters, digits, '_', and '-'"
@@ -65,6 +67,16 @@ def _is_outcome_list(value: object) -> bool:
         and len(value) > 0
         and all(isinstance(item, dict) or _is_non_empty_string(item) for item in value)
     )
+
+
+def _is_exit_code(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= 255
+
+
+def _is_exit(value: object) -> bool:
+    if isinstance(value, list):
+        return len(value) > 0 and all(map(_is_exit_code, value))
+    return value == "catchall" or _is_exit_code(value)
 
 
 def _is_harness_command(value: object) -> bool:
@@ -176,6 +188,8 @@ _SHAPE_CHECKS: dict[str, Callable[[object], bool]] = {
     NAME_LIST_SHAPE: _is_name_list,
     OUTCOME_LIST_SHAPE: _is_outcome_list,
     TONE_SHAPE: lambda value: value in ("success", "attention", "failure", "neutral"),
+    EXIT_SHAPE: _is_exit,
+    HANDOFF_MODE_SHAPE: lambda value: value in ("output", "stdout", "stderr", "forward", "none"),
     HARNESS_COMMAND_SHAPE: _is_harness_command,
     ASCII_NAME_SHAPE: is_ascii_name,
     SLOT_LIST_SHAPE: _is_slot_list,

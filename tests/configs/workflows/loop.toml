@@ -2,6 +2,10 @@ start = "check"
 
 [nodes.check]
 command = "sh -c 'test -f flag || { touch flag; exit 1; }'"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
 
 [nodes.check.transitions]
 pass = "END"

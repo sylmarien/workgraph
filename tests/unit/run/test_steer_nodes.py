@@ -42,8 +42,8 @@ def test_a_node_run_whose_chosen_target_is_a_steer_node_parks_the_run_with_the_h
 ) -> None:
     write_workflow(project, "steer")
     park_run("steer", project)
-    first_handoff = build_command_handoff("false", 1, "first#1")
-    check_handoff = build_command_handoff(CHECK_COMMAND, 1, "check#1")
+    first_handoff = build_command_handoff("false", 1, "fail", "first#1")
+    check_handoff = build_command_handoff(CHECK_COMMAND, 1, "fail", "check#1")
     captured = capsys.readouterr()
     assert mask_durations(captured.out) == (
         "first: fail\ncheck: fail\nask-human: parked\n"
@@ -65,7 +65,7 @@ def test_a_node_run_whose_chosen_target_is_a_steer_node_checks_no_budget(
 ) -> None:
     write_workflow(project, "steer_soft_limit")
     park_run("steer_soft_limit", project)
-    slow_handoff = build_command_handoff("sh -c 'sleep 0.2; exit 1'", 1, "slow#1")
+    slow_handoff = build_command_handoff("sh -c 'sleep 0.2; exit 1'", 1, "fail", "slow#1")
     captured = capsys.readouterr()
     assert mask_durations(captured.out) == (
         "slow: fail\nask-human: parked\n"
@@ -82,8 +82,8 @@ def test_a_node_run_whose_chosen_target_is_a_steer_node_keeps_continue(
 ) -> None:
     write_workflow(project, "steer_continue")
     park_run("steer_continue", project)
-    first_handoff = build_command_handoff(FIRST_SLEEP_COMMAND, 1, "first#1")
-    note_handoff = build_command_handoff("sh -c 'test -f fixed'", 1, "note#1")
+    first_handoff = build_command_handoff(FIRST_SLEEP_COMMAND, 1, "fail", "first#1")
+    note_handoff = build_command_handoff("sh -c 'test -f fixed'", 1, "fail", "note#1")
     captured = capsys.readouterr()
     assert mask_durations(captured.out) == (
         "first: fail\nnote: fail\nask-human: parked\n"
@@ -141,7 +141,7 @@ def test_a_resume_at_a_steer_node_runs_the_command_sender_again_with_the_handoff
     assert captured.err == ""
     assert find_event(project, "check#2", "start")["handoff"] == {
         "source": "first",
-        "text": build_command_handoff("false", 1, "first#1"),
+        "text": build_command_handoff("false", 1, "fail", "first#1"),
     }
     assert read_node_run_file("check#2", "stdout", project) == "retry"
     state = read_project_state(project)
@@ -149,6 +149,22 @@ def test_a_resume_at_a_steer_node_runs_the_command_sender_again_with_the_handoff
     assert "steer" not in state
     [resume_event] = [event for event in read_journal_events(project) if event["event"] == "resume"]
     assert resume_event == {"event": "resume", "instruction": "retry"}
+
+
+def test_a_resume_at_a_steer_node_that_the_workflow_no_longer_declares_runs_the_sender_again(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "steer")
+    park_run("steer", project)
+    write_workflow(
+        project, "steer", {"nodes.ask-human": None, "nodes.check.transitions.fail": "END"}
+    )
+    (project / "fixed").touch()
+    capsys.readouterr()
+    resume_run(project)
+    captured = capsys.readouterr()
+    assert mask_durations(captured.out) == "check: pass\nEND · spent Ns\n"
+    assert captured.err == ""
 
 
 @pytest.mark.parametrize(
@@ -181,7 +197,7 @@ def test_a_resume_at_a_steer_node_resumes_the_agent_session_of_the_sender(
     assert find_event(project, "implement#2", "start")["session"] == "implement-1"
     [_, resumed_argv] = read_spawn_argv(project)
     assert find_flag_value(resumed_argv, "--resume") == "implement-1"
-    first_handoff = build_command_handoff("false", 1, "first#1")
+    first_handoff = build_command_handoff("false", 1, "fail", "first#1")
     assert read_node_run_file("implement#2", "prompt", project) == (
         f"Handoff from first:\n{first_handoff}{instruction_block}"
     )
@@ -233,7 +249,7 @@ def test_a_decision_whose_chosen_target_is_a_steer_node_parks_there_with_the_gat
     project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     park_at_the_steer_node_of_the_gate(project, capsys)
-    first_handoff = build_command_handoff("false", 1, "first#1")
+    first_handoff = build_command_handoff("false", 1, "fail", "first#1")
     feedback_handoff = json.dumps({"received": first_handoff, "feedback": "no"})
     captured = capsys.readouterr()
     assert mask_durations(captured.out) == (
@@ -255,7 +271,7 @@ def test_a_resume_at_a_steer_node_whose_sender_is_a_gate_parks_at_the_gate_with_
     capsys.readouterr()
     with pytest.raises(Park):
         resume_run(project)
-    first_handoff = build_command_handoff("false", 1, "first#1")
+    first_handoff = build_command_handoff("false", 1, "fail", "first#1")
     captured = capsys.readouterr()
     assert mask_durations(captured.out) == (
         "approve: parked\nparked at approve: Ship? · spent Ns\n"
@@ -296,7 +312,7 @@ def test_a_resume_at_a_steer_node_runs_the_sender_under_continue_and_its_continu
     assert captured.err == ""
     assert find_event(project, "next#1", "start")["handoff"] == {
         "source": "first",
-        "text": build_command_handoff(FIRST_SLEEP_COMMAND, 1, "first#1"),
+        "text": build_command_handoff(FIRST_SLEEP_COMMAND, 1, "fail", "first#1"),
     }
 
 
@@ -315,7 +331,7 @@ def test_a_decision_whose_chosen_target_is_a_steer_node_keeps_continue_for_the_n
     )
     park_run("steer_continue", project)
     capsys.readouterr()
-    first_handoff = build_command_handoff(FIRST_SLEEP_COMMAND, 1, "first#1")
+    first_handoff = build_command_handoff(FIRST_SLEEP_COMMAND, 1, "fail", "first#1")
     with pytest.raises(Park):
         resume_run(
             project,

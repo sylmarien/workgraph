@@ -163,7 +163,11 @@ visits = "END"               # the run takes it at the reached visit budget
 done = "test"                # every outcome needs a transition
 
 [nodes.test]
-command = "uv run pytest"    # exit 0 -> pass, anything else -> fail
+command = "uv run pytest"    # the exit code selects the outcome
+outcomes = [                 # exit 0 -> pass, anything else -> fail
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
 read = ["summary"]           # slots delivered on entry, in this order
 
 [nodes.test.transitions]
@@ -205,7 +209,8 @@ blocked = "ask-human"
 steer = "A node is blocked. Remove the cause, then resume."
 ```
 
-A command node may declare `script = "<file name>"` in place of `command`.
+A command node may declare `script = "<file name>"` in place of `command`. A
+script node declares `outcomes` as any command node does.
 
 ## Outcome entries and tones
 
@@ -234,27 +239,119 @@ glyph and the color of the tone of its outcome. The `show-journal` event lines
 and `show-node` use the color (see [Commands](commands.md)).
 
 - An outcome entry without `tone` has the tone `neutral`.
-- The fixed outcomes have these tones: `pass` and `accept` are `success`,
-  `fail` is `failure`, and `reject` is `attention`. An outcome of an agent node
-  named `pass`, `fail`, `accept`, or `reject` takes the tone of its own outcome
-  entry.
+- The fixed outcomes have these tones. The map node has `pass`, which is
+  `success`, and `fail`, which is `failure`. The gate node has `accept`, which
+  is `success`, and `reject`, which is `attention`. An outcome of an agent node
+  or a command node named `pass`, `fail`, `accept`, or `reject` takes the tone
+  of its own outcome entry.
 - The outcome schema and the prompt of an agent node run list the outcome names
   only, in the order of the outcome entries. workgraph checks the reported
   outcome against the names. The message
   `node '<node>': agent reported no outcome from [<outcomes>]` lists the names.
-- The loader refuses the workflow with one of these messages, each after
-  `<workflow>: node '<node>': `. `<n>` counts the outcome entries from 1.
-  - `'outcomes' must be a non-empty list of non-empty strings and tables`, for
-    a value that is not a list, for an empty list, and for a list with an item
-    that is neither a non-empty string nor a table
-  - `'outcomes': outcome entry <n>: unknown key '<key>'`
-  - `'outcomes': outcome entry <n>: missing 'name'`
-  - `'outcomes': outcome entry <n>: 'name' must be a non-empty string`
-  - `'outcomes': outcome entry <n>: 'tone' must be "success", "attention", "failure", or "neutral"`
-  - `'outcomes': outcome entry <n>: outcome '<name>' is already declared`, for a
-    name that an earlier outcome entry declares, in either form
-  - `'<name>' is reserved and cannot name an outcome`, for the name of both
-    forms
+
+The `outcomes` of a command node, a script node included, is a non-empty list
+of outcome entries. A command node declares each outcome entry as a table that
+holds `name` and `exit`, and that may hold `tone` and `handoff`. `exit` selects
+the outcome entry of a node run, and `handoff` selects the handoff of the node
+run.
+
+```toml
+[nodes.review-tier]
+script = "tier.py"
+outcomes = [
+  { name = "low", exit = 0 },
+  { name = "standard", exit = 10 },
+  { name = "high", exit = 11, tone = "attention" },
+  { name = "error", exit = "catchall", tone = "failure" },
+]
+```
+
+`exit` takes an integer from 0 to 255, a non-empty list of integers from 0 to
+255, or the string `"catchall"`.
+
+- An exit code appears at most once across the outcome entries of a node.
+- Exactly one outcome entry declares `exit = "catchall"`. This outcome entry is
+  the catch-all entry.
+- A command node run ends with the outcome entry whose `exit` lists the exit
+  code of the command. When no outcome entry lists the exit code, the node run
+  ends with the catch-all entry.
+- A command node run whose process a signal kills ends with the catch-all
+  entry, when workgraph did not send the signal. Its exit code is `-<n>` for
+  signal `<n>`.
+- With sandboxing `"podman"`, the exit code is the exit code of the `podman`
+  process (see [Sandboxing](sandboxing.md#container)).
+- `tone` follows the rules of an agent node. An outcome entry without `tone`
+  has the tone `neutral`.
+- `END` and `CONTINUE` cannot name an outcome of a command node.
+
+In the example, `tier.py` exits with code 11, so the node run ends with `high`.
+Its handoff holds the header with `exit 11 -> high`, then the last 100 lines of
+stdout and of stderr. A crash with exit code 1 ends the node run with `error`.
+
+The command writes no handoff. workgraph builds the handoff of the node run from
+the node run output and the exit code, as the `handoff` of the chosen outcome
+entry selects. An outcome entry without `handoff` has `"output"`.
+
+| `handoff` | Handoff of the node run |
+| --- | --- |
+| `output` | the header, the `stdout:` section, and the `stderr:` section |
+| `stdout` | the header and the `stdout:` section |
+| `stderr` | the header and the `stderr:` section |
+| `forward` | the handoff that the node run received, unchanged, with its original source |
+| `none` | no handoff |
+
+The header has four lines:
+
+```
+<command>
+exit <code> -> <outcome>
+<run record>/<node run>.stdout
+<run record>/<node run>.stderr
+```
+
+- `<command>` is the node's `command` string as the workflow file declares it.
+  For a script node, it is the resolved script path, shell-quoted.
+- `<code>` is the exit code, and `<outcome>` is the name of the chosen outcome
+  entry.
+- Both paths are absolute and name the output files in the run record. A node
+  run in a container reads these paths only through a mount that holds them.
+- A section is the line `stdout:` or `stderr:`, then the last 100 lines of that
+  output file. One blank line separates the header and each section. The text
+  has no trailing newline.
+- A section decodes the output file as UTF-8. An invalid byte reads as `�`.
+- A section splits the output on `\n` only, drops the empty piece after a final
+  newline, and keeps the last 100 lines. An output of 100 lines or fewer
+  appears whole.
+- An output file that holds zero bytes has no section. When both output files
+  are empty, the text ends after the stderr path line.
+
+The loader refuses the workflow with one of these messages, each after
+`<workflow>: node '<node>': `. `<n>` counts the outcome entries from 1.
+
+- `'outcomes' must be a non-empty list of non-empty strings and tables`, for a
+  value that is not a list, for an empty list, and for a list with an item that
+  is neither a non-empty string nor a table
+- `a command node must declare a non-empty 'outcomes' list`, for a command node
+  or a script node without `outcomes`
+- `'outcomes': outcome entry <n>: unknown key '<key>'`
+- `'outcomes': outcome entry <n>: missing 'name'`
+- `'outcomes': outcome entry <n>: 'name' must be a non-empty string`
+- `'outcomes': outcome entry <n>: 'tone' must be "success", "attention", "failure", or "neutral"`
+- `'outcomes': outcome entry <n>: outcome '<name>' is already declared`, for a
+  name that an earlier outcome entry declares, in either form
+- `'<name>' is reserved and cannot name an outcome`, for the name of both forms
+- `'outcomes': outcome entry <n>: a command node declares each outcome entry as a table`,
+  for a string entry
+- `'outcomes': outcome entry <n>: missing 'exit'`
+- `'outcomes': outcome entry <n>: 'exit' must be an integer from 0 to 255, a non-empty list of integers from 0 to 255, or "catchall"`
+- `'outcomes': outcome entry <n>: exit code <code> is already declared`, for a
+  code that an earlier outcome entry or an earlier item of the same list
+  declares
+- `'outcomes': outcome entry <n>: exit = "catchall" is already declared`
+- `'outcomes': no outcome entry declares exit = "catchall"`
+- `'outcomes': outcome entry <n>: 'handoff' must be "output", "stdout", "stderr", "forward", or "none"`
+- `'outcomes': outcome entry <n>: an agent node cannot declare 'exit'`, and the
+  same message with `'handoff'`
 
 ## Harness tables and argument lists
 
@@ -513,6 +610,10 @@ access = ["notes"]
 
 [nodes.test]
 command = "uv run pytest"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
 access = ["notes", "cache"]  # replaces the [defaults] value
 ```
 
@@ -761,7 +862,8 @@ script again each time they load the workflow.
 
 workgraph spawns the resolved file as the whole argv, with no stdin, in the
 target directory. The shebang of the file selects the interpreter. A `.py` file
-has no special case. Exit 0 is `pass` and any other exit is `fail`.
+has no special case. The exit code of the script selects the outcome, by the
+[outcome entries](#outcome-entries-and-tones) of the node.
 `WORKGRAPH_STORE`, `WORKGRAPH_HANDOFF`, `WORKGRAPH_INSTRUCTION`, the output
 files, the hard time limit, and interrupts follow the command node rules.
 
@@ -786,18 +888,20 @@ the script in it.
 
 ## Store
 
-An agent node declares `store = "<slot>"` to name the slot it writes. An agent
-or command node declares `read = ["<slot>", ...]` to name the slots it
-receives, in delivery order. A slot name is a non-empty string of ASCII
+An agent node or a command node declares `store = "<slot>"` to name the slot it
+writes. An agent node or a command node declares `read = ["<slot>", ...]` to
+name the slots it receives, in delivery order. A slot name is a non-empty string of ASCII
 letters, digits, `_`, and `-`.
 
 - The run state keeps the store under `store`, an object from slot name to
   text.
-- An agent node run that ends with a handoff writes the handoff text to the
-  node's slot and replaces the previous value. A node run that ends with no
-  handoff or with a failure leaves the slot unchanged, and so does a node run
-  whose chosen target is a steer node. A fanned-out agent node run writes its
-  slot the same way.
+- A node run writes the text of the handoff that it passes on to the slot of its
+  node and replaces the previous value. The passed handoff is the handoff that
+  the node run built, or the handoff that the node run received for a command
+  node run whose outcome entry has `handoff = "forward"`. A node run that
+  passes no handoff leaves the slot unchanged, and so does a node run that ends
+  with a failure and a node run whose chosen target is a steer node. A
+  fanned-out node run writes its slot by the same rules.
 - A new run starts with an empty store. `resume` keeps the store.
 - The delivered slots of a node run are the `read` slots that hold a value, in
   `read` order. workgraph reads them when the node run starts. A slot that no
@@ -1387,7 +1491,8 @@ Rules, all validated at load time:
   - a node: `agent`, `command`, `script`, `map`, `gate`, `steer`, `outcomes`,
     `store`, `read`, `transitions`, `budget`, `resolve`, `harness`, `model`,
     `effort`, `arguments`, `resume_arguments`, `access`;
-  - an [outcome entry](#outcome-entries-and-tones) table: `name`, `tone`;
+  - an [outcome entry](#outcome-entries-and-tones) table: `name`, `tone`,
+    `exit`, `handoff`;
   - `[nodes.<node>.budget]`: `visits`, `transitions`;
   - `[nodes.<node>.budget.transitions]`: `visits`;
   - a [transition entry](#transition-entries): `to`, `when`, `add`, `sub`,
@@ -1416,6 +1521,8 @@ Rules, all validated at load time:
   | `outcomes` | non-empty list of non-empty strings and tables |
   | `name` of an outcome entry | non-empty string |
   | `tone` of an outcome entry | `"success"`, `"attention"`, `"failure"`, or `"neutral"` |
+  | `exit` of an outcome entry | an integer from 0 to 255, a non-empty list of integers from 0 to 255, or `"catchall"` |
+  | `handoff` of an outcome entry | `"output"`, `"stdout"`, `"stderr"`, `"forward"`, or `"none"` |
   | `store` | non-empty string of ASCII letters, digits, `_`, and `-` |
   | `read` | non-empty list of distinct non-empty strings of ASCII letters, digits, `_`, and `-` |
   | `access` | list of non-empty strings of ASCII letters, digits, `_`, and `-` |
@@ -1457,15 +1564,17 @@ Rules, all validated at load time:
 - The loader refuses the workflow when the user that runs workgraph cannot
   execute the script file of a script node.
 - An agent node declares a non-empty `outcomes` list of
-  [outcome entries](#outcome-entries-and-tones). `harness` must resolve
+  [outcome entries](#outcome-entries-and-tones), in the string form or the
+  table form, with no `exit` and no `handoff`. `harness` must resolve
   from the node or `[defaults]`, and it is `claude`, `codex`, `pi`, `copilot`,
   or `amp`. `model` and `effort` must each resolve from the node or from the
   harness table of its harness; the harness table of another harness does not
   resolve them. The agent settings are `harness`, `model`, `effort`,
   `arguments`, and `resume_arguments`.
-- A command node has the fixed outcomes `pass` and `fail`. It declares no
-  `outcomes`, no `store`, and no agent settings.
-- A map node also has the fixed outcomes `pass` and `fail`, resolved with
+- A command node declares a non-empty `outcomes` list of
+  [outcome entries](#outcome-entries-and-tones), each with `exit`. It declares
+  no agent settings.
+- A map node has the fixed outcomes `pass` and `fail`, resolved with
   `resolve` over the fanned-out nodes' outcomes. It declares no `outcomes`,
   no `store`, no `read`, no `access`, and no agent settings. One fan-out
   counts as one visit to the map node.
@@ -1512,9 +1621,9 @@ Rules, all validated at load time:
   - `<workflow>: node '<node>': a steer node cannot declare '<key>'`
   - `<workflow>: start node '<node>' is a steer node`
   - `<workflow>: node '<map>': fanned-out node '<node>' is a steer node`
-- Only an agent node declares `store`. An agent or command node declares
-  `read`, fanned-out nodes included. Two nodes cannot declare one slot, and
-  every `read` entry names a slot that some node declares.
+- An agent node and a command node declare `store` and `read`, fanned-out nodes
+  included. Two nodes cannot declare one slot, and every `read` entry names a
+  slot that some node declares.
 - Transitions are total on every node that no map node fans out: every outcome
   maps to a target or to a list of [transition entries](#transition-entries). A
   target is a node name, `END`, or [`CONTINUE`](#budget-transitions).
@@ -1533,39 +1642,27 @@ Rules, all validated at load time:
   `workgraph resume` change a visit count.
 - An agent node may report a free-text handoff with its outcome. workgraph
   delivers it to the next node's prompt after the run input and the slot
-  blocks, then discards it. A node with `store` also keeps its handoff in its
-  slot. A command node receives its incoming handoff in the file
+  blocks, then discards it. A node with `store` also keeps the text of its passed
+  handoff in its slot. A command node receives its incoming handoff in the file
   `WORKGRAPH_HANDOFF` names.
-- A command node run that ends with `pass` forwards the incoming handoff
-  unchanged, with its original source, to its own successor.
-- A command node run that ends with `fail` reports a handoff from the command
-  node. The handoff has this layout:
-
-  ```
-  <command>
-  exit <code>
-  <run record>/<node run>.stdout
-  <run record>/<node run>.stderr
-
-  stdout:
-  <last 100 lines of stdout>
-
-  stderr:
-  <last 100 lines of stderr>
-  ```
-
-  `<command>` is the node's `command` string as the workflow file declares it.
-  For a script node, it is the resolved script path, shell-quoted.
-  `<code>` is the exit code of the process. Both paths are absolute and name
-  the output files in the run record. A node run in a container reads these
-  paths only through a mount that holds them. The text has no trailing
-  newline.
-- A section decodes the output file as UTF-8. An invalid byte reads as `�`.
-- A section splits the output on `\n` only, drops the empty piece after a final
-  newline, and keeps the last 100 lines. An output of 100 lines or fewer
-  appears whole.
-- An output file that holds zero bytes has no section. When both output files
-  are empty, the text ends after the stderr path line.
-- A fanned-out command node's handoff fills its block in the map node handoff.
+- A command node run builds its handoff from its node run output, as the
+  `handoff` of its chosen
+  [outcome entry](#outcome-entries-and-tones) selects. For `output`, `stdout`,
+  and `stderr`, the next node run receives the built handoff with the command
+  node as its source.
+- A command node run whose outcome entry has `handoff = "forward"` passes on the
+  handoff that it received, unchanged, with its original source. It passes on no
+  handoff when it received none. A command node run whose outcome entry has
+  `handoff = "none"` passes on no handoff.
+- A command node run whose chosen outcome entry has `handoff = "forward"` passes
+  the instruction to the next node run, unless its chosen target is `END`. The
+  run drops the instruction when it follows the transition of any other
+  outcome.
+- The `end` event of a command node run carries the handoff that workgraph built
+  as `handoff`. It carries `"handoff": null` for `forward` and `none`.
+- The block of a fanned-out command node run in the handoff of its map node
+  opens with `<node>: <outcome>`. The handoff that workgraph built follows on
+  the next lines. The block of an outcome entry with `handoff = "forward"` or
+  `handoff = "none"` is the first line only.
 - A spawn failure or a hard time limit is a node failure and reports no
   handoff.

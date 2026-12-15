@@ -2,7 +2,10 @@ start = "check"
 
 [nodes.check]
 command = "true"
-outcomes = ["pass"]
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
 harness = "claude"
 model = "opus"
 effort = "high"

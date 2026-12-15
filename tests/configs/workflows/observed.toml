@@ -31,6 +31,10 @@ fail = "plan"
 
 [nodes.lint]
 command = "ruff check ."
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
 
 [nodes.test]
 agent = "tester"

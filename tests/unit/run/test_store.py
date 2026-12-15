@@ -333,6 +333,56 @@ def test_a_fanned_out_node_writes_its_slot_and_reads_the_store_from_before_the_f
     assert read_project_state()["store"] == {"brief": "Brief.", "critique": "Critique 2."}
 
 
+@pytest.mark.parametrize("handoff_mode", ["output", "forward", "none"])
+def test_the_slot_of_a_command_node_keeps_the_passed_handoff_of_its_outcome_entry(
+    project: Path,
+    fake_claude: None,
+    capsys: pytest.CaptureFixture[str],
+    handoff_mode: str,
+) -> None:
+    probe_command = "sh -c 'test -f flag || { touch flag; exit 1; }'"
+    write_workflow(
+        project,
+        "command_store",
+        {
+            "nodes.probe.outcomes": [
+                {"name": "pass", "exit": 0, "handoff": handoff_mode},
+                {"name": "fail", "exit": "catchall"},
+            ]
+        },
+    )
+    queue_agent_responses(
+        project,
+        "planner",
+        build_outcome_response("done", "Plan 1."),
+        build_outcome_response("done", "Plan 2."),
+    )
+    queue_agent_responses(project, "builder", build_outcome_response("done"))
+    start_run("command_store", "issue #9", project)
+    captured = capsys.readouterr()
+    assert list_progress_lines(captured.out) == [
+        "plan: done",
+        "probe: fail",
+        "plan: done",
+        "probe: pass",
+        "build: done",
+        "END · spent Ns",
+    ]
+    assert captured.err == ""
+    first_probe_handoff = build_command_handoff(probe_command, 1, "fail", "probe#1")
+    second_probe_handoff = build_command_handoff(probe_command, 0, "pass", "probe#2")
+    assert find_event(project, "probe#1", "end")["handoff"] == first_probe_handoff
+    assert find_event(project, "probe#2", "end")["handoff"] == (
+        second_probe_handoff if handoff_mode == "output" else None
+    )
+    expected_slot_text = {
+        "output": second_probe_handoff,
+        "forward": "Plan 2.",
+        "none": first_probe_handoff,
+    }[handoff_mode]
+    assert find_event(project, "build#1", "start")["store"] == {"result": expected_slot_text}
+
+
 def test_a_command_node_finds_the_slots_and_the_handoff_in_files(
     project: Path, fake_claude: None, report_delivery: None, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -549,7 +599,7 @@ def test_the_handoff_of_a_failed_command_is_delivered_on_resume(
     with pytest.raises(NodeFailure) as raised_error:
         start_run("sandwich", "issue #9", project)
     assert str(raised_error.value) == "node 'build': agent exited with code 2"
-    handoff_text = build_command_handoff("sh -c 'exit 3'", 3, "test#1")
+    handoff_text = build_command_handoff("sh -c 'exit 3'", 3, "fail", "test#1")
     assert read_project_state()["handoff"] == ["test", handoff_text]
     queue_responses(project, build_outcome_response("done"))
     resume_run(project)
@@ -691,8 +741,47 @@ def test_map_all_fails_with_the_handoff_of_the_failed_fanned_out_command(
     ]
     assert captured.err == ""
     assert find_event(project, "checks#1", "end")["handoff"] == (
-        "lint: pass\n\ntypecheck: fail\n" + build_command_handoff("false", 1, "typecheck#1")
+        "lint: pass\n\ntypecheck: fail\n" + build_command_handoff("false", 1, "fail", "typecheck#1")
     )
+
+
+@pytest.mark.parametrize(
+    ("handoff_mode", "expects_built_handoff"),
+    [
+        pytest.param("output", True, id="output"),
+        pytest.param("forward", False, id="forward"),
+        pytest.param("none", False, id="none"),
+    ],
+)
+def test_a_map_node_composes_the_block_of_a_fanned_out_command_node_run_from_its_outcome_entry(
+    project: Path,
+    capsys: pytest.CaptureFixture[str],
+    handoff_mode: str,
+    expects_built_handoff: bool,
+) -> None:
+    write_workflow(
+        project,
+        "fan",
+        {
+            "nodes.lint.outcomes": [
+                {"name": "pass", "exit": 0, "handoff": handoff_mode},
+                {"name": "fail", "exit": "catchall"},
+            ]
+        },
+    )
+    start_run("fan", "input", project)
+    captured = capsys.readouterr()
+    assert list_progress_lines(captured.out) == [
+        "checks/lint: pass",
+        "checks/typecheck: pass",
+        "checks: pass",
+        "END · spent Ns",
+    ]
+    assert captured.err == ""
+    lint_block = "lint: pass"
+    if expects_built_handoff:
+        lint_block += "\n" + build_command_handoff("true", 0, "pass", "lint#1")
+    assert find_event(project, "checks#1", "end")["handoff"] == f"{lint_block}\n\ntypecheck: pass"
 
 
 def test_map_any_passes_when_one_fanned_out_node_passes(
@@ -787,7 +876,7 @@ def test_map_fanned_out_failure_counts_as_fail_and_never_stops_the_run(
     captured = capsys.readouterr()
     assert list_progress_lines(captured.out) == [
         "checks/lint: pass",
-        "checks/typecheck: fail",
+        "checks/typecheck: failure",
         "checks: pass",
         "END · spent Ns",
     ]
@@ -947,7 +1036,7 @@ def test_map_reports_every_fanned_out_node_outcome_and_failure(
     assert list_progress_lines(captured.out) == [
         "checks/lint: pass",
         "checks/review: fail",
-        "checks/smoke: fail",
+        "checks/smoke: failure",
         "checks: fail",
         "summarize: done",
         "END · spent Ns",
@@ -975,7 +1064,7 @@ def test_map_sums_the_costs_of_its_fanned_out_agents(
     captured = capsys.readouterr()
     assert list_progress_lines(captured.out) == [
         "checks/lint: pass",
-        "checks/review: fail",
+        "checks/review: failure",
         "checks/test: pass",
         "checks: fail",
         "END · spent Ns · $1.25",
