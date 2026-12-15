@@ -2,6 +2,22 @@
 
 <!-- version list -->
 
+## v8.0.0 (2026-12-15)
+
+### Features
+
+- Add the steer node and refuse the target ESCALATE
+  ([`718f71e`](https://github.com/sylmarien/workgraph/commit/718f71e677d978c564aeedfbbeb68eae7c93e395))
+
+### Breaking Changes
+
+- The loader refuses `ESCALATE` as the target of an outcome. Target a steer node, `[nodes.<node>]
+  steer = "<text>"`. The loader refuses `transitions` on a fanned-out node. Declare no
+  `transitions`; an outcome other than `pass` counts as not passing. Exit code 3 no longer occurs;
+  the park of a steer node exits 4. `workgraph resume` refuses a run that an older version stopped
+  with an escalation. Run `workgraph run --discard`.
+
+
 ## v7.0.0 (2026-12-15)
 
 ### Features

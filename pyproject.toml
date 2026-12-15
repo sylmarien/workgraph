@@ -1,6 +1,6 @@
 [project]
 name = "workgraph-cli"
-version = "7.0.0"
+version = "8.0.0"
 description = "Graph workflow orchestrator."
 readme = "README.md"
 requires-python = ">=3.12"
