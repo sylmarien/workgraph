@@ -2,6 +2,22 @@
 
 <!-- version list -->
 
+## v9.0.0 (2026-12-16)
+
+### Features
+
+- Add outcome tones and show node runs by tone
+  ([`ed02059`](https://github.com/sylmarien/workgraph/commit/ed02059e25608e239016e14619156eb056780f59))
+
+- Choose the outcome of a command node by its exit code
+  ([`2905eb7`](https://github.com/sylmarien/workgraph/commit/2905eb7ee899931193b7a6c017a33025072b34f0))
+
+### Breaking Changes
+
+- Every command node and script node must declare a non-empty `outcomes` list with one catch-all
+  entry. A `workgraph` build without this change refuses the migrated workflow files.
+
+
 ## v8.0.0 (2026-12-15)
 
 ### Features
