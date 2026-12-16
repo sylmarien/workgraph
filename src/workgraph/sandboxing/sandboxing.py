@@ -37,7 +37,11 @@ _NETWORK_HOOK_PATH = Path(__file__).with_name("network_hook.py")
 
 
 class SandboxingError(Exception):
-    """The start check or the podman check failed; run and resume refuse to start."""
+    """The start check, the podman check, or the step before a spawn in a container failed.
+
+    run and resume refuse to start after a failed check. The node run ends with a spawn failure
+    after a failed step before its spawn.
+    """
 
 
 @dataclass(frozen=True)
@@ -77,6 +81,15 @@ class PreparedDirectory:
         return relative_path in self.created_directories or any(
             _is_at_or_inside(relative_path, entry.path) for entry in self.entries
         )
+
+
+class _ReadOnlyPathComponent(NamedTuple):
+    """An ancestor of a read-only path or the read-only path itself: its host path and its destination."""
+
+    read_only_path: str
+    host_path: str
+    destination: str
+    is_ancestor: bool
 
 
 class _RunGitSource(NamedTuple):
@@ -796,28 +809,28 @@ def list_container_mounts(
     access: list[str],
     env: dict[str, str],
     script_path: str | None,
-    harness_read_only_paths: list[str],
+    harness_written_paths: list[str],
     target_directory: str,
     home_directory: Path,
 ) -> list[_ContainerMount]:
-    """Return the mounts of the access, the home directory, the read-only paths, then the empty tmpfs.
+    """Return the mounts of the access, the home directory, the provided files, then the empty tmpfs.
 
     It expands the groups of the access and mounts the expanded names in order. A prepared mount
     mounts its prepared directory, then each of its bound entries in the order of its entries.
+    A bound mount with read-only paths mounts itself, then each component of its read-only paths:
+    an ancestor read-write and a read-only path read-only. It leaves out a component at or inside
+    another mount of the access inside its mount, and a component at the destination of a mount
+    that workgraph provides.
     It leaves out an expanded name that the configuration files have no mount for, a skipped mount.
     The home directory is read-write at the host home path unless a mount of the access has that
-    destination. The read-only paths are the paths that the node run file variables of env name,
-    the script path of a script node, then the harness read-only paths.
+    destination. The provided files are the files that workgraph provides read-only: the paths
+    that the node run file variables of env name, the script path of a script node, then the
+    harness written paths.
     The tmpfs is at the target directory unless a mount of the access has it or an ancestor as
     destination, or it is the host home path.
     """
     access_mounts = _list_access_entries(user_configuration, access, user_configuration.mounts)
     access_destinations = [mount.destination for mount in access_mounts]
-    access_container_mounts = [
-        container_mount
-        for mount in access_mounts
-        for container_mount in _list_mount_container_mounts(mount, access_destinations)
-    ]
     host_home_path = os.path.expanduser("~")
     normalized_host_home_path = os.path.normpath(host_home_path)
     home_container_mounts = (
@@ -825,10 +838,20 @@ def list_container_mounts(
         if normalized_host_home_path in access_destinations
         else [_ContainerMount(str(home_directory), host_home_path, False)]
     )
-    read_only_paths = [env[name] for name in _list_node_run_file_variables(env)]
+    provided_file_paths = [env[name] for name in _list_node_run_file_variables(env)]
     if script_path is not None:
-        read_only_paths.append(script_path)
-    read_only_paths += harness_read_only_paths
+        provided_file_paths.append(script_path)
+    provided_file_paths += harness_written_paths
+    provided_destinations = [
+        os.path.normpath(container_mount.destination) for container_mount in home_container_mounts
+    ] + [os.path.normpath(path) for path in provided_file_paths]
+    access_container_mounts = [
+        container_mount
+        for mount in access_mounts
+        for container_mount in _list_mount_container_mounts(
+            mount, access_destinations, provided_destinations
+        )
+    ]
     target_directory_is_host_home_path = target_directory == normalized_host_home_path
     target_directory_is_mounted = any(
         _is_at_or_inside(target_directory, destination) for destination in access_destinations
@@ -841,24 +864,68 @@ def list_container_mounts(
     return [
         *access_container_mounts,
         *home_container_mounts,
-        *(_ContainerMount(path, path, True) for path in read_only_paths),
+        *(_ContainerMount(path, path, True) for path in provided_file_paths),
         *tmpfs_container_mounts,
     ]
 
 
-def _list_mount_container_mounts(
+def _list_read_only_path_components(
     mount: Mount, access_destinations: list[str]
+) -> list[_ReadOnlyPathComponent]:
+    """Return the ancestors then the path of each read-only path of the mount, in list order.
+
+    An ancestor of several read-only paths appears once, at its first place. It leaves out a
+    component at or inside a destination of access_destinations that lies inside the destination
+    of the mount.
+    """
+    inner_destinations = [
+        destination
+        for destination in access_destinations
+        if destination != mount.destination and _is_at_or_inside(destination, mount.destination)
+    ]
+    components: dict[str, _ReadOnlyPathComponent] = {}
+    for read_only_path in mount.read_only_paths:
+        path_components = read_only_path.split("/")
+        for component_count in range(1, len(path_components) + 1):
+            relative_path = "/".join(path_components[:component_count])
+            component_destination = os.path.join(mount.destination, relative_path)
+            if relative_path not in components and not any(
+                _is_at_or_inside(component_destination, destination)
+                for destination in inner_destinations
+            ):
+                components[relative_path] = _ReadOnlyPathComponent(
+                    read_only_path,
+                    os.path.join(mount.source, relative_path),
+                    component_destination,
+                    component_count < len(path_components),
+                )
+    return list(components.values())
+
+
+def _list_mount_container_mounts(
+    mount: Mount, access_destinations: list[str], provided_destinations: list[str]
 ) -> list[_ContainerMount]:
     """Return the container mounts of a mount: itself, or the prepared directory then the bound entries.
 
-    A bound file source is the single entry "." and mounts as a bound mount. It leaves out a bound
-    entry whose destination is the destination of a mount of the access.
+    A bound mount with read-only paths adds a mount per component of its read-only paths, without
+    a component whose destination is in provided_destinations. A bound file source is the single
+    entry "." and mounts as a bound mount. It leaves out a bound entry whose destination is the
+    destination of a mount of the access.
     """
     prepared_directory = mount.prepared_directory
     if prepared_directory is None or (
         prepared_directory.has_file_source() and not prepared_directory.entries[0].copy
     ):
-        return [_ContainerMount(mount.source, mount.destination, mount.read_only)]
+        return [
+            _ContainerMount(mount.source, mount.destination, mount.read_only),
+            *(
+                _ContainerMount(
+                    component.host_path, component.destination, not component.is_ancestor
+                )
+                for component in _list_read_only_path_components(mount, access_destinations)
+                if component.destination not in provided_destinations
+            ),
+        ]
     return [
         _ContainerMount(prepared_directory.path, mount.destination, mount.read_only),
         *(
@@ -869,6 +936,36 @@ def _list_mount_container_mounts(
             not in access_destinations
         ),
     ]
+
+
+def create_read_only_path_mount_points(
+    user_configuration: UserConfiguration, access: list[str]
+) -> None:
+    """Create each missing component of the read-only paths of the kept mounts of the expanded access.
+
+    It visits the mounts in access order and the components of each mount in the order of the
+    container mounts, without a component that another mount of the access holds. It creates a
+    missing component as an empty directory. Raises SandboxingError at a component that is a
+    symbolic link or that it cannot create.
+    """
+    kept_mounts = {
+        name: mount
+        for name in _expand_groups(access, user_configuration.groups)
+        if (mount := user_configuration.mounts.get(name)) is not None
+    }
+    access_destinations = [mount.destination for mount in kept_mounts.values()]
+    for name, mount in kept_mounts.items():
+        for component in _list_read_only_path_components(mount, access_destinations):
+            message_prefix = f"mount '{name}': read-only path {component.read_only_path}: "
+            if os.path.islink(component.host_path):
+                raise SandboxingError(f"{message_prefix}{component.host_path} is a symbolic link")
+            if not os.path.exists(component.host_path):
+                try:
+                    os.mkdir(component.host_path)
+                except OSError as error:
+                    raise SandboxingError(
+                        f"{message_prefix}cannot create {component.host_path}: {error.strerror}"
+                    ) from error
 
 
 def create_home_directory(home_directory: Path, container_mounts: list[_ContainerMount]) -> None:

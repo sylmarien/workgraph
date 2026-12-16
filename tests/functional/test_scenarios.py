@@ -1,9 +1,10 @@
 """The functional scenarios of the CLI boundary.
 
-Each test runs one scenario of #554 or #608 through the `workgraph` executable, one subprocess per
-CLI call.
+Each test runs one scenario of #554, #608, or #713 through the `workgraph` executable, one
+subprocess per CLI call.
 """
 
+import os
 import re
 import signal
 import subprocess
@@ -1709,5 +1710,78 @@ END · spent Ns
 <time>  slow#2: started
 <time>  slow#2: pass → END  Ns
 <time>  END · spent Ns
+""",
+    )
+
+
+def test_a_node_run_with_read_only_paths_cannot_shadow_the_workflow_file_of_the_home_level_and_a_later_node_run_reads_what_it_wrote(  # noqa: E501
+    project: Path, home: Path, remove_project_containers: None
+) -> None:
+    """A read-only `.workgraph` keeps `probe` from writing the target level, and `write` writes the tree."""
+    init_repository(project)
+    write_user_configuration(
+        home,
+        "podman",
+        {
+            "mounts": {
+                "guarded": {"source": "@tree", "mode": "rw", "readonly": [".workgraph"]},
+                "tree-ro": {"source": "@tree", "mode": "ro"},
+            }
+        },
+    )
+    write_workflow(home, "guarded_probe", workflow_name="guarded-probe")
+
+    assert_cli_call(
+        run_workgraph(project, "run", "guarded-probe", "issue #9"),
+        0,
+        """\
+probe: fail
+write: pass
+read: pass
+END · spent Ns
+""",
+    )
+    assert not (project / ".workgraph" / "workflows" / "guarded-probe.toml").exists()
+    assert (project / "probe.txt").read_text() == "written\n"
+    assert (project / "probe.txt").stat().st_uid == os.getuid()
+    assert_cli_call(
+        run_workgraph(project, "list-workflows"),
+        0,
+        f"guarded-probe  home  {home}/.workgraph/workflows/guarded-probe.toml\n",
+    )
+    run_record = f"{home}/.workgraph/run-records/default/<run id>"
+    assert_cli_call(
+        run_workgraph(project, "show-node", "read"),
+        0,
+        f"""\
+read#1
+started  <time>
+ended    <time>  Ns
+cost     $0.00  spent $0.00
+
+── input ──
+issue #9
+
+Handoff from probe:
+sh -c 'mkdir -p .workgraph/workflows && cp /dev/null .workgraph/workflows/guarded-probe.toml'
+exit 1 -> fail
+{run_record}/probe#1.stdout
+{run_record}/probe#1.stderr
+
+stderr:
+mkdir: cannot create directory '.workgraph/workflows': Read-only file system
+
+── stdout ──
+written
+
+── stderr ──
+(empty)
+
+── outcome ──
+pass → END
+
+── handoff ──
+(none)
+
 """,
     )

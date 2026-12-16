@@ -29,6 +29,9 @@ EXCLUDE_SHAPE = "a non-empty list of relative globs with no empty, '.', or '..' 
 INCLUDE_SHAPE = (
     f"{EXCLUDE_SHAPE} and of {{ pattern, copy }} tables that hold such a glob and a boolean"
 )
+READ_ONLY_PATHS_SHAPE = (
+    "a non-empty list of relative paths with no NUL character and no empty, '.', or '..' component"
+)
 _HOST_ENTRY_PATTERN = re.compile(r"(?P<host>[A-Za-z0-9.-]+)(?::(?P<port>[0-9]{1,5}))?")
 HOSTS_SHAPE = (
     "a non-empty list of host or host:port strings,"
@@ -126,7 +129,7 @@ def _is_mount_path(value: object) -> bool:
     return isinstance(value, str) and (value == "~" or value.startswith(("/", "~/")))
 
 
-def _is_relative_glob(value: object) -> bool:
+def _has_only_named_components(value: object) -> bool:
     return isinstance(value, str) and all(
         component not in ("", ".", "..") for component in value.split("/")
     )
@@ -136,10 +139,10 @@ def _is_include_item(value: object) -> bool:
     if isinstance(value, dict):
         return (
             set(value) == {"pattern", "copy"}
-            and _is_relative_glob(value["pattern"])
+            and _has_only_named_components(value["pattern"])
             and isinstance(value["copy"], bool)
         )
-    return _is_relative_glob(value)
+    return _has_only_named_components(value)
 
 
 def _is_include_list(value: object) -> bool:
@@ -147,7 +150,17 @@ def _is_include_list(value: object) -> bool:
 
 
 def _is_exclude_list(value: object) -> bool:
-    return isinstance(value, list) and len(value) > 0 and all(map(_is_relative_glob, value))
+    return (
+        isinstance(value, list) and len(value) > 0 and all(map(_has_only_named_components, value))
+    )
+
+
+def _is_read_only_path_list(value: object) -> bool:
+    return (
+        isinstance(value, list)
+        and len(value) > 0
+        and all(_has_only_named_components(item) and "\0" not in item for item in value)
+    )
 
 
 def _is_port_number(port: int) -> bool:
@@ -210,6 +223,7 @@ _SHAPE_CHECKS: dict[str, Callable[[object], bool]] = {
     MOUNT_SOURCE_SHAPE: lambda value: _is_mount_path(value) or value in RUN_MOUNT_SOURCES,
     INCLUDE_SHAPE: _is_include_list,
     EXCLUDE_SHAPE: _is_exclude_list,
+    READ_ONLY_PATHS_SHAPE: _is_read_only_path_list,
     "a boolean": lambda value: isinstance(value, bool),
     "an integer of at least 1": _is_positive_integer,
     "any value": lambda value: True,

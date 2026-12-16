@@ -47,12 +47,14 @@ from workgraph.sandboxing.proxy import ConnectProxy, resolve_pinned_addresses, s
 from workgraph.sandboxing.sandboxing import (
     NODE_RUN_FILE_VARIABLES,
     LeftoverContainer,
+    SandboxingError,
     SkippedVariable,
     build_podman_argv,
     build_prepared_mounts,
     check_podman_on_path,
     create_env_file,
     create_home_directory,
+    create_read_only_path_mount_points,
     find_home_mount_source,
     is_proc_unmasked,
     list_container_mounts,
@@ -1861,19 +1863,21 @@ def _spawn_in_container(
     env: dict[str, str],
     spent_time: float,
     prompt: str | None = None,
-    harness_read_only_paths: list[str] | None = None,
+    harness_written_paths: list[str] | None = None,
     harness_name: str | None = None,
     harness_variables: dict[str, str] | None = None,
 ) -> subprocess.Popen[bytes]:
     """Run the command in a podman container that holds the access of the node; see _spawn.
 
     A command text splits with shlex.split. The container reads the prompt on stdin when
-    _spawn_in_container receives one. The container mounts the harness read-only paths, the files
+    _spawn_in_container receives one. The container mounts the harness written paths, the files
     the harness wrote for the spawn, read-only. The container receives the harness variables.
     A node run with hosts and no open rule gets the network of
     _start_network_of_node_run_with_hosts, and the harness name selects its proxy variables.
     podman runs the network hook of the hook directory, and the container finds the pinned address
     of each pinned host in /etc/hosts.
+    Before the checks of a node run with hosts, it creates the missing components of the read-only
+    paths of the access; a failure of that step raises the spawn failure of the node run.
     """
     harness_variables = harness_variables or {}
     command_argv = _split_command(node_run_name, command)
@@ -1882,12 +1886,16 @@ def _spawn_in_container(
         run_context.directory, node_run_name, "home"
     ).absolute()
     access = resolve_access(node_definition, run_context.workflow["defaults"])
+    try:
+        create_read_only_path_mount_points(run_context.user_configuration, access)
+    except SandboxingError as error:
+        raise _build_spawn_failure(node_run_name, error) from error
     container_mounts = list_container_mounts(
         run_context.user_configuration,
         access,
         env,
         node_definition.get("script_path"),
-        harness_read_only_paths or [],
+        harness_written_paths or [],
         target_directory,
         home_directory,
     )
@@ -2594,7 +2602,7 @@ def _add_cost_and_session_to_failure(
         )
 
 
-def _read_harness_read_only_paths(invocation: AgentInvocation, harness_name: str) -> list[str]:
+def _read_harness_written_paths(invocation: AgentInvocation, harness_name: str) -> list[str]:
     """Return the files the harness wrote for the spawn, which the container mounts read-only."""
     written_paths = {
         "codex": invocation.outcome_schema_path,
@@ -2629,7 +2637,7 @@ def _spawn_agent(
                 _read_environment_without_node_run_file_variables(),
                 spent_time,
                 invocation.prompt,
-                _read_harness_read_only_paths(invocation, harness_name),
+                _read_harness_written_paths(invocation, harness_name),
                 harness_name=harness_name,
                 harness_variables=harness.SPAWN_VARIABLES,
             )

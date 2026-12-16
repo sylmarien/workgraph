@@ -176,6 +176,46 @@ copy. The mounts of a prepared mount follow these rules:
   the copy in the prepared directory when `copy = true` and the source when
   `copy = false`.
 
+A kept mount with [read-only paths](configuration.md#mounts) of item 1 mounts as
+a bound mount. Directly after it, the container receives these mounts for each
+read-only path, in list order. `<source>` and `<destination>` are those of the
+kept mount.
+
+1. One read-write mount for each ancestor that the container does not hold yet,
+   the outermost first:
+   `--mount type=bind,source=<source>/<ancestor>,destination=<destination>/<ancestor>`.
+2. One read-only mount of the path:
+   `--mount type=bind,source=<source>/<path>,destination=<destination>/<path>,ro=true`.
+
+Inside the container, the read-only paths and their ancestors have these
+properties:
+
+- The node run reads a read-only path and everything inside it.
+- A change of a read-only path, and a creation, a change, a removal, or a rename
+  of an entry inside it, fail with `Read-only file system`.
+- A removal or a rename of a read-only path or of an ancestor, and a rename of
+  another path onto one of them, fail with `Device or resource busy`, because
+  each of them is a mount point of the container.
+- A write inside an ancestor and outside the read-only paths reaches the source.
+  Every path of the mount outside the read-only paths stays read-write.
+
+The mount of a read-only path or of an ancestor yields to two kinds of mounts of
+the container:
+
+- Another mount of the expanded access lies inside the destination of its
+  mount, and the destination of the path or the ancestor is at or inside the
+  destination of that other mount. The other mount holds its destination and
+  everything inside it, in its own mode. workgraph leaves the mount of the path
+  or the ancestor out, and the [step before each spawn](#read-only-paths-before-each-spawn)
+  skips it.
+- A mount that workgraph provides has the same destination. workgraph leaves
+  the mount of the path or the ancestor out.
+
+The mounts of items 3, 4, and 5 inside a read-only path or inside an ancestor
+mount after it. The home directory of the node run stays read-write at the host
+home path. A skipped mount gives its container no mount of a read-only path and
+no mount of an ancestor.
+
 A mount is `--mount type=bind,source=<source>,destination=<destination>`. A
 read-only mount adds `,ro=true`. The tmpfs is
 `--mount type=tmpfs,destination=<target directory>,U=true`.
@@ -191,6 +231,31 @@ The tmpfs rule:
 - The tmpfs does not mount when the target directory is the host home path. The
   home directory of the node run, or the mount of the access that replaces it,
   holds that path.
+
+### Read-only paths before each spawn
+
+Before each spawn in a container, workgraph visits the kept mounts with
+read-only paths of the expanded access, in access order, and the read-only
+paths of each mount, in list order. For each read-only path, it visits the
+ancestors from the outermost to the innermost, then the path, without a
+component that another mount of the access holds. It applies these rules to
+each visited component. `<name>` is the name of the mount, `<path>` is the
+read-only path as `readonly` lists it, and `<component>` is the host path of
+the component under the source.
+
+- A component that is a symbolic link ends the node run with the failure
+  `node '<node>': spawn failure: mount '<name>': read-only path <path>: <component> is a symbolic link`.
+- workgraph creates a missing component as an empty directory, an ancestor and a
+  read-only path alike. The user owns the directory, and workgraph leaves it in
+  place after the spawn. The node run reads an empty directory at a created
+  read-only path and cannot create an entry in it.
+- A failed creation ends the node run with the failure
+  `node '<node>': spawn failure: mount '<name>': read-only path <path>: cannot create <component>: <reason>`.
+  `<reason>` is the `strerror` of the operating system error.
+
+The step runs before the checks of a node run with hosts. After a failure of the
+step, no container starts. The start check applies no rule to a read-only path
+and creates no directory.
 
 ### Home directory
 
@@ -960,7 +1025,28 @@ AMP_API_KEY = { source = "WG_AMP_API_KEY" }
 - A node run with an `rw` mount of the run working tree can write the target
   configuration file and the definitions of the target level. The next `run` or
   `resume` reads them; see
-  [Levels and merge](configuration.md#levels-and-merge).
+  [Levels and merge](configuration.md#levels-and-merge). A mount of the run
+  working tree whose read-only paths hold `.workgraph` of the target directory
+  keeps a node run from writing the target level; see
+  [What workgraph provides](#what-workgraph-provides).
+- A read-only path is relative to the source of its mount. On a mount of the
+  run working tree, `.workgraph` names the target level only when the target
+  directory is the run working tree. For a target directory at `<sub>` of the
+  run working tree, the path of the target level is `<sub>/.workgraph`.
+- A node run whose access lists another mount that reaches a read-only path at
+  another destination writes the path in the mode of that mount.
+- A node run whose access lists a mount of the same source without read-only
+  paths writes every path of the source.
+- A node run with a read-write mount of the run git directory can commit a
+  change of a read-only path of the run working tree. The commit shows the
+  change, and a later checkout of the commit writes it to the run working tree.
+- Each ancestor of a read-only path is a mount of its own. A rename or a hard
+  link between two paths that lie in different mounts of the container fails
+  with `Invalid cross-device link`.
+- workgraph creates a missing read-only path as a directory, whatever its name.
+  A path that a program reads as a file must exist before the spawn.
+- workgraph leaves the directories that it creates for missing read-only paths
+  and missing ancestors in the source.
 - A `resume` keeps the paths that a prepared directory holds. An `exclude` that
   the user adds before a `resume` takes effect at the next `run`.
 - The [network](#network) of a node run with hosts has these limits:

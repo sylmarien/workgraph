@@ -654,6 +654,182 @@ def test_a_mount_at_the_destination_of_a_bound_entry_replaces_the_entry(
     assert sorted(path.name for path in other_source.iterdir()) == ["marker"]
 
 
+def load_guarded_tree_configuration(
+    project: Path, home: Path, readonly: list[str], other_mounts: dict[str, object] | None = None
+) -> UserConfiguration:
+    """Make the project a git repository and load the mount `guarded` of the run working tree.
+
+    `guarded` is read-write with the read-only paths of readonly, and other_mounts follow it.
+    """
+    init_repository(project)
+    write_user_configuration(
+        home,
+        "podman",
+        {
+            "mounts": {
+                "guarded": {"source": "@tree", "mode": "rw", "readonly": readonly},
+                **(other_mounts or {}),
+            }
+        },
+    )
+    return load_user_configuration(project)
+
+
+def test_a_read_only_path_shows_its_entries_and_refuses_a_creation_a_change_a_removal_and_a_rename_inside_it(  # noqa: E501
+    project: Path, home: Path
+) -> None:
+    (project / ".workgraph").mkdir()
+    (project / ".workgraph" / "kept.txt").write_text("kept")
+
+    completed_process = run_command_in_container(
+        load_guarded_tree_configuration(project, home, [".workgraph"]),
+        ["guarded"],
+        "sh -c 'cat .workgraph/kept.txt; echo; touch .workgraph/probe;"
+        " echo changed >> .workgraph/kept.txt; rm .workgraph/kept.txt;"
+        " mv .workgraph/kept.txt .workgraph/moved.txt'",
+        project,
+        project / RUN_STATE_DIR,
+    )
+
+    assert completed_process.returncode == 1
+    assert completed_process.stdout == "kept\n"
+    stderr_lines = completed_process.stderr.splitlines()
+    assert len(stderr_lines) == 4
+    assert all(line.endswith("Read-only file system") for line in stderr_lines)
+    assert (project / ".workgraph" / "kept.txt").read_text() == "kept"
+    assert not (project / ".workgraph" / "probe").exists()
+    assert not (project / ".workgraph" / "moved.txt").exists()
+
+
+def test_a_read_only_path_refuses_its_own_rename(project: Path, home: Path) -> None:
+    (project / ".workgraph").mkdir()
+
+    completed_process = run_command_in_container(
+        load_guarded_tree_configuration(project, home, [".workgraph"]),
+        ["guarded"],
+        "mv .workgraph renamed",
+        project,
+        project / RUN_STATE_DIR,
+    )
+
+    assert completed_process.returncode == 1
+    assert completed_process.stdout == ""
+    [stderr_line] = completed_process.stderr.splitlines()
+    assert stderr_line.endswith("Device or resource busy")
+    assert (project / ".workgraph").is_dir()
+    assert not (project / "renamed").exists()
+
+
+def test_a_read_only_path_that_is_a_file_refuses_a_change_a_removal_and_a_rename(
+    project: Path, home: Path
+) -> None:
+    (project / "kept.txt").write_text("kept")
+
+    completed_process = run_command_in_container(
+        load_guarded_tree_configuration(project, home, ["kept.txt"]),
+        ["guarded"],
+        "sh -c 'cat kept.txt; echo; echo changed >> kept.txt; rm kept.txt; mv kept.txt moved.txt'",
+        project,
+        project / RUN_STATE_DIR,
+    )
+
+    assert completed_process.returncode == 1
+    assert completed_process.stdout == "kept\n"
+    first_line, *other_lines = completed_process.stderr.splitlines()
+    assert first_line.endswith("Read-only file system")
+    assert len(other_lines) == 2
+    assert all(line.endswith("Device or resource busy") for line in other_lines)
+    assert (project / "kept.txt").read_text() == "kept"
+    assert not (project / "moved.txt").exists()
+
+
+def test_an_ancestor_of_a_read_only_path_refuses_its_own_rename_and_takes_a_write_outside_the_path(
+    project: Path, home: Path
+) -> None:
+    (project / "conf" / "locked").mkdir(parents=True)
+
+    completed_process = run_command_in_container(
+        load_guarded_tree_configuration(project, home, ["conf/locked"]),
+        ["guarded"],
+        "sh -c 'touch conf/locked/probe; mv conf renamed; touch conf/sibling'",
+        project,
+        project / RUN_STATE_DIR,
+    )
+
+    assert completed_process.returncode == 0
+    assert completed_process.stdout == ""
+    first_line, second_line = completed_process.stderr.splitlines()
+    assert first_line.endswith("Read-only file system")
+    assert second_line.endswith("Device or resource busy")
+    assert not (project / "conf" / "locked" / "probe").exists()
+    assert not (project / "renamed").exists()
+    assert (project / "conf").is_dir()
+    assert (project / "conf" / "sibling").is_file()
+    assert os.stat(project / "conf" / "sibling").st_uid == os.getuid()
+
+
+def test_a_read_only_path_of_a_mount_with_a_destination_is_read_only_below_that_destination(
+    project: Path, home: Path, tmp_path: Path
+) -> None:
+    source = tmp_path / "source"
+    (source / "locked").mkdir(parents=True)
+    write_user_configuration(
+        home,
+        "podman",
+        {
+            "mounts": {
+                "data": {
+                    "source": str(source),
+                    "destination": READ_WRITE_DESTINATION,
+                    "mode": "rw",
+                    "readonly": ["locked"],
+                }
+            }
+        },
+    )
+
+    completed_process = run_command_in_container(
+        load_user_configuration(project),
+        ["data"],
+        f"sh -c '! touch {READ_WRITE_DESTINATION}/locked/probe"
+        f" && touch {READ_WRITE_DESTINATION}/open'",
+        project,
+        project / RUN_STATE_DIR,
+    )
+
+    assert completed_process.returncode == 0
+    assert completed_process.stdout == ""
+    [stderr_line] = completed_process.stderr.splitlines()
+    assert stderr_line.endswith("Read-only file system")
+    assert (source / "open").exists()
+    assert not (source / "locked" / "probe").exists()
+
+
+def test_a_mount_of_the_access_at_a_read_only_path_keeps_its_own_mode(
+    project: Path, home: Path
+) -> None:
+    (project / "data").mkdir()
+    user_configuration = load_guarded_tree_configuration(
+        project,
+        home,
+        ["data"],
+        {"data-rw": {"source": f"{os.path.realpath(project)}/data", "mode": "rw"}},
+    )
+
+    completed_process = run_command_in_container(
+        user_configuration,
+        ["guarded", "data-rw"],
+        "touch data/probe",
+        project,
+        project / RUN_STATE_DIR,
+    )
+
+    assert completed_process.returncode == 0
+    assert completed_process.stdout == ""
+    assert completed_process.stderr == ""
+    assert (project / "data" / "probe").exists()
+
+
 def test_a_command_node_run_sees_only_home_path_and_the_image_variables(
     project: Path, home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
