@@ -27,6 +27,7 @@ from workgraph.sandboxing.sandboxing import (
     check_podman_on_path,
     create_env_file,
     create_home_directory,
+    create_read_only_path_mount_points,
     find_home_mount_source,
     is_proc_unmasked,
     list_container_mounts,
@@ -3442,6 +3443,353 @@ def test_list_container_mounts_adds_no_tmpfs_for_a_target_directory_inside_a_mou
         (str(data_source), "/srv/data", True),
         (str(home_directory), str(home), False),
     ]
+
+
+def test_list_container_mounts_puts_the_ancestors_and_the_read_only_paths_of_a_mount_directly_after_it(
+    tmp_path: Path, home: Path
+) -> None:
+    source = tmp_path / "source"
+    destination = tmp_path / "destination"
+    other_source = tmp_path / "other-source"
+    target_directory = "/workgraph-target"
+    home_directory = tmp_path / "container-home"
+    user_configuration = build_user_configuration(
+        {
+            "data": Mount(
+                str(source),
+                str(destination),
+                read_only=False,
+                read_only_paths=("a/b/c", "a/d", "e"),
+            ),
+            "other": build_mount(other_source, "/srv/other"),
+        }
+    )
+
+    container_mounts = list_container_mounts(
+        user_configuration, ["data", "other"], {}, None, [], target_directory, home_directory
+    )
+    argv = build_podman_argv(
+        "container",
+        "node#1",
+        user_configuration,
+        target_directory,
+        container_mounts,
+        {},
+        {},
+        ["true"],
+        interactive=False,
+        network_rule=NetworkRule(frozenset()),
+        proxy_port=None,
+        proxy_variables={},
+        harness_variables={},
+        entry_variables={},
+        env_file_descriptor=None,
+        unmask_proc=False,
+        hooks_directory=None,
+        pinned_addresses={},
+    )
+
+    assert [argv[index + 1] for index, argument in enumerate(argv) if argument == "--mount"] == [
+        f"type=bind,source={source},destination={destination}",
+        f"type=bind,source={source}/a,destination={destination}/a",
+        f"type=bind,source={source}/a/b,destination={destination}/a/b",
+        f"type=bind,source={source}/a/b/c,destination={destination}/a/b/c,ro=true",
+        f"type=bind,source={source}/a/d,destination={destination}/a/d,ro=true",
+        f"type=bind,source={source}/e,destination={destination}/e,ro=true",
+        f"type=bind,source={other_source},destination=/srv/other,ro=true",
+        f"type=bind,source={home_directory},destination={home}",
+        f"type=tmpfs,destination={target_directory},U=true",
+    ]
+
+
+def test_list_container_mounts_leaves_out_a_read_only_path_and_an_ancestor_at_or_inside_another_mount_inside_their_mount(  # noqa: E501
+    tmp_path: Path, home: Path
+) -> None:
+    home_directory = tmp_path / "container-home"
+    user_configuration = build_user_configuration(
+        {
+            "parent": Mount(str(tmp_path / "parent"), "/srv", read_only=True),
+            "outer": Mount(
+                str(tmp_path / "outer"),
+                "/srv/outer",
+                read_only=False,
+                read_only_paths=("inner/locked", "kept/locked", "replaced"),
+            ),
+            "inner": Mount(str(tmp_path / "inner"), "/srv/outer/inner", read_only=False),
+            "replacing": Mount(str(tmp_path / "replacing"), "/srv/outer/replaced", read_only=True),
+        }
+    )
+
+    container_mounts = list_container_mounts(
+        user_configuration,
+        ["parent", "outer", "inner", "replacing"],
+        {},
+        None,
+        [],
+        "/workgraph-target",
+        home_directory,
+    )
+
+    assert [astuple(container_mount) for container_mount in container_mounts] == [
+        (f"{tmp_path}/parent", "/srv", True),
+        (f"{tmp_path}/outer", "/srv/outer", False),
+        (f"{tmp_path}/outer/kept", "/srv/outer/kept", False),
+        (f"{tmp_path}/outer/kept/locked", "/srv/outer/kept/locked", True),
+        (f"{tmp_path}/inner", "/srv/outer/inner", False),
+        (f"{tmp_path}/replacing", "/srv/outer/replaced", True),
+        (str(home_directory), str(home), False),
+        (None, "/workgraph-target", False),
+    ]
+
+
+@pytest.mark.parametrize(
+    "provided_mount", ["node-run-file", "script-file", "harness-written-path", "home-directory"]
+)
+def test_list_container_mounts_leaves_out_a_read_only_path_or_an_ancestor_at_the_destination_of_a_mount_that_workgraph_provides(  # noqa: E501
+    tmp_path: Path, home: Path, provided_mount: str
+) -> None:
+    source = tmp_path / "source"
+    home_directory = tmp_path / "container-home"
+    destination = tmp_path / "destination"
+    provided_path = f"{destination}/provided/file"
+    env: dict[str, str] = {}
+    script_path: str | None = None
+    harness_written_paths: list[str] = []
+    if provided_mount == "home-directory":
+        destination = home.parent
+        read_only_path = f"{home.name}/inner"
+        expected_container_mounts = [
+            (str(source), str(destination), False),
+            (f"{source}/{home.name}/inner", f"{home}/inner", True),
+            (str(home_directory), str(home), False),
+            (None, "/workgraph-target", False),
+        ]
+    else:
+        read_only_path = "provided/file"
+        if provided_mount == "node-run-file":
+            env = {"WORKGRAPH_HANDOFF": provided_path}
+        elif provided_mount == "script-file":
+            script_path = provided_path
+        else:
+            harness_written_paths = [provided_path]
+        expected_container_mounts = [
+            (str(source), str(destination), False),
+            (f"{source}/provided", f"{destination}/provided", False),
+            (str(home_directory), str(home), False),
+            (provided_path, provided_path, True),
+            (None, "/workgraph-target", False),
+        ]
+    user_configuration = build_user_configuration(
+        {
+            "data": Mount(
+                str(source),
+                str(destination),
+                read_only=False,
+                read_only_paths=(read_only_path,),
+            )
+        }
+    )
+
+    container_mounts = list_container_mounts(
+        user_configuration,
+        ["data"],
+        env,
+        script_path,
+        harness_written_paths,
+        "/workgraph-target",
+        home_directory,
+    )
+
+    assert [
+        astuple(container_mount) for container_mount in container_mounts
+    ] == expected_container_mounts
+
+
+def build_read_write_mount(
+    source: Path, destination: str | None = None, read_only_paths: tuple[str, ...] = ()
+) -> Mount:
+    """Build a read-write mount with the read-only paths; the destination defaults to the source."""
+    return Mount(
+        str(source), destination or str(source), read_only=False, read_only_paths=read_only_paths
+    )
+
+
+def test_create_read_only_path_mount_points_creates_each_missing_component_as_an_empty_directory_and_keeps_each_existing_one(  # noqa: E501
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "source"
+    (source / "conf" / "locked").mkdir(parents=True)
+    (source / "kept.txt").write_text("kept")
+    user_configuration = build_user_configuration(
+        {
+            "data": build_read_write_mount(
+                source, read_only_paths=("kept.txt", "conf/locked", "absent", "deep/absent/inner")
+            )
+        }
+    )
+
+    create_read_only_path_mount_points(user_configuration, ["data"])
+
+    assert (source / "kept.txt").read_text() == "kept"
+    assert (source / "conf" / "locked").is_dir()
+    assert list((source / "conf" / "locked").iterdir()) == []
+    assert (source / "absent").is_dir()
+    assert list((source / "absent").iterdir()) == []
+    assert list((source / "deep").iterdir()) == [source / "deep" / "absent"]
+    assert list((source / "deep" / "absent").iterdir()) == [source / "deep" / "absent" / "inner"]
+    assert list((source / "deep" / "absent" / "inner").iterdir()) == []
+    assert sorted(path.name for path in source.iterdir()) == ["absent", "conf", "deep", "kept.txt"]
+
+
+@pytest.mark.parametrize(
+    ("read_only_path", "link_name"),
+    [("linked", "linked"), ("linked/inner", "linked"), ("dangling", "dangling")],
+    ids=["read-only-path", "ancestor", "link-to-a-missing-target"],
+)
+def test_create_read_only_path_mount_points_refuses_a_component_that_is_a_symbolic_link(
+    tmp_path: Path, read_only_path: str, link_name: str
+) -> None:
+    source = tmp_path / "source"
+    (source / "directory").mkdir(parents=True)
+    (source / "linked").symlink_to(source / "directory")
+    (source / "dangling").symlink_to(source / "missing-target")
+    user_configuration = build_user_configuration(
+        {"data": build_read_write_mount(source, read_only_paths=(read_only_path,))}
+    )
+
+    with pytest.raises(SandboxingError) as raised:
+        create_read_only_path_mount_points(user_configuration, ["data"])
+
+    assert str(raised.value) == (
+        f"mount 'data': read-only path {read_only_path}: {source}/{link_name} is a symbolic link"
+    )
+    assert (source / link_name).is_symlink()
+    assert sorted(path.name for path in source.iterdir()) == ["dangling", "directory", "linked"]
+    assert list((source / "directory").iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    ("read_only_path", "expected_reason"),
+    [("absent", "Permission denied"), ("file.txt/inner", "Not a directory")],
+    ids=["source-without-the-owner-write-bit", "ancestor-that-is-a-file"],
+)
+def test_create_read_only_path_mount_points_raises_the_creation_message_when_a_directory_cannot_be_created(  # noqa: E501
+    tmp_path: Path, read_only_path: str, expected_reason: str
+) -> None:
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "file.txt").write_text("text")
+    user_configuration = build_user_configuration(
+        {"data": build_read_write_mount(source, read_only_paths=(read_only_path,))}
+    )
+    if read_only_path == "absent":
+        source.chmod(stat.S_IRUSR | stat.S_IXUSR)
+
+    try:
+        with pytest.raises(SandboxingError) as raised:
+            create_read_only_path_mount_points(user_configuration, ["data"])
+    finally:
+        source.chmod(stat.S_IRWXU)
+
+    assert str(raised.value) == (
+        f"mount 'data': read-only path {read_only_path}:"
+        f" cannot create {source}/{read_only_path}: {expected_reason}"
+    )
+    assert sorted(path.name for path in source.iterdir()) == ["file.txt"]
+
+
+def test_create_read_only_path_mount_points_skips_a_component_at_or_inside_another_mount_inside_its_mount(  # noqa: E501
+    tmp_path: Path,
+) -> None:
+    outer_source = tmp_path / "outer"
+    (outer_source / "inner").mkdir(parents=True)
+    user_configuration = build_user_configuration(
+        {
+            "parent": build_mount(tmp_path / "parent", "/srv"),
+            "outer": build_read_write_mount(
+                outer_source, "/srv/outer", read_only_paths=("inner/locked", "kept", "replaced")
+            ),
+            "inner": build_mount(tmp_path / "inner", "/srv/outer/inner"),
+            "replacing": build_mount(tmp_path / "replacing", "/srv/outer/replaced"),
+        }
+    )
+
+    create_read_only_path_mount_points(
+        user_configuration, ["parent", "outer", "inner", "replacing"]
+    )
+
+    assert (outer_source / "kept").is_dir()
+    assert not (outer_source / "inner" / "locked").exists()
+    assert sorted(path.name for path in outer_source.iterdir()) == ["inner", "kept"]
+
+
+def test_create_read_only_path_mount_points_visits_the_mounts_in_the_order_of_the_expanded_access(
+    tmp_path: Path,
+) -> None:
+    mounts = {}
+    for name in ("first", "second"):
+        source = tmp_path / name
+        source.mkdir()
+        (source / "linked").symlink_to(tmp_path)
+        mounts[name] = build_read_write_mount(source, f"/srv/{name}", ("linked",))
+    user_configuration = replace(
+        build_user_configuration(mounts), groups={"base": ["second", "first"]}
+    )
+
+    with pytest.raises(SandboxingError) as raised:
+        create_read_only_path_mount_points(user_configuration, ["base"])
+
+    assert str(raised.value) == (
+        f"mount 'second': read-only path linked: {tmp_path}/second/linked is a symbolic link"
+    )
+
+
+def test_create_read_only_path_mount_points_visits_the_read_only_paths_of_a_mount_in_list_order(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "source"
+    source.mkdir()
+    for link_name in ("a-linked", "b-linked"):
+        (source / link_name).symlink_to(tmp_path)
+    user_configuration = build_user_configuration(
+        {"data": build_read_write_mount(source, read_only_paths=("b-linked", "a-linked"))}
+    )
+
+    with pytest.raises(SandboxingError) as raised:
+        create_read_only_path_mount_points(user_configuration, ["data"])
+
+    assert str(raised.value) == (
+        f"mount 'data': read-only path b-linked: {source}/b-linked is a symbolic link"
+    )
+
+
+def test_create_read_only_path_mount_points_creates_nothing_for_an_access_without_a_kept_mount_with_read_only_paths(  # noqa: E501
+    project: Path, tmp_path: Path
+) -> None:
+    plain_source = tmp_path / "plain"
+    plain_source.mkdir()
+    missing_source = tmp_path / "missing"
+    user_configuration = resolve_user_configuration(
+        project,
+        replace(
+            build_user_configuration(
+                {
+                    "plain": build_read_write_mount(plain_source),
+                    "skipped": replace(
+                        build_read_write_mount(missing_source, read_only_paths=("absent",)),
+                        optional=True,
+                    ),
+                }
+            ),
+            networks={"web": NetworkRule(frozenset({("example.com", 443)}))},
+        ),
+        ["web", "plain", "skipped"],
+    )
+
+    create_read_only_path_mount_points(user_configuration, ["web", "plain", "skipped"])
+
+    assert list(plain_source.iterdir()) == []
+    assert not missing_source.exists()
 
 
 def test_build_prepared_mounts_creates_the_mount_points_the_created_directories_and_the_copies(

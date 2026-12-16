@@ -57,7 +57,9 @@ lists the catalog entries of any file.
 A node run with an `rw` mount of the run working tree can write the target
 configuration file and the definitions of the target level. The next `run` or
 `resume` reads them. The target configuration file may set any key, so such a
-node run can change the settings of the next run; see
+node run can change the settings of the next run. A mount of the run working
+tree whose [read-only paths](#mounts) hold `.workgraph` of the target directory
+keeps a node run from writing the target level; see
 [Limits](sandboxing.md#limits).
 
 ## Harnesses
@@ -260,6 +262,21 @@ A mount holds these keys:
   source. `copy` is the copy of every plain pattern item of `include` and of
   every entry that no `include` item decides. The `copy` of a table item of
   `include` is the copy of the entries that the item matches.
+- `readonly` is optional. It is a non-empty list of relative paths. A path is a
+  string without a NUL character that holds one or more components separated
+  by `/`. No component is empty, `.`, or `..`. Each path is a read-only path of
+  the mount: the path `<source>/<path>`, a directory or a file.
+  - A mount without `readonly` has no read-only path. A path listed twice
+    counts once.
+  - A path inside another read-only path of the same mount belongs to the
+    outer path. workgraph mounts, checks, and creates nothing for it.
+  - The ancestors of a read-only path are the directories between the source
+    and the path. The path `a/b/c` has the ancestors `a` and `a/b`. A path of
+    one component has no ancestor.
+  - A mount with `readonly` is a read-write bound mount with a directory
+    source. Its `mode` is `"rw"`. It holds none of `include`, `exclude`, and
+    `copy`. Its source is not a file. It may hold `destination`, `optional`,
+    and `home`.
 
 A pattern is a glob in Python's syntax (`*`, `?`, `[...]`, and `**`) relative to
 the source. It matches hidden names. It is a non-empty string, and none of its
@@ -277,10 +294,21 @@ source = "~/tools"
 mode = "rw"
 include = ["bin", { pattern = "config/*", copy = true }]
 exclude = ["bin/cache"]
+
+[mounts.tree-rw-guarded]
+source = "@tree"
+mode = "rw"
+readonly = [".workgraph", ".github/workflows"]
 ```
 
+A node whose access lists `tree-rw-guarded` writes the run working tree. It
+cannot write `.workgraph` and `.github/workflows` of the run working tree, and it
+cannot rename or remove `.github`. See
+[What workgraph provides](sandboxing.md#what-workgraph-provides).
+
 With sandboxing `"none"`, `home` has no effect. A prepared mount has no effect
-either, and workgraph builds nothing.
+either, and workgraph builds nothing. `readonly` has no effect either:
+workgraph mounts nothing, checks no read-only path, and creates no directory.
 
 workgraph expands `~` to the home directory in `source` and `destination`. It
 normalizes `destination` lexically, so a trailing `/` has no effect.
@@ -461,7 +489,7 @@ group members. A message names the file that holds the key. The messages are:
   table.
 - `<path>: unknown key 'mounts.<name>.<key>'` for a key of a mount other than
   `source`, `mode`, `destination`, `optional`, `home`, `include`, `exclude`,
-  and `copy`.
+  `copy`, and `readonly`.
 - `<path>: 'mounts.<name>.source' is required` for a mount without `source`.
   The same message form covers `mode`.
 - `<path>: 'mounts.<name>.source' must be an absolute path, ~, a path that starts with ~/, "@tree", or "@git"`
@@ -484,6 +512,9 @@ group members. A message names the file that holds the key. The messages are:
   for an `exclude` value of another shape.
 - `<path>: 'mounts.<name>.copy' must be a boolean` for a `copy` value that is
   neither `true` nor `false`.
+- `<path>: 'mounts.<name>.readonly' must be a non-empty list of relative paths with no NUL character and no empty, '.', or '..' component`
+  for a `readonly` value of another shape. workgraph reports it with the other
+  shape messages of the mount, in table order.
 - `<path>: 'mounts.<name>.home' is not allowed when 'mounts.<name>.mode' is "ro"`
   for a home mount with `mode = "ro"`. workgraph reports this message after the
   shape messages, the required-key messages, and the `destination` message of
@@ -493,6 +524,17 @@ group members. A message names the file that holds the key. The messages are:
   is another path when the mount has no `destination`. A trailing `/` and `~`
   expansion have no effect on the comparison. workgraph reports this message
   after the message of `home` with `mode = "ro"` of the same mount.
+- `<path>: 'mounts.<name>.readonly' is not allowed when 'mounts.<name>.mode' is "ro"`
+  for a mount with `readonly` and `mode = "ro"`. workgraph reports this
+  message and the two below after every other message of the same mount, in
+  this order: `mode`, `include`, `exclude`, `copy`, then the source.
+- `<path>: 'mounts.<name>.readonly' is not allowed when 'mounts.<name>.include' is set`
+  for a mount with `readonly` and `include`. The same message form covers
+  `exclude` and `copy`.
+- `<path>: 'mounts.<name>.readonly' needs a directory source; <source> is a file`
+  for a mount with `readonly` whose path source exists and is not a directory.
+  `<source>` is the source after `~` expansion. The test follows symbolic
+  links, and a missing source passes it.
 - `<path>: 'networks' must be a table` for a `networks` value that is not a
   table.
 - `<path>: catalog name '<name>' must be a non-empty string of ASCII letters, digits, '_', and '-'`

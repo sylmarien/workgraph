@@ -183,6 +183,9 @@ A mount of its source as it is.
 A mount of a directory workgraph builds per run from the entries of a source that `include` selects and `exclude` does not. Each entry is bound or copied; no write to a copied entry reaches the source.
 _Avoid_: Filtered mount
 
+**Read-only path**:
+A path below the source of a read-write bound mount that the mount lists in `readonly`. With sandboxing `"podman"`, a node run reads it and cannot write, create, remove, or rename it or anything inside it.
+
 **Home mount**:
 A mount with `home` that holds the harness home of one harness.
 

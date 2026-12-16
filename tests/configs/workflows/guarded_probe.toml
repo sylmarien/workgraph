@@ -1,0 +1,37 @@
+start = "probe"
+
+[nodes.probe]
+command = "sh -c 'mkdir -p .workgraph/workflows && cp /dev/null .workgraph/workflows/guarded-probe.toml'"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
+access = ["guarded"]
+
+[nodes.probe.transitions]
+pass = "write"
+fail = "write"
+
+[nodes.write]
+command = "sh -c 'echo written > probe.txt'"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
+access = ["guarded"]
+
+[nodes.write.transitions]
+pass = "read"
+fail = "END"
+
+[nodes.read]
+command = "cat probe.txt"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
+access = ["tree-ro"]
+
+[nodes.read.transitions]
+pass = "END"
+fail = "END"

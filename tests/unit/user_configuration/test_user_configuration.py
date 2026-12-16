@@ -228,6 +228,147 @@ def test_load_user_configuration_reads_include_exclude_and_copy_of_a_prepared_mo
     assert mounts["plain"].copy is None
 
 
+def test_load_user_configuration_reads_the_read_only_paths_of_a_mount_once_in_list_order_without_a_path_inside_another(
+    home: Path, project: Path
+) -> None:
+    write_user_configuration(
+        home,
+        "podman",
+        {
+            "mounts": {
+                "guarded": {
+                    "source": "@tree",
+                    "mode": "rw",
+                    "readonly": [
+                        "a/b",
+                        ".workgraph",
+                        "a",
+                        ".workgraph",
+                        "c/d",
+                        ".workgraph-local",
+                    ],
+                },
+                "codex-home": {
+                    "source": "/srv/codex-home",
+                    "destination": "/srv/destination",
+                    "mode": "rw",
+                    "optional": True,
+                    "home": "codex",
+                    "readonly": ["auth.json"],
+                },
+                "plain": {"source": "/srv/plain", "mode": "rw"},
+            }
+        },
+    )
+
+    assert load_user_configuration(project).mounts == {
+        "guarded": Mount(
+            "@tree",
+            "@tree",
+            read_only=False,
+            read_only_paths=(".workgraph", "a", "c/d", ".workgraph-local"),
+        ),
+        "codex-home": Mount(
+            "/srv/codex-home",
+            "/srv/destination",
+            read_only=False,
+            optional=True,
+            home="codex",
+            read_only_paths=("auth.json",),
+        ),
+        "plain": Mount("/srv/plain", "/srv/plain", read_only=False, read_only_paths=()),
+    }
+
+
+@pytest.mark.parametrize("sandboxing_mode", ["none", "podman"])
+@pytest.mark.parametrize("source_kind", ["absolute-file", "home-file", "link-to-a-file"])
+def test_load_user_configuration_refuses_readonly_on_a_mount_whose_source_is_a_file(
+    home: Path, project: Path, tmp_path: Path, sandboxing_mode: str, source_kind: str
+) -> None:
+    (tmp_path / "file.txt").write_text("text")
+    (home / "notes.txt").write_text("text")
+    (tmp_path / "link").symlink_to(tmp_path / "file.txt")
+    configured_source, expected_source = {
+        "absolute-file": (f"{tmp_path}/file.txt", f"{tmp_path}/file.txt"),
+        "home-file": ("~/notes.txt", f"{home}/notes.txt"),
+        "link-to-a-file": (f"{tmp_path}/link", f"{tmp_path}/link"),
+    }[source_kind]
+    configuration_path = write_user_configuration(
+        home,
+        "every_key",
+        {
+            "sandboxing": sandboxing_mode,
+            "mounts.cache": {"source": configured_source, "mode": "rw", "readonly": ["a"]},
+        },
+    )
+
+    assert_load_refused(
+        project,
+        configuration_path,
+        f"'mounts.cache.readonly' needs a directory source; {expected_source} is a file",
+    )
+
+
+@pytest.mark.parametrize("run_source", ["@tree", "@git"])
+def test_load_user_configuration_loads_readonly_on_a_run_source_when_the_current_directory_holds_a_file_of_its_name(
+    home: Path, project: Path, run_source: str
+) -> None:
+    (project / run_source).write_text("text")
+    write_user_configuration(
+        home,
+        "podman",
+        {"mounts": {"guarded": {"source": run_source, "mode": "rw", "readonly": ["a"]}}},
+    )
+
+    assert load_user_configuration(project).mounts == {
+        "guarded": Mount(run_source, run_source, read_only=False, read_only_paths=("a",))
+    }
+
+
+def test_load_user_configuration_reports_the_copy_message_of_readonly_before_its_source_message(
+    home: Path, project: Path, tmp_path: Path
+) -> None:
+    (tmp_path / "file.txt").write_text("text")
+    configuration_path = write_user_configuration(
+        home,
+        "every_key",
+        {
+            "mounts.cache": {
+                "source": f"{tmp_path}/file.txt",
+                "mode": "rw",
+                "copy": True,
+                "readonly": ["a"],
+            }
+        },
+    )
+
+    assert_load_refused(
+        project,
+        configuration_path,
+        "'mounts.cache.readonly' is not allowed when 'mounts.cache.copy' is set",
+    )
+
+
+@pytest.mark.parametrize(
+    "source_kind",
+    ["directory", "link-to-a-directory", "missing-path", "link-to-a-missing-target"],
+)
+def test_load_user_configuration_loads_readonly_on_a_mount_whose_source_is_a_directory_or_is_missing(
+    home: Path, project: Path, tmp_path: Path, source_kind: str
+) -> None:
+    (tmp_path / "directory").mkdir()
+    (tmp_path / "link-to-a-directory").symlink_to(tmp_path / "directory")
+    (tmp_path / "link-to-a-missing-target").symlink_to(tmp_path / "missing-target")
+    source = f"{tmp_path}/{source_kind}"
+    write_user_configuration(
+        home, "podman", {"mounts": {"cache": {"source": source, "mode": "rw", "readonly": ["a"]}}}
+    )
+
+    assert load_user_configuration(project).mounts == {
+        "cache": Mount(source, source, read_only=False, read_only_paths=("a",))
+    }
+
+
 def test_load_user_configuration_reads_the_groups_in_file_order_and_keeps_a_member_listed_twice(
     home: Path, project: Path
 ) -> None:
@@ -639,6 +780,9 @@ INCLUDE_SHAPE = (
     "a non-empty list of relative globs with no empty, '.', or '..' component"
     " and of { pattern, copy } tables that hold such a glob and a boolean"
 )
+READ_ONLY_PATHS_SHAPE = (
+    "a non-empty list of relative paths with no NUL character and no empty, '.', or '..' component"
+)
 NETWORK_WITHOUT_A_KEY_MESSAGE = "'networks.web' must hold 'hosts', 'loopback_ports', or 'open'"
 OPEN_WITH_HOSTS_MESSAGE = "'networks.web.open' is not allowed when 'networks.web.hosts' is set"
 VARIABLE_ENTRY_SET_SHAPE_MESSAGE = "'variables.token.set' must be a non-empty table"
@@ -870,6 +1014,71 @@ INVALID_SANDBOXING_KEY_CASES: dict[str, tuple[dict[str, object], str]] = {
     "mount-required-key-before-home-refusal": (
         {"mounts.cache": {"source": "/srv/x", "home": "claude"}},
         "'mounts.cache.mode' is required",
+    ),
+    "mount-readonly-string": (
+        {"mounts.cache": {"source": "/srv/x", "mode": "rw", "readonly": ".workgraph"}},
+        f"'mounts.cache.readonly' must be {READ_ONLY_PATHS_SHAPE}",
+    ),
+    "mount-readonly-on-read-only": (
+        {"mounts.cache": {"source": "/srv/x", "mode": "ro", "readonly": ["a"]}},
+        "'mounts.cache.readonly' is not allowed when 'mounts.cache.mode' is \"ro\"",
+    ),
+    **{
+        f"mount-readonly-with-{key}": (
+            {"mounts.cache": {"source": "/srv/x", "mode": "rw", "readonly": ["a"], key: value}},
+            f"'mounts.cache.readonly' is not allowed when 'mounts.cache.{key}' is set",
+        )
+        for key, value in [("include", ["b"]), ("exclude", ["b"]), ("copy", False)]
+    },
+    "mount-readonly-mode-message-before-include-message": (
+        {
+            "mounts.cache": {
+                "source": "/srv/x",
+                "mode": "ro",
+                "readonly": ["a"],
+                "include": ["b"],
+                "exclude": ["b"],
+                "copy": False,
+            }
+        },
+        "'mounts.cache.readonly' is not allowed when 'mounts.cache.mode' is \"ro\"",
+    ),
+    "mount-readonly-include-message-before-exclude-message": (
+        {
+            "mounts.cache": {
+                "source": "/srv/x",
+                "mode": "rw",
+                "readonly": ["a"],
+                "include": ["b"],
+                "exclude": ["b"],
+                "copy": False,
+            }
+        },
+        "'mounts.cache.readonly' is not allowed when 'mounts.cache.include' is set",
+    ),
+    "mount-readonly-exclude-message-before-copy-message": (
+        {
+            "mounts.cache": {
+                "source": "/srv/x",
+                "mode": "rw",
+                "readonly": ["a"],
+                "exclude": ["b"],
+                "copy": False,
+            }
+        },
+        "'mounts.cache.readonly' is not allowed when 'mounts.cache.exclude' is set",
+    ),
+    "amp-home-destination-message-before-readonly-refusal": (
+        {
+            "mounts.cache": {
+                "source": "/srv/x",
+                "mode": "rw",
+                "home": "amp",
+                "readonly": ["a"],
+                "include": ["b"],
+            }
+        },
+        AMP_HOME_DESTINATION_MESSAGE,
     ),
     "networks-not-a-table": ({"networks": "web"}, "'networks' must be a table"),
     "network-rule-not-a-table": ({"networks.web": "x"}, "'networks.web' must be a table"),

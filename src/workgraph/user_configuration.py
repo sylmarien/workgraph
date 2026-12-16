@@ -23,6 +23,7 @@ from workgraph.validation import (
     MOUNT_SOURCE_SHAPE,
     NON_EMPTY_TABLE_SHAPE,
     OPEN_SHAPE,
+    READ_ONLY_PATHS_SHAPE,
     RUN_MOUNT_SOURCES,
     SANDBOXING_SHAPE,
     SELINUX_SHAPE,
@@ -58,6 +59,7 @@ _MOUNT_SHAPES = {
     "include": INCLUDE_SHAPE,
     "exclude": EXCLUDE_SHAPE,
     "copy": "a boolean",
+    "readonly": READ_ONLY_PATHS_SHAPE,
 }
 _VARIABLE_ENTRY_SHAPES = {"set": NON_EMPTY_TABLE_SHAPE, "optional": "a boolean"}
 _RESERVED_VARIABLE_NAMES = (
@@ -100,6 +102,7 @@ class Mount:
     exclude: tuple[str, ...] | None = None
     copy: bool | None = None
     prepared_directory: "PreparedDirectory | None" = None
+    read_only_paths: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -214,6 +217,29 @@ def _validate_mount(message_prefix: str, name: str, configured_mount: dict[str, 
                 f"{message_prefix}'mounts.{name}.destination' must be \"{harness.DEFAULT_HOME}\""
                 f" when 'mounts.{name}.home' is \"{configured_mount['home']}\""
             )
+    if "readonly" in configured_mount:
+        _validate_read_only_paths(message_prefix, name, configured_mount)
+
+
+def _validate_read_only_paths(
+    message_prefix: str, name: str, configured_mount: dict[str, Any]
+) -> None:
+    """Raise UserConfigurationError unless a mount with readonly is a read-write mount with a directory source."""
+    refusal_prefix = f"{message_prefix}'mounts.{name}.readonly'"
+    if configured_mount["mode"] == "ro":
+        raise UserConfigurationError(
+            f"{refusal_prefix} is not allowed when 'mounts.{name}.mode' is \"ro\""
+        )
+    for prepared_key in ("include", "exclude", "copy"):
+        if prepared_key in configured_mount:
+            raise UserConfigurationError(
+                f"{refusal_prefix} is not allowed when 'mounts.{name}.{prepared_key}' is set"
+            )
+    source = os.path.expanduser(configured_mount["source"])
+    if source not in RUN_MOUNT_SOURCES and os.path.exists(source) and not os.path.isdir(source):
+        raise UserConfigurationError(
+            f"{refusal_prefix} needs a directory source; {source} is a file"
+        )
 
 
 def _convert_mount(configured_mount: dict[str, Any]) -> Mount:
@@ -235,6 +261,16 @@ def _convert_mount(configured_mount: dict[str, Any]) -> Mount:
         ),
         exclude=None if configured_exclude is None else tuple(configured_exclude),
         copy=configured_mount.get("copy"),
+        read_only_paths=_list_outermost_read_only_paths(configured_mount.get("readonly", [])),
+    )
+
+
+def _list_outermost_read_only_paths(configured_paths: list[str]) -> tuple[str, ...]:
+    """Return the paths in list order, each once, without a path inside another path of the list."""
+    return tuple(
+        path
+        for path in dict.fromkeys(configured_paths)
+        if not any(path.startswith(f"{other_path}/") for other_path in configured_paths)
     )
 
 

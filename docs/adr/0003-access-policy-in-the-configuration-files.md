@@ -19,3 +19,5 @@ The configuration files of the target level, the invocation level, and the home 
 ## Write access to the target level
 
 A node run with an `rw` mount of the run working tree can write the target configuration file. The next `run` or `resume` reads it.
+
+A mount of the run working tree whose read-only paths hold `.workgraph` of the target directory removes the write access to the target level for the node runs that list the mount.

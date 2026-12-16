@@ -1720,6 +1720,30 @@ def test_only_a_copilot_agent_spawn_in_a_container_receives_the_background_wait_
     assert (project / "wait-limit.txt").read_text() == spawn_wait_limit
 
 
+def test_a_mount_with_read_only_paths_changes_no_node_run_under_sandboxing_none(
+    project: Path, home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_user_configuration(
+        home,
+        "podman",
+        {
+            "sandboxing": "none",
+            "mounts": {
+                "guarded": {
+                    "source": "@tree",
+                    "mode": "rw",
+                    "readonly": [".workgraph", "absent/inner"],
+                }
+            },
+        },
+    )
+    workflow = load_command_workflow(project, "touch .workgraph/probe", ["guarded"])
+    run_workflow("command_with_access", workflow, "input", Path())
+    assert read_masked_output(capsys) == ("check: pass\nEND · spent Ns\n", "")
+    assert (project / ".workgraph" / "probe").is_file()
+    assert not (project / "absent").exists()
+
+
 def test_an_agent_definition_of_the_target_level_shadows_the_home_level(
     project: Path, home: Path, fake_claude: None, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -2766,6 +2790,78 @@ def test_a_host_entry_port_that_is_a_loopback_port_is_a_spawn_failure_naming_the
         workflow,
         capsys,
         "node 'check': spawn failure: host entry port 8080 is a loopback port of the node run",
+    )
+
+
+def test_a_command_node_run_in_a_container_finds_each_missing_read_only_path_as_an_empty_directory_that_it_cannot_write(  # noqa: E501
+    project: Path, home: Path, remove_project_containers: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    init_repository(project)
+    write_user_configuration(
+        home,
+        "podman",
+        {
+            "mounts": {
+                "guarded": {
+                    "source": "@tree",
+                    "mode": "rw",
+                    "readonly": ["absent", "missing/inner"],
+                }
+            }
+        },
+    )
+    workflow = load_command_workflow(
+        project,
+        "sh -c '! touch absent/probe && ! rmdir absent && test -d absent"
+        " && ! touch missing/inner/probe && ! mv missing renamed && touch missing/sibling'",
+        ["guarded"],
+    )
+    run_workflow("command_with_access", workflow, "input", Path())
+    assert read_masked_output(capsys) == ("check: pass\nEND · spent Ns\n", "")
+    for created_directory in (project / "absent", project / "missing" / "inner"):
+        assert created_directory.is_dir()
+        assert list(created_directory.iterdir()) == []
+        assert os.stat(created_directory).st_uid == os.getuid()
+    assert (project / "missing" / "sibling").exists()
+    assert not (project / "renamed").exists()
+
+
+def test_a_read_only_path_that_is_a_symbolic_link_is_a_spawn_failure_before_the_checks_of_a_node_run_with_hosts(  # noqa: E501
+    project: Path,
+    home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    remove_project_containers: None,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    source = tmp_path / "source"
+    (source / "directory").mkdir(parents=True)
+    (source / "linked").symlink_to(source / "directory")
+    podman_log = install_logging_podman_wrapper(tmp_path, monkeypatch)
+    write_user_configuration(
+        home,
+        "podman",
+        {
+            "mounts": {
+                "data": {
+                    "source": str(source),
+                    "destination": READ_WRITE_DESTINATION,
+                    "mode": "rw",
+                    "readonly": ["linked"],
+                }
+            },
+            "networks": {"web": {"hosts": ["pinned.invalid:8080"], "loopback_ports": [8080]}},
+        },
+    )
+    workflow = load_command_workflow(project, "true", ["data", "web"])
+    assert_run_ends_with_spawn_failure(
+        workflow,
+        capsys,
+        f"node 'check': spawn failure: mount 'data': read-only path linked:"
+        f" {source}/linked is a symbolic link",
+    )
+    assert not any(
+        podman_call.startswith("run ") for podman_call in podman_log.read_text().splitlines()
     )
 
 
