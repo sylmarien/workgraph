@@ -43,6 +43,7 @@ from workgraph.harness.harness import (
     read_last_value,
     split_at_newlines,
 )
+from workgraph.process_tree import collect_descendant_pidfds, kill_descendant_pidfds
 from workgraph.sandboxing.proxy import ConnectProxy, resolve_pinned_addresses, start_connect_proxy
 from workgraph.sandboxing.sandboxing import (
     NODE_RUN_FILE_VARIABLES,
@@ -64,6 +65,12 @@ from workgraph.sandboxing.sandboxing import (
     remove_leftover_containers,
     run_start_check,
     write_network_hook_file,
+)
+from workgraph.spawn_holder import (
+    TmuxError,
+    TmuxPane,
+    TmuxPaneClosedError,
+    TmuxSpawnHolder,
 )
 from workgraph.user_configuration import (
     Mount,
@@ -147,7 +154,15 @@ class _SpawnContainer(NamedTuple):
     env: dict[str, str] | None
 
 
-_SPAWNS_IN_PROGRESS: dict[subprocess.Popen[bytes], _SpawnContainer | None] = {}
+class _TmuxSpawn(NamedTuple):
+    """The tmux holder, pane title, and spawn variables of an agent node spawn."""
+
+    holder: TmuxSpawnHolder
+    pane_title: str
+    spawn_variables: Mapping[str, str]
+
+
+_SPAWNS_IN_PROGRESS: dict[subprocess.Popen[bytes] | TmuxPane, _SpawnContainer | None] = {}
 _SPAWNS_IN_PROGRESS_LOCK = threading.Lock()
 _SPAWNS_REFUSED = threading.Event()
 
@@ -183,6 +198,7 @@ class _RunContext:
     directory: Path
     run_record: Path
     user_configuration: UserConfiguration
+    tmux_spawn_holder: TmuxSpawnHolder | None
 
 
 class RunInProgress(Exception):
@@ -947,7 +963,19 @@ def _run_nodes(
     state.setdefault("spent_time", 0.0)
     state.setdefault("spent_cost", 0.0)
     state.setdefault("node_runs", {})
-    run_context = _RunContext(workflow, state, directory, get_run_record(state), user_configuration)
+    tmux_spawn_holder = (
+        TmuxSpawnHolder(directory, os.getpid())
+        if user_configuration.spawn_holder == "tmux"
+        else None
+    )
+    run_context = _RunContext(
+        workflow,
+        state,
+        directory,
+        get_run_record(state),
+        user_configuration,
+        tmux_spawn_holder,
+    )
     while current_node != END:
         node_definition = nodes[current_node]
         if "gate" in node_definition:
@@ -1579,67 +1607,50 @@ def _end_node_run(
     )
 
 
-def _collect_descendant_pidfds(spawn_pid: int, descendant_pidfds: list[int]) -> None:
-    """Append a pidfd for each descendant of the spawn, found through the parent links in /proc."""
-    child_pids_by_parent_pid: dict[int, list[int]] = {}
-    for entry in os.listdir("/proc"):
-        if entry.isdigit():
-            with suppress(FileNotFoundError, ProcessLookupError):
-                stat_after_name = Path(f"/proc/{entry}/stat").read_bytes().rpartition(b")")[2]
-                parent_pid = int(stat_after_name.split()[1])
-                child_pids_by_parent_pid.setdefault(parent_pid, []).append(int(entry))
-    parent_pids_to_follow = [spawn_pid]
-    while parent_pids_to_follow:
-        for child_pid in child_pids_by_parent_pid.get(parent_pids_to_follow.pop(), []):
-            with suppress(ProcessLookupError):
-                descendant_pidfds.append(os.pidfd_open(child_pid))
-            parent_pids_to_follow.append(child_pid)
+def _cancel_spawn(spawn: subprocess.Popen[bytes] | TmuxPane) -> None:
+    """Kill the process group and every descendant of the spawn and remove its container.
 
-
-def _kill_descendant_pidfds(descendant_pidfds: list[int]) -> None:
-    """Send SIGKILL through each pidfd, then close it."""
-    for descendant_pidfd in descendant_pidfds:
-        with suppress(ProcessLookupError):
-            signal.pidfd_send_signal(descendant_pidfd, signal.SIGKILL)
-        os.close(descendant_pidfd)
-
-
-def _cancel_spawn(process: subprocess.Popen[bytes]) -> None:
-    """Kill the process group and every descendant of the spawn, reap it, then remove its container.
-
-    A gone process is no error.
+    A TmuxPane closes its pane; a child process is reaped. A gone process is no error.
     """
+    if isinstance(spawn, TmuxPane):
+        spawn.cancel()
+        return
+    process = spawn
     spawn_container = _SPAWNS_IN_PROGRESS.get(process)
     with suppress(ProcessLookupError):
         os.killpg(process.pid, signal.SIGSTOP)
     descendant_pidfds: list[int] = []
     try:
         if process.returncode is None:
-            _collect_descendant_pidfds(process.pid, descendant_pidfds)
+            collect_descendant_pidfds(process.pid, descendant_pidfds)
     finally:
         with suppress(ProcessLookupError):
             os.killpg(process.pid, signal.SIGKILL)
-        _kill_descendant_pidfds(descendant_pidfds)
+        kill_descendant_pidfds(descendant_pidfds)
         process.wait()
         if spawn_container is not None:
             remove_container(spawn_container.name, spawn_container.env)
 
 
-def _cancel_spawn_at_hard_limit(process: subprocess.Popen[bytes]) -> None:
-    """Send SIGINT to the process group of the spawn, wait for the spawn to exit, then cancel it.
+def _cancel_spawn_at_hard_limit(spawn: subprocess.Popen[bytes] | TmuxPane) -> None:
+    """Send SIGINT to the spawn's process group, wait, then cancel it and its descendants.
 
-    It also kills each descendant that the spawn has before the SIGINT.
+    A TmuxPane cancels its pane and descendants; a child process is killed and reaped.
     """
+    if isinstance(spawn, TmuxPane):
+        spawn.cancel_at_hard_limit()
+        return
+    process = spawn
     descendant_pidfds: list[int] = []
     try:
-        _collect_descendant_pidfds(process.pid, descendant_pidfds)
+        collect_descendant_pidfds(process.pid, descendant_pidfds)
         with suppress(ProcessLookupError):
             os.killpg(process.pid, signal.SIGINT)
         with suppress(subprocess.TimeoutExpired):
             process.wait(timeout=_HARD_LIMIT_SIGINT_WAIT_SECONDS)
     finally:
         _cancel_spawn(process)
-        _kill_descendant_pidfds(descendant_pidfds)
+        kill_descendant_pidfds(descendant_pidfds)
 
 
 def _cancel_spawns_in_progress() -> None:
@@ -1650,8 +1661,8 @@ def _cancel_spawns_in_progress() -> None:
     with _SPAWNS_IN_PROGRESS_LOCK:
         _SPAWNS_REFUSED.set()
         spawns_in_progress = list(_SPAWNS_IN_PROGRESS)
-    for process in spawns_in_progress:
-        _cancel_spawn(process)
+    for spawn in spawns_in_progress:
+        _cancel_spawn(spawn)
 
 
 @contextmanager
@@ -1705,6 +1716,12 @@ def _split_command(node_run_name: str, command: str | list[str]) -> list[str]:
         raise _build_spawn_failure(node_run_name, error) from error
 
 
+def _raise_if_spawns_are_refused() -> None:
+    """Raise KeyboardInterrupt when cancellation refuses new spawns."""
+    if _SPAWNS_REFUSED.is_set():
+        raise KeyboardInterrupt
+
+
 def _start_spawn(
     run_context: _RunContext,
     node_run_name: str,
@@ -1713,44 +1730,59 @@ def _start_spawn(
     prompt: str | None,
     container_name: str | None,
     pass_fds: tuple[int, ...] = (),
-) -> subprocess.Popen[bytes]:
+    *,
+    tmux_spawn: _TmuxSpawn | None = None,
+) -> subprocess.Popen[bytes] | TmuxPane:
     """Open the node run files of the run record and start the command in the target directory.
 
     It raises KeyboardInterrupt for a refused spawn. The caller closes the descriptors of pass_fds.
     """
     run_record = run_context.run_record
-    try:
-        argv = _split_command(node_run_name, command)
-        prompt_path = build_run_record_file_path(run_record, node_run_name, "prompt")
-        if prompt is not None:
-            prompt_path.write_text(prompt, encoding="utf-8")
-        with (
-            build_run_record_file_path(run_record, node_run_name, "stdout").open("w") as stdout,
-            build_run_record_file_path(run_record, node_run_name, "stderr").open("w") as stderr,
-            prompt_path.open("rb")
-            if prompt is not None
-            else nullcontext(subprocess.DEVNULL) as stdin,
-            # The lock spans the check, the start, and the add: _cancel_spawns_in_progress sees the
-            # spawn or _spawn refuses it.
-            _SPAWNS_IN_PROGRESS_LOCK,
-        ):
-            if _SPAWNS_REFUSED.is_set():
-                raise KeyboardInterrupt
-            process = subprocess.Popen(
+    argv = _split_command(node_run_name, command)
+    prompt_path = build_run_record_file_path(run_record, node_run_name, "prompt")
+    if tmux_spawn is not None:
+        prompt_path.write_text(prompt or "", encoding="utf-8")
+        stdout_path = build_run_record_file_path(run_record, node_run_name, "stdout")
+        stderr_path = build_run_record_file_path(run_record, node_run_name, "stderr")
+        stdout_path.open("w").close()
+        stderr_path.open("w").close()
+        with _SPAWNS_IN_PROGRESS_LOCK:
+            _raise_if_spawns_are_refused()
+            pane = tmux_spawn.holder.start(
+                node_run_name,
+                tmux_spawn.pane_title,
                 argv,
-                cwd=run_context.directory,
-                env=env,
-                stdin=stdin,
-                stdout=stdout,
-                stderr=stderr,
-                start_new_session=True,
-                pass_fds=pass_fds,
+                tmux_spawn.spawn_variables,
+                prompt_path if prompt is not None else None,
+                stdout_path,
+                stderr_path,
             )
-            _SPAWNS_IN_PROGRESS[process] = (
-                None if container_name is None else _SpawnContainer(container_name, env)
-            )
-    except (OSError, ValueError, IndexError) as error:
-        raise _build_spawn_failure(node_run_name, error) from error
+            _SPAWNS_IN_PROGRESS[pane] = None
+        return pane
+    if prompt is not None:
+        prompt_path.write_text(prompt, encoding="utf-8")
+    with (
+        build_run_record_file_path(run_record, node_run_name, "stdout").open("w") as stdout,
+        build_run_record_file_path(run_record, node_run_name, "stderr").open("w") as stderr,
+        prompt_path.open("rb") if prompt is not None else nullcontext(subprocess.DEVNULL) as stdin,
+        # The lock spans the check, the start, and the add: _cancel_spawns_in_progress sees the
+        # spawn or _spawn refuses it.
+        _SPAWNS_IN_PROGRESS_LOCK,
+    ):
+        _raise_if_spawns_are_refused()
+        process = subprocess.Popen(
+            argv,
+            cwd=run_context.directory,
+            env=env,
+            stdin=stdin,
+            stdout=stdout,
+            stderr=stderr,
+            start_new_session=True,
+            pass_fds=pass_fds,
+        )
+        _SPAWNS_IN_PROGRESS[process] = (
+            None if container_name is None else _SpawnContainer(container_name, env)
+        )
     return process
 
 
@@ -1763,8 +1795,10 @@ def _start_and_wait_for_spawn(
     prompt: str | None,
     container_name: str | None,
     pass_fds: tuple[int, ...],
-    started_spawns: list[subprocess.Popen[bytes]],
-) -> subprocess.Popen[bytes]:
+    started_spawns: list[subprocess.Popen[bytes] | TmuxPane],
+    *,
+    tmux_spawn: _TmuxSpawn | None = None,
+) -> subprocess.Popen[bytes] | TmuxPane:
     """Start the spawn, add it to started_spawns, and wait for it up to the hard limit; see _spawn.
 
     This function runs in a thread other than the main thread, and it has no interrupt handler.
@@ -1777,24 +1811,38 @@ def _start_and_wait_for_spawn(
         if hard_time_limit is None or "continue" in run_context.state
         else hard_time_limit - spent_time
     )
-    process = _start_spawn(
-        run_context, node_run_name, command, env, prompt, container_name, pass_fds
-    )
-    started_spawns.append(process)
+    process: subprocess.Popen[bytes] | TmuxPane | None = None
+    wait_error: Exception | None = None
     try:
-        process.wait(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        _cancel_spawn_at_hard_limit(process)
-        if _SPAWNS_REFUSED.is_set():
-            raise KeyboardInterrupt from None
-        raise _HardLimitFailure(
-            _describe_reached_budget(
-                run_context.state, parse_node_name(node_run_name), "budget.time_hard"
-            )
-        ) from None
+        process = _start_spawn(
+            run_context,
+            node_run_name,
+            command,
+            env,
+            prompt,
+            container_name,
+            pass_fds,
+            tmux_spawn=tmux_spawn,
+        )
+        started_spawns.append(process)
+        try:
+            process.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            _cancel_spawn_at_hard_limit(process)
+            if _SPAWNS_REFUSED.is_set():
+                raise KeyboardInterrupt from None
+            raise _HardLimitFailure(
+                _describe_reached_budget(
+                    run_context.state, parse_node_name(node_run_name), "budget.time_hard"
+                )
+            ) from None
+    except (OSError, ValueError, IndexError, TmuxError, TmuxPaneClosedError) as error:
+        wait_error = error
     if _SPAWNS_REFUSED.is_set():
-        raise KeyboardInterrupt
-    return process
+        raise KeyboardInterrupt from wait_error
+    if wait_error is not None:
+        raise _build_spawn_failure(node_run_name, wait_error) from wait_error
+    return cast(subprocess.Popen[bytes] | TmuxPane, process)
 
 
 def _spawn(
@@ -1806,7 +1854,9 @@ def _spawn(
     prompt: str | None = None,
     container_name: str | None = None,
     pass_fds: tuple[int, ...] = (),
-) -> subprocess.Popen[bytes]:
+    *,
+    tmux_spawn: _TmuxSpawn | None = None,
+) -> subprocess.Popen[bytes] | TmuxPane:
     """Run the command in its own process group in the target directory; write its output to the run record.
 
     The command reads the prompt on stdin when _spawn receives one, and no stdin otherwise.
@@ -1823,7 +1873,7 @@ def _spawn(
     When the main thread calls _spawn, a spawn thread starts the spawn and waits for it, and the
     main thread waits for the spawn thread with _wait_for_futures.
     """
-    started_spawns: list[subprocess.Popen[bytes]] = []
+    started_spawns: list[subprocess.Popen[bytes] | TmuxPane] = []
     spawn_call = partial(
         _start_and_wait_for_spawn,
         run_context,
@@ -1835,6 +1885,7 @@ def _spawn(
         container_name,
         pass_fds,
         started_spawns,
+        tmux_spawn=tmux_spawn,
     )
     try:
         if threading.current_thread() is not threading.main_thread():
@@ -1847,8 +1898,8 @@ def _spawn(
         # A spawn that ended stays in _SPAWNS_IN_PROGRESS until here: an interrupt in the main
         # thread still cancels its process group.
         with _SPAWNS_IN_PROGRESS_LOCK:
-            for process in started_spawns:
-                del _SPAWNS_IN_PROGRESS[process]
+            for spawn in started_spawns:
+                del _SPAWNS_IN_PROGRESS[spawn]
         for descriptor in pass_fds:
             os.close(descriptor)
 
@@ -1938,15 +1989,18 @@ def _spawn_in_container(
                 hooks_directory=hooks_directory,
                 pinned_addresses=pinned_addresses,
             )
-            return _spawn(
-                run_context,
-                node_run_name,
-                podman_argv,
-                spent_time,
-                {**env, **home_variables, **proxy_variables, **harness_variables},
-                prompt,
-                container_name,
-                pass_fds=() if env_file_descriptor is None else (env_file_descriptor,),
+            return cast(
+                subprocess.Popen[bytes],
+                _spawn(
+                    run_context,
+                    node_run_name,
+                    podman_argv,
+                    spent_time,
+                    {**env, **home_variables, **proxy_variables, **harness_variables},
+                    prompt,
+                    container_name,
+                    pass_fds=() if env_file_descriptor is None else (env_file_descriptor,),
+                ),
             )
     finally:
         shutil.rmtree(home_directory, ignore_errors=True)
@@ -2136,7 +2190,10 @@ def _run_command(
             run_context, node_run_name, node_definition, command, env, spent_time
         )
     else:
-        process = _spawn(run_context, node_run_name, command, spent_time, env)
+        process = cast(
+            subprocess.Popen[bytes],
+            _spawn(run_context, node_run_name, command, spent_time, env),
+        )
     if in_container:
         reason = _read_container_start_failure_reason(
             run_context.run_record, node_run_name, process.returncode
@@ -2610,6 +2667,7 @@ def _spawn_agent(
     node_run_name: str,
     node_definition: NodeDefinition,
     spent_time: float,
+    pane_title: str,
 ) -> int:
     """Spawn the agent once with the harness command and return the exit code of the spawn.
 
@@ -2620,6 +2678,7 @@ def _spawn_agent(
     harness = find_harness(harness_name)
     with harness.build_argv(invocation) as argv:
         command = [*harness_command, *argv[1:]]
+        process: subprocess.Popen[bytes] | TmuxPane
         if run_context.user_configuration.sandboxing == "podman":
             process = _spawn_in_container(
                 run_context,
@@ -2634,6 +2693,12 @@ def _spawn_agent(
                 harness_variables=harness.SPAWN_VARIABLES,
             )
         else:
+            holder = run_context.tmux_spawn_holder
+            tmux_spawn = (
+                _TmuxSpawn(holder, pane_title, harness.SPAWN_VARIABLES)
+                if holder is not None
+                else None
+            )
             process = _spawn(
                 run_context,
                 node_run_name,
@@ -2641,8 +2706,9 @@ def _spawn_agent(
                 spent_time,
                 {**os.environ, **harness.SPAWN_VARIABLES},
                 prompt=invocation.prompt,
+                tmux_spawn=tmux_spawn,
             )
-    return process.returncode
+    return cast(int, process.returncode)
 
 
 def _spawn_agent_and_add_cost_to_failure(
@@ -2653,12 +2719,19 @@ def _spawn_agent_and_add_cost_to_failure(
     node_run_name: str,
     node_definition: NodeDefinition,
     spent_time: float,
+    pane_title: str,
     spawn_started: datetime,
 ) -> int:
     """Call _spawn_agent and add the spawn's cost to a NodeFailure it raises."""
     try:
         return _spawn_agent(
-            run_context, harness_name, invocation, node_run_name, node_definition, spent_time
+            run_context,
+            harness_name,
+            invocation,
+            node_run_name,
+            node_definition,
+            spent_time,
+            pane_title,
         )
     except NodeFailure as spawn_failure:
         spawn_failure.cost += _read_spawn_cost(
@@ -2810,7 +2883,9 @@ def _run_agent(
     harness_command = run_context.user_configuration.harness_commands[settings["harness"]]
     started_monotonic = time.monotonic()
 
-    def spawn_and_read_usage_cost(spawn_invocation: AgentInvocation) -> tuple[int, float]:
+    def spawn_and_read_usage_cost(
+        spawn_invocation: AgentInvocation, pane_title: str
+    ) -> tuple[int, float]:
         """Spawn the agent once and return the exit code and the usage cost of the spawn."""
         spawn_started = datetime.now(UTC)
         exit_code = _spawn_agent_and_add_cost_to_failure(
@@ -2821,6 +2896,7 @@ def _run_agent(
             node_run_name,
             node_definition,
             spent_time + time.monotonic() - started_monotonic,
+            pane_title,
             spawn_started,
         )
         spawn_usage_cost = _read_usage_cost(
@@ -2835,7 +2911,10 @@ def _run_agent(
         return exit_code, spawn_usage_cost
 
     try:
-        exit_code, spawn_usage_cost = spawn_and_read_usage_cost(invocation)
+        first_pane_title = (
+            f"{node_run_name}.resume" if invocation.session is not None else node_run_name
+        )
+        exit_code, spawn_usage_cost = spawn_and_read_usage_cost(invocation, first_pane_title)
         if invocation.session is not None and exit_code != 0:
             earlier_spawns_cost = spawn_usage_cost + _read_output_cost(
                 harness, invocation, run_context.run_record, node_run_name
@@ -2848,7 +2927,7 @@ def _run_agent(
             invocation = _build_fallback_invocation(
                 invocation, delivered_slots, handoff, run_context.state
             )
-            exit_code, spawn_usage_cost = spawn_and_read_usage_cost(invocation)
+            exit_code, spawn_usage_cost = spawn_and_read_usage_cost(invocation, node_run_name)
         try:
             return _read_outcome_and_handoff(
                 run_context,
@@ -2873,7 +2952,7 @@ def _run_agent(
             invocation = _build_outcome_request_invocation(
                 invocation, no_outcome_failure.session, run_context.state
             )
-            exit_code, spawn_usage_cost = spawn_and_read_usage_cost(invocation)
+            exit_code, spawn_usage_cost = spawn_and_read_usage_cost(invocation, node_run_name)
             return _read_outcome_and_handoff(
                 run_context,
                 harness,

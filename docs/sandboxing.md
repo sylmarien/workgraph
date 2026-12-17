@@ -373,10 +373,16 @@ skipped `PATH` gives the container the `PATH` of the environment of workgraph.
 No value of a variable entry appears in the podman argv, the journal, or the run
 record.
 
-With sandboxing `"none"`, every spawn inherits the environment of workgraph, and
-a variable entry has no effect. A Copilot spawn receives
-`COPILOT_TASK_WAIT_TIMEOUT_SECONDS=1800`, which replaces a value of the
-environment of workgraph.
+With sandboxing `"none"`, every spawn runs on the host, and a variable entry
+has no effect. With `spawn_holder = "none"`, every spawn inherits the
+environment of workgraph. With `spawn_holder = "tmux"`, an agent node spawn
+runs in a pane that inherits the global and session environment of the tmux
+server and receives each variable of the harness `SPAWN_VARIABLES` through
+`-e NAME=value`. The environment of workgraph reaches the pane only when
+workgraph starts the tmux server. Command node runs and script node runs stay
+child processes of workgraph and inherit the environment of workgraph. A
+Copilot spawn receives `COPILOT_TASK_WAIT_TIMEOUT_SECONDS=1800`, which replaces
+a value of the tmux server environment or of the environment of workgraph.
 
 ## Network
 

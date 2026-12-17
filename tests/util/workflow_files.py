@@ -76,6 +76,15 @@ def write_user_configuration(
 VALID_MOUNT: dict[str, str] = {"source": "/srv/x", "mode": "ro"}
 
 
+def write_tmux_configuration(
+    base_directory: Path, overrides: dict[str, object] | None = None
+) -> Path:
+    """Write a configuration file that selects the tmux spawn holder and return its path."""
+    return write_user_configuration(
+        base_directory, "every_key", {"spawn_holder": "tmux", **(overrides or {})}
+    )
+
+
 def remove_agent(base_directory: Path, agent_name: str) -> None:
     """Delete an agent definition from .workgraph/agents under the base directory."""
     (base_directory / ".workgraph" / "agents" / f"{agent_name}.md").unlink()

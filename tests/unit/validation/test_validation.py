@@ -26,6 +26,7 @@ from workgraph.validation import (
     SANDBOXING_SHAPE,
     SELINUX_SHAPE,
     SLOT_LIST_SHAPE,
+    SPAWN_HOLDER_SHAPE,
     TONE_SHAPE,
     VARIABLE_NAME_SHAPE,
     VARIABLE_VALUE_SHAPE,
@@ -203,6 +204,13 @@ SHAPE_ROWS: list[ShapeRow] = [
     ),
     ShapeRow(
         "sandboxing", SANDBOXING_SHAPE, '"podman" or "none"', ["podman", "none"], ["docker", "", 3]
+    ),
+    ShapeRow(
+        "spawn-holder",
+        SPAWN_HOLDER_SHAPE,
+        '"none" or "tmux"',
+        ["none", "tmux"],
+        ["podman", "", 3, True],
     ),
     ShapeRow(
         "selinux",

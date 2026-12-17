@@ -6,7 +6,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 import pytest
@@ -24,6 +24,12 @@ def write_executable(path: Path, text: str) -> None:
     """Write the text to the path as an executable file."""
     path.write_text(text)
     path.chmod(0o755)
+
+
+def write_shell_script(script_path: Path, lines: Sequence[str]) -> Path:
+    """Write the lines as a shell script and return its path."""
+    write_executable(script_path, "#!/bin/sh\n" + "\n".join(lines) + "\n")
+    return script_path
 
 
 def sort_fan_out_lines(output: str, first: int, end: int) -> list[str]:

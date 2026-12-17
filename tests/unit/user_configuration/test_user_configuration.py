@@ -43,6 +43,7 @@ def test_load_user_configuration_without_a_file_returns_the_harness_names_and_sa
         podman_selinux="confined",
         mounts={},
         run_records_directory=f"{home}/.workgraph/run-records",
+        spawn_holder="none",
     )
 
 
@@ -487,6 +488,17 @@ def test_load_user_configuration_takes_sandboxing_from_the_invocation_configurat
     }
 
 
+def test_load_user_configuration_takes_spawn_holder_from_the_strongest_file_that_sets_it(
+    home: Path, project: Path, tmp_path: Path
+) -> None:
+    target = tmp_path / "target"
+    target.mkdir()
+    write_user_configuration(home, "every_key", {"spawn_holder": "none"})
+    write_user_configuration(target, "every_key", {"spawn_holder": "tmux"})
+
+    assert load_user_configuration(target).spawn_holder == "tmux"
+
+
 def test_load_user_configuration_replaces_a_catalog_entry_of_the_same_name_as_a_whole(
     home: Path, project: Path
 ) -> None:
@@ -654,6 +666,14 @@ AMP_HOME_DESTINATION_MESSAGE = (
 )
 # The pytest id of each case maps to the overrides of every_key and the message after `<path>: `.
 INVALID_SANDBOXING_KEY_CASES: dict[str, tuple[dict[str, object], str]] = {
+    "spawn-holder-invalid-value": (
+        {"spawn_holder": "podman"},
+        '\'spawn_holder\' must be "none" or "tmux"',
+    ),
+    "spawn-holder-boolean": (
+        {"spawn_holder": True},
+        '\'spawn_holder\' must be "none" or "tmux"',
+    ),
     "podman-not-a-table": ({"podman": "image"}, "'podman' must be a table"),
     "podman-unknown-key": ({"podman": {"registry": "x"}}, "unknown key 'podman.registry'"),
     "podman-image-empty": ({"podman.image": ""}, "'podman.image' must be a non-empty string"),
@@ -1234,6 +1254,59 @@ def test_load_user_configuration_refuses_podman_sandboxing_without_an_image(
 
     assert_load_refused(
         project, configuration_path, "'podman.image' is required when 'sandboxing' is \"podman\""
+    )
+
+
+TMUX_WITH_PODMAN_SANDBOXING_MESSAGE = (
+    "'spawn_holder' \"tmux\" is not allowed when 'sandboxing' is \"podman\""
+)
+
+
+@pytest.mark.parametrize(
+    ("level_configurations", "named_level"),
+    [
+        (
+            {"target": ("every_key", {"sandboxing": "podman", "spawn_holder": "tmux"})},
+            "target",
+        ),
+        (
+            {
+                "target": ("every_key", {"sandboxing": None, "spawn_holder": "tmux"}),
+                "home": ("every_key", {"spawn_holder": "none", "sandboxing": "podman"}),
+            },
+            "target",
+        ),
+        (
+            {
+                "target": ("every_key", {"sandboxing": "podman", "spawn_holder": None}),
+                "home": ("every_key", {"sandboxing": None, "spawn_holder": "tmux"}),
+            },
+            "home",
+        ),
+    ],
+    ids=[
+        "same-file",
+        "target-spawn-holder-with-home-podman",
+        "home-spawn-holder-with-target-podman",
+    ],
+)
+def test_load_user_configuration_refuses_tmux_spawn_holder_with_podman_sandboxing(
+    home: Path,
+    project: Path,
+    tmp_path: Path,
+    level_configurations: dict[str, tuple[str, dict[str, object]]],
+    named_level: str,
+) -> None:
+    target = tmp_path / "target"
+    target.mkdir()
+    level_directories = map_levels_to_base_directories(target, project, home)
+    configuration_paths = {
+        level: write_user_configuration(level_directories[level], *level_configuration)
+        for level, level_configuration in level_configurations.items()
+    }
+
+    assert_load_refused(
+        target, configuration_paths[named_level], TMUX_WITH_PODMAN_SANDBOXING_MESSAGE
     )
 
 

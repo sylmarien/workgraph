@@ -9,8 +9,8 @@ files are:
   directory.
 
 The files hold the settings of a run. A file holds the keys `harnesses`,
-`sandboxing`, `podman`, `run_records_directory`, `mounts`, `networks`,
-`variables`, `containers`, and `groups`. `harnesses`, `podman`, `mounts`, `networks`, `variables`,
+`sandboxing`, `spawn_holder`, `podman`, `run_records_directory`, `mounts`,
+`networks`, `variables`, `containers`, and `groups`. `harnesses`, `podman`, `mounts`, `networks`, `variables`,
 `containers`, and `groups` are tables. The keys of `harnesses` are `claude`,
 `codex`, `pi`, `copilot`, and `amp`.
 
@@ -36,6 +36,8 @@ A configuration file at any level may set any key. A missing file sets no key.
 The files merge as follows:
 
 - `sandboxing` takes the value of the strongest file that sets it. Without a
+  value, it is `"none"`.
+- `spawn_holder` takes the value of the strongest file that sets it. Without a
   value, it is `"none"`.
 - `run_records_directory` takes the value of the strongest file that sets it.
   Without a value, it is `~/.workgraph/run-records`.
@@ -166,6 +168,114 @@ sandboxing = "podman"
 `[podman]`, `[mounts.<name>]`, `[networks.<name>]`, `[variables.<name>]`,
 `[containers.<name>]`, and `[groups]` have no effect with `"none"`. workgraph validates them in both
 modes.
+
+## Spawn holder
+
+The key `spawn_holder` selects where an agent node spawn runs:
+
+```toml
+spawn_holder = "tmux"
+```
+
+- `"none"` runs every spawn as a child process of workgraph. This is the
+  default.
+- `"tmux"` runs every agent node spawn in a tmux pane: the first spawn, the
+  resumed spawn, the fresh spawn of a fallback, the outcome request spawn, and
+  the spawn of a fanned-out agent node run.
+- Command node runs and script node runs stay child processes of workgraph,
+  also when a map node fans them out. They create no tmux pane or window.
+- The holder changes where the process lives. The argv, the working directory,
+  the node run output files, the prompt on stdin, the hard limit, the cost, the
+  agent session, the fallback, the outcome request, and the outcome handling
+  stay the same.
+- `"tmux"` is not allowed with `sandboxing = "podman"`.
+- A value other than `"none"` or `"tmux"` fails the file check with
+  `<path>: 'spawn_holder' must be "none" or "tmux"`.
+- The combination with `sandboxing = "podman"` fails the merged check with
+  `<path>: 'spawn_holder' "tmux" is not allowed when 'sandboxing' is "podman"`.
+  `<path>` is the file whose effective `spawn_holder` value applies.
+
+workgraph runs the `tmux` executable from `PATH` with no `-L` or `-S` option.
+When `TMUX` names a server, tmux uses that server; otherwise tmux uses the
+default server, whose socket directory `TMUX_TMPDIR` sets. The minimum tmux
+version is 3.3. An older tmux fails the agent node run with
+`node '<node>': spawn failure: tmux 3.3 or newer is required`. A missing `tmux`
+on `PATH` fails the agent node run with
+`node '<node>': spawn failure: [Errno 2] No such file or directory: 'tmux'`.
+A run or resume with no agent node spawn runs no `tmux` command and needs no
+`tmux` on `PATH`.
+
+A `run` or `resume` process creates the session and its window at its first
+agent node spawn. workgraph names the session `workgraph`. workgraph names the
+base window `<target directory name>-<workgraph pid>`, where the target
+directory name is
+the name of the real path of the target directory and the pid is the process ID
+of the `run` or `resume` process. When the session exists, workgraph creates
+its window in the session; otherwise it creates the session with the window as
+its first window. A tmux `duplicate session` error counts as success, and
+workgraph creates its window in the existing session. When the session
+disappears between the check and the window creation, workgraph retries the
+window creation up to 5 attempts with a 50 ms delay between attempts.
+
+Each spawn gets one pane. While the process has a current window, workgraph
+splits that window, applies the `tiled` layout to it, and puts the pane there.
+When tmux refuses the split for lack of space, workgraph creates an overflow
+window named `<window name>-<k>` and puts the pane there; `k` starts at 1 and
+increases by one for each overflow window that the process creates. When the
+current window has closed, workgraph creates a new base window for the next
+pane. workgraph targets each window and pane by the window ID and pane ID that
+tmux returns at creation.
+
+workgraph sets the pane title to `<node>#<n>`. The first spawn of a node run
+that resumes an agent session has the title `<node>#<n>.resume`. The fresh
+spawn of a fallback and the outcome request spawn have the title `<node>#<n>`.
+
+workgraph gives tmux the arguments `sh`, `-c`,
+`exec "$@" < <stdin> > <stdout> 2> <stderr>`, `sh`, then each item of the argv
+as one tmux argument. `<stdin>` is `<node run>.prompt` or `/dev/null`,
+`<stdout>` is `<node run>.stdout`, and `<stderr>` is `<node run>.stderr`.
+workgraph quotes no argument and does not use the user's `default-shell`. The
+pane starts in the target directory. The shell `exec` replaces itself with the
+harness process, so `#{pane_pid}` is the harness process and the leader of its
+process group.
+
+The pane inherits the global and session environment of tmux. When workgraph
+starts the tmux server, that environment is the environment of workgraph.
+workgraph passes each variable of the harness `SPAWN_VARIABLES` to the command
+that creates the pane with `-e NAME=value`, so Copilot keeps
+`COPILOT_TASK_WAIT_TIMEOUT_SECONDS`. The rest of the environment comes from
+tmux, and the harness command resolves through the `PATH` of that environment.
+
+workgraph sets `remain-on-exit on` with `set-option -p` on the pane in the same
+tmux command list that creates the pane. It sets no global or window
+`remain-on-exit` option. A process that exits right away therefore stays as a
+dead pane until workgraph reads its status. workgraph waits until
+`#{pane_dead}` is 1, reads `#{pane_dead_status}` when it is not empty, and reads
+`#{pane_dead_signal}` when the status is empty. A process that a signal `<n>`
+kills has the return code `-<n>`, the same value as
+`subprocess.Popen.returncode`. workgraph closes the pane after it reads the
+status. A window closes with its last pane, and tmux removes the session when
+its last window closes.
+
+A pane that closes from outside before workgraph reads its status fails the
+node run with `node '<node>': spawn failure: tmux pane closed`. A status read
+failure closes the pane and fails the node run with
+`node '<node>': spawn failure: <reason>`. A tmux failure that remains after the
+retries, a split or window failure other than lack of space, and a version
+older than 3.3 fail the node run with the same message form. workgraph closes
+any pane that it created for the spawn.
+
+On the hard limit, workgraph collects the descendant pidfds of `#{pane_pid}`,
+sends SIGINT to the process group of the pane's process, waits up to 5 s for
+the process to exit, sends SIGKILL to the process group and through every
+descendant pidfd, waits for the pane to die, and closes the pane. The run then
+takes the same budget stop or budget transition as with `"none"`. On Ctrl-C,
+SIGTERM, or SIGHUP, workgraph stops the process group, collects the descendant
+pidfds, sends SIGKILL to the process group and through every descendant pidfd,
+waits for the pane to die, and closes the pane. The run stops as interrupted
+and exits 130. A pane or process that is already gone is no error. Cancellation
+during a wait raises `KeyboardInterrupt` rather than the spawn failure of a
+closed pane.
 
 ## Podman
 
@@ -406,7 +516,7 @@ base = ["system", "notes"]
 ## Validation
 
 `run` and `resume` validate every configured harness, whether the run has an
-agent node of that harness or not. They validate `sandboxing`, `[podman]`,
+agent node of that harness or not. They validate `sandboxing`, `spawn_holder`, `[podman]`,
 `run_records_directory`, every `[mounts.<name>]`, every `[networks.<name>]`, every
 `[variables.<name>]`, every `[containers.<name>]`, and `[groups]` in both
 sandboxing modes. They validate
@@ -435,8 +545,8 @@ group members. A message names the file that holds the key. The messages are:
 
 - `<path>: invalid TOML: <reason>` for a file that is not valid TOML.
 - `<path>: unknown key '<key>'` for a top-level key other than `harnesses`,
-  `sandboxing`, `podman`, `run_records_directory`, `mounts`, `networks`,
-  `variables`, `containers`, and `groups`.
+  `sandboxing`, `spawn_holder`, `podman`, `run_records_directory`, `mounts`,
+  `networks`, `variables`, `containers`, and `groups`.
 - `<path>: unknown key 'harnesses.<key>'` for a key of `harnesses` other than
   `claude`, `codex`, `pi`, `copilot`, and `amp`.
 - `<path>: 'harnesses' must be a table` for a `harnesses` value that is not a
@@ -444,6 +554,8 @@ group members. A message names the file that holds the key. The messages are:
 - `<path>: 'harnesses.<harness>' must be a non-empty string or a non-empty list of non-empty strings`
   for a harness value that is neither.
 - `<path>: 'sandboxing' must be "podman" or "none"` for a `sandboxing` value
+  that is neither.
+- `<path>: 'spawn_holder' must be "none" or "tmux"` for a `spawn_holder` value
   that is neither.
 - `<path>: 'podman' must be a table` for a `podman` value that is not a table.
 - `<path>: unknown key 'podman.<key>'` for a key of `podman` other than
@@ -609,6 +721,7 @@ checks of every file pass. They run in this order:
    group.
 5. The cycles of the groups.
 6. The `podman.image` requirement.
+7. The refusal of `spawn_holder = "tmux"` with `sandboxing = "podman"`.
 
 The messages are:
 
@@ -623,6 +736,8 @@ The messages are:
   reaches itself through its members.
 - `<path>: 'podman.image' is required when 'sandboxing' is "podman"` for
   sandboxing `"podman"` without `image` in any file.
+- `<path>: 'spawn_holder' "tmux" is not allowed when 'sandboxing' is "podman"`
+  for spawn holder `"tmux"` with sandboxing `"podman"`.
 
 A merged check names one file:
 
@@ -631,3 +746,5 @@ A merged check names one file:
 - For a group member that no table defines, the file of the group.
 - For a cycle, the file of the first group of the reported cycle.
 - For a missing `podman.image`, the file whose `sandboxing` value applies.
+- For the refusal of `spawn_holder = "tmux"` with `sandboxing = "podman"`, the
+  file whose `spawn_holder` value applies.

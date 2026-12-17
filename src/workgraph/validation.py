@@ -19,6 +19,7 @@ SLOT_LIST_SHAPE = f"a non-empty list of distinct non-empty strings of {_ASCII_NA
 ACCESS_SHAPE = f"a list of non-empty strings of {_ASCII_NAME_CHARACTERS}"
 GROUP_SHAPE = f"a non-empty list of non-empty strings of {_ASCII_NAME_CHARACTERS}"
 SANDBOXING_SHAPE = '"podman" or "none"'
+SPAWN_HOLDER_SHAPE = '"none" or "tmux"'
 SELINUX_SHAPE = '"confined" or "disabled"'
 MOUNT_MODE_SHAPE = '"ro" or "rw"'
 HOME_SHAPE = ", ".join(f'"{name}"' for name in HARNESS_NAMES[:-1]) + f', or "{HARNESS_NAMES[-1]}"'
@@ -203,6 +204,7 @@ _SHAPE_CHECKS: dict[str, Callable[[object], bool]] = {
     NON_EMPTY_TABLE_SHAPE: _is_non_empty_table,
     TRANSITION_SHAPE: _is_transition,
     SANDBOXING_SHAPE: lambda value: value in ("podman", "none"),
+    SPAWN_HOLDER_SHAPE: lambda value: value in ("none", "tmux"),
     SELINUX_SHAPE: lambda value: value in ("confined", "disabled"),
     MOUNT_MODE_SHAPE: lambda value: value in ("ro", "rw"),
     HOME_SHAPE: lambda value: value in HARNESS_NAMES,

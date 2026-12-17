@@ -118,6 +118,34 @@ def remove_project_containers(project: Path, podman_image_store: None) -> Iterat
 
 
 @pytest.fixture
+def private_tmux_server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Point tmux at a private socket directory and clear TMUX from the test and its children."""
+    real_tmux_path = shutil.which("tmux")
+    assert real_tmux_path is not None
+    tmux_directory = tmp_path / "tmux-server"
+    tmux_directory.mkdir()
+    monkeypatch.setenv("TMUX_TMPDIR", str(tmux_directory))
+    monkeypatch.delenv("TMUX", raising=False)
+    yield
+    subprocess.run(
+        [real_tmux_path, "kill-server"],
+        env={**os.environ, "TMUX_TMPDIR": str(tmux_directory)},
+        capture_output=True,
+        check=False,
+    )
+
+
+@pytest.fixture
+def child_pids_to_kill() -> Iterator[list[int]]:
+    """Return a list of child process IDs; at teardown, kill each process group."""
+    child_pids: list[int] = []
+    yield child_pids
+    for child_pid in child_pids:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(child_pid, signal.SIGKILL)
+
+
+@pytest.fixture
 def target_directory(project: Path) -> Path:
     """Create the directory target next to the project directory."""
     target = project.parent / "target"

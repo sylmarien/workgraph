@@ -239,6 +239,10 @@ _Avoid_: Conversation, thread, context
 One harness process a node run launches. A node run has one spawn. A fallback adds a fresh spawn after the resumed spawn, and an outcome request adds a spawn after a spawn that reports no outcome.
 _Avoid_: Attempt, process, launch
 
+**Spawn holder**:
+The place where an agent node spawn runs, selected by `spawn_holder` in the configuration files: `"none"` runs the spawn as a child process of workgraph, and `"tmux"` runs the spawn in a pane of the tmux session `workgraph`. The tmux spawn holder runs every agent node spawn in a pane, and command node runs and script node runs stay child processes.
+_Avoid_: Spawn location, runner
+
 **Background wait limit**:
 The idle time after the last turn of the main agent at which Claude Code and Copilot stop the background work of a spawn: 1800 s.
 _Avoid_: Timeout
@@ -309,7 +313,7 @@ A node run that has no `end` event in the journal once the run's process has exi
 _Avoid_: Aborted node run, unfinished node run
 
 **Cancellation**:
-workgraph killing the process group and every descendant of every spawn in progress and reaping the spawn, on a hard limit or an interrupt, before it writes the stop and releases the lock. With sandboxing `"podman"`, it then removes the container of each spawn. On a hard limit, workgraph first sends SIGINT to the process group and waits up to 5 s for the spawn to exit.
+workgraph killing the process group and every descendant of every spawn in progress and reaping the spawn, on a hard limit or an interrupt, before it writes the stop and releases the lock. With sandboxing `"podman"`, it then removes the container of each spawn. With the tmux spawn holder, cancellation kills the process group and every descendant of the pane's process and closes the pane. On a hard limit, workgraph first sends SIGINT to the process group and waits up to 5 s for the spawn to exit.
 _Avoid_: Teardown, shutdown, cleanup
 
 **Stop line**:

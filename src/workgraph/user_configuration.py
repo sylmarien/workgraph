@@ -6,7 +6,7 @@ from collections import ChainMap
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from workgraph.harness.harness import HARNESS_NAMES, find_harness, resolve_default_home
 from workgraph.validation import (
@@ -26,6 +26,7 @@ from workgraph.validation import (
     RUN_MOUNT_SOURCES,
     SANDBOXING_SHAPE,
     SELINUX_SHAPE,
+    SPAWN_HOLDER_SHAPE,
     VARIABLE_NAME_SHAPE,
     VARIABLE_VALUE_SHAPE,
     is_ascii_name,
@@ -42,6 +43,7 @@ _CATALOG_TABLE_NAMES = ("mounts", "networks", "variables", "containers", "groups
 _TOP_LEVEL_KEYS = (
     "harnesses",
     "sandboxing",
+    "spawn_holder",
     "podman",
     "run_records_directory",
     *_CATALOG_TABLE_NAMES,
@@ -161,6 +163,7 @@ class UserConfiguration:
     variables: dict[str, VariableEntry] = field(default_factory=dict)
     containers: dict[str, _ContainerSetting] = field(default_factory=dict)
     resolved_variables: dict[str, ResolvedVariableEntry] = field(default_factory=dict)
+    spawn_holder: str = "none"
 
 
 def _check_catalog_name_shape(message_prefix: str, name: str) -> None:
@@ -474,6 +477,7 @@ def _read_configuration_file(path: Path) -> dict[str, Any]:
         {
             **dict.fromkeys(_TOP_LEVEL_KEYS, "a table"),
             "sandboxing": SANDBOXING_SHAPE,
+            "spawn_holder": SPAWN_HOLDER_SHAPE,
             "run_records_directory": MOUNT_PATH_SHAPE,
         },
         error_type=UserConfigurationError,
@@ -502,6 +506,19 @@ def _read_configuration_file(path: Path) -> dict[str, Any]:
         _validate_container_setting(message_prefix, name, configured_setting)
     _validate_groups(message_prefix, configuration.get("groups", {}))
     return configuration
+
+
+def _find_strongest_setting(
+    configuration_paths: list[Path],
+    configurations: list[dict[str, Any]],
+    key: str,
+    default: str,
+) -> tuple[Path | None, str]:
+    """Return the path and value of the strongest file that sets the key, else None and default."""
+    for path, configuration in zip(configuration_paths, configurations, strict=True):
+        if key in configuration:
+            return path, cast(str, configuration[key])
+    return None, default
 
 
 def _merge_keys(configurations: list[dict[str, Any]], table_name: str) -> ChainMap[str, Any]:
@@ -540,18 +557,21 @@ def load_user_configuration(target_directory: Path) -> UserConfiguration:
     }
     _check_merged_tables(configuration_paths, merged_tables)
     _check_group_cycle(configuration_paths, merged_tables["groups"])
-    sandboxing_path, sandboxing = next(
-        (
-            (path, configuration["sandboxing"])
-            for path, configuration in zip(configuration_paths, configurations, strict=True)
-            if "sandboxing" in configuration
-        ),
-        (None, "none"),
+    sandboxing_path, sandboxing = _find_strongest_setting(
+        configuration_paths, configurations, "sandboxing", "none"
     )
     configured_podman = _merge_keys(configurations, "podman")
     if sandboxing == "podman" and "image" not in configured_podman:
         raise UserConfigurationError(
             f"{sandboxing_path}: 'podman.image' is required when 'sandboxing' is \"podman\""
+        )
+    spawn_holder_path, spawn_holder = _find_strongest_setting(
+        configuration_paths, configurations, "spawn_holder", "none"
+    )
+    if spawn_holder == "tmux" and sandboxing == "podman":
+        raise UserConfigurationError(
+            f"{spawn_holder_path}: 'spawn_holder' \"tmux\" is not allowed"
+            " when 'sandboxing' is \"podman\""
         )
     configured_commands = _merge_keys(configurations, "harnesses")
     harness_commands = {}
@@ -574,4 +594,5 @@ def load_user_configuration(target_directory: Path) -> UserConfiguration:
         networks=_convert_entries(merged_tables["networks"], _convert_network_rule),
         variables=_convert_entries(merged_tables["variables"], _convert_variable_entry),
         containers=_convert_entries(merged_tables["containers"], _convert_container_setting),
+        spawn_holder=spawn_holder,
     )

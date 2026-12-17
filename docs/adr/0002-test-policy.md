@@ -55,6 +55,7 @@ A test asserts a call count or a call order only on a system boundary.
 The system boundaries are:
 
 - The harness executables
+- `tmux`
 - `podman`
 - `git`
 - `gh`

@@ -5,9 +5,12 @@ CLI call.
 """
 
 import re
+import shlex
 import signal
 import subprocess
 from pathlib import Path
+
+import pytest
 
 from tests.util.git_repositories import init_repository
 from tests.util.harness_output import (
@@ -34,9 +37,17 @@ from tests.util.processes import (
     run_workgraph,
     sort_fan_out_lines,
     start_workgraph,
+    write_executable,
+    write_shell_script,
 )
 from tests.util.run_records import read_run_state_and_run_records_bytes
-from tests.util.workflow_files import write_script, write_user_configuration, write_workflow
+from tests.util.tmux import list_tmux_panes, list_tmux_sessions, list_tmux_windows
+from tests.util.workflow_files import (
+    write_script,
+    write_tmux_configuration,
+    write_user_configuration,
+    write_workflow,
+)
 
 
 def mask_times_durations_and_run_ids(output: str) -> str:
@@ -1711,3 +1722,134 @@ END · spent Ns
 <time>  END · spent Ns
 """,
     )
+
+
+def test_a_tmux_run_creates_the_session_window_and_pane_for_an_agent_and_closes_them_after_the_spawn(
+    project: Path, private_tmux_server: None
+) -> None:
+    ready_path = project / "ready"
+    release_path = project / "release"
+    harness_path = write_shell_script(
+        project / "waiting-harness.sh",
+        [
+            f"touch {shlex.quote(str(ready_path))}",
+            f"while [ ! -f {shlex.quote(str(release_path))} ]; do sleep 0.01; done",
+            'printf \'%s\\n\' \'{"type":"result","is_error":false,'
+            '"structured_output":{"outcome":"done"}}\'',
+        ],
+    )
+    snapshot_record_path = project / "snapshot-tmux-pane.txt"
+    snapshot_script = project / "snapshot.sh"
+    write_executable(
+        snapshot_script,
+        "#!/bin/sh\n"
+        f"printf '%s' \"${{TMUX_PANE-unset}}\" > {shlex.quote(str(snapshot_record_path))}\n",
+    )
+    write_workflow(project, "agent_then_command", {"nodes.snapshot.command": str(snapshot_script)})
+    write_tmux_configuration(project, {"harnesses.claude": str(harness_path)})
+    process = start_workgraph(project, "run", "agent_then_command", "issue #9")
+    try:
+        poll_until(ready_path.exists)
+        assert list_tmux_sessions() == ["workgraph"]
+        assert [window["window_name"] for window in list_tmux_windows("workgraph")] == [
+            f"{project.name}-{process.pid}"
+        ]
+        panes = list_tmux_panes("workgraph")
+        assert len(panes) == 1
+        assert panes[0]["pane_title"] == "review#1"
+    finally:
+        release_path.touch()
+        stdout, stderr = process.communicate()
+    assert_cli_call(
+        subprocess.CompletedProcess(process.args, process.returncode, stdout, stderr),
+        0,
+        "review: done\nsnapshot: pass\nEND · spent Ns\n",
+    )
+    assert snapshot_record_path.read_text() == "unset"
+    assert list_tmux_panes("workgraph") == []
+    assert list_tmux_windows("workgraph") == []
+    assert list_tmux_sessions() == []
+
+
+def test_a_tmux_run_without_tmux_on_path_fails_the_agent_node_and_runs_a_command_only_workflow(
+    project: Path,
+    private_tmux_server: None,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    write_tmux_configuration(project)
+    write_workflow(project, "rework")
+    empty_bin_directory = tmp_path / "empty-bin"
+    empty_bin_directory.mkdir()
+    monkeypatch.setenv("PATH", str(empty_bin_directory))
+
+    assert_cli_call(
+        run_workgraph(project, "run", "rework", "issue #9"),
+        2,
+        "plan: failure\nfailure at plan · spent Ns\n",
+        "node 'plan': spawn failure: [Errno 2] No such file or directory: 'tmux'\n",
+    )
+    write_workflow(project, "minimal", {"nodes.check.command": "/bin/true"})
+    assert_cli_call(
+        run_workgraph(project, "run", "minimal", "issue #9", "--discard"),
+        0,
+        "check: pass\nEND · spent Ns\n",
+    )
+
+
+def test_a_tmux_agent_that_exits_with_code_7_right_away_ends_the_run_with_the_agent_failure(
+    project: Path, private_tmux_server: None
+) -> None:
+    harness_path = write_shell_script(project / "exit7-harness.sh", ["exit 7"])
+    write_tmux_configuration(project, {"harnesses.claude": str(harness_path)})
+    write_workflow(project, "rework")
+
+    assert_cli_call(
+        run_workgraph(project, "run", "rework", "issue #9"),
+        2,
+        "plan: failure\nfailure at plan · spent Ns\n",
+        "node 'plan': agent exited with code 7\n",
+    )
+    assert list_tmux_sessions() == []
+
+
+@pytest.mark.parametrize(
+    "signal_number", [signal.SIGINT, signal.SIGTERM], ids=["ctrl-c", "sigterm"]
+)
+def test_a_signal_during_a_tmux_spawn_ends_the_run_with_130_and_leaves_no_process_or_pane(
+    project: Path,
+    private_tmux_server: None,
+    tmp_path: Path,
+    signal_number: signal.Signals,
+    child_pids_to_kill: list[int],
+) -> None:
+    child_pid_path = tmp_path / "child.pid"
+    ready_path = tmp_path / "ready"
+    harness_path = write_shell_script(
+        project / "signal-harness.sh",
+        [
+            "setsid sleep 60 >/dev/null 2>&1 &",
+            f"echo $! > {shlex.quote(str(child_pid_path))}",
+            f"touch {shlex.quote(str(ready_path))}",
+            "sleep 60",
+        ],
+    )
+    write_tmux_configuration(project, {"harnesses.claude": str(harness_path)})
+    write_workflow(project, "rework")
+    started_process = start_workgraph(project, "run", "rework", "issue #9")
+    poll_until(ready_path.exists)
+    child_pid = int(child_pid_path.read_text().strip())
+    child_pids_to_kill.append(child_pid)
+    started_process.send_signal(signal_number)
+    stdout, stderr = started_process.communicate()
+
+    assert_cli_call(
+        subprocess.CompletedProcess(
+            started_process.args, started_process.returncode, stdout, stderr
+        ),
+        130,
+        "interrupted at plan · spent Ns\n",
+    )
+    poll_until(lambda: not Path(f"/proc/{child_pid}").exists())
+    assert list_tmux_panes("workgraph") == []
+    assert list_tmux_sessions() == []
