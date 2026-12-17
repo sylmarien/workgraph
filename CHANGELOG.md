@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v9.1.0 (2026-12-17)
+
+### Features
+
+- Add read-only paths to a read-write mount with a directory source
+  ([`ae6206c`](https://github.com/sylmarien/workgraph/commit/ae6206cc5f26b815c37bc567f912f8192da43079))
+
+
 ## v9.0.0 (2026-12-16)
 
 ### Features
