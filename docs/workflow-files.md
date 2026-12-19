@@ -41,13 +41,13 @@ the tools and the permissions of their agent nodes in argument lists:
   `[defaults.claude]`: `--permission-mode dontAsk`,
   `--disallowedTools ScheduleWakeup`, and `--settings` with
   `{"env": {"CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS": "1800000"}}`. Each agent
-  node except `summary` sets `arguments` with these three arguments and
-  `--allowedTools` with the tools of its agent: `Bash` for `claim`,
-  `Bash, Read, Edit, Write, Glob, Grep` for `diagnose`,
+  node sets `arguments` with these three arguments. Each agent node except
+  `summary` adds `--allowedTools` with the tools of its agent: `Bash` for
+  `claim`, `Bash, Read, Edit, Write, Glob, Grep` for `diagnose`,
   `Bash, Read, Edit, Write, Glob, Grep, Agent` for `implement`, and
-  `Bash, Read, Glob, Grep` for the other agent nodes. The `summary` node sets no
-  `arguments`, so it takes the list of the harness table and passes no
-  `--allowedTools`.
+  `Bash, Read, Glob, Grep` for the other agent nodes. The `summary` node adds
+  `--tools` with an empty string and `--strict-mcp-config`, so its spawn has
+  `StructuredOutput` as its only tool.
 - `wg-eco-pi`, `wg-ds`, and `acceptance-run` set `arguments = ["--no-tools"]`
   in `[defaults.pi]`. In `wg-eco-pi` and `wg-ds`, each agent node except
   `summary` sets `arguments = ["--tools", "<tools>"]`: `<tools>` is

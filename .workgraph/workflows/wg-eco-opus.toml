@@ -301,6 +301,13 @@ access = ["system", "claude", "tree-ro", "git-ro", "github-read", "uv", "podman"
 
 [nodes.summary]
 agent = "summarize-review"
+arguments = [
+  "--permission-mode", "dontAsk",
+  "--disallowedTools", "ScheduleWakeup",
+  "--settings", '{"env": {"CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS": "1800000"}}',
+  "--tools", "",
+  "--strict-mcp-config",
+]
 model = "claude-sonnet-5-5"
 effort = "medium"
 outcomes = ["done"]
