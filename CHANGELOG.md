@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v9.1.1 (2026-12-21)
+
+### Bug Fixes
+
+- Give the summary node only the StructuredOutput tool
+  ([`f3b73df`](https://github.com/sylmarien/workgraph/commit/f3b73dfaa138c65d8c771e9ecceb1e1759854e20))
+
+
 ## v9.1.0 (2026-12-17)
 
 ### Features
