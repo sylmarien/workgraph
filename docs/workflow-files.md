@@ -21,9 +21,10 @@ graph:
   Opus.
 - `wg-eco-opus` declares the same graph and models as `wg-eco`, except that
   `implement` runs on Opus at `high`.
-- `wg-eco-pi` declares the same graph and models as `wg-eco`, with every agent
-  node on Pi. Each Pi node declares the `pi` access group instead of `claude`,
-  and the models carry the `anthropic/` provider prefix.
+- `wg-eco-pi` declares the same graph as `wg-eco`, with every agent node on
+  Pi. Each Pi node declares the `pi` access group instead of `claude`. The
+  nodes that `wg-eco` runs on Opus run on `anthropic/claude-opus-5-5`, and the
+  nodes that it runs on Sonnet run on `anthropic/claude-sonnet-5-5`.
 - `wg-ds` declares the same graph as `wg`, with every agent node on Pi with
   DeepSeek V4.1 Flash at `deepseek/deepseek-flash`.
 - `wg-amp` declares the same graph as `wg`, with every agent node on Amp. It
@@ -32,10 +33,12 @@ graph:
 `acceptance-run` declares another graph. It runs an agent node, a command node,
 a gate node, and a map node of two agent nodes on Pi with Haiku 5.5.
 
-Each of the seven workflows sets the `model` and the `effort` in the
-[harness table](#harness-tables-and-argument-lists) of its harness. A node sets
-its own `model` or `effort` where it differs from the table. The workflows pass
-the tools and the permissions of their agent nodes in argument lists:
+Each of the seven workflows sets the `model` and the `effort` in the [harness
+table](#harness-tables-and-argument-lists) of its harness. A node sets its own
+`model` or `effort` where it differs from the table. `wg`, `wg-eco`, and
+`wg-eco-opus` name their models `fable`, `opus`, and `sonnet`. Claude Code runs
+the latest model of the family that its installed version knows. The workflows
+pass the tools and the permissions of their agent nodes in argument lists:
 
 - `wg`, `wg-eco`, and `wg-eco-opus` set these `arguments` in
   `[defaults.claude]`: `--permission-mode dontAsk`,
@@ -407,7 +410,7 @@ and a node that sets its own `arguments`:
 harness = "claude"
 
 [defaults.claude]
-model = "claude-opus-5-5"
+model = "opus"
 effort = "high"
 arguments = [
   "--permission-mode", "dontAsk",

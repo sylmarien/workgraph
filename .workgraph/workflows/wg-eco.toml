@@ -11,7 +11,7 @@ start = "claim"
 harness = "claude"
 
 [defaults.claude]
-model = "claude-opus-5-5"
+model = "opus"
 effort = "high"
 arguments = [
   "--permission-mode", "dontAsk",
@@ -27,7 +27,7 @@ arguments = [
   "--settings", '{"env": {"CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS": "1800000"}}',
   "--allowedTools", "Bash",
 ]
-model = "claude-sonnet-5-5"
+model = "sonnet"
 effort = "low"
 outcomes = ["done", "blocked"]
 access = ["system", "claude", "tree-ro", "git-ro", "github-claim"]
@@ -44,7 +44,7 @@ arguments = [
   "--settings", '{"env": {"CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS": "1800000"}}',
   "--allowedTools", "Bash, Read, Glob, Grep",
 ]
-model = "claude-sonnet-5-5"
+model = "sonnet"
 effort = "medium"
 outcomes = ["defect", "change"]
 access = ["system", "claude", "tree-ro", "git-ro", "github-read"]
@@ -154,7 +154,7 @@ arguments = [
   "--settings", '{"env": {"CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS": "1800000"}}',
   "--allowedTools", "Bash, Read, Edit, Write, Glob, Grep, Agent",
 ]
-model = "claude-sonnet-5-5"
+model = "sonnet"
 effort = "xhigh"
 read = ["design", "plan"]
 store = "reply"
@@ -319,7 +319,7 @@ arguments = [
   "--tools", "",
   "--strict-mcp-config",
 ]
-model = "claude-sonnet-5-5"
+model = "sonnet"
 effort = "medium"
 read = ["spec-review", "standards-review", "overengineering-review", "test-review"]
 outcomes = ["done"]
@@ -336,7 +336,7 @@ arguments = [
   "--settings", '{"env": {"CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS": "1800000"}}',
   "--allowedTools", "Bash, Read, Glob, Grep",
 ]
-model = "claude-sonnet-5-5"
+model = "sonnet"
 effort = "medium"
 read = ["design", "acceptance", "reply"]
 outcomes = ["done", "blocked"]
