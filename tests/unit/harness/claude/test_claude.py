@@ -273,7 +273,9 @@ def test_workgraph_reads_the_claude_session_from_the_last_event_that_carries_one
     assert claude.read_session(stdout_lines) == session
 
 
-def build_claude_result_line(cost_json: str, session: str, is_error: bool = False) -> str:
+def build_claude_result_line(
+    cost_json: str, session: str, is_error: bool = False, **result_fields: object
+) -> str:
     """Build a Claude result event whose total_cost_usd is the raw JSON text.
 
     json.dumps cannot write 1e400, so the text goes in as given.
@@ -284,6 +286,7 @@ def build_claude_result_line(cost_json: str, session: str, is_error: bool = Fals
             "is_error": is_error,
             "structured_output": {"outcome": "done"},
             "session_id": session,
+            **result_fields,
         }
     )
     return f'{result_event[:-1]}, "total_cost_usd": {cost_json}}}'
@@ -298,14 +301,41 @@ def test_workgraph_fails_on_a_claude_stdout_without_a_result_event(stdout_lines:
         claude.read_result(build_invocation(), stdout_lines)
     assert str(failure.value) == "node 'plan': agent output holds no result event"
     assert failure.value.cost == 0
+    assert failure.value.agent_error_message is None
 
 
-def test_workgraph_fails_on_a_claude_error_result_with_the_cost_it_holds() -> None:
-    error_result = json.dumps(
-        {"type": "result", "is_error": True, "total_cost_usd": 0.4, "session_id": "plan-1"}
-    )
+@pytest.mark.parametrize(
+    ("result_texts", "expected_agent_error_message"),
+    [
+        (["M"], "M"),
+        (["first", "last"], "last"),
+        (["first line\nsecond line"], "first line\nsecond line"),
+        ([""], ""),
+    ],
+    ids=["one error result", "last of two error results", "text of several lines", "empty text"],
+)
+def test_workgraph_fails_with_the_result_text_of_the_last_claude_error_result_as_the_agent_error_message(
+    result_texts: list[str], expected_agent_error_message: str
+) -> None:
+    stdout_lines = [
+        build_claude_result_line("0.4", "s-1", is_error=True, result=text) for text in result_texts
+    ]
     with pytest.raises(NodeFailure) as failure:
-        claude.read_result(build_invocation(), [error_result])
+        claude.read_result(build_invocation(), stdout_lines)
+    assert str(failure.value) == "node 'plan': agent reported an error"
+    assert failure.value.cost == pytest.approx(0.4)
+    assert failure.value.agent_error_message == expected_agent_error_message
+
+
+@pytest.mark.parametrize(
+    "result_fields", [{}, {"result": 5}], ids=["no result", "result not a string"]
+)
+def test_workgraph_fails_without_an_agent_error_message_on_a_claude_error_result_without_a_result_string(
+    result_fields: dict[str, object],
+) -> None:
+    error_result_line = build_claude_result_line("0.4", "s-1", is_error=True, **result_fields)
+    with pytest.raises(NodeFailure) as failure:
+        claude.read_result(build_invocation(), [error_result_line])
     assert str(failure.value) == "node 'plan': agent reported an error"
     assert failure.value.cost == pytest.approx(0.4)
     assert failure.value.agent_error_message is None
@@ -339,8 +369,18 @@ PLAN_RESULT = json.dumps(
             {"outcome": "done", "handoff": "Plan."},
             0.5,
         ),
+        (
+            [json.dumps({"type": "result", "is_error": False, "result": "M", "session_id": "s-1"})],
+            None,
+            0.0,
+        ),
     ],
-    ids=["one result", "no structured output", "last of two results"],
+    ids=[
+        "one result",
+        "no structured output",
+        "last of two results",
+        "result text without an error",
+    ],
 )
 def test_workgraph_reads_the_structured_output_and_the_cost_of_the_last_claude_result(
     stdout_lines: list[str], expected_output: dict[str, str] | None, expected_cost: float

@@ -795,7 +795,8 @@ blocks, the handoff, then the instruction block.
     or its `subtype` when that `error` is not a string. Without a `result` line,
     Amp reads the `error` of the last `system` line that holds a non-empty
     string `error`.
-  - Claude reads none.
+  - Claude reads the `result` of the last `result` event when its `is_error` is
+    true and that `result` is a string.
 - An observed case is a Copilot spawn that writes the `session.error` message
   `400 The response was filtered due to the prompt triggering the content management policy.`
   and exits with code 1.
