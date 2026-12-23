@@ -99,7 +99,12 @@ def read_result(invocation: AgentInvocation, stdout_lines: Sequence[str]) -> tup
         cost = 0.0
     cost = max(0.0, cost - invocation.get_previous_cost(read_session(stdout_lines)))
     if result_event.get("is_error"):
-        raise NodeFailure(f"node '{agent_node_name}': agent reported an error", cost)
+        result_text = result_event.get("result")
+        raise NodeFailure(
+            f"node '{agent_node_name}': agent reported an error",
+            cost,
+            result_text if isinstance(result_text, str) else None,
+        )
     if _was_background_agent_stopped(events):
         return None, cost
     return result_event.get("structured_output"), cost

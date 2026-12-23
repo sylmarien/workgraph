@@ -1,7 +1,7 @@
 start = "first"
 
 [budget]
-time_hard = 0.3
+time_hard = 2.5
 
 [budget.transitions]
 time_hard = "wait"

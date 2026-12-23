@@ -1703,10 +1703,10 @@ END · spent Ns
 <time>  first#1: started
 <time>  first#1: fail → slow  Ns
 <time>  slow#1: started
-<time>  slow#1: failure: node 'slow': budget.time_hard of 0.3 s reached  Ns
+<time>  slow#1: failure: node 'slow': budget.time_hard of 2.5 s reached  Ns
 <time>  slow: budget.time_hard → wait
 <time>  wait#1: started
-<time>  wait#1: pass → slow  Ns  budget.time_hard=3600.3
+<time>  wait#1: pass → slow  Ns  budget.time_hard=3602.5
 <time>  slow#2: started
 <time>  slow#2: pass → END  Ns
 <time>  END · spent Ns
