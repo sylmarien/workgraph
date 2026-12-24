@@ -11,14 +11,14 @@ start = "claim"
 harness = "pi"
 
 [defaults.pi]
-model = "anthropic/claude-opus-5-5"
+model = "anthropic/claude-opus-5-6"
 effort = "high"
 arguments = ["--no-tools"]
 
 [nodes.claim]
 agent = "claim"
 arguments = ["--tools", "read,bash,grep,find,ls"]
-model = "anthropic/claude-sonnet-5-5"
+model = "anthropic/claude-sonnet-5-6"
 effort = "low"
 outcomes = ["done", "blocked"]
 access = ["system", "pi", "tree-ro", "git-ro", "github-claim"]
@@ -30,7 +30,7 @@ blocked = "ask-human"
 [nodes.dispatch]
 agent = "dispatch"
 arguments = ["--tools", "read,bash,grep,find,ls"]
-model = "anthropic/claude-sonnet-5-5"
+model = "anthropic/claude-sonnet-5-6"
 effort = "medium"
 outcomes = ["defect", "change"]
 access = ["system", "pi", "tree-ro", "git-ro", "github-read"]
@@ -120,7 +120,7 @@ fail = "plan"
 [nodes.implement]
 agent = "implement"
 arguments = ["--tools", "read,bash,edit,write,grep,find,ls"]
-model = "anthropic/claude-sonnet-5-5"
+model = "anthropic/claude-sonnet-5-6"
 effort = "xhigh"
 read = ["design", "plan"]
 store = "reply"
@@ -253,7 +253,7 @@ access = ["system", "pi", "tree-ro", "git-ro", "github-read", "uv", "podman"]
 
 [nodes.summary]
 agent = "summarize-review"
-model = "anthropic/claude-sonnet-5-5"
+model = "anthropic/claude-sonnet-5-6"
 effort = "medium"
 read = ["spec-review", "standards-review", "overengineering-review", "test-review"]
 outcomes = ["done"]
@@ -265,7 +265,7 @@ done = "pr"
 [nodes.pr]
 agent = "pr"
 arguments = ["--tools", "read,bash,grep,find,ls"]
-model = "anthropic/claude-sonnet-5-5"
+model = "anthropic/claude-sonnet-5-6"
 effort = "medium"
 read = ["design", "acceptance", "reply"]
 outcomes = ["done", "blocked"]

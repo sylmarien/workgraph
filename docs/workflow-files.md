@@ -23,8 +23,8 @@ graph:
   `implement` runs on Opus at `high`.
 - `wg-eco-pi` declares the same graph as `wg-eco`, with every agent node on
   Pi. Each Pi node declares the `pi` access group instead of `claude`. The
-  nodes that `wg-eco` runs on Opus run on `anthropic/claude-opus-5-5`, and the
-  nodes that it runs on Sonnet run on `anthropic/claude-sonnet-5-5`.
+  nodes that `wg-eco` runs on Opus run on `anthropic/claude-opus-5-6`, and the
+  nodes that it runs on Sonnet run on `anthropic/claude-sonnet-5-6`.
 - `wg-ds` declares the same graph as `wg`, with every agent node on Pi with
   DeepSeek V4.1 Flash at `deepseek/deepseek-flash`.
 - `wg-amp` declares the same graph as `wg`, with every agent node on Amp. It
