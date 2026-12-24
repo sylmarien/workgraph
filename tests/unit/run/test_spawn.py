@@ -46,7 +46,7 @@ from tests.util.podman import (
     build_podman_only_path,
     find_logged_hooks_directory,
     install_logging_podman_wrapper,
-    list_env_file_memfd_descriptors,
+    list_memfd_descriptors,
     list_run_containers,
     set_up_agent_container_mounts,
     start_labelled_container,
@@ -1744,6 +1744,21 @@ def test_a_mount_with_read_only_paths_changes_no_node_run_under_sandboxing_none(
     assert not (project / "absent").exists()
 
 
+def test_a_run_calls_no_podman_under_sandboxing_none(
+    project: Path,
+    home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    podman_log = install_logging_podman_wrapper(tmp_path, monkeypatch)
+    write_user_configuration(home, "podman", {"sandboxing": "none"})
+    workflow = load_command_workflow(project, "true", [])
+    run_workflow("command_with_access", workflow, "input", Path())
+    assert read_masked_output(capsys) == ("check: pass\nEND · spent Ns\n", "")
+    assert not podman_log.exists()
+
+
 def test_an_agent_definition_of_the_target_level_shadows_the_home_level(
     project: Path, home: Path, fake_claude: None, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -2607,7 +2622,7 @@ def test_a_failed_replace_keeps_the_previous_state_and_leaves_no_temporary_file(
     assert list_file_names(RUN_STATE_DIR) == ["state.json"]
 
 
-def test_a_command_node_run_in_a_container_receives_its_variables_and_leaves_no_env_file_open(
+def test_a_command_node_run_in_a_container_receives_its_variables_and_leaves_no_memfd_open(
     project: Path,
     home: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -2623,11 +2638,11 @@ def test_a_command_node_run_in_a_container_receives_its_variables_and_leaves_no_
     assert read_masked_output(capsys) == ("check: pass\nEND · spent Ns\n", "")
     assert read_node_run_file("check#1", "stdout") == "literal value\nhost source value\n"
     assert read_node_run_file("check#1", "stderr") == ""
-    assert list_env_file_memfd_descriptors() == set()
+    assert list_memfd_descriptors() == set()
     assert not (RUN_STATE_DIR / "check#1.home").exists()
 
 
-def test_run_leaves_no_env_file_open_after_an_interrupt_during_the_start_of_a_thread(
+def test_run_leaves_no_memfd_open_after_an_interrupt_during_the_start_of_a_thread(
     project: Path,
     home: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -2645,7 +2660,72 @@ def test_run_leaves_no_env_file_open_after_an_interrupt_during_the_start_of_a_th
     for thread in started_threads:
         thread.join()
     assert read_masked_output(capsys) == ("interrupted at check · spent Ns\n", "")
-    assert list_env_file_memfd_descriptors() == set()
+    assert list_memfd_descriptors() == set()
+
+
+@pytest.mark.parametrize(
+    ("workflow_name", "overrides", "expected_output"),
+    [
+        pytest.param(
+            "agents",
+            {"defaults.access": [*AGENT_CONTAINER_ACCESS, "nested"]},
+            "plan: done\nEND · spent Ns\n",
+            id="agent",
+        ),
+        pytest.param(
+            "command_with_access",
+            {"nodes.check.access": ["nested"]},
+            "check: pass\nEND · spent Ns\n",
+            id="command",
+        ),
+        pytest.param(
+            "script_with_access",
+            {"nodes.check.access": ["nested"]},
+            "check: pass\nEND · spent Ns\n",
+            id="script",
+        ),
+    ],
+)
+def test_the_spawn_of_each_node_kind_in_a_container_passes_its_seccomp_profile_before_the_other_security_options(  # noqa: E501
+    project: Path,
+    home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_claude: None,
+    remove_project_containers: None,
+    capsys: pytest.CaptureFixture[str],
+    workflow_name: str,
+    overrides: dict[str, object],
+    expected_output: str,
+) -> None:
+    podman_log = install_logging_podman_wrapper(tmp_path, monkeypatch)
+    init_repository(project)
+    write_user_configuration(
+        home,
+        "podman",
+        {
+            "podman.selinux": "disabled",
+            "mounts": set_up_agent_container_mounts("claude", tmp_path / "claude-home"),
+            "containers": {"nested": {"unmask_proc": True}},
+        },
+    )
+    write_script(project, "probe.py", "#!/bin/sh\ntrue\n")
+    queue_responses(project, build_outcome_response("done"))
+    workflow = write_and_load_workflow(project, workflow_name, overrides)
+    run_workflow(workflow_name, workflow, "input", Path())
+    assert read_masked_output(capsys) == (expected_output, "")
+    [podman_run_arguments] = [
+        podman_call.split()
+        for podman_call in podman_log.read_text().splitlines()
+        if podman_call.startswith("run ")
+    ]
+    seccomp_option, *other_security_options = [
+        value
+        for option, value in itertools.pairwise(podman_run_arguments)
+        if option == "--security-opt"
+    ]
+    assert re.fullmatch(r"seccomp=/dev/fd/\d+", seccomp_option)
+    assert other_security_options == ["label=disable", "unmask=/proc/*"]
 
 
 def test_a_run_in_podman_journals_what_it_skips_and_removes_before_its_first_node_run(

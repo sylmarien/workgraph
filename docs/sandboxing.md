@@ -24,6 +24,7 @@ podman [--hooks-dir <directory>] run --rm --init --interactive --userns=keep-id 
   --name workgraph-<16 random lowercase hex digits>
   --label workgraph.directory=<real path of the target directory>
   --label workgraph.node-run=<node>#<n>
+  --security-opt seccomp=/dev/fd/<n>
   [--security-opt label=disable] [--security-opt unmask=/proc/*]
   --network <network> --http-proxy=false [--add-host <host>:<address>]…
   --workdir <real path of the target directory>
@@ -45,6 +46,11 @@ podman [--hooks-dir <directory>] run --rm --init --interactive --userns=keep-id 
 - `--label workgraph.directory` holds the real path of the target directory.
   `--label workgraph.node-run` holds the name of the node run, such as
   `check#1`.
+- `--security-opt seccomp=/dev/fd/<n>` appears for every node run. `<n>` is the
+  descriptor of a memfd that holds the seccomp profile, and each spawn gets its
+  own memfd. The containers refuse `keyctl` with `ENOSYS`, and every other system
+  call follows the default seccomp profile of podman; see
+  [Seccomp profile check](#seccomp-profile-check).
 - `--security-opt label=disable` appears only when `selinux` in `[podman]` is
   `"disabled"`.
 - `--security-opt unmask=/proc/*` appears only when a container setting of the
@@ -698,6 +704,41 @@ prints the following message. It pulls no image.
 image <image> is not present; pull it with podman pull <image>
 ```
 
+### Seccomp profile check
+
+The seccomp profile check builds the seccomp profile of the containers from the
+default seccomp profile of podman. It runs the following command in the
+environment of workgraph.
+
+```
+podman info --format '{{.Host.Security.SECCOMPProfilePath}}'
+```
+
+The command prints the path of the default profile. The path is the value of
+`seccomp_profile` when the `containers.conf` of podman sets the key. The check
+reads the JSON object of the file at that path and builds the profile by these
+rules:
+
+- It removes `keyctl` from the `names` of every rule in `syscalls`. It leaves out
+  a rule that names no other system call, also a rule with `"name": "keyctl"`.
+- It appends the rule
+  `{"names": ["keyctl"], "action": "SCMP_ACT_ERRNO", "errnoRet": 38}` to
+  `syscalls`. A default profile without `syscalls` gets this single rule.
+- It keeps every other key, rule, and name, in their order.
+
+The check runs once per `run` or `resume`. It fails in these cases, each with one
+message:
+
+- `podman info` exits with a non-zero code:
+  `cannot find the default seccomp profile: podman info exited with code <code>`.
+- `podman info` prints an empty path or `unconfined`:
+  `podman has no default seccomp profile file; set seccomp_profile in containers.conf to a profile file`.
+- workgraph cannot read the file:
+  `cannot read the default seccomp profile <path>: <reason>`. `<reason>` is the
+  `strerror` of the operating system error.
+- The file is not a JSON object:
+  `cannot read the default seccomp profile <path>: not a JSON object`.
+
 ### Access check
 
 The access check resolves the access of every agent node, command node, and
@@ -879,11 +920,12 @@ With sandboxing `"none"`, workgraph runs no start check and writes no event.
 ### Place of the checks
 
 - `run` applies the podman check before the lock. Inside the lock, it applies
-  the image check and the access check after the stopped-run check and before
-  it creates the run record.
+  the image check, the seccomp profile check, and the access check, in this
+  order, after the stopped-run check and before it creates the run record.
 - `resume` applies the podman check before the lock. Inside the lock, it
-  applies the image check and the access check after the decision check and
-  the instruction check, and before it writes the `resume` event.
+  applies the image check, the seccomp profile check, and the access check, in
+  this order, after the decision check and the instruction check, and before it
+  writes the `resume` event.
 
 ## Nested containers
 
@@ -916,6 +958,10 @@ The nested image store lies in the home directory of the node run.
   the user.
 - `cgroup_manager = "cgroupfs"` and `events_logger = "file"`, because the
   container has no systemd.
+
+A nested container also refuses `keyctl`, because the seccomp profile of the
+container of the node run applies to it. The user of nested containers changes no
+file of [nested-podman](nested-podman/), no access, and no other setting.
 
 ## Documented catalog
 

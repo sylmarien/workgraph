@@ -148,7 +148,8 @@ class UserConfiguration:
     """The settings of the merged configuration files.
 
     The settings are the harness commands, sandboxing mode, podman settings, run records
-    directory, and catalog entries. The start check fills the resolved variable entries.
+    directory, and catalog entries. The start check fills the resolved variable entries and the
+    seccomp profile.
     """
 
     harness_commands: dict[str, list[str]]
@@ -164,6 +165,7 @@ class UserConfiguration:
     variables: dict[str, VariableEntry] = field(default_factory=dict)
     containers: dict[str, _ContainerSetting] = field(default_factory=dict)
     resolved_variables: dict[str, ResolvedVariableEntry] = field(default_factory=dict)
+    seccomp_profile: str | None = None
 
 
 def _check_catalog_name_shape(message_prefix: str, name: str) -> None:

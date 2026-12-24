@@ -223,7 +223,7 @@ A container of a node run that outlives the `run` or `resume` that started it. T
 _Avoid_: Orphan, stale container
 
 **Start check**:
-The checks `run` and `resume` apply before the first spawn when sandboxing is `"podman"`: they resolve the access of every spawning node against the catalog and check its sources, host variables, destinations, home mounts, harness executable, and the image.
+The checks `run` and `resume` apply before the first spawn when sandboxing is `"podman"`: they check the image, read the default seccomp profile of podman, and resolve the access of every spawning node against the catalog to check its sources, host variables, destinations, home mounts, and harness executable.
 _Avoid_: Preflight, start validation
 
 **Run**:

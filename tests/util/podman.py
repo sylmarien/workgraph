@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import tomlkit
 
 from tests.util.harness_output import find_flag_value
 from tests.util.processes import write_executable
@@ -172,32 +173,66 @@ def is_container_running(container_name: str) -> bool:
     return completed_process.returncode == 0 and completed_process.stdout.strip() == "true"
 
 
+def _install_podman_stand_in(
+    directory: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    subcommand: str,
+    subcommand_commands: str,
+) -> None:
+    """Put a podman on PATH that runs the shell commands for the subcommand and the real podman otherwise."""
+    podman_path = shutil.which("podman")
+    assert podman_path is not None
+    directory.mkdir()
+    write_executable(
+        directory / "podman",
+        "#!/bin/sh\n"
+        f'if [ "$1" = {shlex.quote(subcommand)} ]; then {subcommand_commands}; fi\n'
+        f'exec {shlex.quote(podman_path)} "$@"\n',
+    )
+    monkeypatch.setenv("PATH", f"{directory}{os.pathsep}{os.environ['PATH']}")
+
+
 def install_failing_podman(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failing_subcommand: str
 ) -> None:
     """Put a podman on PATH that exits 125 for the subcommand and runs the real podman otherwise."""
-    podman_path = shutil.which("podman")
-    assert podman_path is not None
-    script_path = tmp_path / "failing-podman" / "podman"
-    script_path.parent.mkdir()
-    script_path.write_text(
-        "#!/bin/sh\n"
-        f'if [ "$1" = {shlex.quote(failing_subcommand)} ]; then exit 125; fi\n'
-        f'exec {shlex.quote(podman_path)} "$@"\n'
+    _install_podman_stand_in(
+        tmp_path / "failing-podman", monkeypatch, failing_subcommand, "exit 125"
     )
-    script_path.chmod(0o755)
-    monkeypatch.setenv("PATH", f"{script_path.parent}{os.pathsep}{os.environ['PATH']}")
 
 
-def list_env_file_memfd_descriptors() -> set[str]:
-    """List the open descriptors of the test process that hold a workgraph env file memfd."""
+def install_podman_with_info_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, info_output: str
+) -> None:
+    """Put a podman on PATH that prints the text for the subcommand info and runs the real podman otherwise."""
+    _install_podman_stand_in(
+        tmp_path / "info-podman",
+        monkeypatch,
+        "info",
+        f"printf '%s\\n' {shlex.quote(info_output)}; exit 0",
+    )
+
+
+def set_default_seccomp_profile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, profile_path: Path
+) -> None:
+    """Make `podman info` name the path as the default seccomp profile of podman."""
+    containers_configuration = tmp_path / "seccomp-containers.conf"
+    containers_configuration.write_text(
+        tomlkit.dumps({"containers": {"seccomp_profile": str(profile_path)}})
+    )
+    monkeypatch.setenv("CONTAINERS_CONF_OVERRIDE", str(containers_configuration))
+
+
+def list_memfd_descriptors() -> set[str]:
+    """List the open descriptors of the test process that hold a memfd."""
     descriptors = set()
     for descriptor in os.listdir("/proc/self/fd"):
         try:
             link = os.readlink(f"/proc/self/fd/{descriptor}")
         except FileNotFoundError:
             continue
-        if link.startswith("/memfd:workgraph-env-file"):
+        if link.startswith("/memfd:"):
             descriptors.add(descriptor)
     return descriptors
 
