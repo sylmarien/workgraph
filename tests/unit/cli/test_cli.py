@@ -190,7 +190,7 @@ def test_help_lists_the_commands_and_describes_the_directory_flag(
     assert captured.err == ""
 
 
-def test_resume_help_lists_the_add_sub_and_set_options(
+def test_resume_help_lists_its_options(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     with pytest.raises(SystemExit) as excinfo:
@@ -201,7 +201,8 @@ def test_resume_help_lists_the_add_sub_and_set_options(
         "usage: workgraph resume [-h] [--decision {accept,reject}]\n"
         "                        [--feedback FEEDBACK] [--add NAME=AMOUNT]\n"
         "                        [--sub NAME=AMOUNT] [--set NAME=AMOUNT]\n"
-        "                        [--instruction INSTRUCTION]\n"
+        "                        [--instruction INSTRUCTION] [--interactive]\n"
+        "                        [--print-command]\n"
         "\n"
         "options:\n"
         "  -h, --help            show this help message and exit\n"
@@ -217,6 +218,10 @@ def test_resume_help_lists_the_add_sub_and_set_options(
         "  --instruction INSTRUCTION\n"
         "                        Instruction delivered to the node run the resume\n"
         "                        starts.\n"
+        "  --interactive         Open the agent session of the stopped run in an\n"
+        "                        interactive harness session.\n"
+        "  --print-command       Print the command that opens the agent session, and\n"
+        "                        start no process.\n"
     )
     assert captured.err == ""
 
@@ -302,6 +307,137 @@ def test_resume_refuses_add_time_add_cost_and_a_value_change_without_an_equals_s
     assert captured.out == ""
     assert captured.err.splitlines()[-1] == error_line
     assert read_directory_bytes(stopped_project / RUN_STATE_DIR) == run_state_bytes_before
+
+
+@pytest.mark.parametrize(
+    ("arguments", "message"),
+    [
+        pytest.param(
+            ["--print-command"],
+            "--print-command requires --interactive",
+            id="print-command",
+        ),
+        pytest.param(
+            ["--print-command", "--add", "budget.cost=1"],
+            "--print-command requires --interactive",
+            id="print-command-with-add",
+        ),
+        pytest.param(
+            ["--interactive"],
+            "--interactive requires --print-command",
+            id="interactive",
+        ),
+        pytest.param(
+            ["--interactive", "--add", "budget.cost=1"],
+            "--interactive requires --print-command",
+            id="interactive-with-add",
+        ),
+        pytest.param(
+            ["--interactive", "--print-command", "--add", "budget.cost=1"],
+            "--interactive does not take --add",
+            id="add",
+        ),
+        pytest.param(
+            ["--interactive", "--print-command", "--sub", "budget.cost=1"],
+            "--interactive does not take --sub",
+            id="sub",
+        ),
+        pytest.param(
+            ["--interactive", "--print-command", "--set", "budget.cost=1"],
+            "--interactive does not take --set",
+            id="set",
+        ),
+        pytest.param(
+            ["--interactive", "--print-command", "--instruction", "x"],
+            "--interactive does not take --instruction",
+            id="instruction",
+        ),
+        pytest.param(
+            [
+                "--interactive",
+                "--print-command",
+                "--instruction",
+                "x",
+                "--set",
+                "budget.cost=1",
+                "--add",
+                "budget.cost=2",
+            ],
+            "--interactive does not take --set",
+            id="the-first-value-change-before-instruction",
+        ),
+    ],
+)
+def test_resume_refuses_options_that_do_not_fit_interactive(
+    stopped_project: Path,
+    capsys: pytest.CaptureFixture[str],
+    arguments: list[str],
+    message: str,
+) -> None:
+    # A resume that reads the configuration files refuses this one.
+    write_user_configuration(stopped_project, "unknown_top_level_key")
+    project_entries = read_directory_bytes(stopped_project)
+    with pytest.raises(SystemExit) as excinfo:
+        main(["resume", *arguments])
+    assert excinfo.value.code == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err.splitlines()[-1] == f"workgraph resume: error: {message}"
+    assert read_directory_bytes(stopped_project) == project_entries
+
+
+def test_resume_interactive_print_command_prints_each_take_over_line(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "agents", {"defaults.access": ["claude-home"]})
+    write_previous_run(
+        project,
+        "agents",
+        "plan",
+        "interrupted",
+        sessions={"plan": "plan-1"},
+        node_runs={"plan": 1},
+    )
+    claude_home = {"source": "/srv/claude-home", "mode": "rw", "home": "claude"}
+    write_user_configuration(project, "podman", {"mounts": {"claude-home": claude_home}})
+    assert main(["resume", "--interactive", "--print-command"]) == 0
+    captured = capsys.readouterr()
+    agents_path = project / RUN_STATE_DIR / "plan.take-over.claude"
+    assert captured.out == (
+        "the interactive session runs on the host: the access of node 'plan' does not apply\n"
+        f"cd {project} && CLAUDE_CONFIG_DIR=/srv/claude-home claude"
+        f' --agents "$(cat {agents_path})" --agent planner --model opus --effort high'
+        " --resume plan-1\n"
+    )
+    assert captured.err == ""
+
+
+@pytest.mark.parametrize(
+    ("options", "option_name"),
+    [
+        pytest.param(["--decision", "accept"], "--decision", id="decision"),
+        pytest.param(["--feedback", "x"], "--feedback", id="feedback"),
+    ],
+)
+def test_resume_interactive_refuses_a_decision_and_feedback_at_a_steer_node(
+    project: Path, capsys: pytest.CaptureFixture[str], options: list[str], option_name: str
+) -> None:
+    write_workflow(project, "steer_agent")
+    write_previous_run(
+        project,
+        "steer_agent",
+        "ask-human",
+        "steer",
+        steer={"sender": "implement", "handoff": None},
+        sessions={"implement": "implement-1"},
+        node_runs={"implement": 1},
+    )
+    project_entries = read_directory_bytes(project)
+    assert main(["resume", "--interactive", "--print-command", *options]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == f"the run is parked at steer node 'ask-human'; drop {option_name}\n"
+    assert read_directory_bytes(project) == project_entries
 
 
 def test_resume_passes_the_add_sub_and_set_options_in_command_line_order(

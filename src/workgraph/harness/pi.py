@@ -4,6 +4,7 @@ import json
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 from rich.text import Text
@@ -11,6 +12,8 @@ from rich.text import Text
 from workgraph.harness.harness import (
     OUTCOME_INSTRUCTION,
     AgentInvocation,
+    FileArgument,
+    InteractiveInvocation,
     NodeFailure,
     iter_jsonl_events,
     read_last_value,
@@ -50,6 +53,26 @@ def build_argv(invocation: AgentInvocation) -> Iterator[list[str]]:
         argv += ["--session", invocation.session]
     argv += invocation.spawn_arguments
     yield argv
+
+
+def build_interactive_arguments(invocation: InteractiveInvocation) -> list[str | FileArgument]:
+    """Write the agent prompt and return the arguments that open the agent session."""
+    invocation.agent_prompt_path.write_text(invocation.agent_definition["prompt"], encoding="utf-8")
+    return [
+        "--model",
+        invocation.model,
+        "--thinking",
+        invocation.effort,
+        "--system-prompt",
+        FileArgument("", invocation.agent_prompt_path),
+        "--session",
+        invocation.session,
+    ]
+
+
+def build_interactive_home_variable(home: Path) -> tuple[str, str]:
+    """Return the variable and the value that make Pi read the harness home on the host."""
+    return HOME_VARIABLE, str(home)
 
 
 def _read_assistant_message(event: dict[str, Any]) -> dict[str, Any] | None:

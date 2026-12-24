@@ -3,6 +3,7 @@ called without a run."""
 
 import json
 from functools import partial
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -14,6 +15,7 @@ from tests.util.harness_output import (
     WINDOW_END,
     WINDOW_START,
     build_agent_invocation,
+    build_interactive_invocation,
     build_pi_cache_warm_event,
     build_pi_compaction_event,
     build_pi_message_end,
@@ -24,9 +26,35 @@ from tests.util.harness_output import (
     read_transcript,
 )
 from workgraph.harness import pi
-from workgraph.harness.harness import NodeFailure
+from workgraph.harness.harness import FileArgument, NodeFailure
 
 build_invocation = partial(build_agent_invocation, model="opus", effort="high")
+
+
+def test_the_interactive_pi_arguments_open_the_session_with_the_system_prompt_of_a_file(
+    tmp_path: Path,
+) -> None:
+    prompt_path = tmp_path / "plan.take-over.pi"
+    invocation = build_interactive_invocation(
+        prompt_path, agent_definition={"prompt": "You are the planner.\n\n"}
+    )
+    arguments = pi.build_interactive_arguments(invocation)
+    assert arguments == [
+        "--model",
+        "opus",
+        "--thinking",
+        "high",
+        "--system-prompt",
+        FileArgument("", prompt_path),
+        "--session",
+        "session-1",
+    ]
+    assert prompt_path.read_text() == "You are the planner.\n\n"
+
+
+def test_the_interactive_home_variable_of_pi_names_the_harness_home() -> None:
+    home_variable = pi.build_interactive_home_variable(Path("/srv/pi-home"))
+    assert home_variable == ("PI_CODING_AGENT_DIR", "/srv/pi-home")
 
 
 @pytest.mark.parametrize("session", [None, "sess-1"], ids=["fresh", "resumed"])

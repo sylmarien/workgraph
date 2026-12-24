@@ -8,6 +8,7 @@ import time
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 from rich.text import Text
@@ -15,6 +16,8 @@ from rich.text import Text
 from workgraph.harness.harness import (
     OUTCOME_INSTRUCTION,
     AgentInvocation,
+    FileArgument,
+    InteractiveInvocation,
     NodeFailure,
     iter_jsonl_events,
     read_last_value,
@@ -73,6 +76,16 @@ def build_argv(invocation: AgentInvocation) -> Iterator[list[str]]:
     yield argv
 
 
+def build_interactive_arguments(invocation: InteractiveInvocation) -> list[str | FileArgument]:
+    """Return the arguments that continue the agent session, and write no file."""
+    return ["threads", "continue", invocation.session]
+
+
+def build_interactive_home_variable(home: Path) -> tuple[str, str]:
+    """Return the variable and the value that make Amp read the harness home on the host."""
+    return "XDG_DATA_HOME", str(home.parent)
+
+
 def read_result(invocation: AgentInvocation, stdout_lines: Sequence[str]) -> tuple[Any, float]:
     """Return the JSON value of the last result line and the cost 0.0, because the stream holds no cost."""
     events = list(iter_jsonl_events(stdout_lines))
@@ -116,12 +129,13 @@ def read_usage_cost(
     The sum counts both: the credits cover the inference that Amp serves, and the estimate covers
     the inference that personal provider keys serve. Amp reports the usage of a whole thread, so
     the window bounds the report to one spawn. The read repeats until two reads agree, so a
-    usage that Amp has not recorded yet is not counted short. The read of the node's Amp home
-    mount is the data directory it names, because Amp reads `$XDG_DATA_HOME/amp`.
+    usage that Amp has not recorded yet is not counted short. The read uses the harness home of
+    the node's Amp home mount.
     """
     environment = dict(os.environ)
     if invocation.home_mount_source is not None:
-        environment["XDG_DATA_HOME"] = str(invocation.home_mount_source.parent)
+        variable, value = build_interactive_home_variable(invocation.home_mount_source)
+        environment[variable] = value
     previous_cost: float | None = None
     for read_index in range(_MAX_USAGE_READS):
         cost = _read_usage_cost_once(command, session, window_start, window_end, environment)

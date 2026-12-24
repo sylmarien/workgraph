@@ -1066,6 +1066,36 @@ the entry:
 AMP_API_KEY = { source = "WG_AMP_API_KEY" }
 ```
 
+## Take-over
+
+A [take-over](commands.md#take-over) opens the agent session of a stopped run in
+an interactive harness session. That session runs on the host, so the access of
+the node does not apply. It uses the harness home of the node: the source of the
+home mount of the node's harness. The shell line sets one variable after
+`cd <target> &&`:
+
+| Harness | Assignment | Default harness home |
+| --- | --- | --- |
+| Claude Code | `CLAUDE_CONFIG_DIR=<source>` | `~/.claude` |
+| Codex | `CODEX_HOME=<source>` | `~/.codex` |
+| Pi | `PI_CODING_AGENT_DIR=<source>` | `~/.pi/agent` |
+| Copilot | `COPILOT_HOME=<source>` | `~/.copilot` |
+| Amp | `XDG_DATA_HOME=<parent directory of the source>` | `~/.local/share/amp` |
+
+- The line holds no assignment when the normalized source is the default harness
+  home.
+- The line sets no variable of a [variable entry](configuration.md#variable-entries).
+- The command refuses no home mount. It prints the line also for a prepared home
+  mount and for a missing source.
+- workgraph does nothing about a file that the interactive session writes
+  outside the mounts.
+
+The agent session does not open with these home mounts:
+
+- a Codex home mount whose destination differs from its source;
+- a prepared home mount;
+- an Amp home mount whose source is not named `amp`.
+
 ## Limits
 
 - A node run with an `rw` mount of the run working tree can write the target

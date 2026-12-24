@@ -868,17 +868,18 @@ def _create_memfd_file(name: str, content: bytes) -> int:
 
 def find_home_mount_source(
     user_configuration: UserConfiguration, access: list[str], harness_name: str
-) -> Path:
+) -> Path | None:
     """Return the source of the first mount of the expanded access that is the home mount of the harness.
 
-    It assumes an access that passed the start check, so the access holds that home mount.
+    It returns None when the access holds no home mount of the harness.
     """
-    return Path(
-        next(
-            mount.source
+    return next(
+        (
+            Path(mount.source)
             for mount in _list_access_entries(user_configuration, access, user_configuration.mounts)
             if mount.home == harness_name
-        )
+        ),
+        None,
     )
 
 

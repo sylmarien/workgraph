@@ -26,6 +26,7 @@ from workgraph.run import (
     RecordError,
     RunInProgress,
     StoppedRunExists,
+    build_take_over_lines,
     compute_cost_limit,
     compute_time_limits,
     echo,
@@ -149,6 +150,17 @@ def _add_resume_parser(subparsers: "argparse._SubParsersAction[argparse.Argument
     resume_parser.add_argument(
         "--instruction", help="Instruction delivered to the node run the resume starts."
     )
+    resume_parser.add_argument(
+        "--interactive",
+        action="store_true",
+        help="Open the agent session of the stopped run in an interactive harness session.",
+    )
+    resume_parser.add_argument(
+        "--print-command",
+        action="store_true",
+        help="Print the command that opens the agent session, and start no process.",
+    )
+    resume_parser.set_defaults(report_usage_error=resume_parser.error)
 
 
 def _add_remove_run_records_parser(
@@ -303,8 +315,29 @@ def _run(args: argparse.Namespace) -> int:
     return _report_exit_code(command_action)
 
 
+def _check_interactive_options(args: argparse.Namespace) -> None:
+    """Report the first usage error of --interactive and --print-command, which exits 2."""
+    if args.print_command and not args.interactive:
+        args.report_usage_error("--print-command requires --interactive")
+    if not args.interactive:
+        return
+    if not args.print_command:
+        args.report_usage_error("--interactive requires --print-command")
+    if args.value_changes:
+        operation = args.value_changes[0][0]
+        args.report_usage_error(f"--interactive does not take --{operation}")
+    if args.instruction is not None:
+        args.report_usage_error("--interactive does not take --instruction")
+
+
 def _resume(args: argparse.Namespace) -> int:
+    _check_interactive_options(args)
+
     def command_action() -> None:
+        if args.interactive:
+            for line in build_take_over_lines(args.directory, args.decision, args.feedback):
+                print(line)
+            return
         resume_run(
             args.directory,
             args.decision,

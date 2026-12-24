@@ -11,7 +11,7 @@ from rich.text import Text
 
 from tests.util.paths import FIXTURES_DIR
 from tests.util.workflow_files import write_workflow
-from workgraph.harness.harness import AgentInvocation
+from workgraph.harness.harness import AgentInvocation, InteractiveInvocation
 
 
 def queue_responses(project: Path, *responses: str) -> None:
@@ -134,6 +134,18 @@ def build_agent_invocation(**fields: Any) -> AgentInvocation:
         "agent_directory": Path("plan#1.agent"),
     }
     return AgentInvocation(**{**defaults, **fields})
+
+
+def build_interactive_invocation(agent_prompt_path: Path, **fields: Any) -> InteractiveInvocation:
+    """Build an interactive invocation with the shared test defaults, overriding them with the fields."""
+    defaults: dict[str, Any] = {
+        "agent_name": "planner",
+        "agent_definition": {"description": "Plans the work.", "prompt": "You are the planner."},
+        "model": "opus",
+        "effort": "high",
+        "session": "session-1",
+    }
+    return InteractiveInvocation(agent_prompt_path=agent_prompt_path, **{**defaults, **fields})
 
 
 # The instruction that precedes the outcome schema in what a Pi, Copilot, or Amp spawn receives.

@@ -37,10 +37,13 @@ from workgraph.git import (
 )
 from workgraph.harness.harness import (
     AgentInvocation,
+    FileArgument,
     Harness,
+    InteractiveInvocation,
     NodeFailure,
     find_harness,
     read_last_value,
+    resolve_default_home,
     split_at_newlines,
 )
 from workgraph.sandboxing.proxy import ConnectProxy, resolve_pinned_addresses, start_connect_proxy
@@ -489,6 +492,15 @@ def _load_state(directory: Path) -> dict[str, Any]:
     return state
 
 
+def _load_stopped_run(directory: Path) -> tuple[dict[str, Any], Path, WorkflowDefinition]:
+    """Return the state, the run record, and the workflow of the run that a resume continues."""
+    state = _load_state(directory)
+    run_record = get_run_record(state)
+    if not run_record.is_dir():
+        raise NothingToResume(f"no run record at {run_record}; nothing to resume")
+    return state, run_record, load_workflow(state["workflow"], directory)
+
+
 def format_review_material(handoff: Sequence[str] | None) -> str:
     """Format the review material a park shows the human."""
     if handoff is None:
@@ -633,11 +645,7 @@ def resume_run(
     """
     user_configuration = _load_user_configuration_for_run(directory)
     with _lock(directory):
-        state = _load_state(directory)
-        run_record = get_run_record(state)
-        if not run_record.is_dir():
-            raise NothingToResume(f"no run record at {run_record}; nothing to resume")
-        workflow = load_workflow(state["workflow"], directory)
+        state, run_record, workflow = _load_stopped_run(directory)
         _check_path_placeholders(state["workflow"], workflow, directory)
         current_node = state["node"]
         stop_reason = state.get("stopped")
@@ -695,6 +703,120 @@ def resume_run(
         if stop_reason == "steer":
             _leave_steer_node(state)
         _run_nodes(workflow, state, directory, user_configuration, stop_node=current_node)
+
+
+def build_take_over_lines(
+    directory: Path, decision: str | None = None, feedback: str | None = None
+) -> list[str]:
+    """Return the lines that open the agent session of the stopped run in an interactive harness session.
+
+    It writes the file of the agent prompt into the run state directory.
+    """
+    user_configuration = load_user_configuration(directory)
+    if is_in_progress(directory):
+        raise RunInProgress(f"a run is already in progress in {directory}")
+    state, run_record, workflow = _load_stopped_run(directory)
+    node_name = _find_take_over_node(workflow, state, decision, feedback)
+    node_definition = workflow["nodes"][node_name]
+    state.setdefault("node_runs", {})
+    run_context = _RunContext(workflow, state, directory, run_record, user_configuration)
+    session = _take_session(run_context, node_name, node_definition)
+    if session is None:
+        raise DecisionError(f"node '{node_name}' has no agent session; drop --interactive")
+    settings = resolve_agent_settings(node_definition, workflow["defaults"])
+    harness_name = settings["harness"]
+    harness = find_harness(harness_name)
+    lines: list[str] = []
+    home_variable = None
+    if user_configuration.sandboxing == "podman":
+        home_variable = _read_take_over_home_variable(run_context, node_name, harness_name)
+        lines.append(
+            f"the interactive session runs on the host: the access of node '{node_name}'"
+            " does not apply"
+        )
+    target_directory = os.path.realpath(directory)
+    invocation = InteractiveInvocation(
+        agent_name=node_definition["agent"],
+        agent_definition=_load_agent_definition(node_name, node_definition["agent"], directory),
+        model=settings["model"],
+        effort=settings["effort"],
+        session=session,
+        agent_prompt_path=(
+            Path(target_directory) / _RUN_STATE_DIR / f"{node_name}.take-over.{harness_name}"
+        ),
+    )
+    arguments = harness.build_interactive_arguments(invocation)
+    command = [*user_configuration.harness_commands[harness_name], *arguments]
+    return [*lines, _build_shell_line(target_directory, home_variable, command)]
+
+
+def _find_take_over_node(
+    workflow: WorkflowDefinition,
+    state: dict[str, Any],
+    decision: str | None,
+    feedback: str | None,
+) -> str:
+    """Return the agent node whose agent session a take-over of the stopped run opens.
+
+    After a park at a steer node, it moves the run state to the sender.
+    """
+    stop_reason = state.get("stopped")
+    if stop_reason == "gate":
+        raise DecisionError(f"the run is parked at gate '{state['node']}'; drop --interactive")
+    _check_decision(state["node"], stop_reason, decision, feedback)
+    if stop_reason == "steer":
+        _leave_steer_node(state)
+    node_name: str = state["node"]
+    node_kind = find_node_kind(workflow["nodes"][node_name])
+    if node_kind != "agent":
+        raise DecisionError(f"node '{node_name}' is a {node_kind} node; drop --interactive")
+    return node_name
+
+
+def _read_take_over_home_variable(
+    run_context: _RunContext, node_name: str, harness_name: str
+) -> tuple[str, str] | None:
+    """Return the variable that names the harness home of the node; None for the default harness home.
+
+    It raises SandboxingError for an access without a home mount of the harness.
+    """
+    workflow = run_context.workflow
+    home_mount_source = find_home_mount_source(
+        run_context.user_configuration,
+        resolve_access(workflow["nodes"][node_name], workflow["defaults"]),
+        harness_name,
+    )
+    if home_mount_source is None:
+        raise SandboxingError(
+            f"{run_context.state['workflow']}: node '{node_name}':"
+            f" harness {harness_name} has no home mount"
+        )
+    harness = find_harness(harness_name)
+    home = os.path.normpath(home_mount_source)
+    if home == resolve_default_home(harness):
+        return None
+    return harness.build_interactive_home_variable(Path(home))
+
+
+def _build_shell_line(
+    target_directory: str,
+    home_variable: tuple[str, str] | None,
+    command: Sequence[str | FileArgument],
+) -> str:
+    """Return the POSIX shell line that runs the command in the target directory.
+
+    The line sets the home variable for the command when the caller passes one.
+    """
+    words = [
+        f'"{argument.prefix}$(cat {shlex.quote(str(argument.path))})"'
+        if isinstance(argument, FileArgument)
+        else shlex.quote(argument)
+        for argument in command
+    ]
+    if home_variable is not None:
+        variable, value = home_variable
+        words.insert(0, f"{variable}={shlex.quote(value)}")
+    return f"cd {shlex.quote(target_directory)} && {' '.join(words)}"
 
 
 def _collect_visit_budgets(workflow: WorkflowDefinition) -> dict[str, int]:

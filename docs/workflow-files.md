@@ -1345,8 +1345,9 @@ time_hard = 2700             # hard limit: kill the node run in progress
 - Either key may be absent. `time_hard` must not be below `time_soft`.
 - Spent time is the sum of the wall-clock durations of the run's node runs,
   carried across resumes. A map node's run counts once, as the wall-clock of
-  the fan-out. Time while the run is stopped does not count. The run state
-  stores it as `spent_time`.
+  the fan-out. Time while the run is stopped does not count, so the spent time
+  leaves out the interactive session of a [take-over](commands.md#take-over).
+  The run state stores it as `spent_time`.
 - Soft limit: at the end of a node run, when the spent time is at or past the
   soft limit, the run takes the `time_soft`
   [budget transition](#budget-transitions), or gets the budget stop. The node run
@@ -1445,6 +1446,10 @@ cost = 5.0                   # stop at the end of the node run that reaches 5 US
   fanned-out nodes.
 - A node run that never ends has no cost bound: declare `time_hard` with
   `cost`; the hard limit stops such a node run.
+- A [take-over](commands.md#take-over) adds turns to an agent session. On Claude
+  Code, Codex, and Copilot, the next spawn that resumes the agent session also
+  reports the cost of the interactive turns, so that node run can reach the cost
+  limit. On Pi and Amp, workgraph never counts the interactive turns.
 - The run state holds the current value of the limit, and `workgraph run`
   copies the declared `cost` into it. `workgraph resume --add`, `--sub`, and
   `--set` change the current value of `budget.cost` (see
