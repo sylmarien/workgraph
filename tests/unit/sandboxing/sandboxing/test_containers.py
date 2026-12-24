@@ -1,11 +1,13 @@
 """Tests of the sandboxing functions whose cases start a podman container."""
 
+import json
 import os
 import secrets
 import shlex
 import shutil
 import stat
 import subprocess
+from collections.abc import Callable, Iterator
 from dataclasses import replace
 from pathlib import Path
 from typing import NamedTuple
@@ -16,6 +18,7 @@ from tests.util.git_repositories import commit_index, init_repository
 from tests.util.harness_output import find_flag_value
 from tests.util.paths import RUN_STATE_DIR
 from tests.util.podman import (
+    PODMAN_IMAGE,
     READ_WRITE_DESTINATION,
     VARIABLE_ENTRY_WITH_A_LITERAL_AND_A_RENAMED_HOST_VARIABLE,
     inspect_run_container,
@@ -23,6 +26,7 @@ from tests.util.podman import (
     is_container_running,
     list_run_containers,
     parse_environment,
+    set_default_seccomp_profile,
     start_labelled_container,
     write_logging_podman_wrapper,
 )
@@ -33,6 +37,7 @@ from workgraph.sandboxing.sandboxing import (
     build_prepared_mounts,
     create_env_file,
     create_home_directory,
+    create_seccomp_profile_file,
     is_proc_unmasked,
     list_container_mounts,
     list_entry_variables,
@@ -45,6 +50,7 @@ from workgraph.sandboxing.sandboxing import (
 from workgraph.user_configuration import UserConfiguration, load_user_configuration
 
 WORKFLOW_NAME = "contained"
+NESTED_PODMAN_DIRECTORY = Path(__file__).parents[4] / "docs" / "nested-podman"
 
 pytestmark = pytest.mark.usefixtures("remove_project_containers")
 
@@ -161,11 +167,11 @@ def test_remove_container_runs_podman_in_the_given_environment(
 
 
 class ContainerCommand(NamedTuple):
-    """The podman run command of one command node run, its environment, and its env file descriptor."""
+    """The podman run command of one command node run, its environment, and its descriptors."""
 
     argv: list[str]
     env: dict[str, str]
-    env_file_descriptor: int | None
+    pass_fds: tuple[int, ...]
 
 
 def build_container_command(
@@ -212,6 +218,7 @@ def build_container_command(
     create_home_directory(home_directory, container_mounts)
     env_file_descriptor = create_env_file(entry_variables)
     unmask_proc = is_proc_unmasked(checked_configuration, access)
+    seccomp_profile_descriptor = create_seccomp_profile_file(start_check_result.seccomp_profile)
     podman_argv = build_podman_argv(
         f"workgraph-{secrets.token_hex(8)}",
         "check#1",
@@ -231,14 +238,19 @@ def build_container_command(
         unmask_proc=unmask_proc,
         hooks_directory=None,
         pinned_addresses={},
+        seccomp_profile_descriptor=seccomp_profile_descriptor,
     )
-    return ContainerCommand(podman_argv, {**env, **home_variables}, env_file_descriptor)
+    pass_fds = (
+        seccomp_profile_descriptor,
+        *([] if env_file_descriptor is None else [env_file_descriptor]),
+    )
+    return ContainerCommand(podman_argv, {**env, **home_variables}, pass_fds)
 
 
 def start_podman_run_process(
     container_command: ContainerCommand, output: int
 ) -> subprocess.Popen[str]:
-    """Start the podman run process of the container command and close its env file here."""
+    """Start the podman run process of the container command and close its descriptors here."""
     try:
         return subprocess.Popen(
             container_command.argv,
@@ -247,13 +259,11 @@ def start_podman_run_process(
             stdout=output,
             stderr=output,
             text=True,
-            pass_fds=()
-            if container_command.env_file_descriptor is None
-            else (container_command.env_file_descriptor,),
+            pass_fds=container_command.pass_fds,
         )
     finally:
-        if container_command.env_file_descriptor is not None:
-            os.close(container_command.env_file_descriptor)
+        for descriptor in container_command.pass_fds:
+            os.close(descriptor)
 
 
 def run_command_in_container(
@@ -1115,3 +1125,188 @@ def test_the_container_shows_its_labels_network_working_directory_and_create_com
     create_command = inspection["Config"]["CreateCommand"]
     assert {"--rm", "--init", "--userns=keep-id"} <= set(create_command)
     assert find_flag_value(create_command, "--pull") == "never"
+
+
+# The system call 250 is keyctl on x86_64, and the probe asks for the ID of its own session keyring.
+KEYCTL_PROBE = (
+    "perl -e '$! = 0; my $id = syscall(250, 0, -3, 0);"
+    ' print $id == -1 ? "refused errno=" . ($! + 0) : "allowed", "\\n"\''
+)
+
+
+@pytest.mark.parametrize("access", [["nested"], []], ids=["unmask-proc", "no-container-setting"])
+def test_the_container_of_a_command_node_run_refuses_keyctl(
+    project: Path, home: Path, access: list[str]
+) -> None:
+    write_user_configuration(home, "podman", {"containers": {"nested": {"unmask_proc": True}}})
+
+    completed_process = run_command_in_container(
+        load_user_configuration(project), access, KEYCTL_PROBE, project, project / RUN_STATE_DIR
+    )
+
+    assert completed_process.returncode == 0
+    assert completed_process.stdout == "refused errno=38\n"
+    assert completed_process.stderr == ""
+
+
+def build_default_profile_with_eperm_as_default_error() -> dict[str, object]:
+    """Return the default seccomp profile of podman with EPERM as the error of its default action."""
+    completed_process = subprocess.run(
+        ["podman", "info", "--format", "{{.Host.Security.SECCOMPProfilePath}}"],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    default_profile = json.loads(Path(completed_process.stdout.strip()).read_text())
+    return {**default_profile, "defaultErrno": "EPERM", "defaultErrnoRet": 1}
+
+
+@pytest.mark.parametrize(
+    "build_default_profile",
+    [
+        pytest.param(build_default_profile_with_eperm_as_default_error, id="eperm"),
+        pytest.param(lambda: {"defaultAction": "SCMP_ACT_ALLOW"}, id="allow"),
+    ],
+)
+def test_keyctl_fails_with_enosys_in_a_container_for_each_default_action_of_the_default_seccomp_profile(  # noqa: E501
+    project: Path,
+    home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    build_default_profile: Callable[[], dict[str, object]],
+) -> None:
+    profile_path = tmp_path / "default-seccomp.json"
+    profile_path.write_text(json.dumps(build_default_profile()))
+    set_default_seccomp_profile(tmp_path, monkeypatch, profile_path)
+    write_user_configuration(home, "podman")
+
+    completed_process = run_command_in_container(
+        load_user_configuration(project), [], KEYCTL_PROBE, project, project / RUN_STATE_DIR
+    )
+
+    assert completed_process.returncode == 0
+    assert completed_process.stdout == "refused errno=38\n"
+    assert completed_process.stderr == ""
+
+
+# The system calls 95 and 139 are umask and sysfs on x86_64.
+UMASK_AND_SYSFS_PROBE = (
+    """perl -e 'for (["umask", 95, 18], ["sysfs", 139, 3]) {"""
+    """ my ($name, $number, $argument) = @$_; $! = 0;"""
+    """ print syscall($number, $argument) == -1"""
+    """ ? "$name errno=" . ($! + 0) : "$name allowed", "\\n" }'"""
+)
+
+
+def test_the_container_of_a_command_node_run_follows_the_default_seccomp_profile_for_the_other_system_calls(  # noqa: E501
+    project: Path, home: Path
+) -> None:
+    write_user_configuration(home, "podman")
+
+    node_run_process = run_command_in_container(
+        load_user_configuration(project),
+        [],
+        UMASK_AND_SYSFS_PROBE,
+        project,
+        project / RUN_STATE_DIR,
+    )
+    process_without_seccomp_option = subprocess.run(
+        [
+            *("podman", "run", "--rm", "--pull", "never", "--network", "none", PODMAN_IMAGE),
+            *shlex.split(UMASK_AND_SYSFS_PROBE),
+        ],
+        capture_output=True,
+        text=True,
+    )
+
+    for completed_process in (node_run_process, process_without_seccomp_option):
+        assert completed_process.returncode == 0, completed_process.stderr
+        assert completed_process.stdout == "umask allowed\nsysfs errno=1\n"
+        assert completed_process.stderr == ""
+
+
+@pytest.fixture
+def podman_volume_directory(podman_image_store: None) -> Iterator[Path]:
+    """Create a podman volume with a random name, yield its mount point, and remove the volume."""
+    volume_name = f"workgraph-test-{secrets.token_hex(8)}"
+    subprocess.run(["podman", "volume", "create", volume_name], check=True, capture_output=True)
+    completed_process = subprocess.run(
+        ["podman", "volume", "inspect", "--format", "{{.Mountpoint}}", volume_name],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    yield Path(completed_process.stdout.strip())
+    subprocess.run(
+        ["podman", "volume", "rm", "--force", volume_name], check=True, capture_output=True
+    )
+
+
+@pytest.mark.parametrize(
+    ("nested_command", "expected_output"),
+    [
+        pytest.param("echo nested-container-ran", "nested-container-ran\n", id="echo"),
+        pytest.param(KEYCTL_PROBE, "refused errno=38\n", id="keyctl"),
+    ],
+)
+def test_a_command_node_run_with_the_nested_podman_access_starts_a_nested_container_without_keyctl(
+    project: Path,
+    home: Path,
+    podman_volume_directory: Path,
+    nested_command: str,
+    expected_output: str,
+) -> None:
+    image_inspection = subprocess.run(
+        [
+            *("podman", "image", "inspect", "--format", "{{.GraphDriver.Data.UpperDir}}"),
+            PODMAN_IMAGE,
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    # The upper directory of the image is `<image store>/overlay/<layer>/diff`.
+    image_store = Path(image_inspection.stdout.strip()).parents[2]
+    write_user_configuration(
+        home,
+        "podman",
+        {
+            "mounts": {
+                "usr": {"source": "/usr", "mode": "ro"},
+                "dev-tun": {"source": "/dev/net/tun", "mode": "rw"},
+                "etc-containers": {"source": "/etc/containers", "mode": "ro"},
+                "host-image-store": {
+                    "source": str(image_store),
+                    "destination": "/var/lib/host-containers-storage",
+                    "mode": "ro",
+                },
+                "nested-podman-config": {
+                    "source": str(NESTED_PODMAN_DIRECTORY),
+                    "destination": "~/.config/containers",
+                    "mode": "ro",
+                },
+            },
+            "containers": {"nested": {"unmask_proc": True}},
+            "groups": {
+                "podman": [
+                    "nested",
+                    "dev-tun",
+                    "etc-containers",
+                    "host-image-store",
+                    "nested-podman-config",
+                ]
+            },
+        },
+    )
+
+    # The storage of the nested container lies in the home directory of the node run, in the volume.
+    completed_process = run_command_in_container(
+        load_user_configuration(project),
+        ["usr", "podman"],
+        f"podman run --rm --pull never --network none {PODMAN_IMAGE} {nested_command}",
+        project,
+        podman_volume_directory / "run-state",
+    )
+
+    assert completed_process.returncode == 0, completed_process.stderr
+    assert completed_process.stdout == expected_output

@@ -8,12 +8,18 @@ import sys
 from collections.abc import Callable
 from dataclasses import astuple, replace
 from pathlib import Path
+from typing import cast
 
 import pytest
 
 from tests.util.git_repositories import add_linked_worktree, commit_index, init_repository
 from tests.util.paths import RUN_STATE_DIR
-from tests.util.podman import build_podman_only_path
+from tests.util.podman import (
+    build_podman_only_path,
+    install_failing_podman,
+    install_podman_with_info_output,
+    set_default_seccomp_profile,
+)
 from tests.util.workflow_files import (
     write_and_load_workflow,
     write_script,
@@ -28,6 +34,7 @@ from workgraph.sandboxing.sandboxing import (
     create_env_file,
     create_home_directory,
     create_read_only_path_mount_points,
+    create_seccomp_profile_file,
     find_home_mount_source,
     is_proc_unmasked,
     list_container_mounts,
@@ -77,7 +84,8 @@ def resolve_user_configuration(
 ) -> UserConfiguration:
     """Run the start check of a command node with the access and return the resolved configuration.
 
-    The configuration holds the resolved mounts and the resolved variable entries of the check.
+    The configuration holds the resolved mounts, the resolved variable entries, and the seccomp
+    profile of the check.
     """
     workflow = write_and_load_workflow(
         project, "command_with_access", {"nodes.check.access": access}, workflow_name=WORKFLOW_NAME
@@ -93,6 +101,7 @@ def resolve_user_configuration(
         user_configuration,
         mounts=start_check_result.resolved_mounts,
         resolved_variables=start_check_result.resolved_variables,
+        seccomp_profile=start_check_result.seccomp_profile,
     )
 
 
@@ -113,6 +122,170 @@ def test_a_missing_image_fails_the_start_check(project: Path) -> None:
         "image localhost/workgraph-no-such-image is not present; "
         "pull it with podman pull localhost/workgraph-no-such-image"
     )
+
+
+@pytest.mark.parametrize(
+    ("default_profile", "expected_profile"),
+    [
+        pytest.param(
+            """{
+              "defaultAction": "SCMP_ACT_ERRNO",
+              "defaultErrnoRet": 38,
+              "syscalls": [
+                {
+                  "names": ["ioctl", "keyctl", "kill"],
+                  "action": "SCMP_ACT_ALLOW",
+                  "args": [{"index": 0, "value": 1, "op": "SCMP_CMP_EQ"}],
+                  "includes": {"arches": ["amd64"]},
+                  "excludes": {"caps": ["CAP_SYS_ADMIN"]},
+                  "errnoRet": 1
+                },
+                {"names": ["keyctl"], "action": "SCMP_ACT_ALLOW"},
+                {"name": "keyctl", "action": "SCMP_ACT_ALLOW"},
+                {"name": "read", "action": "SCMP_ACT_ALLOW"},
+                {"names": ["sysfs", "umask"], "action": "SCMP_ACT_ERRNO", "errnoRet": 1}
+              ],
+              "archMap": [{"architecture": "SCMP_ARCH_X86_64"}]
+            }""",
+            """{
+              "defaultAction": "SCMP_ACT_ERRNO",
+              "defaultErrnoRet": 38,
+              "syscalls": [
+                {
+                  "names": ["ioctl", "kill"],
+                  "action": "SCMP_ACT_ALLOW",
+                  "args": [{"index": 0, "value": 1, "op": "SCMP_CMP_EQ"}],
+                  "includes": {"arches": ["amd64"]},
+                  "excludes": {"caps": ["CAP_SYS_ADMIN"]},
+                  "errnoRet": 1
+                },
+                {"name": "read", "action": "SCMP_ACT_ALLOW"},
+                {"names": ["sysfs", "umask"], "action": "SCMP_ACT_ERRNO", "errnoRet": 1},
+                {"names": ["keyctl"], "action": "SCMP_ACT_ERRNO", "errnoRet": 38}
+              ],
+              "archMap": [{"architecture": "SCMP_ARCH_X86_64"}]
+            }""",
+            id="rules-with-keyctl",
+        ),
+        pytest.param(
+            '{"defaultAction": "SCMP_ACT_ALLOW"}',
+            """{
+              "defaultAction": "SCMP_ACT_ALLOW",
+              "syscalls": [{"names": ["keyctl"], "action": "SCMP_ACT_ERRNO", "errnoRet": 38}]
+            }""",
+            id="no-syscalls",
+        ),
+    ],
+)
+def test_the_start_check_gives_keyctl_one_refusing_rule_and_keeps_the_rest_of_the_default_seccomp_profile(  # noqa: E501
+    project: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    default_profile: str,
+    expected_profile: str,
+) -> None:
+    profile_path = tmp_path / "default-seccomp.json"
+    profile_path.write_text(default_profile)
+    set_default_seccomp_profile(tmp_path, monkeypatch, profile_path)
+
+    user_configuration = resolve_user_configuration(project, build_user_configuration({}), [])
+
+    # The list of pairs of each object keeps the order of its keys in the comparison.
+    assert json.loads(
+        cast(str, user_configuration.seccomp_profile), object_pairs_hook=list
+    ) == json.loads(expected_profile, object_pairs_hook=list)
+
+
+def test_a_failing_podman_info_fails_the_start_check(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    install_failing_podman(tmp_path, monkeypatch, "info")
+
+    with pytest.raises(SandboxingError) as error:
+        resolve_user_configuration(project, build_user_configuration({}), [])
+
+    assert str(error.value) == (
+        "cannot find the default seccomp profile: podman info exited with code 125"
+    )
+
+
+@pytest.mark.parametrize("info_output", ["", "unconfined"], ids=["empty-path", "unconfined"])
+def test_the_start_check_fails_for_an_empty_profile_path_or_unconfined_from_podman_info(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, info_output: str
+) -> None:
+    install_podman_with_info_output(tmp_path, monkeypatch, info_output)
+
+    with pytest.raises(SandboxingError) as error:
+        resolve_user_configuration(project, build_user_configuration({}), [])
+
+    assert str(error.value) == (
+        "podman has no default seccomp profile file; "
+        "set seccomp_profile in containers.conf to a profile file"
+    )
+
+
+@pytest.mark.parametrize(
+    ("profile_bytes", "reason"),
+    [
+        pytest.param(None, "No such file or directory", id="missing-file"),
+        pytest.param(b"defaultAction", "not a JSON object", id="no-json"),
+        pytest.param(b"\x80", "not a JSON object", id="no-unicode"),
+        pytest.param(b"[]", "not a JSON object", id="json-list"),
+    ],
+)
+def test_a_default_seccomp_profile_that_is_no_readable_json_object_fails_the_start_check(
+    project: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    profile_bytes: bytes | None,
+    reason: str,
+) -> None:
+    profile_path = tmp_path / "default-seccomp.json"
+    if profile_bytes is not None:
+        profile_path.write_bytes(profile_bytes)
+    set_default_seccomp_profile(tmp_path, monkeypatch, profile_path)
+
+    with pytest.raises(SandboxingError) as error:
+        resolve_user_configuration(project, build_user_configuration({}), [])
+
+    assert str(error.value) == f"cannot read the default seccomp profile {profile_path}: {reason}"
+
+
+@pytest.mark.parametrize(
+    ("image", "access", "message"),
+    [
+        pytest.param(
+            "localhost/workgraph-no-such-image",
+            [],
+            "image localhost/workgraph-no-such-image is not present; "
+            "pull it with podman pull localhost/workgraph-no-such-image",
+            id="missing-image",
+        ),
+        pytest.param(
+            "docker.io/library/debian:bookworm-slim",
+            ["ghost"],
+            "cannot read the default seccomp profile {profile_path}: No such file or directory",
+            id="access-name-in-no-catalog-table",
+        ),
+    ],
+)
+def test_the_seccomp_profile_check_runs_after_the_image_check_and_before_the_access_check(
+    project: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    image: str,
+    access: list[str],
+    message: str,
+) -> None:
+    profile_path = tmp_path / "missing-seccomp.json"
+    set_default_seccomp_profile(tmp_path, monkeypatch, profile_path)
+
+    with pytest.raises(SandboxingError) as error:
+        resolve_user_configuration(
+            project, replace(build_user_configuration({}), podman_image=image), access
+        )
+
+    assert str(error.value) == message.format(profile_path=profile_path)
 
 
 def test_an_access_name_in_no_catalog_table_fails(project: Path) -> None:
@@ -1068,9 +1241,9 @@ def test_is_proc_unmasked_holds_when_a_container_setting_of_the_expanded_access_
 @pytest.mark.parametrize(
     ("selinux", "unmask_proc", "expected_options"),
     [
-        ("confined", False, []),
-        ("confined", True, ["unmask=/proc/*"]),
-        ("disabled", True, ["label=disable", "unmask=/proc/*"]),
+        ("confined", False, ["seccomp=/dev/fd/9"]),
+        ("confined", True, ["seccomp=/dev/fd/9", "unmask=/proc/*"]),
+        ("disabled", True, ["seccomp=/dev/fd/9", "label=disable", "unmask=/proc/*"]),
     ],
     ids=["masked", "unmasked", "unmasked-with-selinux-disabled"],
 )
@@ -1096,6 +1269,7 @@ def test_build_podman_argv_passes_the_security_options_before_the_network(
         unmask_proc=unmask_proc,
         hooks_directory=None,
         pinned_addresses={},
+        seccomp_profile_descriptor=9,
     )
 
     security_options = [
@@ -1177,6 +1351,7 @@ def test_build_podman_argv_quotes_a_mount_field_that_holds_a_comma_or_a_double_q
         unmask_proc=False,
         hooks_directory=None,
         pinned_addresses={},
+        seccomp_profile_descriptor=9,
     )
 
     assert [argv[index + 1] for index, argument in enumerate(argv) if argument == "--mount"] == [
@@ -2818,6 +2993,16 @@ def test_list_entry_variables_maps_the_variables_of_the_expanded_access_in_acces
     ]
 
 
+def test_create_seccomp_profile_file_writes_the_profile_to_a_memfd() -> None:
+    descriptor = create_seccomp_profile_file('{"defaultAction": "SCMP_ACT_ALLOW"}')
+
+    try:
+        assert os.readlink(f"/proc/self/fd/{descriptor}").startswith("/memfd:")
+        assert os.pread(descriptor, 4096, 0) == b'{"defaultAction": "SCMP_ACT_ALLOW"}'
+    finally:
+        os.close(descriptor)
+
+
 def test_create_env_file_writes_one_line_per_entry_variable_to_a_memfd() -> None:
     descriptor = create_env_file(
         {"WG_FIRST": ' lead=#"quoted" trail ', "WG_EMPTY": "", "PATH": "/marker/bin"}
@@ -2903,6 +3088,7 @@ def test_list_container_mounts_puts_the_prepared_directory_then_its_bound_entrie
         unmask_proc=False,
         hooks_directory=None,
         pinned_addresses={},
+        seccomp_profile_descriptor=9,
     )
 
     prepared_mode = ",ro=true" if read_only else ""
@@ -2988,6 +3174,7 @@ def test_build_podman_argv_passes_the_network_and_the_proxy_variables_after_the_
         unmask_proc=False,
         hooks_directory=None,
         pinned_addresses={},
+        seccomp_profile_descriptor=9,
     )
 
     assert [argv[index + 1] for index, argument in enumerate(argv) if argument == "--network"] == [
@@ -3024,6 +3211,7 @@ def test_build_podman_argv_passes_the_harness_variables_after_the_proxy_variable
         unmask_proc=False,
         hooks_directory=None,
         pinned_addresses={},
+        seccomp_profile_descriptor=9,
     )
 
     assert [argv[index + 1] for index, argument in enumerate(argv) if argument == "--env"] == [
@@ -3095,6 +3283,7 @@ def test_build_podman_argv_passes_the_entry_variables_through_the_env_file_after
         unmask_proc=False,
         hooks_directory=None,
         pinned_addresses={},
+        seccomp_profile_descriptor=9,
     )
 
     assert [
@@ -3150,6 +3339,7 @@ def test_build_podman_argv_passes_the_hooks_directory_before_run_and_one_add_hos
         unmask_proc=False,
         hooks_directory=hooks_directory,
         pinned_addresses=pinned_addresses,
+        seccomp_profile_descriptor=9,
     )
 
     assert argv == [
@@ -3167,6 +3357,8 @@ def test_build_podman_argv_passes_the_hooks_directory_before_run_and_one_add_hos
         "workgraph.directory=/work",
         "--label",
         "workgraph.node-run=node#1",
+        "--security-opt",
+        "seccomp=/dev/fd/9",
         "--network",
         "pasta:--splice-only,-T,4567",
         "--http-proxy=false",
@@ -3202,6 +3394,7 @@ def test_build_podman_argv_passes_interactive_after_init() -> None:
         unmask_proc=False,
         hooks_directory=None,
         pinned_addresses={},
+        seccomp_profile_descriptor=9,
     )
 
     assert argv == [
@@ -3219,6 +3412,8 @@ def test_build_podman_argv_passes_interactive_after_init() -> None:
         "workgraph.directory=/work",
         "--label",
         "workgraph.node-run=node#1",
+        "--security-opt",
+        "seccomp=/dev/fd/9",
         "--network",
         "none",
         "--http-proxy=false",
@@ -3487,6 +3682,7 @@ def test_list_container_mounts_puts_the_ancestors_and_the_read_only_paths_of_a_m
         unmask_proc=False,
         hooks_directory=None,
         pinned_addresses={},
+        seccomp_profile_descriptor=9,
     )
 
     assert [argv[index + 1] for index, argument in enumerate(argv) if argument == "--mount"] == [

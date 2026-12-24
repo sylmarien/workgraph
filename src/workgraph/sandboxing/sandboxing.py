@@ -1,5 +1,6 @@
 """Sandboxing with podman: the start check of a run and the container of a node run."""
 
+import errno
 import glob
 import json
 import os
@@ -11,7 +12,7 @@ from collections.abc import Iterable
 from contextlib import suppress
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import NamedTuple, cast
+from typing import Any, NamedTuple, cast
 
 from workgraph.git import read_git_output, read_run_git_directory
 from workgraph.harness.harness import find_harness, resolve_default_home
@@ -115,13 +116,14 @@ class LeftoverContainer(NamedTuple):
 
 
 class _StartCheckResult(NamedTuple):
-    """The mounts, the harness commands, and the variable entries of the start check.
+    """The mounts, the harness commands, the variable entries, and the seccomp profile of the start check.
 
     The mounts are keyed by catalog name. The skipped mounts are the optional mounts with a
     missing source, as the configuration files built them, in the order the check first meets
     them. The resolved harness commands are keyed by the harness that an agent node uses. Each
     holds the real path of the executable, then the leading arguments of the harness command. The
-    resolved variables are keyed by catalog name.
+    resolved variables are keyed by catalog name. The seccomp profile is the JSON text of the
+    profile of the containers of the node runs.
     """
 
     resolved_mounts: dict[str, Mount]
@@ -129,6 +131,7 @@ class _StartCheckResult(NamedTuple):
     resolved_harness_commands: dict[str, list[str]]
     resolved_variables: dict[str, ResolvedVariableEntry]
     skipped_variables: list[SkippedVariable]
+    seccomp_profile: str
 
 
 def check_podman_on_path() -> None:
@@ -137,19 +140,35 @@ def check_podman_on_path() -> None:
         raise SandboxingError('sandboxing "podman" needs podman on PATH')
 
 
-def _run_podman_quietly(*podman_arguments: str, env: dict[str, str] | None = None) -> int:
-    """Run podman in env with the arguments, with no stdin and no output, and return its exit code.
+def _run_podman(
+    *podman_arguments: str, env: dict[str, str] | None = None
+) -> subprocess.CompletedProcess[bytes]:
+    """Run podman in env with the arguments, with no stdin, and capture its stdout.
 
-    env defaults to workgraph's environment.
+    env defaults to workgraph's environment. It discards the stderr of podman.
     """
     return subprocess.run(
         ["podman", *podman_arguments],
         check=False,
         env=env,
         stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
-    ).returncode
+    )
+
+
+def _run_checked_podman(failure: str, *podman_arguments: str) -> bytes:
+    """Run podman with the arguments and return its stdout.
+
+    Raise SandboxingError `<failure>: podman <first argument> exited with code <code>` when podman
+    exits non-zero.
+    """
+    completed_process = _run_podman(*podman_arguments)
+    if completed_process.returncode != 0:
+        raise SandboxingError(
+            f"{failure}: podman {podman_arguments[0]} exited with code {completed_process.returncode}"
+        )
+    return completed_process.stdout
 
 
 def remove_container(container_name: str, env: dict[str, str] | None) -> None:
@@ -158,7 +177,7 @@ def remove_container(container_name: str, env: dict[str, str] | None) -> None:
     env is the environment of the podman run process, so the removal reaches the same podman and store.
     """
     with suppress(OSError):
-        _run_podman_quietly("rm", "-f", "-t0", container_name, env=env)
+        _run_podman("rm", "-f", "-t0", container_name, env=env)
 
 
 def remove_leftover_containers(target_directory: str) -> list[LeftoverContainer]:
@@ -167,36 +186,27 @@ def remove_leftover_containers(target_directory: str) -> list[LeftoverContainer]
     Raise SandboxingError when podman ps exits non-zero, and at the first podman rm that exits
     non-zero, which removes no further container.
     """
-    listing = subprocess.run(
-        [
-            "podman",
-            "ps",
-            "--all",
-            "--filter",
-            f"label=workgraph.directory={target_directory}",
-            "--format",
-            "json",
-        ],
-        check=False,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
+    listing = _run_checked_podman(
+        "cannot list leftover containers",
+        "ps",
+        "--all",
+        "--filter",
+        f"label=workgraph.directory={target_directory}",
+        "--format",
+        "json",
     )
-    if listing.returncode != 0:
-        raise SandboxingError(
-            f"cannot list leftover containers: podman ps exited with code {listing.returncode}"
-        )
     leftover_containers = [
         LeftoverContainer(entry["Names"][0], entry["Labels"].get("workgraph.node-run"))
-        for entry in json.loads(listing.stdout)
+        for entry in json.loads(listing)
     ]
     for leftover_container in leftover_containers:
-        removal_exit_code = _run_podman_quietly("rm", "-f", "-t0", leftover_container.name)
-        if removal_exit_code != 0:
-            raise SandboxingError(
-                f"cannot remove leftover container {leftover_container.name}: "
-                f"podman rm exited with code {removal_exit_code}"
-            )
+        _run_checked_podman(
+            f"cannot remove leftover container {leftover_container.name}",
+            "rm",
+            "-f",
+            "-t0",
+            leftover_container.name,
+        )
     return leftover_containers
 
 
@@ -207,17 +217,73 @@ def run_start_check(
     target_directory: str,
     run_state_directory: str,
 ) -> _StartCheckResult:
-    """Raise SandboxingError unless the podman image exists and the access of every node can mount.
+    """Raise SandboxingError unless the image exists, the profile builds, and every access can mount.
 
     It returns the resolved mounts, the skipped mounts, the resolved harness commands, the resolved
-    variable entries, and the skipped variables.
+    variable entries, the skipped variables, and the seccomp profile of the node runs.
     """
     image = cast(str, user_configuration.podman_image)
-    if _run_podman_quietly("image", "exists", image) != 0:
+    if _run_podman("image", "exists", image).returncode != 0:
         raise SandboxingError(f"image {image} is not present; pull it with podman pull {image}")
     return _check_node_access(
-        workflow_name, workflow, user_configuration, target_directory, run_state_directory
+        workflow_name,
+        workflow,
+        user_configuration,
+        target_directory,
+        run_state_directory,
+        _build_seccomp_profile(),
     )
+
+
+def _find_default_seccomp_profile_path() -> str:
+    """Return the path of the default seccomp profile that `podman info` names."""
+    podman_info_output = _run_checked_podman(
+        "cannot find the default seccomp profile",
+        "info",
+        "--format",
+        "{{.Host.Security.SECCOMPProfilePath}}",
+    )
+    profile_path = os.fsdecode(podman_info_output.removesuffix(b"\n"))
+    if profile_path in ("", "unconfined"):
+        raise SandboxingError(
+            "podman has no default seccomp profile file; "
+            "set seccomp_profile in containers.conf to a profile file"
+        )
+    return profile_path
+
+
+def _build_seccomp_profile() -> str:
+    """Return the default seccomp profile of podman with one rule that refuses keyctl with ENOSYS."""
+    profile_path = _find_default_seccomp_profile_path()
+    unreadable_message = f"cannot read the default seccomp profile {profile_path}: "
+    try:
+        profile = json.loads(Path(profile_path).read_bytes())
+    except OSError as error:
+        raise SandboxingError(f"{unreadable_message}{error.strerror}") from error
+    except ValueError:
+        profile = None
+    if not isinstance(profile, dict):
+        raise SandboxingError(f"{unreadable_message}not a JSON object")
+    profile["syscalls"] = [
+        *_remove_keyctl_from_rules(profile.get("syscalls", [])),
+        {"names": ["keyctl"], "action": "SCMP_ACT_ERRNO", "errnoRet": errno.ENOSYS},
+    ]
+    return json.dumps(profile)
+
+
+def _remove_keyctl_from_rules(syscall_rules: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Return the rules without keyctl, and without a rule that names no other system call."""
+    kept_rules = []
+    for rule in syscall_rules:
+        if rule.get("name") == "keyctl":
+            continue
+        if "keyctl" in rule.get("names", []):
+            other_names = [name for name in rule["names"] if name != "keyctl"]
+            if not other_names:
+                continue
+            rule = {**rule, "names": other_names}
+        kept_rules.append(rule)
+    return kept_rules
 
 
 def _check_node_access(
@@ -226,13 +292,14 @@ def _check_node_access(
     user_configuration: UserConfiguration,
     target_directory: str,
     run_state_directory: str,
+    seccomp_profile: str,
 ) -> _StartCheckResult:
     """Raise SandboxingError unless the access of every agent node, command node, and script node can mount.
 
     It expands the groups of each access, visits the nodes in file order and the names of each
     expanded access in list order. It returns the resolved mounts and the skipped mounts of those
     nodes, the resolved harness command of each harness that an agent node uses, and the resolved
-    variable entries of those nodes.
+    variable entries of those nodes. The result also holds the seccomp profile.
     """
     run_git_sources = _resolve_run_git_sources(target_directory)
     resolved_mounts: dict[str, Mount] = {}
@@ -285,6 +352,7 @@ def _check_node_access(
         resolved_harness_commands,
         resolved_variables,
         skipped_variables,
+        seccomp_profile,
     )
 
 
@@ -778,13 +846,23 @@ def create_env_file(entry_variables: dict[str, str]) -> int | None:
     """
     if not entry_variables:
         return None
-    descriptor = os.memfd_create("workgraph-env-file")
-    os.write(
-        descriptor,
+    return _create_memfd_file(
+        "workgraph-env-file",
         b"".join(
             os.fsencode(f"{variable}={value}\n") for variable, value in entry_variables.items()
         ),
     )
+
+
+def create_seccomp_profile_file(seccomp_profile: str) -> int:
+    """Write the seccomp profile to a memfd and return its descriptor."""
+    return _create_memfd_file("workgraph-seccomp-profile", seccomp_profile.encode())
+
+
+def _create_memfd_file(name: str, content: bytes) -> int:
+    """Write the content to a new memfd with the name and return its descriptor."""
+    descriptor = os.memfd_create(name)
+    os.write(descriptor, content)
     return descriptor
 
 
@@ -1006,6 +1084,7 @@ def build_podman_argv(
     unmask_proc: bool,
     hooks_directory: str | None,
     pinned_addresses: dict[str, str],
+    seccomp_profile_descriptor: int,
 ) -> list[str]:
     """Return the podman run command that runs command_argv in a container with the mounts.
 
@@ -1024,6 +1103,8 @@ def build_podman_argv(
     the entry variables, after the --env options unless env_file_descriptor is None.
     unmask_proc removes the masks and the read-only paths of /proc, so the container can run
     containers of its own.
+    It passes --security-opt seccomp=/dev/fd/<seccomp_profile_descriptor>, which holds the seccomp
+    profile, before the other security options.
     """
     return [
         "podman",
@@ -1041,6 +1122,8 @@ def build_podman_argv(
         f"workgraph.directory={target_directory}",
         "--label",
         f"workgraph.node-run={node_run_name}",
+        "--security-opt",
+        f"seccomp=/dev/fd/{seccomp_profile_descriptor}",
         *(
             ["--security-opt", "label=disable"]
             if user_configuration.podman_selinux == "disabled"

@@ -28,6 +28,7 @@ from tests.util.journal_events import (
     write_state,
 )
 from tests.util.paths import LOCK_FILE, RUN_STATE_DIR, STATE_FILE
+from tests.util.podman import install_failing_podman
 from tests.util.processes import mask_durations
 from tests.util.recorded_journals import (
     AT_CHECKS_2_EVENTS,
@@ -1271,6 +1272,45 @@ def test_run_with_podman_sandboxing_needs_podman_on_path(
     captured = capsys.readouterr()
     assert captured.out == ""
     assert captured.err == 'sandboxing "podman" needs podman on PATH\n'
+
+
+def test_run_with_a_failed_start_check_keeps_the_run_state_and_the_run_records(
+    minimal_project: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    podman_image_store: None,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    write_user_configuration(minimal_project, "podman")
+    write_previous_run(minimal_project, "minimal", "END")
+    install_failing_podman(tmp_path, monkeypatch, "info")
+    entries_before_run = read_run_state_and_run_records_bytes()
+    assert main(["run", "minimal", "input"]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == (
+        "cannot find the default seccomp profile: podman info exited with code 125\n"
+    )
+    assert read_run_state_and_run_records_bytes() == entries_before_run
+
+
+def test_resume_with_a_failed_start_check_keeps_the_run_state_and_the_run_records(
+    stopped_project: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    podman_image_store: None,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    write_user_configuration(stopped_project, "podman")
+    install_failing_podman(tmp_path, monkeypatch, "info")
+    entries_before_resume = read_run_state_and_run_records_bytes()
+    assert main(["resume"]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == (
+        "cannot find the default seccomp profile: podman info exited with code 125\n"
+    )
+    assert read_run_state_and_run_records_bytes() == entries_before_resume
 
 
 def test_run_with_an_invalid_configuration_file_exits_with_an_error(

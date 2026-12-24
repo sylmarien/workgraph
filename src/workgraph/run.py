@@ -55,6 +55,7 @@ from workgraph.sandboxing.sandboxing import (
     create_env_file,
     create_home_directory,
     create_read_only_path_mount_points,
+    create_seccomp_profile_file,
     find_home_mount_source,
     is_proc_unmasked,
     list_container_mounts,
@@ -365,8 +366,9 @@ def _check_start_when_sandboxed(
 ) -> tuple[UserConfiguration, dict[str, Mount], list[SkippedVariable]]:
     """Run the start check when the configuration files select podman.
 
-    It returns the merged configuration with the resolved mounts, the resolved variable entries, and
-    the resolved harness commands of the start check, the skipped mounts, and the skipped variables.
+    It returns the merged configuration with the resolved mounts, the resolved variable entries, the
+    resolved harness commands, and the seccomp profile of the start check, the skipped mounts, and the
+    skipped variables.
     With sandboxing "none", it returns the merged configuration as given, no skipped mount, and no
     skipped variable.
     """
@@ -384,6 +386,7 @@ def _check_start_when_sandboxed(
             user_configuration,
             mounts=start_check_result.resolved_mounts,
             resolved_variables=start_check_result.resolved_variables,
+            seccomp_profile=start_check_result.seccomp_profile,
             harness_commands={
                 **user_configuration.harness_commands,
                 **start_check_result.resolved_harness_commands,
@@ -1872,6 +1875,7 @@ def _spawn_in_container(
     A command text splits with shlex.split. The container reads the prompt on stdin when
     _spawn_in_container receives one. The container mounts the harness written paths, the files
     the harness wrote for the spawn, read-only. The container receives the harness variables.
+    podman reads the seccomp profile of the container from a memfd of the spawn.
     A node run with hosts and no open rule gets the network of
     _start_network_of_node_run_with_hosts, and the harness name selects its proxy variables.
     podman runs the network hook of the hook directory, and the container finds the pinned address
@@ -1926,6 +1930,9 @@ def _spawn_in_container(
                 hooks_directory = str(hook_directory)
             create_home_directory(home_directory, container_mounts)
             env_file_descriptor = create_env_file(entry_variables)
+            seccomp_profile_descriptor = create_seccomp_profile_file(
+                cast(str, run_context.user_configuration.seccomp_profile)
+            )
             podman_argv = build_podman_argv(
                 container_name,
                 node_run_name,
@@ -1945,6 +1952,7 @@ def _spawn_in_container(
                 unmask_proc=is_proc_unmasked(run_context.user_configuration, access),
                 hooks_directory=hooks_directory,
                 pinned_addresses=pinned_addresses,
+                seccomp_profile_descriptor=seccomp_profile_descriptor,
             )
             return _spawn(
                 run_context,
@@ -1954,7 +1962,10 @@ def _spawn_in_container(
                 {**env, **home_variables, **proxy_variables, **harness_variables},
                 prompt,
                 container_name,
-                pass_fds=() if env_file_descriptor is None else (env_file_descriptor,),
+                pass_fds=(
+                    seccomp_profile_descriptor,
+                    *([] if env_file_descriptor is None else [env_file_descriptor]),
+                ),
             )
     finally:
         shutil.rmtree(home_directory, ignore_errors=True)
