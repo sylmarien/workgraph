@@ -3529,6 +3529,23 @@ def test_find_home_mount_source_reaches_a_home_mount_through_a_group() -> None:
     assert home_mount_source == Path("/srv/claude-home")
 
 
+def test_find_home_mount_source_returns_none_for_an_access_without_a_home_mount_of_the_harness() -> (
+    None
+):
+    user_configuration = build_user_configuration(
+        {
+            "data": build_mount(Path("/srv/data")),
+            "codex-home": Mount(
+                "/srv/codex-home", "/home/agent/.codex", read_only=False, home="codex"
+            ),
+        }
+    )
+
+    home_mount_source = find_home_mount_source(user_configuration, ["data", "codex-home"], "claude")
+
+    assert home_mount_source is None
+
+
 def test_create_home_directory_creates_nothing_when_a_mount_is_at_the_home_path(
     tmp_path: Path, home: Path
 ) -> None:

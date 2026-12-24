@@ -12,6 +12,8 @@ from rich.text import Text
 
 from workgraph.harness.harness import (
     AgentInvocation,
+    FileArgument,
+    InteractiveInvocation,
     NodeFailure,
     iter_jsonl_events,
     read_last_value,
@@ -115,6 +117,29 @@ def build_argv(invocation: AgentInvocation) -> Iterator[list[str]]:
         # The prompt `-` makes Codex read the prompt from stdin.
         "-",
     ]
+
+
+def build_interactive_arguments(invocation: InteractiveInvocation) -> list[str | FileArgument]:
+    """Write the developer instructions and return the arguments that resume the agent session."""
+    invocation.agent_prompt_path.write_text(
+        _format_toml_value(invocation.agent_definition["prompt"]), encoding="utf-8"
+    )
+    return [
+        "resume",
+        "--no-daemon",
+        "--model",
+        invocation.model,
+        "-c",
+        f"model_reasoning_effort={_format_toml_value(invocation.effort)}",
+        "-c",
+        FileArgument("developer_instructions=", invocation.agent_prompt_path),
+        invocation.session,
+    ]
+
+
+def build_interactive_home_variable(home: Path) -> tuple[str, str]:
+    """Return the variable and the value that make Codex read the harness home on the host."""
+    return HOME_VARIABLE, str(home)
 
 
 def _read_auth_mode(home_mount_source: Path | None) -> str:

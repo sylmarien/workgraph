@@ -330,6 +330,12 @@ _Avoid_: Crash
 **Resume**:
 Restarting a stopped run at the node where it stopped, from the run's saved state. Resuming a run parked at a gate node delivers a decision to the gate node instead of re-running it. Resuming a run parked at a steer node takes no decision and runs the sender again with the handoff that the sender received. A decision whose chosen target is `CONTINUE` enters the node that a budget transition routed the run away from. A resume at the target of a budget transition keeps the rules of that node run. A resume changes the limits, the variables, the visit counts, and the visit budgets of the run as its options state. A run at or past a limit resumes only when the resume raises the limit above the spent amount. After the budget stop of a visit budget, a run resumes only when the visit count is below the visit budget.
 
+**Take-over**:
+Opening the agent session of a stopped run in an interactive harness session that the human drives. The run stays stopped.
+
+**Hand-back**:
+The resume that follows a take-over.
+
 **Outcome**:
 One value from a node's closed set of possible results. An agent node declares its outcomes as outcome entries: a name, or a table with a name and a tone. A command node declares each outcome entry as a table with a name and an `exit`, and optionally a tone and a `handoff`. A map node and a gate node have fixed outcomes, and a steer node has none.
 _Avoid_: Result, status, exit state

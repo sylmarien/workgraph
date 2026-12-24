@@ -13,6 +13,7 @@ from tests.util.harness_output import (
     WINDOW_END,
     WINDOW_START,
     build_agent_invocation,
+    build_interactive_invocation,
     read_row_texts_and_styles,
 )
 from workgraph.harness import copilot
@@ -103,6 +104,33 @@ def test_a_fresh_copilot_argv_holds_the_arguments_of_workgraph_then_the_fresh_ar
     ]
     agent_file = tmp_path / "plan#1.agent" / ".github" / "agents" / "planner.agent.md"
     assert agent_file.read_text() == build_agent_file_text("Plans the work.")
+
+
+def test_the_interactive_copilot_arguments_resume_the_session_with_an_agent_file_without_the_outcome_instruction(
+    tmp_path: Path,
+) -> None:
+    agent_directory = tmp_path / "plan.take-over.copilot"
+    arguments = copilot.build_interactive_arguments(build_interactive_invocation(agent_directory))
+    assert arguments == [
+        "--add-dir",
+        str(agent_directory),
+        "--agent",
+        "planner",
+        "--model",
+        "opus",
+        "--reasoning-effort",
+        "high",
+        "--resume=session-1",
+    ]
+    agent_file = agent_directory / ".github" / "agents" / "planner.agent.md"
+    assert agent_file.read_text() == (
+        '---\nname: "planner"\ndescription: "Plans the work."\n---\nYou are the planner.\n'
+    )
+
+
+def test_the_interactive_home_variable_of_copilot_names_the_harness_home() -> None:
+    home_variable = copilot.build_interactive_home_variable(Path("/srv/copilot-home"))
+    assert home_variable == ("COPILOT_HOME", "/srv/copilot-home")
 
 
 def test_the_prompt_is_not_an_argument(tmp_path: Path) -> None:

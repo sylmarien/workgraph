@@ -3,6 +3,7 @@ denials, and the transcript, called without a run."""
 
 import json
 from functools import partial
+from pathlib import Path
 
 import pytest
 
@@ -15,13 +16,14 @@ from tests.util.harness_output import (
     WINDOW_START,
     build_agent_invocation,
     build_claude_session_event,
+    build_interactive_invocation,
     build_permission_denials_event,
     find_flag_value,
     read_row_texts_and_styles,
     read_transcript,
 )
 from workgraph.harness import claude
-from workgraph.harness.harness import AgentInvocation, NodeFailure
+from workgraph.harness.harness import AgentInvocation, FileArgument, NodeFailure
 
 build_invocation = partial(build_agent_invocation, model="opus", effort="high")
 
@@ -58,6 +60,33 @@ def test_a_fresh_claude_argv_holds_the_arguments_of_workgraph_then_the_fresh_arg
         "high",
         *arguments,
     ]
+
+
+def test_the_interactive_claude_arguments_resume_the_session_with_the_agents_json_of_a_file(
+    tmp_path: Path,
+) -> None:
+    agents_path = tmp_path / "plan.take-over.claude"
+    arguments = claude.build_interactive_arguments(build_interactive_invocation(agents_path))
+    assert arguments == [
+        "--agents",
+        FileArgument("", agents_path),
+        "--agent",
+        "planner",
+        "--model",
+        "opus",
+        "--effort",
+        "high",
+        "--resume",
+        "session-1",
+    ]
+    assert agents_path.read_text() == (
+        '{"planner": {"description": "Plans the work.", "prompt": "You are the planner."}}'
+    )
+
+
+def test_the_interactive_home_variable_of_claude_names_the_harness_home() -> None:
+    home_variable = claude.build_interactive_home_variable(Path("/srv/claude-home"))
+    assert home_variable == ("CLAUDE_CONFIG_DIR", "/srv/claude-home")
 
 
 @pytest.mark.parametrize("session", [None, "sess-1"], ids=["fresh", "resumed"])

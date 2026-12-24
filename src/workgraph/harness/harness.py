@@ -95,6 +95,27 @@ class AgentInvocation:
         }
 
 
+@dataclass(frozen=True)
+class InteractiveInvocation:
+    """What a harness needs to open an agent session in an interactive harness session."""
+
+    agent_name: str
+    agent_definition: dict[str, str]
+    model: str
+    effort: str
+    session: str
+    # The absolute path of the file of the agent prompt, which is the agent directory for Copilot.
+    agent_prompt_path: Path
+
+
+@dataclass(frozen=True)
+class FileArgument:
+    """An argument whose value is the prefix, then the content of the file."""
+
+    prefix: str
+    path: Path
+
+
 class Harness(Protocol):
     """What workgraph needs of a harness to run an agent node and render its output."""
 
@@ -116,6 +137,17 @@ class Harness(Protocol):
         The `-C . resume <session>` of a resumed Codex spawn and the last argument `-` of Codex
         follow the items.
         """
+
+    def build_interactive_arguments(
+        self, invocation: InteractiveInvocation
+    ) -> list[str | FileArgument]:
+        """Write the file of the agent prompt and return the arguments of the interactive session.
+
+        The arguments follow the harness command. An OSError of the write passes to the caller.
+        """
+
+    def build_interactive_home_variable(self, home: Path) -> tuple[str, str]:
+        """Return the variable and the value that make the harness read the harness home on the host."""
 
     def read_result(
         self, invocation: AgentInvocation, stdout_lines: Sequence[str]

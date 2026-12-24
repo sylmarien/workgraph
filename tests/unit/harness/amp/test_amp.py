@@ -14,6 +14,7 @@ from tests.util.harness_output import (
     WINDOW_START,
     build_agent_invocation,
     build_amp_line,
+    build_interactive_invocation,
     read_row_texts_and_styles,
 )
 from workgraph.harness import amp
@@ -26,6 +27,22 @@ def read_argv(invocation: AgentInvocation) -> list[str]:
     """Return the argv of the invocation, read inside the with block."""
     with amp.build_argv(invocation) as argv:
         return list(argv)
+
+
+def test_the_interactive_amp_arguments_continue_the_session_and_write_no_file(
+    tmp_path: Path,
+) -> None:
+    entries_before = sorted(tmp_path.iterdir())
+    invocation = build_interactive_invocation(tmp_path / "plan.take-over.amp")
+    assert amp.build_interactive_arguments(invocation) == ["threads", "continue", "session-1"]
+    assert sorted(tmp_path.iterdir()) == entries_before
+
+
+def test_the_interactive_home_variable_of_amp_names_the_parent_directory_of_the_harness_home() -> (
+    None
+):
+    home_variable = amp.build_interactive_home_variable(Path("/srv/amp-data/amp"))
+    assert home_variable == ("XDG_DATA_HOME", "/srv/amp-data")
 
 
 @pytest.mark.parametrize(

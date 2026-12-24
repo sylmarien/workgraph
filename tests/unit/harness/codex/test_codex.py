@@ -18,13 +18,14 @@ from tests.util.harness_output import (
     build_codex_response,
     build_codex_thread_event,
     build_codex_usage,
+    build_interactive_invocation,
     find_config_overrides,
     find_flag_value,
     read_row_texts_and_styles,
     read_transcript,
 )
 from workgraph.harness import codex
-from workgraph.harness.harness import NodeFailure
+from workgraph.harness.harness import FileArgument, NodeFailure
 
 build_invocation = partial(build_agent_invocation, model="opus", effort="high")
 USAGE_EVENT = build_codex_usage(
@@ -85,6 +86,30 @@ def read_estimated_result(
     invocation = build_invocation(model=model, home_mount_source=home_mount_source)
     stdout_lines = [DONE_MESSAGE, json.dumps({"type": "turn.completed", "usage": usage})]
     return codex.read_result(invocation, stdout_lines)
+
+
+def test_the_interactive_codex_arguments_resume_the_session_with_the_developer_instructions_of_a_file(
+    tmp_path: Path,
+) -> None:
+    instructions_path = tmp_path / "plan.take-over.codex"
+    arguments = codex.build_interactive_arguments(build_interactive_invocation(instructions_path))
+    assert arguments == [
+        "resume",
+        "--no-daemon",
+        "--model",
+        "opus",
+        "-c",
+        'model_reasoning_effort="high"',
+        "-c",
+        FileArgument("developer_instructions=", instructions_path),
+        "session-1",
+    ]
+    assert instructions_path.read_text() == '"You are the planner."'
+
+
+def test_the_interactive_home_variable_of_codex_names_the_harness_home() -> None:
+    home_variable = codex.build_interactive_home_variable(Path("/srv/codex-home"))
+    assert home_variable == ("CODEX_HOME", "/srv/codex-home")
 
 
 def test_workgraph_writes_the_strict_codex_schema_to_the_invocation_path_and_leaves_it(

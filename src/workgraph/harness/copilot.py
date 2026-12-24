@@ -5,6 +5,7 @@ import textwrap
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 from rich.text import Text
@@ -13,6 +14,8 @@ from workgraph.harness.harness import (
     BACKGROUND_WAIT_LIMIT_SECONDS,
     OUTCOME_INSTRUCTION,
     AgentInvocation,
+    FileArgument,
+    InteractiveInvocation,
     NodeFailure,
     iter_jsonl_events,
     read_last_value,
@@ -29,20 +32,20 @@ SPAWN_VARIABLES = {"COPILOT_TASK_WAIT_TIMEOUT_SECONDS": str(BACKGROUND_WAIT_LIMI
 _NANO_AIU_PER_USD = 1e11
 
 
-def _write_agent_file(invocation: AgentInvocation) -> None:
+def _write_agent_file(
+    agent_directory: Path, agent_name: str, agent_definition: dict[str, str], instructions: str
+) -> None:
     """Write the agent file that `--agent` loads from the agent directory.
 
-    The file holds the agent prompt and the outcome instruction. It carries no tool list. The
+    The file holds the front matter and the instructions. It carries no tool list. The
     argument lists of the workflow alone decide the tools of a Copilot node run.
     """
-    agents_directory = invocation.agent_directory / ".github" / "agents"
-    agent_name = invocation.agent_name
-    description = invocation.agent_definition.get("description") or agent_name
+    agents_directory = agent_directory / ".github" / "agents"
+    description = agent_definition.get("description") or agent_name
     agents_directory.mkdir(parents=True, exist_ok=True)
     (agents_directory / f"{agent_name}.agent.md").write_text(
         f"---\nname: {json.dumps(agent_name)}\ndescription: {json.dumps(description)}\n---\n"
-        f"{invocation.agent_definition['prompt']}\n\n"
-        f"{OUTCOME_INSTRUCTION}{json.dumps(invocation.outcome_schema)}\n"
+        f"{instructions}\n"
     )
 
 
@@ -54,7 +57,13 @@ def build_argv(invocation: AgentInvocation) -> Iterator[list[str]]:
     of the argument list of the spawn. The prompt arrives on stdin and the argv holds no `-p`.
     """
     try:
-        _write_agent_file(invocation)
+        _write_agent_file(
+            invocation.agent_directory,
+            invocation.agent_name,
+            invocation.agent_definition,
+            f"{invocation.agent_definition['prompt']}\n\n"
+            f"{OUTCOME_INSTRUCTION}{json.dumps(invocation.outcome_schema)}",
+        )
     except OSError as error:
         raise NodeFailure(f"node '{invocation.agent_node_name}': spawn failure: {error}") from error
     argv = [
@@ -74,6 +83,32 @@ def build_argv(invocation: AgentInvocation) -> Iterator[list[str]]:
         argv.append(f"--resume={invocation.session}")
     argv += invocation.spawn_arguments
     yield argv
+
+
+def build_interactive_arguments(invocation: InteractiveInvocation) -> list[str | FileArgument]:
+    """Write the agent file and return the arguments that resume the agent session."""
+    _write_agent_file(
+        invocation.agent_prompt_path,
+        invocation.agent_name,
+        invocation.agent_definition,
+        invocation.agent_definition["prompt"],
+    )
+    return [
+        "--add-dir",
+        str(invocation.agent_prompt_path),
+        "--agent",
+        invocation.agent_name,
+        "--model",
+        invocation.model,
+        "--reasoning-effort",
+        invocation.effort,
+        f"--resume={invocation.session}",
+    ]
+
+
+def build_interactive_home_variable(home: Path) -> tuple[str, str]:
+    """Return the variable and the value that make Copilot read the harness home on the host."""
+    return HOME_VARIABLE, str(home)
 
 
 def _read_data(event: dict[str, Any]) -> dict[str, Any]:

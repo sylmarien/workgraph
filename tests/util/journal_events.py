@@ -152,3 +152,22 @@ def append_output(
     with (find_run_record(project) / output_name).open("a") as output_file:
         output_file.write(output_text)
     append_events(project, *events)
+
+
+def write_cut_node_run(
+    project: Path,
+    node_run_name: str,
+    stdout: bytes | None,
+    kind: str = "agent",
+    session: str | int | None = None,
+) -> None:
+    """Journal the start event of the node run, then write its stdout file, or remove it for None."""
+    start_fields: dict[str, Any] = {"harness": "claude"} if kind == "agent" else {}
+    if session is not None:
+        start_fields["session"] = session
+    append_events(project, build_start_event(node_run_name, 2, kind=kind, **start_fields))
+    stdout_path = find_run_record(project) / f"{node_run_name}.stdout"
+    if stdout is None:
+        stdout_path.unlink(missing_ok=True)
+    else:
+        stdout_path.write_bytes(stdout)

@@ -28,7 +28,9 @@
   run parked at a gate node. `reject` requires `--feedback "<text>"`; `accept` does not
   take it. `--add`, `--sub`, and `--set` change the limits, the variables, the
   visit counts, and the visit budgets of the run (see
-  [Resume options](#resume-options)).
+  [Resume options](#resume-options)). `--interactive --print-command` prints
+  the shell line that opens the agent session of the stopped run, and leaves
+  the run stopped (see [Take-over](#take-over)).
   `--instruction "<text>"` attaches free text to the resume. It works on
   every resume: with `--decision accept`, with `--decision reject --feedback`,
   and with `--add`, `--sub`, and `--set`. A new instruction replaces a stored
@@ -454,6 +456,9 @@ directory, and that the commands resolve files from first:
     container, and the files that `WORKGRAPH_STORE`, `WORKGRAPH_HANDOFF`, and
     `WORKGRAPH_INSTRUCTION` name.
   - `mounts/<name>`: the prepared directory of a prepared mount.
+  - `<node>.take-over.<harness>`: the file of the agent prompt that the shell
+    line of a [take-over](#take-over) reads, and the agent directory for
+    Copilot. An Amp node has none.
 - `run` wipes the run state directory when its previous run reached `END`,
   when the directory holds no state, and with `--discard`. Each `run` creates
   a new run record. `resume` appends to the run record that the state names.
@@ -485,13 +490,14 @@ The output ends on the stop line:
 The line is colored on a terminal and plain when piped. Exit codes:
 
 - `0` — the run reached `END`.
-- `1` — usage error, invalid workflow, an invalid
+- `1` — invalid workflow, an invalid
   [configuration file](configuration.md#validation), a
   [path placeholder](workflow-files.md#path-placeholders) without a value, a
   run already in progress, a stopped run in the directory, nothing to resume,
   or a malformed run state.
-- `2` — failure: a node run ended without an outcome, for a cause other than
-  the hard limit. The error names the node and the failure kind.
+- `2` — usage error, or failure: a node run ended without an outcome, for a
+  cause other than the hard limit. The error of a failure names the node and
+  the failure kind.
 - `4` — park: a gate node waits for a decision, or a steer node waits for the
   human. The output is the progress line `<node>: parked`, the stop line with
   the gate question or with the sender and the text of the steer node, then the
@@ -600,3 +606,114 @@ declared value, and it drops one that the workflow file does not declare.
 
 A value without `=` is a usage error:
 `invalid value '<value>': expected <name>=<amount>`.
+
+## Take-over
+
+`workgraph resume --interactive --print-command` prints the shell line that
+opens the agent session of a stopped run in an interactive harness session.
+This is a take-over: the human runs the line and drives that session, and the
+run stays stopped.
+
+The command takes no lock, starts no process, and writes no journal event. It
+writes the file of the agent prompt into the run state directory and nothing
+else. It exits 0 after it prints the line. It checks no budget. With sandboxing
+`"podman"`, it applies no podman check and no start check, builds no prepared
+mount, and removes no leftover container.
+
+`--interactive` and `--print-command` require each other. These combinations are
+usage errors. `resume` checks them in this order before it reads a file, prints
+`workgraph resume: error: <message>` on stderr, and exits 2:
+
+| Combination | Message |
+| --- | --- |
+| `--print-command` without `--interactive` | `--print-command requires --interactive` |
+| `--interactive` without `--print-command` | `--interactive requires --print-command` |
+| `--interactive` with `--add`, `--sub`, `--set`, or `--instruction` | `--interactive does not take <option>` |
+
+`<option>` is the first of `--add`, `--sub`, and `--set` in command-line order,
+else `--instruction`.
+
+### Node and agent session
+
+The take-over opens the agent session that `resume` would resume, at the node
+that `resume` would enter. After a park at a steer node, that node is the
+sender. [Agent sessions](workflow-files.md#agent-sessions) states which agent
+session `resume` resumes, also for a run that SIGKILL ended.
+
+### Refusals
+
+The command prints the line of a refusal on stderr, prints nothing on stdout,
+exits 1, and changes no file. It checks the cases in this order:
+
+| Case | Line |
+| --- | --- |
+| An invalid configuration file | the line of `resume` |
+| A process holds the lock | `a run is already in progress in <dir>` |
+| No state, a malformed run state, a run that reached `END`, a run state that predates the current format, a missing run record, or an invalid workflow file | the line of `resume` |
+| The run is parked at a gate node, with or without `--decision` and `--feedback` | `the run is parked at gate '<gate>'; drop --interactive` |
+| `--decision` or `--feedback` that `resume` refuses at another stop | the line of `resume` |
+| `resume` would enter a command, map, gate, or steer node | `node '<node>' is a <kind> node; drop --interactive` |
+| `resume` would enter an agent node that has no agent session | `node '<node>' has no agent session; drop --interactive` |
+| With sandboxing `"podman"`, the access of the node holds no home mount of its harness | `<workflow>: node '<node>': harness <harness> has no home mount` |
+
+### Printed line
+
+The command prints one shell line. With sandboxing `"none"`, the line of each
+harness is:
+
+```sh
+cd <target> && claude --agents "$(cat <file>)" --agent <agent> --model <model> --effort <effort> --resume <session>
+cd <target> && codex resume --no-daemon --model <model> -c 'model_reasoning_effort="<effort>"' -c "developer_instructions=$(cat <file>)" <session>
+cd <target> && pi --model <model> --thinking <effort> --system-prompt "$(cat <file>)" --session <session>
+cd <target> && copilot --add-dir <agent directory> --agent <agent> --model <model> --reasoning-effort <effort> --resume=<session>
+cd <target> && amp threads continue <session>
+```
+
+- `<target>` is the real path of the target directory. `<agent>` is the name of
+  the agent of the node. `<file>` and `<agent directory>` are absolute paths of
+  the `<node>.take-over.<harness>` entry of the run state directory.
+- The [harness command](configuration.md#harnesses), with its leading
+  arguments, stands in the place of `claude`, `codex`, `pi`, `copilot`, or
+  `amp`.
+- The line quotes each value for a POSIX shell.
+- `$(cat <file>)` drops the newlines at the end of the file.
+- The model and the effort are the values that a resumed spawn passes, from the
+  current workflow file.
+- The line holds no outcome schema, no outcome instruction, no prompt, no item
+  of an argument list, and no variable that workgraph sets for every spawn.
+
+With sandboxing `"podman"`, the interactive session runs on the host. The
+command prints
+`the interactive session runs on the host: the access of node '<node>' does not apply`
+on stdout before the shell line, and the shell line can set the harness home of
+the node; see [Sandboxing](sandboxing.md#take-over).
+
+The printed line stops working after the next `workgraph run` that empties
+`.workgraph/run-state/`.
+
+### Hand-back
+
+The human quits the interactive session, then runs a plain `workgraph resume`.
+This resume is the hand-back. Copilot and Amp refuse a session that is still
+open, and the node run then falls back to a fresh spawn. The prompt of the
+hand-back does not mention the interactive session; `--instruction` is the way
+to mention it. The fresh spawn of a
+[fallback](workflow-files.md#agent-sessions) does not hold the interactive
+turns.
+
+A take-over does not reach a run in progress. The human first interrupts the
+run with Ctrl+C, SIGINT, or SIGTERM.
+
+### Limits of a take-over
+
+- A node whose argument list restricts its tools can have more tools in the
+  interactive session. An item that the node needs, such as `--mcp-config`, is
+  absent.
+- A command approval that the human saves in Claude Code or Copilot stays in
+  force in every later spawn of that harness in the folder, the spawns of other
+  nodes included.
+- A saved trust makes later Codex spawns load the project `.codex/config.toml`,
+  and later Copilot spawns load the repository hooks and the workspace MCP
+  servers.
+- `--disallowedTools` of Claude Code and `--deny-tool` of Copilot win over a
+  saved approval.

@@ -4,12 +4,15 @@ import json
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 from rich.text import Text
 
 from workgraph.harness.harness import (
     AgentInvocation,
+    FileArgument,
+    InteractiveInvocation,
     NodeFailure,
     iter_jsonl_events,
     read_last_value,
@@ -24,16 +27,20 @@ DEFAULT_HOME = "~/.claude"
 SPAWN_VARIABLES: dict[str, str] = {}
 
 
-@contextmanager
-def build_argv(invocation: AgentInvocation) -> Iterator[list[str]]:
-    """Yield the argv that runs the agent through the Claude Code CLI."""
-    agent_definition = invocation.agent_definition
+def _format_agents_json(agent_name: str, agent_definition: dict[str, str]) -> str:
+    """Return the JSON text that `--agents` takes."""
     agents = {
-        invocation.agent_name: {
-            "description": agent_definition.get("description") or invocation.agent_name,
+        agent_name: {
+            "description": agent_definition.get("description") or agent_name,
             "prompt": agent_definition["prompt"],
         }
     }
+    return json.dumps(agents)
+
+
+@contextmanager
+def build_argv(invocation: AgentInvocation) -> Iterator[list[str]]:
+    """Yield the argv that runs the agent through the Claude Code CLI."""
     argv = [
         "claude",
         # -p with no prompt argument reads the prompt from stdin.
@@ -45,7 +52,7 @@ def build_argv(invocation: AgentInvocation) -> Iterator[list[str]]:
         "--json-schema",
         json.dumps(invocation.outcome_schema),
         "--agents",
-        json.dumps(agents),
+        _format_agents_json(invocation.agent_name, invocation.agent_definition),
         "--agent",
         invocation.agent_name,
         "--model",
@@ -57,6 +64,30 @@ def build_argv(invocation: AgentInvocation) -> Iterator[list[str]]:
         argv += ["--resume", invocation.session]
     argv += invocation.spawn_arguments
     yield argv
+
+
+def build_interactive_arguments(invocation: InteractiveInvocation) -> list[str | FileArgument]:
+    """Write the agents JSON and return the arguments that resume the agent session."""
+    invocation.agent_prompt_path.write_text(
+        _format_agents_json(invocation.agent_name, invocation.agent_definition)
+    )
+    return [
+        "--agents",
+        FileArgument("", invocation.agent_prompt_path),
+        "--agent",
+        invocation.agent_name,
+        "--model",
+        invocation.model,
+        "--effort",
+        invocation.effort,
+        "--resume",
+        invocation.session,
+    ]
+
+
+def build_interactive_home_variable(home: Path) -> tuple[str, str]:
+    """Return the variable and the value that make Claude Code read the harness home on the host."""
+    return HOME_VARIABLE, str(home)
 
 
 def _was_background_agent_stopped(events: list[dict[str, Any]]) -> bool:

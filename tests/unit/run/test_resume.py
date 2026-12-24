@@ -26,6 +26,7 @@ from tests.util.journal_events import (
     build_end_event,
     build_event,
     build_start_event,
+    write_cut_node_run,
     write_previous_run,
     write_record,
     write_state,
@@ -68,25 +69,6 @@ from workgraph.run import (
 def written_run_record(home: Path) -> Path:
     """Return the path of the run record that write_previous_run writes."""
     return home / ".workgraph" / "run-records" / "default" / "20260831T100000Z-observed-0000"
-
-
-def write_cut_node_run(
-    project: Path,
-    node_run_name: str,
-    stdout: bytes | None,
-    kind: str = "agent",
-    session: str | int | None = None,
-) -> None:
-    """Journal the start event of the node run, then write its stdout file, or remove it for None."""
-    start_fields: dict[str, Any] = {"harness": "claude"} if kind == "agent" else {}
-    if session is not None:
-        start_fields["session"] = session
-    append_events(project, build_start_event(node_run_name, 2, kind=kind, **start_fields))
-    stdout_path = find_run_record(project) / f"{node_run_name}.stdout"
-    if stdout is None:
-        stdout_path.unlink(missing_ok=True)
-    else:
-        stdout_path.write_bytes(stdout)
 
 
 def read_resumed_sessions(project: Path) -> list[str | None]:
