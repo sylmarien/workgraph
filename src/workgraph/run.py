@@ -15,6 +15,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import termios
 import threading
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -24,6 +25,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
+from types import FrameType
 from typing import Any, NamedTuple, NoReturn, cast
 
 from rich.console import Console
@@ -113,6 +115,9 @@ _LOCK_RETRY_TIMEOUT_SECONDS = 1.0
 _LOCK_RETRY_INTERVAL_SECONDS = 0.05
 _HARD_LIMIT_SIGINT_WAIT_SECONDS = 5.0
 _FUTURE_WAIT_INTERVAL_SECONDS: float = 0.05
+# The time after the first SIGINT at which a take-over kills a harness that never clears ISIG.
+_TAKE_OVER_SIGINT_TIMEOUT_SECONDS: float = 5.0
+_TAKE_OVER_POLL_INTERVAL_SECONDS: float = 0.05
 _COMMAND_HANDOFF_OUTPUT_LINE_LIMIT = 100
 # The parts of the stderr line of catatonit, the init process of a container.
 _CATATONIT_LINE_PREFIX = "ERROR (catatonit:"
@@ -189,6 +194,29 @@ class _RunContext:
     directory: Path
     run_record: Path
     user_configuration: UserConfiguration
+
+
+@dataclass(frozen=True)
+class _TakeOver:
+    """The harness command and the interactive invocation of a take-over.
+
+    preceding_lines holds the printed lines that precede the shell line.
+    """
+
+    preceding_lines: list[str]
+    target_directory: str
+    home_variable: tuple[str, str] | None
+    harness_command: list[str]
+    harness: Harness
+    invocation: InteractiveInvocation
+
+
+@dataclass
+class _ReceivedSignals:
+    """The signals that workgraph receives while the harness of a take-over runs."""
+
+    first_sigint_time: float | None = None
+    is_termination_requested: bool = False
 
 
 class RunInProgress(Exception):
@@ -509,6 +537,12 @@ def format_review_material(handoff: Sequence[str] | None) -> str:
     return f"Review material from {source}:\n{text}"
 
 
+def format_removed_container(container: str, node_run: str | None) -> str:
+    """Format the line of a removed leftover container."""
+    node_run_text = "" if node_run is None else f" of {node_run}"
+    return f"leftover container {container}{node_run_text} removed"
+
+
 def format_duration(seconds: float) -> str:
     """Format whole seconds as 5s, 4m05s, or 2h30m."""
     whole_seconds = int(seconds)
@@ -548,6 +582,26 @@ def format_stop_line(
                 "red" if stop_reason == "failure" else "bold yellow",
             )
     return Text(head, style).append(_format_spent_text(state), GREY)
+
+
+def find_stop_reason(journal: list[dict[str, Any]]) -> str | None:
+    """Return the reason of the stop event that ends the journal, or None without one."""
+    last_event = journal[-1] if journal else {}
+    return last_event["reason"] if last_event.get("event") == "stop" else None
+
+
+def format_stopped_run_line(
+    state: dict[str, Any], journal: list[dict[str, Any]], workflow: WorkflowDefinition
+) -> Text:
+    """Format the stop line of a stopped run that has not reached END.
+
+    The reason is the one of the last journal event when that event is a stop, and interrupted
+    otherwise.
+    """
+    stop_reason = find_stop_reason(journal) or "interrupted"
+    node_definition = workflow["nodes"][state["node"]]
+    park_text = node_definition.get("gate", node_definition.get("steer"))
+    return format_stop_line(state, stop_reason, park_text, state.get("steer", {}).get("sender"))
 
 
 def format_running_line(state: dict[str, Any], journal: list[dict[str, Any]]) -> Text:
@@ -713,9 +767,56 @@ def build_take_over_lines(
     It writes the file of the agent prompt into the run state directory.
     """
     user_configuration = load_user_configuration(directory)
-    if is_in_progress(directory):
+    if is_run_lock_held(directory):
         raise RunInProgress(f"a run is already in progress in {directory}")
-    state, run_record, workflow = _load_stopped_run(directory)
+    take_over = _find_take_over(
+        directory, user_configuration, _load_stopped_run(directory), decision, feedback
+    )
+    return _format_take_over_lines(take_over, _write_take_over_command(take_over))
+
+
+def run_take_over(
+    directory: Path, decision: str | None = None, feedback: str | None = None
+) -> bool:
+    """Run the interactive harness session of a take-over and return whether the harness exited 0.
+
+    It holds the lock on _LOCK_FILE until it returns. With sandboxing "podman", it removes the
+    leftover containers after the refusals and prints one line for each. It writes the file of
+    the agent prompt and prints the lines of build_take_over_lines before it starts the harness.
+    After the harness has exited, it prints the line of a failure on stderr, then the stop line
+    on stdout. It changes neither the state file nor the journal.
+    """
+    user_configuration = load_user_configuration(directory)
+    with _lock(directory):
+        stopped_run = _load_stopped_run(directory)
+        state, run_record, workflow = stopped_run
+        # The stop line reads the state as the state file holds it, ahead of _find_take_over.
+        stop_line = format_stopped_run_line(state, read_journal(run_record), workflow)
+        take_over = _find_take_over(directory, user_configuration, stopped_run, decision, feedback)
+        if user_configuration.sandboxing == "podman":
+            check_podman_on_path()
+        for removed_container in _remove_leftover_containers_when_sandboxed(
+            user_configuration, directory
+        ):
+            print(format_removed_container(removed_container.name, removed_container.node_run))
+        command = _write_take_over_command(take_over)
+        print("\n".join(_format_take_over_lines(take_over, command)), flush=True)
+        failure_line = _run_interactive_harness(take_over, command)
+        if failure_line is not None:
+            print(failure_line, file=sys.stderr)
+        echo(stop_line)
+    return failure_line is None
+
+
+def _find_take_over(
+    directory: Path,
+    user_configuration: UserConfiguration,
+    stopped_run: tuple[dict[str, Any], Path, WorkflowDefinition],
+    decision: str | None,
+    feedback: str | None,
+) -> _TakeOver:
+    """Return the take-over of the stopped run after its refusals, and write no file."""
+    state, run_record, workflow = stopped_run
     node_name = _find_take_over_node(workflow, state, decision, feedback)
     node_definition = workflow["nodes"][node_name]
     state.setdefault("node_runs", {})
@@ -725,12 +826,11 @@ def build_take_over_lines(
         raise DecisionError(f"node '{node_name}' has no agent session; drop --interactive")
     settings = resolve_agent_settings(node_definition, workflow["defaults"])
     harness_name = settings["harness"]
-    harness = find_harness(harness_name)
-    lines: list[str] = []
+    preceding_lines: list[str] = []
     home_variable = None
     if user_configuration.sandboxing == "podman":
         home_variable = _read_take_over_home_variable(run_context, node_name, harness_name)
-        lines.append(
+        preceding_lines.append(
             f"the interactive session runs on the host: the access of node '{node_name}'"
             " does not apply"
         )
@@ -745,9 +845,129 @@ def build_take_over_lines(
             Path(target_directory) / _RUN_STATE_DIR / f"{node_name}.take-over.{harness_name}"
         ),
     )
-    arguments = harness.build_interactive_arguments(invocation)
-    command = [*user_configuration.harness_commands[harness_name], *arguments]
-    return [*lines, _build_shell_line(target_directory, home_variable, command)]
+    return _TakeOver(
+        preceding_lines,
+        target_directory,
+        home_variable,
+        user_configuration.harness_commands[harness_name],
+        find_harness(harness_name),
+        invocation,
+    )
+
+
+def _write_take_over_command(take_over: _TakeOver) -> list[str | FileArgument]:
+    """Write the file of the agent prompt and return the harness command and its arguments."""
+    arguments = take_over.harness.build_interactive_arguments(take_over.invocation)
+    return [*take_over.harness_command, *arguments]
+
+
+def _format_take_over_lines(
+    take_over: _TakeOver, command: Sequence[str | FileArgument]
+) -> list[str]:
+    """Return the preceding lines of the take-over, then the shell line of the command."""
+    shell_line = _build_shell_line(take_over.target_directory, take_over.home_variable, command)
+    return [*take_over.preceding_lines, shell_line]
+
+
+def _run_interactive_harness(
+    take_over: _TakeOver, command: Sequence[str | FileArgument]
+) -> str | None:
+    """Run the command in the terminal of workgraph and return the line of its failure, or None.
+
+    The process inherits the standard streams, the session, and the process group of workgraph.
+    """
+    # The value of a FileArgument is the one that `$(cat <file>)` gives in a POSIX shell.
+    argv = [
+        argument.prefix + os.fsdecode(argument.path.read_bytes().rstrip(b"\n"))
+        if isinstance(argument, FileArgument)
+        else argument
+        for argument in command
+    ]
+    environment = dict(os.environ)
+    if take_over.home_variable is not None:
+        variable, value = take_over.home_variable
+        environment[variable] = value
+    executable = take_over.harness_command[0]
+    failure_line = None
+    with _record_signals() as received_signals:
+        try:
+            process = subprocess.Popen(argv, cwd=take_over.target_directory, env=environment)
+        except OSError as error:
+            failure_line = f"cannot start {executable}: {error.strerror}"
+        else:
+            exit_code = _wait_for_interactive_harness(process, received_signals)
+            if exit_code < 0:
+                failure_line = f"{executable} was ended by {signal.Signals(-exit_code).name}"
+            elif exit_code:
+                failure_line = f"{executable} exited with code {exit_code}"
+    if received_signals.is_termination_requested:
+        raise KeyboardInterrupt
+    return failure_line
+
+
+@contextmanager
+def _record_signals() -> Iterator[_ReceivedSignals]:
+    """Record SIGINT, SIGTERM, and SIGHUP in place of their handlers, then restore the handlers.
+
+    No signal raises an exception, and an ignored SIGHUP stays ignored.
+    """
+    received_signals = _ReceivedSignals()
+
+    def record_sigint(_signal_number: int, _frame: FrameType | None) -> None:
+        if received_signals.first_sigint_time is None:
+            received_signals.first_sigint_time = time.monotonic()
+
+    def record_termination(_signal_number: int, _frame: FrameType | None) -> None:
+        received_signals.is_termination_requested = True
+
+    handlers = {signal.SIGINT: record_sigint, signal.SIGTERM: record_termination}
+    if signal.getsignal(signal.SIGHUP) is not signal.SIG_IGN:
+        handlers[signal.SIGHUP] = record_termination
+    previous_handlers = {
+        signal_number: signal.signal(signal_number, handler)
+        for signal_number, handler in handlers.items()
+    }
+    try:
+        yield received_signals
+    finally:
+        for signal_number, previous_handler in previous_handlers.items():
+            signal.signal(signal_number, previous_handler)
+
+
+def _is_isig_cleared() -> bool:
+    """Return whether the terminal of fd 0 has the flag ISIG cleared; False without terminal flags."""
+    try:
+        local_flags = termios.tcgetattr(0)[3]
+    except termios.error:
+        return False
+    return not local_flags & termios.ISIG
+
+
+def _wait_for_interactive_harness(
+    process: subprocess.Popen[bytes], received_signals: _ReceivedSignals
+) -> int:
+    """Wait for the harness of a take-over to exit and return its return code.
+
+    A requested termination sends SIGHUP to the harness. SIGKILL ends a harness that has never
+    cleared ISIG _TAKE_OVER_SIGINT_TIMEOUT_SECONDS after the first SIGINT.
+    """
+    was_isig_cleared = False
+    while process.poll() is None:
+        was_isig_cleared = was_isig_cleared or _is_isig_cleared()
+        if received_signals.is_termination_requested:
+            process.send_signal(signal.SIGHUP)
+            break
+        first_sigint_time = received_signals.first_sigint_time
+        if (
+            not was_isig_cleared
+            and first_sigint_time is not None
+            and time.monotonic() - first_sigint_time >= _TAKE_OVER_SIGINT_TIMEOUT_SECONDS
+        ):
+            process.kill()
+            break
+        with suppress(subprocess.TimeoutExpired):
+            process.wait(timeout=_TAKE_OVER_POLL_INTERVAL_SECONDS)
+    return process.wait()
 
 
 def _find_take_over_node(
@@ -1030,8 +1250,8 @@ def _check_instruction(
         )
 
 
-def is_in_progress(directory: Path) -> bool:
-    """Return whether a run holds the lock in the directory."""
+def is_run_lock_held(directory: Path) -> bool:
+    """Return whether a process holds the lock on _LOCK_FILE in the directory."""
     try:
         with (directory / _LOCK_FILE).open() as lock_file:
             fcntl.flock(lock_file, fcntl.LOCK_SH | fcntl.LOCK_NB)

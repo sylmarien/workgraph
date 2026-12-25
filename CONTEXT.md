@@ -300,7 +300,7 @@ Keeping an observed view current while the run writes. A follow ends when the ru
 _Avoid_: Tail, watch, attach
 
 **In progress**:
-A run whose process is running. The run holds the lock on the lock file while it is in progress. The file stays on disk after the run.
+A run whose process is running its nodes. The run holds the lock on the lock file while it is in progress. A take-over that workgraph starts also holds the lock, and the run stays stopped. The file stays on disk after the run.
 _Avoid_: Live, active, alive
 
 **Interrupted**:

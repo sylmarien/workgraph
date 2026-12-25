@@ -615,8 +615,9 @@ A failed `podman rm` raises no error.
 A leftover container is a container of a node run that outlives the `run` or
 `resume` that started it, for example after a `kill -9` of the `workgraph run`
 process. With sandboxing `"podman"`, `run` and `resume` remove every leftover
-container of the target directory before the first spawn. With `"none"`, they
-run no `podman ps` and remove no container.
+container of the target directory before the first spawn, and
+`resume --interactive` removes them before it starts the harness. With
+`"none"`, they run no `podman ps` and remove no container.
 
 The removal runs two podman commands in the environment of workgraph:
 
@@ -637,6 +638,14 @@ The removal has this place:
 - `resume` removes them after the start check and after it applies `--add`,
   `--sub`, and `--set`, and before it builds the prepared mounts and writes the
   `resume` event. A `resume` that a limit refuses removes no container.
+- `resume --interactive` removes them inside the lock, after its refusals and
+  its podman check, and before it starts the harness. It prints one line on
+  stdout for each removed container,
+  `leftover container <container> of <node_run> removed`, or
+  `leftover container <container> removed` for a container without the label
+  `workgraph.node-run`. It writes no `container_removed` event.
+- `resume --interactive --print-command` takes no lock and removes no
+  container.
 
 `run` and `resume` append one `container_removed` event to the journal for each
 removed container, in removal order. `run` appends them after the `run` event,
@@ -672,7 +681,9 @@ container that exits between the listing and its removal causes no failure.
 After either failure, the command starts no spawn and writes no
 `container_removed` event, also for a container that it removed before the
 failure. `run` creates no run record. `resume` leaves the run record unchanged.
-Both leave the run state directory unchanged.
+Both leave the run state directory unchanged. `resume --interactive` prints the
+same message, exits with code 1, prints no line for a removed container, and
+starts no harness.
 
 ## Start check
 
@@ -688,7 +699,8 @@ spawn and leaves the run state directory unchanged. `run` creates no run record.
 The podman check tests that `podman` resolves through `PATH`. It runs after
 `run` or `resume` reads the configuration files and before it takes the
 lock. When `podman` does not resolve, the command prints the following message
-and creates no lock file:
+and creates no lock file. `resume --interactive` runs the check inside the lock,
+after its refusals, and prints the same message:
 
 ```
 sandboxing "podman" needs podman on PATH
@@ -926,6 +938,8 @@ With sandboxing `"none"`, workgraph runs no start check and writes no event.
   applies the image check, the seccomp profile check, and the access check, in
   this order, after the decision check and the instruction check, and before it
   writes the `resume` event.
+- `resume --interactive` applies the podman check inside the lock, after its
+  refusals, and applies no other check.
 
 ## Nested containers
 
@@ -1072,7 +1086,8 @@ A [take-over](commands.md#take-over) opens the agent session of a stopped run in
 an interactive harness session. That session runs on the host, so the access of
 the node does not apply. It uses the harness home of the node: the source of the
 home mount of the node's harness. The shell line sets one variable after
-`cd <target> &&`:
+`cd <target> &&`, and the harness that `resume --interactive` starts has the
+same variable in its environment:
 
 | Harness | Assignment | Default harness home |
 | --- | --- | --- |

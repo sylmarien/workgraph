@@ -30,14 +30,17 @@ from workgraph.run import (
     compute_cost_limit,
     compute_time_limits,
     echo,
+    find_stop_reason,
     format_review_material,
     format_running_line,
     format_stop_line,
+    format_stopped_run_line,
     get_run_record,
-    is_in_progress,
+    is_run_lock_held,
     read_journal,
     read_state,
     resume_run,
+    run_take_over,
     run_workflow,
 )
 from workgraph.run_records import remove_run_records
@@ -321,8 +324,6 @@ def _check_interactive_options(args: argparse.Namespace) -> None:
         args.report_usage_error("--print-command requires --interactive")
     if not args.interactive:
         return
-    if not args.print_command:
-        args.report_usage_error("--interactive requires --print-command")
     if args.value_changes:
         operation = args.value_changes[0][0]
         args.report_usage_error(f"--interactive does not take --{operation}")
@@ -333,18 +334,21 @@ def _check_interactive_options(args: argparse.Namespace) -> None:
 def _resume(args: argparse.Namespace) -> int:
     _check_interactive_options(args)
 
-    def command_action() -> None:
-        if args.interactive:
+    def command_action() -> bool | None:
+        if args.print_command:
             for line in build_take_over_lines(args.directory, args.decision, args.feedback):
                 print(line)
-            return
-        resume_run(
-            args.directory,
-            args.decision,
-            args.feedback,
-            args.value_changes or [],
-            instruction=args.instruction,
-        )
+        elif args.interactive:
+            return run_take_over(args.directory, args.decision, args.feedback)
+        else:
+            resume_run(
+                args.directory,
+                args.decision,
+                args.feedback,
+                args.value_changes or [],
+                instruction=args.instruction,
+            )
+        return None
 
     return _report_exit_code(command_action)
 
@@ -370,19 +374,15 @@ def _print_status(args: argparse.Namespace) -> int:
         if state is None:
             raise NothingToResume(f"no run in {args.directory}")
         journal = read_journal(get_run_record(state))
-        if is_in_progress(args.directory):
+        stop_reason = find_stop_reason(journal)
+        if stop_reason is None and is_run_lock_held(args.directory):
             echo(format_running_line(state, journal))
             return
         if state["node"] == END:
             echo(format_stop_line(state, "end"))
             return
         workflow = load_workflow(state["workflow"], args.directory)
-        last_event = journal[-1] if journal else {}
-        stopped = last_event.get("event") == "stop"
-        stop_reason = last_event["reason"] if stopped else "interrupted"
-        node_definition = workflow["nodes"][state["node"]]
-        park_text = node_definition.get("gate", node_definition.get("steer"))
-        echo(format_stop_line(state, stop_reason, park_text, state.get("steer", {}).get("sender")))
+        echo(format_stopped_run_line(state, journal, workflow))
         if "reason" in state:
             print(state["reason"])
         if stop_reason in ("gate", "steer"):
@@ -456,9 +456,10 @@ def _print_lines(lines: Iterable[Line]) -> None:
         console.on_broken_pipe()
 
 
-def _report_exit_code(command_action: Callable[[], None]) -> int:
+def _report_exit_code(command_action: Callable[[], bool | None]) -> int:
+    """Run the command action and return its exit code; a returned False gives 1."""
     try:
-        command_action()
+        succeeded = command_action()
     except (
         WorkflowError,
         RunInProgress,
@@ -481,7 +482,7 @@ def _report_exit_code(command_action: Callable[[], None]) -> int:
         return 5
     except KeyboardInterrupt:
         return 130
-    return 0
+    return 1 if succeeded is False else 0
 
 
 def _print_viz(args: argparse.Namespace) -> int:

@@ -90,7 +90,7 @@ from workgraph.run import (
     Park,
     RecordError,
     StoppedRunExists,
-    is_in_progress,
+    is_run_lock_held,
     read_journal,
     read_state,
     run_workflow,
@@ -1961,7 +1961,7 @@ def test_run_stops_on_each_kind_of_agent_failure(
     journal_event_names = [event["event"] for event in read_journal_events()]
     assert "fallback" not in journal_event_names
     assert "outcome_request" not in journal_event_names
-    assert not is_in_progress(Path())
+    assert not is_run_lock_held(Path())
 
 
 def test_run_appends_the_agent_error_message_to_the_failure_of_a_spawn_that_exits_non_zero(
@@ -2481,7 +2481,7 @@ def test_an_interrupt_cancels_every_fanned_out_spawn(
     )
     for pid_file in pid_files:
         wait_until_process_group_ends(int(pid_file.read_text()))
-    assert not is_in_progress(Path())
+    assert not is_run_lock_held(Path())
     stop_event = read_journal_events()[-1]
     assert (stop_event["event"], stop_event["reason"], stop_event["node"]) == (
         "stop",

@@ -44,7 +44,7 @@ from workgraph.run import (
     DecisionError,
     compute_cost_limit,
     compute_time_limits,
-    is_in_progress,
+    is_run_lock_held,
     resume_run,
     run_workflow,
 )
@@ -131,7 +131,7 @@ def test_a_node_run_that_reaches_the_visit_budget_of_its_node_gives_the_budget_s
         "reason": "node 'test': test.budget.visits of 3 reached",
         "reached_budget": "test.budget.visits",
     }
-    assert not is_in_progress(project)
+    assert not is_run_lock_held(project)
 
 
 def test_a_transition_entry_that_sets_the_visit_count_to_zero_keeps_the_visit_budget_unreached(
@@ -203,7 +203,7 @@ def test_resume_refuses_a_run_at_or_past_the_visit_budget_of_its_budget_stop(
     )
     assert read_run_state_and_run_records_bytes() == entries_before
     assert capsys.readouterr().out == ""
-    assert not is_in_progress(project)
+    assert not is_run_lock_held(project)
 
 
 @pytest.mark.parametrize(
@@ -481,7 +481,7 @@ def test_a_node_run_that_ends_at_the_soft_limit_gives_the_budget_stop_at_the_nod
         "reason": "node 'a': budget.time_soft of 0.1 s reached",
         "reached_budget": "budget.time_soft",
     }
-    assert not is_in_progress(project)
+    assert not is_run_lock_held(project)
 
 
 @pytest.mark.parametrize(
@@ -663,7 +663,7 @@ def test_resume_at_or_past_a_time_limit_is_refused_without_an_add(
     assert str(error_info.value) == message
     assert read_run_state_and_run_records_bytes() == entries_before
     assert capsys.readouterr().out == ""
-    assert not is_in_progress(project)
+    assert not is_run_lock_held(project)
 
 
 def test_resume_with_an_add_that_leaves_the_spent_time_at_or_past_the_limit_is_refused(
@@ -808,7 +808,7 @@ def test_the_hard_limit_kills_the_node_run_and_gives_the_budget_stop_at_the_kill
         "reason": "node 'wait': budget.time_hard of 0.3 s reached",
         "reached_budget": "budget.time_hard",
     }
-    assert not is_in_progress(project)
+    assert not is_run_lock_held(project)
 
 
 def test_the_hard_limit_kills_the_descendants_of_the_node_run(
@@ -942,7 +942,7 @@ def test_an_interrupt_during_the_sigint_wait_at_the_hard_limit_cuts_the_node_run
             "spent_cost": 0,
             "stopped": "interrupted",
         }
-        assert not is_in_progress(project)
+        assert not is_run_lock_held(project)
         wait_until_process_group_ends(int(spawn_pid_file.read_text()))
     finally:
         # Kill the spawn, which loops forever.
@@ -1037,7 +1037,7 @@ def test_an_interrupt_during_the_sigint_wait_at_the_hard_limit_cuts_every_fanned
             "spent_cost": 0,
             "stopped": "interrupted",
         }
-        assert not is_in_progress(project)
+        assert not is_run_lock_held(project)
         for pid_file in pid_files:
             wait_until_process_group_ends(int(pid_file.read_text()))
     finally:
@@ -1119,7 +1119,7 @@ def test_a_cost_stop_resume_needs_a_sufficient_add(
     assert str(error_info.value) == message
     assert read_run_state_and_run_records_bytes() == entries_before
     assert capsys.readouterr().out == ""
-    assert not is_in_progress(project)
+    assert not is_run_lock_held(project)
 
 
 def test_an_add_on_the_cost_limit_enters_the_node_and_accumulates(

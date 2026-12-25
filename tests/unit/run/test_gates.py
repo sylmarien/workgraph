@@ -53,7 +53,7 @@ from workgraph.run import (
     Park,
     RunInProgress,
     format_running_line,
-    is_in_progress,
+    is_run_lock_held,
     read_journal,
     resume_run,
     run_workflow,
@@ -115,7 +115,7 @@ def test_run_parks_at_a_gate(project: Path, capsys: pytest.CaptureFixture[str]) 
         "spent_time": ANY_SPENT_SECONDS,
         "spent_cost": 0,
     }
-    assert not is_in_progress(project)
+    assert not is_run_lock_held(project)
 
 
 def test_a_park_prints_the_pending_handoff_as_review_material(
@@ -160,7 +160,7 @@ def test_accept_forwards_the_pending_handoff_unchanged(
         "spent_time": ANY_SPENT_SECONDS,
         "spent_cost": 0,
     }
-    assert not is_in_progress(project)
+    assert not is_run_lock_held(project)
 
 
 def test_accept_enters_the_target_and_counts_one_visit_of_the_gate(
@@ -493,7 +493,7 @@ def test_loop_of_shell_commands_runs_to_end(
         "spent_time": ANY_SPENT_SECONDS,
         "spent_cost": 0,
     }
-    assert not is_in_progress(project)
+    assert not is_run_lock_held(project)
 
 
 @pytest.mark.parametrize(
@@ -526,7 +526,7 @@ def test_non_spawnable_command_stops_the_run(
     assert state["visits"] == {}
     assert state["stopped"] == "failure"
     assert state["reason"] == message
-    assert not is_in_progress(project)
+    assert not is_run_lock_held(project)
 
 
 def test_state_is_written_before_each_node_run(
@@ -598,7 +598,7 @@ def test_two_agent_loop_delivers_the_handoff_and_runs_to_end(
         "builder": {"description": "builder", "prompt": "You are the builder."}
     }
     assert "--allowedTools" not in build_argv
-    assert not is_in_progress(project)
+    assert not is_run_lock_held(project)
 
 
 def test_codex_run_delivers_the_input_and_the_handoff(
@@ -798,7 +798,7 @@ def test_resume_after_a_failure_completes_the_run(
         "spent_time": ANY_SPENT_SECONDS,
         "spent_cost": 0,
     }
-    assert not is_in_progress(project)
+    assert not is_run_lock_held(project)
 
 
 def test_resume_after_end_is_refused(project: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -862,7 +862,7 @@ def test_a_handled_interrupt_records_a_stop_that_adds_the_cut_node_run_to_the_sp
         "spent_cost": 0,
         "message": "node 'check': interrupted",
     }
-    assert not is_in_progress(project)
+    assert not is_run_lock_held(project)
 
 
 def test_a_failed_command_delivers_its_handoff_to_the_agent_it_routes_to(
@@ -1009,7 +1009,7 @@ def test_a_second_run_in_the_same_directory_is_rejected(
         refused_call(project)
     assert str(refusal.value) == f"a run is already in progress in {project}"
     assert capsys.readouterr() == ("", "")
-    assert is_in_progress(project)
+    assert is_run_lock_held(project)
     assert read_run_state_and_run_records_bytes(project) == bytes_before
 
 
@@ -1081,26 +1081,28 @@ def test_a_resume_that_waits_for_the_lock_acts_on_the_state_the_other_resume_lef
     assert read_project_state(project)["node"] == "END"
 
 
-def test_a_run_is_in_progress_while_a_lock_is_held(
+def test_is_run_lock_held_returns_true_while_a_process_holds_the_lock(
     project: Path, hold_run_lock: RunLockHolder
 ) -> None:
     release_run_lock = hold_run_lock(project)
-    assert is_in_progress(project)
+    assert is_run_lock_held(project)
     release_run_lock()
-    assert not is_in_progress(project)
+    assert not is_run_lock_held(project)
 
 
-def test_the_progress_check_creates_no_lock_file(project: Path) -> None:
-    assert not is_in_progress(project)
+def test_is_run_lock_held_creates_no_lock_file(project: Path) -> None:
+    assert not is_run_lock_held(project)
     assert not (project / LOCK_FILE).exists()
 
 
-def test_a_concurrent_progress_check_reports_no_run(project: Path) -> None:
+def test_is_run_lock_held_returns_false_during_a_shared_lock_of_another_check(
+    project: Path,
+) -> None:
     (project / LOCK_FILE).parent.mkdir()
     (project / LOCK_FILE).touch()
     with (project / LOCK_FILE).open() as sampling_lock_file:
         fcntl.flock(sampling_lock_file, fcntl.LOCK_SH | fcntl.LOCK_NB)
-        assert not is_in_progress(project)
+        assert not is_run_lock_held(project)
 
 
 def test_a_run_starts_with_an_unlocked_lock_file_and_leaves_it(
@@ -1113,7 +1115,7 @@ def test_a_run_starts_with_an_unlocked_lock_file_and_leaves_it(
     assert mask_durations(captured.out) == "check: pass\nEND · spent Ns\n"
     assert captured.err == ""
     assert (project / LOCK_FILE).exists()
-    assert not is_in_progress(project)
+    assert not is_run_lock_held(project)
 
 
 def test_a_run_starts_when_the_lock_is_released_within_the_retry_time(
@@ -1147,7 +1149,7 @@ def test_directory_executes_and_stores_state_in_the_target(
     assert not (project / "marker").exists()
     assert read_project_state(target_directory)["node"] == "END"
     assert not (project / STATE_FILE).exists()
-    assert not is_in_progress(target_directory)
+    assert not is_run_lock_held(target_directory)
 
 
 def test_directory_agents_resolve_from_invocation_and_run_in_the_target(
