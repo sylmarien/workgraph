@@ -242,16 +242,49 @@ def test_an_agent_node_loads_the_name_and_the_tone_of_each_outcome_entry(
         pytest.param(
             "gated",
             "approve",
-            (OutcomeEntry("accept", "success"), OutcomeEntry("reject", "attention")),
+            (
+                OutcomeEntry("accept", "success"),
+                OutcomeEntry("reject", "attention", requires_feedback=True),
+            ),
             id="gate-node",
         ),
     ],
 )
-def test_a_map_node_and_a_gate_node_load_their_fixed_outcome_entries(
+def test_a_map_node_and_a_gate_node_without_declared_outcomes_load_the_outcome_entries_of_their_kind(
     project: Path, name: str, node_name: str, expected_outcomes: tuple[OutcomeEntry, ...]
 ) -> None:
     write_workflow(project, name)
     assert load_workflow(name, Path())["nodes"][node_name]["outcomes"] == expected_outcomes
+
+
+@pytest.mark.parametrize(
+    ("overrides", "expected_outcomes"),
+    [
+        pytest.param(
+            None,
+            (
+                OutcomeEntry("plan", "success"),
+                OutcomeEntry("revise", "attention", requires_feedback=True),
+                OutcomeEntry("drop", "neutral"),
+            ),
+            id="names-tones-and-feedback",
+        ),
+        pytest.param(
+            {
+                "nodes.approve-design.outcomes": [{"name": "accept", "feedback": False}, "reject"],
+                "nodes.approve-design.transitions": {"accept": "plan", "reject": "design"},
+            },
+            (OutcomeEntry("accept", "neutral"), OutcomeEntry("reject", "neutral")),
+            id="feedback-false-and-reject-without-feedback",
+        ),
+    ],
+)
+def test_a_gate_node_loads_its_declared_outcome_entries(
+    project: Path, overrides: dict[str, object] | None, expected_outcomes: tuple[OutcomeEntry, ...]
+) -> None:
+    write_workflow(project, "named_decisions", overrides)
+    workflow = load_workflow("named_decisions", Path())
+    assert workflow["nodes"]["approve-design"]["outcomes"] == expected_outcomes
 
 
 def test_a_steer_node_loads_with_its_text(project: Path) -> None:
@@ -688,6 +721,7 @@ def test_load_rejects_a_tool_permission_or_sandbox_key_in_defaults_a_harness_tab
 
 AGENT_KEYS = ("outcomes", "harness", "model", "effort", "arguments", "resume_arguments")
 COMMAND_REFUSED_KEYS = tuple(key for key in AGENT_KEYS if key != "outcomes")
+GATE_REFUSED_KEYS = (*COMMAND_REFUSED_KEYS, "budget")
 STEER_REFUSED_KEYS = (*AGENT_KEYS, "budget", "transitions", "store", "read", "access")
 
 
@@ -700,7 +734,7 @@ STEER_REFUSED_KEYS = (*AGENT_KEYS, "budget", "transitions", "store", "read", "ac
         ),
         *(("script_node_with_agent_keys", "check", "command", key) for key in COMMAND_REFUSED_KEYS),
         *(("map_node_with_agent_keys", "checks", "map", key) for key in AGENT_KEYS),
-        *(("gate_node_with_agent_keys", "approve", "gate", key) for key in (*AGENT_KEYS, "budget")),
+        *(("gate_node_with_agent_keys", "approve", "gate", key) for key in GATE_REFUSED_KEYS),
         *(
             ("steer_node_with_refused_keys", "ask-human", "steer", key)
             for key in STEER_REFUSED_KEYS
@@ -712,7 +746,7 @@ def test_non_agent_node_rejects_agent_keys(
 ) -> None:
     node_keys = {
         "command": COMMAND_REFUSED_KEYS,
-        "gate": (*AGENT_KEYS, "budget"),
+        "gate": GATE_REFUSED_KEYS,
         "steer": STEER_REFUSED_KEYS,
     }.get(kind, AGENT_KEYS)
     write_workflow(
@@ -2211,6 +2245,68 @@ INVALID_WORKFLOWS = [
             ([{"name": ""}], 1, "'name' must be a non-empty string"),
             ([{"name": 1}], 1, "'name' must be a non-empty string"),
         )
+    ),
+    *(
+        pytest.param(
+            name,
+            {f"nodes.{node_name}.outcomes": [{**outcome_entry, "feedback": feedback}]},
+            f"node '{node_name}': 'outcomes': outcome entry 1: {kind} node cannot declare"
+            " 'feedback'",
+            id=f"feedback-{feedback}-on-{node_name}",
+        )
+        for name, node_name, kind, outcome_entry, feedback in (
+            ("agents", "plan", "an agent", {"name": "done"}, True),
+            ("agents", "plan", "an agent", {"name": "done"}, False),
+            ("minimal", "check", "a command", {"name": "pass"}, True),
+            ("minimal", "check", "a command", {"name": "pass"}, False),
+            ("review_tier", "review-tier", "a command", {"name": "low", "exit": 0}, True),
+            ("review_tier", "review-tier", "a command", {"name": "low", "exit": 0}, False),
+        )
+    ),
+    *(
+        pytest.param(
+            "named_decisions",
+            {"nodes.approve-design.outcomes": outcomes},
+            "node 'approve-design': 'outcomes' must be a non-empty list of non-empty strings and"
+            " tables",
+            id=f"gate-outcomes-{outcomes!r}",
+        )
+        for outcomes in ("plan", [], ["plan", 1])
+    ),
+    *(
+        pytest.param(
+            "named_decisions",
+            {"nodes.approve-design.outcomes": outcomes},
+            f"node 'approve-design': 'outcomes': outcome entry {entry_number}: {rule}",
+            id=f"gate-outcome-entry-{outcomes!r}",
+        )
+        for outcomes, entry_number, rule in (
+            ([{"name": "plan", "exit": 0}], 1, "a gate node cannot declare 'exit'"),
+            ([{"name": "plan", "handoff": "none"}], 1, "a gate node cannot declare 'handoff'"),
+            ([{"name": "plan", "feedback": "yes"}], 1, "'feedback' must be a boolean"),
+            (["plan", "plan"], 2, "outcome 'plan' is already declared"),
+        )
+    ),
+    *(
+        pytest.param(
+            "named_decisions",
+            {"nodes.approve-design.outcomes": [reserved_name]},
+            f"node 'approve-design': '{reserved_name}' is reserved and cannot name an outcome",
+            id=f"gate-outcome-named-{reserved_name}",
+        )
+        for reserved_name in ("END", "CONTINUE")
+    ),
+    pytest.param(
+        "named_decisions",
+        {"nodes.approve-design.outcomes": ["plan", "revise", "drop", "hold"]},
+        "node 'approve-design': missing a transition for outcome 'hold'",
+        id="gate-decision-without-a-transition",
+    ),
+    pytest.param(
+        "named_decisions",
+        {"nodes.approve-design.outcomes": ["plan", "revise"]},
+        "node 'approve-design': transition key 'drop' is not an outcome of the node",
+        id="gate-transition-key-that-names-no-decision",
     ),
     *(
         pytest.param(

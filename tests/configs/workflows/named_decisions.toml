@@ -1,0 +1,36 @@
+start = "design"
+
+[nodes.design]
+command = "true"
+outcomes = [
+  { name = "done", exit = 0, tone = "success" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
+
+[nodes.design.transitions]
+done = "approve-design"
+fail = "END"
+
+[nodes.approve-design]
+gate = "Plan from this design?"
+outcomes = [
+  { name = "plan", tone = "success" },
+  { name = "revise", tone = "attention", feedback = true },
+  "drop",
+]
+
+[nodes.approve-design.transitions]
+plan = "plan"
+revise = "design"
+drop = "END"
+
+[nodes.plan]
+command = "sh -c 'cat \"$WORKGRAPH_INSTRUCTION\" 2>/dev/null; true'"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
+
+[nodes.plan.transitions]
+pass = "END"
+fail = "END"

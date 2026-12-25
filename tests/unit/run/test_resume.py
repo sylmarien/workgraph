@@ -123,6 +123,7 @@ def assert_rejected_fan_out_parks_after_checks(masked_stdout: str) -> None:
         "checks: pass",
         "approve: parked",
         "parked at approve: Ship it? · spent Ns",
+        "decisions: accept, reject (--feedback)",
         "Review material from checks:",
         "lint: pass",
         "",
@@ -364,7 +365,7 @@ def test_a_refused_resume_keeps_the_copy_of_the_workflow_file(
     with pytest.raises(DecisionError) as raised:
         resume_run(project)
     assert str(raised.value) == (
-        "the run is parked at gate 'approve'; pass --decision accept or reject"
+        "the run is parked at gate 'approve'; pass --decision accept, reject"
     )
     assert capsys.readouterr().out == ""
     assert read_directory_bytes(written_run_record) == parked_record_bytes
@@ -485,7 +486,7 @@ def test_reject_with_an_instruction_ends_the_prompt_after_the_feedback_handoff(
         resume_run(project, decision="reject", feedback="F", instruction="I")
     assert mask_durations(capsys.readouterr().out) == (
         "approve: reject\nplan: done\napprove: parked\n"
-        "parked at approve: Ship the plan? · spent Ns\nNo review material.\n"
+        "parked at approve: Ship the plan? · spent Ns\ndecisions: accept, reject (--feedback)\nNo review material.\n"
     )
     assert read_node_run_file("plan#1", "prompt", project) == (
         "input\n\n"
@@ -1689,7 +1690,8 @@ def test_a_cut_fanned_out_node_run_is_resumed_from_the_agent_session_it_resumed(
         resume_run(project)
     assert mask_durations(capsys.readouterr().out) == (
         "checks/lint: pass\nchecks: pass\napprove: parked\n"
-        "parked at approve: Ship it? · spent Ns\nReview material from checks:\nlint: pass\n"
+        "parked at approve: Ship it? · spent Ns\n"
+        "decisions: accept, reject (--feedback)\nReview material from checks:\nlint: pass\n"
     )
     assert read_resumed_sessions(project) == ["lint-1"]
     assert find_event(project, "lint#3", "start")["session"] == "lint-1"

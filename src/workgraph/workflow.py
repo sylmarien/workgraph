@@ -81,6 +81,14 @@ _OUTCOME_ENTRY_SHAPES = {
     "tone": TONE_SHAPE,
     "exit": EXIT_SHAPE,
     "handoff": HANDOFF_MODE_SHAPE,
+    "feedback": "a boolean",
+}
+# The outcome entry keys that the node kind of an outcome rule refuses.
+_REFUSED_OUTCOME_ENTRY_KEYS: dict[str, tuple[str, ...]] = {
+    "agent": ("exit", "handoff", "feedback"),
+    "command": ("feedback",),
+    "gate": ("exit", "handoff"),
+    "other": (),
 }
 _NODE_BUDGET_SHAPES = {"visits": "an integer of at least 1", "transitions": "a table"}
 _NODE_BUDGET_TRANSITION_SHAPES = {"visits": TRANSITION_SHAPE}
@@ -164,20 +172,25 @@ class OutcomeEntry:
 
     exit_codes holds the exit codes of a command node entry in declaration order, or "catchall" on
     its catch-all entry. handoff is the handoff value of a command node entry, else None.
+    requires_feedback is true for a decision that requires `--feedback`.
     """
 
     name: str
     tone: str
     exit_codes: tuple[int, ...] | Literal["catchall"] = ()
     handoff: str | None = None
+    requires_feedback: bool = False
 
 
 MAP_PASS_ENTRY = OutcomeEntry("pass", "success")
 MAP_FAIL_ENTRY = OutcomeEntry("fail", "failure")
-# The outcome entries of each node kind that has fixed outcomes.
-_FIXED_OUTCOME_ENTRIES: dict[str, tuple[OutcomeEntry, ...]] = {
+# The outcome entries that a map, gate, or steer node without `outcomes` gets.
+_DEFAULT_OUTCOME_ENTRIES: dict[str, tuple[OutcomeEntry, ...]] = {
     "map": (MAP_PASS_ENTRY, MAP_FAIL_ENTRY),
-    "gate": (OutcomeEntry("accept", "success"), OutcomeEntry("reject", "attention")),
+    "gate": (
+        OutcomeEntry("accept", "success"),
+        OutcomeEntry("reject", "attention", requires_feedback=True),
+    ),
     "steer": (),
 }
 
@@ -244,7 +257,7 @@ def load_workflow(workflow_name: str, target_directory: Path) -> WorkflowDefinit
         node_definition.setdefault("budget", {})
         node_definition.setdefault("transitions", {})
         if "outcomes" not in node_definition:
-            node_definition["outcomes"] = _FIXED_OUTCOME_ENTRIES[find_node_kind(node_definition)]
+            node_definition["outcomes"] = _DEFAULT_OUTCOME_ENTRIES[find_node_kind(node_definition)]
     workflow_definition = cast(WorkflowDefinition, workflow)
     _build_transition_entries(workflow_name, workflow_definition)
     return workflow_definition
@@ -758,11 +771,16 @@ def _validate_shapes(workflow_name: str, workflow: dict[str, Any]) -> None:
 
 
 def _find_outcome_rule_kind(node_definition: dict[str, Any]) -> str:
-    """Return agent for a node with `agent`, command for another node with `command` or `script`, else other."""
+    """Return the first of agent, command, and gate that the node declares, else other.
+
+    A node with `script` counts as command.
+    """
     if "agent" in node_definition:
         return "agent"
     if "command" in node_definition or "script" in node_definition:
         return "command"
+    if "gate" in node_definition:
+        return "gate"
     return "other"
 
 
@@ -771,8 +789,9 @@ def _build_outcome_entries(
 ) -> tuple[OutcomeEntry, ...]:
     """Check each outcome value and return the outcome entries, in entry order.
 
-    The rules of an agent node apply for node_kind agent and the rules of a command node for
-    command. For any other kind, only the rules that both kinds share apply.
+    The rules of an agent node apply for node_kind agent, the rules of a command node for
+    command, and the rules of a gate node for gate. For any other kind, only the rules that these
+    kinds share apply.
     """
     outcome_entries: dict[str, OutcomeEntry] = {}
     declared_exits: set[int | str] = set()
@@ -782,22 +801,26 @@ def _build_outcome_entries(
             raise WorkflowError(
                 f"{entry_prefix}a command node declares each outcome entry as a table"
             )
-        entry_table = {"name": outcome_value} if isinstance(outcome_value, str) else outcome_value
+        entry_table: dict[str, Any] = (
+            {"name": outcome_value} if isinstance(outcome_value, str) else outcome_value
+        )
         validate_table(entry_prefix, entry_table, _OUTCOME_ENTRY_SHAPES, error_type=WorkflowError)
         if "name" not in entry_table:
             raise WorkflowError(f"{entry_prefix}missing 'name'")
         outcome_name = entry_table["name"]
         if outcome_name in outcome_entries:
             raise WorkflowError(f"{entry_prefix}outcome '{outcome_name}' is already declared")
-        if node_kind == "agent":
-            for command_only_key in ("exit", "handoff"):
-                if command_only_key in entry_table:
-                    raise WorkflowError(
-                        f"{entry_prefix}an agent node cannot declare '{command_only_key}'"
-                    )
+        for refused_key in _REFUSED_OUTCOME_ENTRY_KEYS[node_kind]:
+            if refused_key in entry_table:
+                article = "an" if node_kind == "agent" else "a"
+                raise WorkflowError(
+                    f"{entry_prefix}{article} {node_kind} node cannot declare '{refused_key}'"
+                )
         tone = entry_table.get("tone", "neutral")
         if node_kind != "command":
-            outcome_entries[outcome_name] = OutcomeEntry(outcome_name, tone)
+            outcome_entries[outcome_name] = OutcomeEntry(
+                outcome_name, tone, requires_feedback=entry_table.get("feedback", False)
+            )
             continue
         if "exit" not in entry_table:
             raise WorkflowError(f"{entry_prefix}missing 'exit'")
@@ -1132,7 +1155,7 @@ def _validate_non_agent_node(
     kind = find_node_kind(node_definition)
     if kind == "command" and "outcomes" not in node_definition:
         fail("a command node must declare a non-empty 'outcomes' list")
-    if kind != "command" and "outcomes" in node_definition:
+    if kind in ("map", "steer") and "outcomes" in node_definition:
         fail(f"a {kind} node cannot declare 'outcomes'")
     if kind != "command" and "store" in node_definition:
         fail(f"a {kind} node cannot declare 'store'")
@@ -1149,9 +1172,7 @@ def _validate_non_agent_node(
         fail(f"a {kind} node cannot declare 'budget'")
     if kind == "steer" and "transitions" in node_definition:
         fail("a steer node cannot declare 'transitions'")
-    outcome_entries = (
-        node_definition["outcomes"] if kind == "command" else _FIXED_OUTCOME_ENTRIES[kind]
-    )
+    outcome_entries = node_definition.get("outcomes") or _DEFAULT_OUTCOME_ENTRIES[kind]
     return [entry.name for entry in outcome_entries]
 
 

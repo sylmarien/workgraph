@@ -367,7 +367,7 @@ def test_resume_with_an_outcome_that_targets_a_gate_node_parks_there_with_the_ha
         resume_run(project, outcome="done", handoff=REPORT)
     assert capsys.readouterr() == (
         "implement: done\napprove: parked\n"
-        "parked at approve: Ship it? · spent 0s\n"
+        "parked at approve: Ship it? · spent 0s\ndecisions: accept, reject (--feedback)\n"
         f"Review material from implement:\n{REPORT}\n",
         "",
     )
@@ -433,7 +433,7 @@ def test_resume_with_an_outcome_that_reaches_the_visit_budget_takes_its_budget_t
         resume_run(project, outcome="done", handoff=REPORT)
     assert capsys.readouterr() == (
         "implement: done\napprove: parked\n"
-        "parked at approve: Ship it? · spent 0s\n"
+        "parked at approve: Ship it? · spent 0s\ndecisions: accept, reject (--feedback)\n"
         f"Review material from implement:\n{REPORT}\n",
         "",
     )
@@ -789,7 +789,7 @@ def test_resume_with_an_outcome_in_podman_journals_the_skipped_mount_before_the_
         resume_run(project, outcome="done", handoff=REPORT)
     assert capsys.readouterr() == (
         "implement: done\napprove: parked\n"
-        "parked at approve: Ship it? · spent 0s\n"
+        "parked at approve: Ship it? · spent 0s\ndecisions: accept, reject (--feedback)\n"
         f"Review material from implement:\n{REPORT}\n",
         "",
     )

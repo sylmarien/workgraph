@@ -197,6 +197,32 @@ accept = "build"             # both decisions need a transition
 reject = "implement"
 ```
 
+A gate node may name its decisions with `outcomes`:
+
+```toml
+[nodes.approve-design]
+gate = "Plan from this design?"
+outcomes = [
+  { name = "plan", tone = "success" },
+  { name = "revise", tone = "attention", feedback = true },
+  "drop",
+]
+
+[nodes.approve-design.transitions]
+plan = "plan"
+revise = "design"
+drop = "END"
+```
+
+A gate node without `outcomes` has this list:
+
+```toml
+outcomes = [
+  { name = "accept", tone = "success" },
+  { name = "reject", tone = "attention", feedback = true },
+]
+```
+
 A fifth node kind, the steer node, parks the run for the human:
 
 ```toml
@@ -242,15 +268,26 @@ glyph and the color of the tone of its outcome. The `show-journal` event lines
 and `show-node` use the color (see [Commands](commands.md)).
 
 - An outcome entry without `tone` has the tone `neutral`.
-- The fixed outcomes have these tones. The map node has `pass`, which is
-  `success`, and `fail`, which is `failure`. The gate node has `accept`, which
-  is `success`, and `reject`, which is `attention`. An outcome of an agent node
-  or a command node named `pass`, `fail`, `accept`, or `reject` takes the tone
-  of its own outcome entry.
+- The fixed outcomes and the default decisions have these tones. The map node
+  has `pass`, which is `success`, and `fail`, which is `failure`. A gate node
+  without `outcomes` has `accept`, which is `success`, and `reject`, which is
+  `attention`. An outcome entry of an agent node, a command node, or a gate node
+  named `pass`, `fail`, `accept`, or `reject` takes its own tone.
 - The outcome schema and the prompt of an agent node run list the outcome names
   only, in the order of the outcome entries. workgraph checks the reported
   outcome against the names. The message
   `node '<node>': agent reported no outcome from [<outcomes>]` lists the names.
+
+The `outcomes` of a gate node is a non-empty list of outcome entries, the
+decisions of the gate node. An outcome entry is a name, or a table with `name`
+and the optional keys `tone` and `feedback`. `feedback` is a boolean, and an
+absent `feedback` equals `false`.
+
+- The list is complete. A gate node with `outcomes` offers only the decisions of
+  the list.
+- Every decision needs a transition.
+- A name has no special rule. A declared `reject` without `feedback = true`
+  takes no feedback.
 
 The `outcomes` of a command node, a script node included, is a non-empty list
 of outcome entries. A command node declares each outcome entry as a table that
@@ -354,7 +391,15 @@ The loader refuses the workflow with one of these messages, each after
 - `'outcomes': no outcome entry declares exit = "catchall"`
 - `'outcomes': outcome entry <n>: 'handoff' must be "output", "stdout", "stderr", "forward", or "none"`
 - `'outcomes': outcome entry <n>: an agent node cannot declare 'exit'`, and the
+  same message with `'handoff'` or `'feedback'`
+- `'outcomes': outcome entry <n>: a command node cannot declare 'feedback'`,
+  also for a script node
+- `'outcomes': outcome entry <n>: a gate node cannot declare 'exit'`, and the
   same message with `'handoff'`
+- `'outcomes': outcome entry <n>: 'feedback' must be a boolean`
+- `missing a transition for outcome '<name>'`, for an outcome or a decision
+  without a transition
+- `transition key '<key>' is not an outcome of the node`
 
 ## Harness tables and argument lists
 
@@ -980,7 +1025,7 @@ changes = [
   the last also holds `when`. The last one holds no `when`.
 - `to` accepts the targets that a target string accepts for that node.
 - An agent node, a command node, and a map node accept a list on every outcome.
-  A gate accepts a list on `accept` and `reject`.
+  A gate node accepts a list on every decision.
 - At the end of a node run, workgraph evaluates the conditions of the list in
   file order. It chooses the first transition entry whose condition holds, else
   the last one. At a [decision](commands.md), `workgraph resume` does the same
@@ -1079,10 +1124,11 @@ That resume runs these steps:
    `CONTINUE` resolves to the `CONTINUE` node.
 4. workgraph applies the `add`, `sub`, and `set` of that transition entry.
 
-`accept` forwards the pending handoff, and `reject` delivers the feedback, to
-the target of that transition entry. A chosen target `CONTINUE` enters the
-`CONTINUE` node with the handoff of `continue`, for `accept` and for `reject`.
-A decision drops `continue`, unless its chosen target is a steer node.
+A decision with `feedback = true` delivers the feedback to the target of that
+transition entry, and every other decision forwards the pending handoff to it.
+A chosen target `CONTINUE` enters the `CONTINUE` node with the handoff of
+`continue`, for every decision. A decision drops `continue`, unless its chosen
+target is a steer node.
 
 [`resume --outcome`](commands.md#outcome-of-an-agent-node) chooses the
 transition entry of the outcome after it applies `--add`, `--sub`, and `--set`.
@@ -1165,10 +1211,9 @@ The journal `journal.jsonl` of the run record holds the facts that
   `outcome`, on every node run that ends with an outcome: agent, command, and
   map node runs, fanned-out node runs included. An `end` that carries `failure`
   carries no `tone`.
-- `resume` carries `tone`, the tone of its `decision`: `success` for `accept`
-  and `attention` for `reject`. With `outcome`, `tone` is the tone of the
-  outcome entry. A `resume` without a decision and without an outcome carries no
-  `tone`.
+- `resume` carries `tone`, the tone of the outcome entry of its `decision` or
+  of its `outcome`. A `resume` without a decision and without an outcome carries
+  no `tone`.
 - `resume` carries `node`, `outcome`, and `handoff` for
   [`resume --outcome`](commands.md#outcome-of-an-agent-node). `node` is the
   agent node that receives the outcome, the sender after a park at a steer node.
@@ -1275,9 +1320,9 @@ handoff. `node` is the `CONTINUE` node.
 `CONTINUE` is a reserved name. As a target string or as `to` of a transition
 entry, it names the `CONTINUE` node of the run state. The `CONTINUE` node
 receives the handoff of `continue`, whatever the target of the budget
-transition reported. A `reject` to `CONTINUE` delivers that handoff and not the
-feedback, and `resume --outcome` to `CONTINUE` delivers it and not the text of
-`--handoff`.
+transition reported. A decision with `feedback = true` to `CONTINUE` delivers
+that handoff and not the feedback, and `resume --outcome` to `CONTINUE`
+delivers it and not the text of `--handoff`.
 
 - Only a node that a budget transition targets may name `CONTINUE` in its
   transitions.
@@ -1514,7 +1559,7 @@ Rules, all validated at load time:
     `store`, `read`, `transitions`, `budget`, `resolve`, `harness`, `model`,
     `effort`, `arguments`, `resume_arguments`, `access`;
   - an [outcome entry](#outcome-entries-and-tones) table: `name`, `tone`,
-    `exit`, `handoff`;
+    `exit`, `handoff`, `feedback`;
   - `[nodes.<node>.budget]`: `visits`, `transitions`;
   - `[nodes.<node>.budget.transitions]`: `visits`;
   - a [transition entry](#transition-entries): `to`, `when`, `add`, `sub`,
@@ -1545,6 +1590,7 @@ Rules, all validated at load time:
   | `tone` of an outcome entry | `"success"`, `"attention"`, `"failure"`, or `"neutral"` |
   | `exit` of an outcome entry | an integer from 0 to 255, a non-empty list of integers from 0 to 255, or `"catchall"` |
   | `handoff` of an outcome entry | `"output"`, `"stdout"`, `"stderr"`, `"forward"`, or `"none"` |
+  | `feedback` of an outcome entry | boolean |
   | `store` | non-empty string of ASCII letters, digits, `_`, and `-` |
   | `read` | non-empty list of distinct non-empty strings of ASCII letters, digits, `_`, and `-` |
   | `access` | list of non-empty strings of ASCII letters, digits, `_`, and `-` |
@@ -1587,15 +1633,15 @@ Rules, all validated at load time:
   execute the script file of a script node.
 - An agent node declares a non-empty `outcomes` list of
   [outcome entries](#outcome-entries-and-tones), in the string form or the
-  table form, with no `exit` and no `handoff`. `harness` must resolve
-  from the node or `[defaults]`, and it is `claude`, `codex`, `pi`, `copilot`,
-  or `amp`. `model` and `effort` must each resolve from the node or from the
+  table form, with no `exit`, no `handoff`, and no `feedback`. `harness` must
+  resolve from the node or `[defaults]`, and it is `claude`, `codex`, `pi`,
+  `copilot`, or `amp`. `model` and `effort` must each resolve from the node or from the
   harness table of its harness; the harness table of another harness does not
   resolve them. The agent settings are `harness`, `model`, `effort`,
   `arguments`, and `resume_arguments`.
 - A command node declares a non-empty `outcomes` list of
-  [outcome entries](#outcome-entries-and-tones), each with `exit`. It declares
-  no agent settings.
+  [outcome entries](#outcome-entries-and-tones), each with `exit` and none with
+  `feedback`. It declares no agent settings.
 - A map node has the fixed outcomes `pass` and `fail`, resolved with
   `resolve` over the fanned-out nodes' outcomes. It declares no `outcomes`,
   no `store`, no `read`, no `access`, and no agent settings. One fan-out
@@ -1615,14 +1661,18 @@ Rules, all validated at load time:
   it received. A handoff delivered to the map node is forwarded to every
   fanned-out node. A fanned-out agent node run and a fanned-out command node
   run receive the instruction as any other node run does.
-- A gate node has the fixed outcomes `accept` and `reject`. `gate` is a
-  non-empty question. It declares no `outcomes`, `store`, `read`, `access`,
-  `budget`, or agent settings, and cannot be fanned out. It may be the target
-  of a budget transition.
+- A gate node may declare `outcomes`, its decisions, as
+  [outcome entries](#outcome-entries-and-tones) with no `exit` and no
+  `handoff`. `accept` and `reject` are the default decisions. `gate` is a
+  non-empty question. It declares no `store`, `read`, `access`, `budget`, or
+  agent settings, and cannot be fanned out. It may be the target of a budget
+  transition.
 - Reaching a gate parks the run (exit 4) with the pending handoff as the
-  review material. `accept` forwards that handoff to the target unchanged.
-  `reject` delivers a handoff from the gate whose text is JSON:
+  review material. A decision with `feedback = true`, such as the default
+  `reject`, delivers a handoff from the gate whose text is JSON:
   `{"received": <pending handoff text or null>, "feedback": "<text>"}`.
+  Every other decision, such as the default `accept`, forwards the pending
+  handoff to the target unchanged.
 - Entering a steer node parks the run (exit 4) with the handoff of the sender as
   the review material. The sender is the node whose node run, decision, or
   `resume --outcome` chose the steer node as its target. The run keeps or drops

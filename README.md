@@ -148,6 +148,7 @@ dispatch: change
 design: done
 approve-design: parked
 parked at approve-design: Plan from this design? · spent 1m20s · $0.15
+decisions: accept, reject (--feedback)
 Review material from design:
 https://github.com/sylmarien/workgraph/issues/12#issuecomment-5550441682
 sha256 3f9a1c7e5b20

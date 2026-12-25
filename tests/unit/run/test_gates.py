@@ -34,6 +34,7 @@ from tests.util.run_records import (
     create_run_record,
     find_event,
     list_run_records,
+    read_journal_events,
     read_project_journal,
     read_project_journal_events,
     read_project_state,
@@ -52,19 +53,24 @@ from workgraph.run import (
     NothingToResume,
     Park,
     RunInProgress,
+    format_decisions_line,
     format_running_line,
     is_run_lock_held,
     read_journal,
     resume_run,
     run_workflow,
 )
-from workgraph.workflow import load_workflow
+from workgraph.workflow import OutcomeEntry, load_workflow
 
 SPLIT_HANDOFF_PROMPT = "issue #9\n\nHandoff from plan:\nSplit the work in two."
-PARKED_OUTPUT = "approve: parked\nparked at approve: Ship it? · spent Ns\nNo review material.\n"
+PARKED_OUTPUT = (
+    "approve: parked\nparked at approve: Ship it? · spent Ns\n"
+    "decisions: accept, reject (--feedback)\nNo review material.\n"
+)
 
 PARKED_PLAN_OUTPUT = (
-    "approve: parked\nparked at approve: Ship the plan? · spent Ns\nNo review material.\n"
+    "approve: parked\nparked at approve: Ship the plan? · spent Ns\n"
+    "decisions: accept, reject (--feedback)\nNo review material.\n"
 )
 
 
@@ -91,6 +97,26 @@ def write_plan_park(
         node_runs={"plan": 1},
         **state_fields,
     )
+
+
+def write_named_decisions_park(directory: Path, overrides: dict[str, object] | None = None) -> None:
+    """Write the run of the named_decisions workflow parked at approve-design after design."""
+    write_workflow(directory, "named_decisions", overrides)
+    write_previous_run(
+        directory,
+        "named_decisions",
+        "approve-design",
+        "gate",
+        visits={"design": 1},
+        handoff=["design", "draft"],
+    )
+
+
+# A gate node whose one declared decision bears a default name and takes no feedback.
+ONLY_REJECT_WITHOUT_FEEDBACK = {
+    "nodes.approve-design.outcomes": ["reject"],
+    "nodes.approve-design.transitions": {"reject": "plan"},
+}
 
 
 def test_run_parks_at_a_gate(project: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -128,6 +154,7 @@ def test_a_park_prints_the_pending_handoff_as_review_material(
     captured = capsys.readouterr()
     assert mask_durations(captured.out) == (
         "plan: done\napprove: parked\nparked at approve: Ship the plan? · spent Ns\n"
+        "decisions: accept, reject (--feedback)\n"
         "Review material from plan:\nSplit the work in two.\n"
     )
     assert captured.err == ""
@@ -256,7 +283,7 @@ def test_a_decision_whose_chosen_target_is_end_ends_the_run_past_a_limit(
         pytest.param(
             {"check": 1},
             "approve: accept\ncheck: pass\napprove: parked\n"
-            "parked at approve: Ship it? · spent Ns\nNo review material.\n",
+            "parked at approve: Ship it? · spent Ns\ndecisions: accept, reject (--feedback)\nNo review material.\n",
             True,
             id="first-decision",
         ),
@@ -407,6 +434,7 @@ def test_reject_re_enters_the_target(project: Path, capsys: pytest.CaptureFixtur
     captured = capsys.readouterr()
     assert mask_durations(captured.out) == (
         "approve: reject\ncheck: pass\napprove: parked\nparked at approve: Ship it? · spent Ns\n"
+        "decisions: accept, reject (--feedback)\n"
         'Review material from approve:\n{"received": null, "feedback": "Not yet."}\n'
     )
     assert captured.err == ""
@@ -418,7 +446,7 @@ def test_reject_re_enters_the_target(project: Path, capsys: pytest.CaptureFixtur
     [
         pytest.param(
             {},
-            "the run is parked at gate 'approve'; pass --decision accept or reject",
+            "the run is parked at gate 'approve'; pass --decision accept, reject",
             id="no-decision",
         ),
         pytest.param(
@@ -448,27 +476,243 @@ def test_resume_refuses_a_decision_that_does_not_fit_the_park(
     assert read_run_state_and_run_records_bytes(project) == bytes_before
 
 
-def test_resume_refuses_a_decision_that_names_no_outcome_of_the_parked_node(
-    project: Path, capsys: pytest.CaptureFixture[str]
+# The overrides that declare the gate node approve of the gated workflow as a command node.
+COMMAND_NODE_AT_APPROVE = {
+    "nodes.approve": {
+        "command": "true",
+        "outcomes": PASS_AND_FAIL_OUTCOME_ENTRIES,
+        "transitions": {"pass": "END", "fail": "END"},
+    }
+}
+
+
+@pytest.mark.parametrize(
+    ("overrides", "resume_arguments", "kind_with_article"),
+    [
+        pytest.param(COMMAND_NODE_AT_APPROVE, {"decision": "pass"}, "a command", id="command"),
+        pytest.param(COMMAND_NODE_AT_APPROVE, {}, "a command", id="command-without-decision"),
+        pytest.param(
+            {
+                "nodes.approve": {
+                    "agent": "planner",
+                    "harness": "claude",
+                    "model": "opus",
+                    "effort": "high",
+                    "outcomes": ["pass"],
+                    "transitions": {"pass": "END"},
+                }
+            },
+            {"decision": "accept"},
+            "an agent",
+            id="agent",
+        ),
+        pytest.param(
+            {
+                "start": "approve",
+                "nodes.check.transitions": None,
+                "nodes.approve": {
+                    "map": ["check"],
+                    "resolve": "all",
+                    "transitions": {"pass": "END", "fail": "END"},
+                },
+            },
+            {"decision": "accept"},
+            "a map",
+            id="map",
+        ),
+        pytest.param(
+            {"nodes.approve": {"steer": "Fix it, then resume."}},
+            {"decision": "accept"},
+            "a steer",
+            id="steer",
+        ),
+    ],
+)
+def test_resume_refuses_a_run_parked_at_a_gate_node_that_the_workflow_file_declares_as_another_kind(
+    project: Path,
+    capsys: pytest.CaptureFixture[str],
+    overrides: dict[str, object],
+    resume_arguments: dict[str, Any],
+    kind_with_article: str,
 ) -> None:
     write_check_park(project)
-    write_workflow(
-        project,
-        "gated",
-        {
-            "nodes.approve": {
-                "command": "true",
-                "outcomes": PASS_AND_FAIL_OUTCOME_ENTRIES,
-                "transitions": {"pass": "END", "fail": "END"},
-            }
-        },
-    )
+    write_workflow(project, "gated", overrides)
     bytes_before = read_run_state_and_run_records_bytes(project)
     with pytest.raises(DecisionError) as refusal:
-        resume_run(project, decision="accept")
-    assert str(refusal.value) == "node 'approve' has no outcome 'accept'"
+        resume_run(project, **resume_arguments)
+    assert str(refusal.value) == (
+        f"node 'approve' is {kind_with_article} node; restore the gate node in the workflow file"
+    )
     assert capsys.readouterr() == ("", "")
     assert read_run_state_and_run_records_bytes(project) == bytes_before
+
+
+@pytest.mark.parametrize(
+    ("overrides", "decision", "tone"),
+    [
+        pytest.param(None, "plan", "success", id="plan"),
+        pytest.param(ONLY_REJECT_WITHOUT_FEEDBACK, "reject", "neutral", id="reject"),
+    ],
+)
+def test_a_declared_decision_without_feedback_enters_its_target_with_the_pending_handoff(
+    project: Path,
+    capsys: pytest.CaptureFixture[str],
+    overrides: dict[str, object] | None,
+    decision: str,
+    tone: str,
+) -> None:
+    write_named_decisions_park(project, overrides)
+    resume_run(project, decision=decision)
+    captured = capsys.readouterr()
+    assert mask_durations(captured.out) == (
+        f"approve-design: {decision}\nplan: pass\nEND · spent Ns\n"
+    )
+    assert captured.err == ""
+    [resume_event] = [event for event in read_journal_events(project) if event["event"] == "resume"]
+    assert resume_event == {"event": "resume", "decision": decision, "tone": tone, "feedback": None}
+    start_event = find_event(project, "plan#1", "start")
+    assert start_event["handoff"] == {"source": "design", "text": "draft"}
+    state = read_project_state(project)
+    assert (state["node"], state["visits"]) == (
+        "END",
+        {"design": 1, "approve-design": 1, "plan": 1},
+    )
+
+
+def test_a_declared_decision_with_feedback_delivers_the_json_handoff_from_the_gate_node(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_named_decisions_park(project, {"nodes.design.transitions.done": "END"})
+    resume_run(project, decision="revise", feedback="Add a test.")
+    captured = capsys.readouterr()
+    assert mask_durations(captured.out) == (
+        "approve-design: revise\ndesign: done\nEND · spent Ns\n"
+    )
+    assert captured.err == ""
+    [resume_event] = [event for event in read_journal_events(project) if event["event"] == "resume"]
+    assert resume_event == {
+        "event": "resume",
+        "decision": "revise",
+        "tone": "attention",
+        "feedback": "Add a test.",
+    }
+    handoff = find_event(project, "design#1", "start")["handoff"]
+    assert handoff["source"] == "approve-design"
+    assert json.loads(handoff["text"]) == {"received": "draft", "feedback": "Add a test."}
+    state = read_project_state(project)
+    assert (state["node"], state["visits"]) == ("END", {"design": 2, "approve-design": 1})
+
+
+def test_a_declared_decision_into_end_ends_the_run(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_named_decisions_park(project)
+    resume_run(project, decision="drop")
+    captured = capsys.readouterr()
+    assert mask_durations(captured.out) == "approve-design: drop\nEND · spent Ns\n"
+    assert captured.err == ""
+    [resume_event] = [event for event in read_journal_events(project) if event["event"] == "resume"]
+    assert resume_event == {
+        "event": "resume",
+        "decision": "drop",
+        "tone": "neutral",
+        "feedback": None,
+    }
+    state = read_project_state(project)
+    assert (state["node"], state["visits"]) == ("END", {"design": 1, "approve-design": 1})
+
+
+@pytest.mark.parametrize(
+    ("overrides", "resume_arguments", "message"),
+    [
+        pytest.param(
+            None,
+            {},
+            "the run is parked at gate 'approve-design'; pass --decision plan, revise, drop",
+            id="no-decision",
+        ),
+        *(
+            pytest.param(
+                None,
+                {"decision": name},
+                f"gate 'approve-design' has no decision '{name}'; pass one of plan, revise, drop",
+                id=f"unknown-decision-{name!r}",
+            )
+            for name in ("drpo", "", "accept")
+        ),
+        pytest.param(
+            None,
+            {"decision": "revise"},
+            "--decision revise requires --feedback",
+            id="no-feedback",
+        ),
+        pytest.param(
+            None,
+            {"decision": "revise", "feedback": ""},
+            "--decision revise requires --feedback",
+            id="empty-feedback",
+        ),
+        pytest.param(
+            None,
+            {"decision": "plan", "feedback": "x"},
+            "--decision plan does not take --feedback",
+            id="surplus-feedback",
+        ),
+        pytest.param(
+            None,
+            {"decision": "plan", "feedback": ""},
+            "--decision plan does not take --feedback",
+            id="surplus-empty-feedback",
+        ),
+        pytest.param(
+            ONLY_REJECT_WITHOUT_FEEDBACK,
+            {"decision": "reject", "feedback": "x"},
+            "--decision reject does not take --feedback",
+            id="declared-reject-without-feedback",
+        ),
+        pytest.param(
+            None,
+            {"decision": "drop", "instruction": "Keep it short."},
+            "the drop transition of gate 'approve-design' targets END; drop --instruction",
+            id="instruction-into-end",
+        ),
+    ],
+)
+def test_resume_refuses_a_decision_that_the_gate_node_does_not_take(
+    project: Path,
+    capsys: pytest.CaptureFixture[str],
+    overrides: dict[str, object] | None,
+    resume_arguments: dict[str, Any],
+    message: str,
+) -> None:
+    write_named_decisions_park(project, overrides)
+    bytes_before = read_run_state_and_run_records_bytes(project)
+    with pytest.raises(DecisionError) as refusal:
+        resume_run(project, **resume_arguments)
+    assert str(refusal.value) == message
+    assert capsys.readouterr() == ("", "")
+    assert read_run_state_and_run_records_bytes(project) == bytes_before
+
+
+@pytest.mark.parametrize(
+    ("outcome_entries", "line"),
+    [
+        pytest.param(
+            (
+                OutcomeEntry("plan", "success"),
+                OutcomeEntry("revise", "attention", requires_feedback=True),
+                OutcomeEntry("drop", "neutral"),
+            ),
+            "decisions: plan, revise (--feedback), drop",
+            id="three-decisions",
+        ),
+        pytest.param((OutcomeEntry("reject", "neutral"),), "decisions: reject", id="one-decision"),
+    ],
+)
+def test_format_decisions_line_lists_the_decisions_in_order_and_marks_each_one_that_requires_feedback(
+    outcome_entries: tuple[OutcomeEntry, ...], line: str
+) -> None:
+    assert format_decisions_line(outcome_entries) == line
 
 
 def test_loop_of_shell_commands_runs_to_end(
@@ -1044,7 +1288,8 @@ def test_a_resume_while_another_resume_runs_is_rejected(
         first_resume.result()
     captured = capsys.readouterr()
     assert mask_durations(captured.out) == (
-        "hold: pass\nsecond: parked\nparked at second: Finish? · spent Ns\nNo review material.\n"
+        "hold: pass\nsecond: parked\nparked at second: Finish? · spent Ns\n"
+        "decisions: accept, reject (--feedback)\nNo review material.\n"
     )
     assert captured.err == ""
     assert (project / "marker").read_text().count("\n") == 1
@@ -1067,6 +1312,7 @@ def test_a_resume_that_waits_for_the_lock_acts_on_the_state_the_other_resume_lef
     captured = capsys.readouterr()
     assert mask_durations(captured.out) == (
         "first: accept\nhold: pass\nsecond: parked\nparked at second: Finish? · spent Ns\n"
+        "decisions: accept, reject (--feedback)\n"
         "No review material.\nsecond: accept\nEND · spent Ns\n"
     )
     assert captured.err == ""

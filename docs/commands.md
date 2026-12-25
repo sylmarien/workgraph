@@ -24,9 +24,12 @@
   directory inside the lock; see
   [Sandboxing](sandboxing.md#leftover-containers).
 - `workgraph resume` — resume the stopped run in the current directory at the
-  node where it stopped. `--decision accept|reject` delivers a decision to a
-  run parked at a gate node. `reject` requires `--feedback "<text>"`; `accept` does not
-  take it. `--add`, `--sub`, and `--set` change the limits, the variables, the
+  node where it stopped. `--decision <name>` delivers a decision to a run
+  parked at a gate node. The workflow file names the decisions of the gate
+  node. A decision with `feedback = true`, such as the default `reject`,
+  requires `--feedback "<text>"`, and every other decision refuses it (see
+  [Refusals of a decision](#refusals-of-a-decision)). `--add`, `--sub`, and
+  `--set` change the limits, the variables, the
   visit counts, and the visit budgets of the run (see
   [Resume options](#resume-options)). `--interactive` starts an interactive
   harness session that opens the agent session of the stopped run, and
@@ -36,8 +39,8 @@
   node that the resume would enter, without a node run of that node (see
   [Outcome of an agent node](#outcome-of-an-agent-node)).
   `--instruction "<text>"` attaches free text to the resume. It works on
-  every resume: with `--decision accept`, with `--decision reject --feedback`,
-  with `--outcome`, and with `--add`, `--sub`, and `--set`. A new instruction
+  every resume: with every decision, with `--outcome`, and with `--add`,
+  `--sub`, and `--set`. A new instruction
   replaces a stored one, and a resume without the option keeps it. A resume with
   `--outcome` drops a stored instruction. `resume` refuses `--instruction` when
   the decision or the outcome routes to `END`, by its target string or by its
@@ -75,6 +78,11 @@
 
   A stopped or interrupted run then prints:
   - the stop message when the run recorded one;
+  - `decisions: <decisions>` for a run parked at a gate node: the names of the
+    decisions in the order of the outcome entries, separated by `, `, with
+    ` (--feedback)` after each decision with `feedback = true`. `status` reads
+    the decisions from the workflow file at the time of the command, and it
+    prints no such line when that file declares the node as another kind;
   - the review material for a run parked at a gate node or a steer node;
   - the spent time and each current time limit;
   - the spent cost and the current cost limit when the run has one;
@@ -188,7 +196,7 @@
     non-zero
   - `<node run>: OUTCOME REQUEST → same session  <error>` when a node run makes
     an [outcome request](workflow-files.md#agent-sessions)
-  - `<gate>: accept` or `<gate>: reject`, or `resumed`; then `<name>=<value>`
+  - `<gate>: <decision>`, or `resumed`; then `<name>=<value>`
     for each value that the resume changed, by an option or by the transition
     entry of the decision. The line reads `<gate>: <decision> → <target>` when
     the `resume` event carries `target`. The line `<gate>: <decision>` takes
@@ -523,8 +531,10 @@ The line is colored on a terminal and plain when piped. Exit codes:
   the failure kind.
 - `4` — park: a gate node waits for a decision, or a steer node waits for the
   human. The output is the progress line `<node>: parked`, the stop line with
-  the gate question or with the sender and the text of the steer node, then the
-  review material.
+  the gate question or with the sender and the text of the steer node, then,
+  at a gate node, the `decisions:` line, such as
+  `decisions: plan, revise (--feedback), drop`, then the review material.
+  ` (--feedback)` follows each decision with `feedback = true`.
 - `5` — budget stop: a node run ended with the spent time or the spent cost at
   or past a limit, or with the visit count of its node at or past the visit
   budget, or the hard limit killed it, or
@@ -546,9 +556,10 @@ be resumed. What the resume does depends on the stop:
 - After a failure, a budget stop, or an interrupt, the run enters the node of
   the run state. With [`--outcome`](#outcome-of-an-agent-node), the run follows
   the transition of that outcome of the node instead.
-- After a park at a gate node, `--decision accept|reject` prints
+- After a park at a gate node, `--decision <name>` prints
   `<gate>: <decision>` and follows the matching transition without re-running
-  the gate. `resume` refuses `--outcome`.
+  the gate. [Refusals of a decision](#refusals-of-a-decision) lists the
+  refusals.
 - After a park at a steer node, `resume` takes no decision. It refuses
   `--decision` with `the run is parked at steer node '<node>'; drop --decision`
   and `--feedback` with
@@ -596,6 +607,29 @@ nothing. A decision or an outcome whose chosen target is `END` checks no limit.
 After the budget stop of a [visit budget](workflow-files.md#visit-budget), the
 run resumes only when the visit count is below the visit budget, or with an
 outcome whose chosen target is `END`.
+
+## Refusals of a decision
+
+At a park at a gate node, `resume` checks these cases in this order. Each
+refusal prints its line on stderr, exits 1, and changes neither the state file
+nor the journal.
+
+| Case | Line |
+| --- | --- |
+| `--outcome` or `--interactive` | `the run is parked at gate '<gate>'; drop <option>` |
+| The workflow file declares the node as another kind, with or without `--decision` | `node '<node>' is a <kind> node; restore the gate node in the workflow file`, with `an` for an agent node |
+| No `--decision` | `the run is parked at gate '<gate>'; pass --decision <decisions>` |
+| A name that the gate node does not offer, the empty text included | `gate '<gate>' has no decision '<name>'; pass one of <decisions>` |
+| A decision with `feedback = true`, without `--feedback` or with an empty text | `--decision <name> requires --feedback` |
+| Another decision with `--feedback`, an empty text included | `--decision <name> does not take --feedback` |
+
+- `<decisions>` lists the names of the decisions in the order of the outcome
+  entries, separated by `, `.
+- The refusals of `--add`, `--sub`, `--set`, `--instruction`, and a reached
+  limit follow these cases.
+- At another stop, `resume --decision <name>` prints one line for every name:
+  `the run stopped at node '<node>', not at a gate; drop --decision`, or
+  `the run is parked at steer node '<node>'; drop --decision`.
 
 ## Resume options
 

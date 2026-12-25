@@ -274,7 +274,7 @@ def test_a_resume_at_a_steer_node_whose_sender_is_a_gate_parks_at_the_gate_with_
     first_handoff = build_command_handoff("false", 1, "fail", "first#1")
     captured = capsys.readouterr()
     assert mask_durations(captured.out) == (
-        "approve: parked\nparked at approve: Ship? · spent Ns\n"
+        "approve: parked\nparked at approve: Ship? · spent Ns\ndecisions: accept, reject (--feedback)\n"
         f"Review material from first:\n{first_handoff}\n"
     )
     assert captured.err == ""
@@ -354,7 +354,7 @@ def test_a_decision_whose_chosen_target_is_a_steer_node_keeps_continue_for_the_n
         resume_run(project)
     captured = capsys.readouterr()
     assert mask_durations(captured.out) == (
-        "note: parked\nparked at note: More time? · spent Ns\n"
+        "note: parked\nparked at note: More time? · spent Ns\ndecisions: accept, reject (--feedback)\n"
         f"Review material from first:\n{first_handoff}\n"
     )
     assert captured.err == ""

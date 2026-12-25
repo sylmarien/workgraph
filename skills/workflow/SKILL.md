@@ -39,7 +39,8 @@ passed verbatim as one argument.
      material, then offer to run `workgraph resume` with the same
      `--directory`, and ask for no decision. Add `--instruction` when the user
      gives one. Every other park is the park of a gate node: report the gate
-     question and the review material, then ask the user for a decision. When
+     question, the decisions of the `decisions:` line, and the review material,
+     then ask the user for one of these decisions. When
      the first line of the review material is a
      GitHub issue link (`https://github.com/<owner>/<repo>/issues/<number>`)
      or issue comment link (the same with `#issuecomment-<id>`), and its
@@ -66,16 +67,16 @@ passed verbatim as one argument.
      - per task, the commit summary from the `### Task <n>:` heading, the
        `criteria:` line, and the `tests:` line.
 
-     After a reject, print the same fields of the revision again in full, not
-     a diff.
+     After a decision marked `(--feedback)`, print the same fields of the
+     revision again in full, not a diff.
 
      The user may discuss the review material over several turns; never
-     decide in their place. On accept, run
-     `workgraph resume --decision accept`. On reject, draft the feedback
-     from the changes the user asked for, show the draft, and wait for the
-     user's confirmation before running
-     `workgraph resume --decision reject --feedback "<text>"`. Use the same
-     `--directory`.
+     decide in their place. For a decision marked `(--feedback)`, draft the
+     feedback from the changes the user asked for, show the draft, and wait for
+     the user's confirmation before running
+     `workgraph resume --decision <name> --feedback "<text>"`. For every other
+     decision, run `workgraph resume --decision <name>` and draft no feedback.
+     Use the same `--directory`.
    - 5 (budget stop): the stop line `budget at <node>` and the error line
      that names the budget. For a limit, offer to run `workgraph resume` with
      `--add budget.<limit>=<amount>`. For a visit budget, offer
@@ -107,8 +108,7 @@ passed verbatim as one argument.
    offer or ask for can carry an instruction to the node the resume enters.
    When the user gives an instruction, draft the text, show the draft, and
    wait for the user's confirmation. Then add `--instruction "<text>"` to
-   the resume command, `--decision accept` and
-   `--decision reject --feedback "<text>"` included. When the user gives
+   the resume command, every decision command included. When the user gives
    no instruction, run the resume command as the exit code states.
 4. Run every resume like the run: launch it in the background, poll the
    shell session in Codex, relay no progress lines, and report its stop by
