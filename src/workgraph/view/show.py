@@ -17,10 +17,11 @@ from workgraph.run import (
     RecordError,
     build_run_record_file_path,
     format_duration,
+    format_removed_container,
     format_running_line,
     format_stop_line,
     get_run_record,
-    is_in_progress,
+    is_run_lock_held,
     parse_node_name,
     read_state,
 )
@@ -114,7 +115,7 @@ class RunRecord:
         if self.events:
             self.read_run_state()
         while True:
-            self.in_progress = is_in_progress(self.directory)
+            self.in_progress = is_run_lock_held(self.directory)
             new_events = [json.loads(line) for line in self.journal_reader.read_lines()]
             for event in new_events:
                 if event["event"] == "start":
@@ -578,8 +579,7 @@ class _JournalRenderer:
                     f" host variable {event['source']} is not set"
                 )
             case "container_removed":
-                node_run_text = f" of {event['node_run']}" if event["node_run"] is not None else ""
-                event_text = Text(f"leftover container {event['container']}{node_run_text} removed")
+                event_text = Text(format_removed_container(event["container"], event["node_run"]))
             case "network_denied":
                 event_text = Text(
                     f"node '{parse_node_name(event['node'])}': network denied {event['host']}:{event['port']}"

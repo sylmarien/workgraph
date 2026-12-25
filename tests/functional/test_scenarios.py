@@ -1,7 +1,7 @@
 """The functional scenarios of the CLI boundary.
 
-Each test runs one scenario of #554, #608, #713, or #744 through the `workgraph` executable, one
-subprocess per CLI call.
+Each test runs one scenario of #554, #608, #713, #744, or #745 through the `workgraph`
+executable, one subprocess per CLI call.
 """
 
 import os
@@ -510,6 +510,74 @@ END · spent Ns · $0.75
 """,
     )
     assert find_flag_value(read_spawn_argv(project)[2], "--resume") == "plan-1"
+
+
+def test_a_take_over_holds_the_lock_until_the_harness_exits_and_a_resume_continues_its_agent_session(
+    project: Path, fake_claude: None
+) -> None:
+    """A take-over that workgraph starts on the failed `plan#1` refuses every run until it ends."""
+    write_workflow(project, "rework")
+    queue_responses(project, build_outcome_response("done", cost=0.5, session="plan-1") + "\tEXIT1")
+    assert_cli_call(
+        run_workgraph(project, "run", "rework", "issue #9"),
+        2,
+        """\
+plan: failure
+failure at plan · spent Ns · $0.50
+""",
+        "node 'plan': agent exited with code 1\n",
+    )
+
+    queue_responses(
+        project,
+        "harness started\tRUNtouch take-over-started; until test -f release; do sleep 0.05; done",
+    )
+    take_over = start_workgraph(project, "resume", "--interactive")
+    try:
+        poll_until((project / "take-over-started").exists)
+        for arguments in (
+            ["run", "rework", "issue #9"],
+            ["run", "rework", "issue #9", "--discard"],
+            ["resume"],
+            ["resume", "--interactive"],
+        ):
+            assert_cli_call(
+                run_workgraph(project, *arguments),
+                1,
+                "",
+                "a run is already in progress in .\n",
+            )
+        assert_cli_call(
+            run_workgraph(project, "status"),
+            0,
+            """\
+failure at plan · spent Ns · $0.50
+node 'plan': agent exited with code 1
+spent time: N s
+""",
+        )
+    finally:
+        (project / "release").touch()
+    agents_path = project / ".workgraph" / "run-state" / "plan.take-over.claude"
+    assert_cli_call(
+        finish_started_call(take_over, ""),
+        0,
+        f'cd {project} && claude --agents "$(cat {agents_path})" --agent planner'
+        " --model opus --effort high --resume plan-1\n"
+        "harness started\n"
+        "failure at plan · spent Ns · $0.50\n",
+    )
+
+    queue_responses(project, build_outcome_response("done", cost=0.75, session="plan-1"))
+    assert_cli_call(
+        run_workgraph(project, "resume"),
+        0,
+        """\
+plan: done
+END · spent Ns · $0.75
+""",
+    )
+    assert find_flag_value(read_spawn_argv(project)[-1], "--resume") == "plan-1"
 
 
 def test_run_fails_the_node_run_on_an_outcome_outside_the_schema_and_a_resume_ends_the_run(

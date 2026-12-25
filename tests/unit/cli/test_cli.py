@@ -17,6 +17,7 @@ from tests.util.harness_output import (
     build_permission_denials_event,
     build_text_block,
     build_tool_use_block,
+    queue_responses,
 )
 from tests.util.journal_events import (
     FROZEN_NOW,
@@ -65,7 +66,7 @@ from tests.util.workflow_files import (
     write_workflow_text,
 )
 from workgraph.cli import main
-from workgraph.run import is_in_progress
+from workgraph.run import is_run_lock_held
 
 HELP_TEXT = (
     "usage: workgraph [-h] [--version] [--directory DIRECTORY]\n"
@@ -323,14 +324,24 @@ def test_resume_refuses_add_time_add_cost_and_a_value_change_without_an_equals_s
             id="print-command-with-add",
         ),
         pytest.param(
-            ["--interactive"],
-            "--interactive requires --print-command",
-            id="interactive",
+            ["--interactive", "--add", "budget.cost=1"],
+            "--interactive does not take --add",
+            id="interactive-with-add",
         ),
         pytest.param(
-            ["--interactive", "--add", "budget.cost=1"],
-            "--interactive requires --print-command",
-            id="interactive-with-add",
+            ["--interactive", "--sub", "budget.cost=1"],
+            "--interactive does not take --sub",
+            id="interactive-with-sub",
+        ),
+        pytest.param(
+            ["--interactive", "--set", "budget.cost=1"],
+            "--interactive does not take --set",
+            id="interactive-with-set",
+        ),
+        pytest.param(
+            ["--interactive", "--instruction", "x"],
+            "--interactive does not take --instruction",
+            id="interactive-with-instruction",
         ),
         pytest.param(
             ["--interactive", "--print-command", "--add", "budget.cost=1"],
@@ -413,6 +424,53 @@ def test_resume_interactive_print_command_prints_each_take_over_line(
 
 
 @pytest.mark.parametrize(
+    ("response", "exit_code", "stop_line", "error_output"),
+    [
+        pytest.param("", 0, "interrupted at plan · spent 0s\n", "", id="harness-exits-0"),
+        pytest.param(
+            "EXIT3",
+            1,
+            "interrupted at plan · spent 0s\n",
+            "claude exited with code 3\n",
+            id="harness-exits-3",
+        ),
+        pytest.param("RUNkill -TERM $PPID; while :; do sleep 0.1; done", 130, "", "", id="sigterm"),
+    ],
+)
+def test_resume_interactive_exits_with_the_code_of_the_take_over(
+    project: Path,
+    capsys: pytest.CaptureFixture[str],
+    fake_claude: None,
+    response: str,
+    exit_code: int,
+    stop_line: str,
+    error_output: str,
+) -> None:
+    write_workflow(project, "agents")
+    write_previous_run(
+        project,
+        "agents",
+        "plan",
+        "interrupted",
+        sessions={"plan": "plan-1"},
+        node_runs={"plan": 1},
+    )
+    queue_responses(project, response)
+    assert main(["resume", "--interactive"]) == exit_code
+    captured = capsys.readouterr()
+    agents_path = project / RUN_STATE_DIR / "plan.take-over.claude"
+    assert captured.out == (
+        f'cd {project} && claude --agents "$(cat {agents_path})" --agent planner'
+        f" --model opus --effort high --resume plan-1\n{stop_line}"
+    )
+    assert captured.err == error_output
+
+
+@pytest.mark.parametrize(
+    "print_command_options",
+    [pytest.param(["--print-command"], id="print-command"), pytest.param([], id="start")],
+)
+@pytest.mark.parametrize(
     ("options", "option_name"),
     [
         pytest.param(["--decision", "accept"], "--decision", id="decision"),
@@ -420,7 +478,11 @@ def test_resume_interactive_print_command_prints_each_take_over_line(
     ],
 )
 def test_resume_interactive_refuses_a_decision_and_feedback_at_a_steer_node(
-    project: Path, capsys: pytest.CaptureFixture[str], options: list[str], option_name: str
+    project: Path,
+    capsys: pytest.CaptureFixture[str],
+    print_command_options: list[str],
+    options: list[str],
+    option_name: str,
 ) -> None:
     write_workflow(project, "steer_agent")
     write_previous_run(
@@ -432,12 +494,12 @@ def test_resume_interactive_refuses_a_decision_and_feedback_at_a_steer_node(
         sessions={"implement": "implement-1"},
         node_runs={"implement": 1},
     )
-    project_entries = read_directory_bytes(project)
-    assert main(["resume", "--interactive", "--print-command", *options]) == 1
+    entries = read_run_state_and_run_records_bytes(project)
+    assert main(["resume", "--interactive", *print_command_options, *options]) == 1
     captured = capsys.readouterr()
     assert captured.out == ""
     assert captured.err == f"the run is parked at steer node 'ask-human'; drop {option_name}\n"
-    assert read_directory_bytes(project) == project_entries
+    assert read_run_state_and_run_records_bytes(project) == entries
 
 
 def test_resume_passes_the_add_sub_and_set_options_in_command_line_order(
@@ -962,6 +1024,58 @@ def test_status_reports_a_run_in_progress_before_its_first_node_run(
     )
     started = (FROZEN_NOW - timedelta(seconds=3)).isoformat(timespec="seconds")
     append_events(project, {"event": "run", "time": started, "start": "check"})
+    hold_run_lock(project)
+    assert main(["status"]) == 0
+    captured = capsys.readouterr()
+    assert captured.out == "running check 3s… · spent 0s\n"
+    assert captured.err == ""
+
+
+@pytest.mark.parametrize(
+    ("node_name", "stop_reason", "expected_output"),
+    [
+        pytest.param(
+            "approve",
+            "gate",
+            "parked at approve: Ship it? · spent 0s\nNo review material.\nspent time: 0 s\n",
+            id="parked",
+        ),
+        pytest.param("END", "end", "END · spent 0s\n", id="end"),
+    ],
+)
+def test_status_prints_the_report_of_a_stopped_run_while_a_process_holds_the_lock(
+    project: Path,
+    capsys: pytest.CaptureFixture[str],
+    hold_run_lock: RunLockHolder,
+    node_name: str,
+    stop_reason: str,
+    expected_output: str,
+) -> None:
+    write_workflow(project, "gated")
+    write_previous_run(project, "gated", node_name, stop_reason)
+    hold_run_lock(project)
+    assert main(["status"]) == 0
+    captured = capsys.readouterr()
+    assert captured.out == expected_output
+    assert captured.err == ""
+
+
+def test_status_reports_a_resumed_run_in_progress_after_an_earlier_stop(
+    project: Path,
+    frozen_clock: None,
+    capsys: pytest.CaptureFixture[str],
+    hold_run_lock: RunLockHolder,
+) -> None:
+    write_state(
+        project, workflow="loop", input="i", node="check", run_record=str(create_run_record())
+    )
+    started = (FROZEN_NOW - timedelta(seconds=3)).isoformat(timespec="seconds")
+    append_events(
+        project,
+        {"event": "run", "time": started, "start": "check"},
+        {"event": "stop", "time": started, "reason": "failure", "node": "check"},
+        {"event": "resume", "time": started},
+    )
     hold_run_lock(project)
     assert main(["status"]) == 0
     captured = capsys.readouterr()
@@ -2093,4 +2207,4 @@ def test_a_signal_interrupts_the_run_and_releases_the_lock(
     captured = capsys.readouterr()
     assert mask_durations(captured.out) == "interrupted at check · spent Ns\n"
     assert captured.err == ""
-    assert not is_in_progress(project)
+    assert not is_run_lock_held(project)

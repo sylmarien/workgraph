@@ -1,7 +1,7 @@
 """Fixtures of both test suites.
 
 They set the environment, the SIGINT handler, the projects, the clock, the run locks, the queued
-actions, podman, stdin, the fake executables, and git.
+actions, podman, stdin, the standard streams, the fake executables, and git.
 """
 
 import contextlib
@@ -32,6 +32,7 @@ from tests.util.journal_events import FROZEN_NOW
 from tests.util.paths import FIXTURES_DIR, LOCK_FILE
 from tests.util.processes import install_script
 from tests.util.run_records import RunLockHolder
+from tests.util.terminal import PseudoTerminal
 from tests.util.workflow_files import write_workflow
 from workgraph import run, run_records
 from workgraph.view import graph, show
@@ -223,6 +224,31 @@ def stdin_holding_a_line(tmp_path: Path) -> Iterator[None]:
     finally:
         os.dup2(original_stdin, 0)
         os.close(original_stdin)
+
+
+@pytest.fixture
+def standard_streams_on_pty() -> Iterator[Callable[[], PseudoTerminal]]:
+    """Return a function that puts a pseudo-terminal on fd 0, 1, and 2 of the test process.
+
+    A child process that reads the terminal to its end gets the end of the input. The teardown
+    restores the standard streams.
+    """
+    pseudo_terminal = PseudoTerminal()
+    original_streams: list[int] = []
+
+    def put_standard_streams_on_pty() -> PseudoTerminal:
+        original_streams.extend(os.dup(descriptor) for descriptor in (0, 1, 2))
+        os.write(pseudo_terminal.parent_fd, b"\x04")
+        for descriptor in (0, 1, 2):
+            os.dup2(pseudo_terminal.child_fd, descriptor)
+        return pseudo_terminal
+
+    yield put_standard_streams_on_pty
+    for descriptor, original_stream in enumerate(original_streams):
+        os.dup2(original_stream, descriptor)
+        os.close(original_stream)
+    os.close(pseudo_terminal.child_fd)
+    os.close(pseudo_terminal.parent_fd)
 
 
 def install_fake_executable(

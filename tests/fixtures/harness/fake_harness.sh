@@ -39,8 +39,10 @@ IFS= read -r response < "$file"
 sed -i 1d "$file"
 IFS=$(printf '\t')
 # TRAPINT<line> sets a SIGINT trap that prints the line on stdout and exits 0.
+# RUN<command> runs the command in this shell.
 for field in $response; do
   case "$field" in
+    RUN*) eval "${field#RUN}" ;;
     TRAPINT*)
       sigint_line="${field#TRAPINT}"
       trap 'printf "%s\n" "$sigint_line"; exit 0' INT

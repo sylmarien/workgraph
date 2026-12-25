@@ -13,7 +13,7 @@ from workgraph.run import (
     RUN_ID_TIME_FORMAT,
     RecordError,
     get_run_record,
-    is_in_progress,
+    is_run_lock_held,
     read_state,
 )
 from workgraph.workflow import END
@@ -79,7 +79,7 @@ def _find_kept_reason(run_record: Path, include_stopped: bool) -> str | None:
     state = read_state(target_directory)
     if state is not None and get_run_record(state).resolve() != run_record.resolve():
         return None
-    if is_in_progress(target_directory):
+    if is_run_lock_held(target_directory):
         return f"run in progress in {directory}"
     if state is not None and state["node"] != END and not include_stopped:
         return f"run stopped in {directory}"

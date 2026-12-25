@@ -28,9 +28,10 @@
   run parked at a gate node. `reject` requires `--feedback "<text>"`; `accept` does not
   take it. `--add`, `--sub`, and `--set` change the limits, the variables, the
   visit counts, and the visit budgets of the run (see
-  [Resume options](#resume-options)). `--interactive --print-command` prints
-  the shell line that opens the agent session of the stopped run, and leaves
-  the run stopped (see [Take-over](#take-over)).
+  [Resume options](#resume-options)). `--interactive` starts an interactive
+  harness session that opens the agent session of the stopped run, and
+  `--interactive --print-command` prints the shell line that opens it. Both
+  leave the run stopped (see [Take-over](#take-over)).
   `--instruction "<text>"` attaches free text to the resume. It works on
   every resume: with `--decision accept`, with `--decision reject --feedback`,
   and with `--add`, `--sub`, and `--set`. A new instruction replaces a stored
@@ -56,12 +57,15 @@
   run: `no run in <dir>` on stderr, exit 1. With a malformed run state:
   `malformed run state at <path>: <reason>` on stderr, exit 1. The first
   line is one of:
-  - the stop line (see below) when the journal ends on a stop;
+  - the stop line (see below) when the journal ends on a `stop` event, also
+    while a process holds the lock;
   - `running <node run> <elapsed>…` with the spent suffix of the stop line
-    while the run is in progress; a fanned-out node run reads
-    `<map>/<node run>`;
-  - `interrupted at <node> · …` when no run holds the lock and the journal has no
-    stop.
+    when the journal ends on another event and a process holds the lock; a
+    fanned-out node run reads `<map>/<node run>`;
+  - `interrupted at <node> · …` when the journal ends on another event and no
+    process holds the lock.
+
+  A plain `resume` shows the previous stop until it writes its `resume` event.
 
   A stopped or interrupted run then prints:
   - the stop message when the run recorded one;
@@ -456,9 +460,10 @@ directory, and that the commands resolve files from first:
     container, and the files that `WORKGRAPH_STORE`, `WORKGRAPH_HANDOFF`, and
     `WORKGRAPH_INSTRUCTION` name.
   - `mounts/<name>`: the prepared directory of a prepared mount.
-  - `<node>.take-over.<harness>`: the file of the agent prompt that the shell
-    line of a [take-over](#take-over) reads, and the agent directory for
-    Copilot. An Amp node has none.
+  - `<node>.take-over.<harness>`: the file of the agent prompt, and the agent
+    directory for Copilot. The shell line of a [take-over](#take-over) reads
+    it, and so does the harness that `resume --interactive` starts. An Amp
+    node has none.
 - `run` wipes the run state directory when its previous run reached `END`,
   when the directory holds no state, and with `--discard`. Each `run` creates
   a new run record. `resume` appends to the run record that the state names.
@@ -467,8 +472,9 @@ directory, and that the commands resolve files from first:
   nothing. `<path>` is the `run_record` value of the state. Only
   `remove-run-records` removes a run record. `run` and `resume` remove none.
 - The `.gitignore` of a project lists `.workgraph/run-state/`.
-- The run holds a lock on `.workgraph/run.lock` while it is in progress. The
-  file stays on disk after the run.
+- The run holds a lock on `.workgraph/run.lock` while it is in progress.
+  `resume --interactive` holds the same lock while its harness runs, and the
+  run stays stopped. The file stays on disk after the run.
 - `resume` reads the state from `<dir>` and re-resolves the workflow from the
   levels of `<dir>`.
 
@@ -489,12 +495,14 @@ The output ends on the stop line:
 
 The line is colored on a terminal and plain when piped. Exit codes:
 
-- `0` — the run reached `END`.
+- `0` — the run reached `END`, or the harness of a
+  [take-over](#take-over) that workgraph started exited 0.
 - `1` — invalid workflow, an invalid
   [configuration file](configuration.md#validation), a
   [path placeholder](workflow-files.md#path-placeholders) without a value, a
   run already in progress, a stopped run in the directory, nothing to resume,
-  or a malformed run state.
+  a malformed run state, or a failure of the harness of a
+  [take-over](#end-of-the-take-over).
 - `2` — usage error, or failure: a node run ended without an outcome, for a
   cause other than the hard limit. The error of a failure names the node and
   the failure kind.
@@ -508,11 +516,11 @@ The line is colored on a terminal and plain when piped. Exit codes:
   `<node>: budget` and the stop line, which name the node that the resume
   enters. The error names the node whose node run reached the budget, and the
   budget, such as `node '<node>': budget.time_soft of <n> s reached`.
-- `130` — interrupted: Ctrl+C, SIGTERM, or SIGHUP during a node run. A run
-  started under `nohup` ignores SIGHUP. The run
-  kills the process group and every descendant of every spawn in progress.
-  It records a stop with reason `interrupted` and adds the node run's time
-  to the spent time.
+- `130` — interrupted: Ctrl+C, SIGTERM, or SIGHUP during a node run, or
+  SIGTERM or SIGHUP during a [take-over](#signals). A run started under
+  `nohup` ignores SIGHUP. During a node run, the run kills the process group
+  and every descendant of every spawn in progress. It records a stop with
+  reason `interrupted` and adds the node run's time to the spent time.
   `resume` enters the node.
 
 `workgraph resume` restarts a stopped run; a run that reached `END` cannot
@@ -609,25 +617,30 @@ A value without `=` is a usage error:
 
 ## Take-over
 
-`workgraph resume --interactive --print-command` prints the shell line that
-opens the agent session of a stopped run in an interactive harness session.
-This is a take-over: the human runs the line and drives that session, and the
-run stays stopped.
+A take-over opens the agent session of a stopped run in an interactive harness
+session that the human drives, and the run stays stopped. Two commands take
+over a run:
 
-The command takes no lock, starts no process, and writes no journal event. It
-writes the file of the agent prompt into the run state directory and nothing
-else. It exits 0 after it prints the line. It checks no budget. With sandboxing
-`"podman"`, it applies no podman check and no start check, builds no prepared
-mount, and removes no leftover container.
+- `workgraph resume --interactive` starts the session in the terminal of the
+  human.
+- `workgraph resume --interactive --print-command` prints the shell line that
+  opens the session, and the human runs that line.
 
-`--interactive` and `--print-command` require each other. These combinations are
-usage errors. `resume` checks them in this order before it reads a file, prints
-`workgraph resume: error: <message>` on stderr, and exits 2:
+Neither command writes a journal event or changes the state file, and neither
+checks a budget.
+
+`--print-command` takes no lock and starts no process. It writes the file of the
+agent prompt into the run state directory and nothing else. It exits 0 after it
+prints the line. With sandboxing `"podman"`, it applies no podman check and no
+start check, builds no prepared mount, and removes no leftover container.
+
+These combinations are usage errors. `resume` checks them in this order before
+it reads a file, prints `workgraph resume: error: <message>` on stderr, and
+exits 2:
 
 | Combination | Message |
 | --- | --- |
 | `--print-command` without `--interactive` | `--print-command requires --interactive` |
-| `--interactive` without `--print-command` | `--interactive requires --print-command` |
 | `--interactive` with `--add`, `--sub`, `--set`, or `--instruction` | `--interactive does not take <option>` |
 
 `<option>` is the first of `--add`, `--sub`, and `--set` in command-line order,
@@ -642,8 +655,11 @@ session `resume` resumes, also for a run that SIGKILL ended.
 
 ### Refusals
 
-The command prints the line of a refusal on stderr, prints nothing on stdout,
-exits 1, and changes no file. It checks the cases in this order:
+Both commands print the line of a refusal on stderr, print nothing on stdout,
+and exit 1. A refusal starts no harness, removes no container, and changes
+neither the run state directory nor the run record. `resume --interactive` tries
+the lock as `resume` does and can create the lock file, and `--print-command`
+changes no file. Both check the cases in this order:
 
 | Case | Line |
 | --- | --- |
@@ -658,7 +674,7 @@ exits 1, and changes no file. It checks the cases in this order:
 
 ### Printed line
 
-The command prints one shell line. With sandboxing `"none"`, the line of each
+Both commands print one shell line. With sandboxing `"none"`, the line of each
 harness is:
 
 ```sh
@@ -682,14 +698,91 @@ cd <target> && amp threads continue <session>
 - The line holds no outcome schema, no outcome instruction, no prompt, no item
   of an argument list, and no variable that workgraph sets for every spawn.
 
-With sandboxing `"podman"`, the interactive session runs on the host. The
-command prints
+With sandboxing `"podman"`, the interactive session runs on the host. Both
+commands print
 `the interactive session runs on the host: the access of node '<node>' does not apply`
 on stdout before the shell line, and the shell line can set the harness home of
 the node; see [Sandboxing](sandboxing.md#take-over).
 
 The printed line stops working after the next `workgraph run` that empties
 `.workgraph/run-state/`.
+
+### Start of the harness
+
+`workgraph resume --interactive` works in this order:
+
+1. It reads the [configuration files](configuration.md), as `resume` does.
+2. It takes the lock on `.workgraph/run.lock` with the retry of `resume` before
+   it reads the run state, and it holds the lock until it exits. While it holds
+   the lock, `run`, `resume`, and another take-over print
+   `a run is already in progress in <dir>` on stderr and exit 1.
+3. It applies the [refusals](#refusals).
+4. With sandboxing `"podman"`, it applies the
+   [podman check](sandboxing.md#podman-check), then removes the
+   [leftover containers](sandboxing.md#leftover-containers) of the target
+   directory and prints one line per removed container. It runs no start check
+   and builds no prepared mount. A missing `podman`, or a failed `podman ps` or
+   `podman rm`, prints the message of `resume`, exits 1, and starts no harness.
+5. It writes the file of the agent prompt and prints the lines of
+   `--print-command`, which precede the output of the harness.
+6. It starts the harness and waits for it to exit.
+7. It [ends the take-over](#end-of-the-take-over).
+
+### Harness process
+
+- The harness gets the arguments that a POSIX shell gives the harness command of
+  the printed line.
+- It runs in the real path of the target directory. Its environment is the
+  environment of workgraph plus the home variable of the printed line, when the
+  line holds one.
+- It inherits stdin, stdout, and stderr. It stays in the session and in the
+  process group of workgraph, so it can use the terminal, and Ctrl+Z suspends
+  both processes.
+- workgraph starts it with no shell. A name without a slash resolves through the
+  `PATH` of workgraph, and a relative path resolves against the target
+  directory.
+- workgraph passes no prompt.
+
+### Signals
+
+These rules apply from the moment before workgraph starts the harness until the
+harness has exited.
+
+- SIGINT does not end workgraph, and the harness starts with the default action
+  for SIGINT.
+- workgraph reads the terminal flag `ISIG` of stdin repeatedly from the start of
+  the harness. The first SIGINT that arrives before the harness has cleared the
+  flag starts a timeout of 5 s, and a later SIGINT does not restart it. When the
+  harness still runs after the 5 s and has never cleared the flag, workgraph
+  kills it with SIGKILL. After the harness has cleared the flag once, no SIGINT
+  makes workgraph kill it, also when the flag is set again. Without a SIGINT, no
+  timeout runs. When stdin has no terminal flags, workgraph treats the flag as
+  not cleared.
+- On SIGTERM or SIGHUP, workgraph sends SIGHUP to the harness, waits for it to
+  exit without a timeout, and exits 130. It prints no failure line and no stop
+  line. A SIGHUP that `nohup` ignores stays ignored.
+
+### End of the take-over
+
+When the harness exits 0, workgraph prints the stop line on stdout and exits 0.
+After a failure, it prints one line on stderr, then the stop line on stdout, and
+exits 1.
+
+| Case | Line on stderr |
+| --- | --- |
+| The operating system refuses the start of the harness | `cannot start <executable>: <reason>`, with `<reason>` the `strerror` of the error |
+| The harness exits non-zero | `<executable> exited with code <code>` |
+| A signal ends the harness, the SIGKILL of workgraph included | `<executable> was ended by <signal>` |
+
+`<executable>` is the executable of the
+[harness command](configuration.md#harnesses) after the expansion of `~`,
+without the leading arguments.
+
+The stop line is the first line that `workgraph status` prints for the stopped
+run. workgraph builds it before it starts the harness, from the state as the
+state file holds it. After a park at a steer node, it is
+`parked at <steer node> from <sender>: <text> · spent <t>`. For a run whose
+journal ends on no `stop` event, it is `interrupted at <node> · spent <t>`.
 
 ### Hand-back
 
@@ -717,3 +810,10 @@ run with Ctrl+C, SIGINT, or SIGTERM.
   servers.
 - `--disallowedTools` of Claude Code and `--deny-tool` of Copilot win over a
   saved approval.
+- Codex and Amp do not restore the terminal after SIGHUP, so the terminal can
+  need the `reset` command.
+- A harness that hangs after it has cleared `ISIG` gets no timeout. The human
+  ends it from another terminal.
+- After a `kill -9` of the run, the journal has no `stop` event. During the
+  take-over of such a run, `status`, `show-journal`, the graph, and `show-node`
+  show the cut node run as running.

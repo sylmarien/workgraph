@@ -1119,7 +1119,7 @@ The journal `journal.jsonl` of the run record holds the facts that
   events, and the `variable_skipped` events. `show-journal` renders it as
   `leftover container <container> of <node_run> removed`, and as
   `leftover container <container> removed` when `node_run` is `null`. The event
-  prints no progress line.
+  prints no progress line. `resume --interactive` writes no such event.
 - `network_denied` carries `node`, the node run name, `host`, and `port`. `host`
   is the lowercase host of the request, or the IPv4 address of a denied direct
   connection. The proxy writes one event per distinct `host:port` per spawn.
