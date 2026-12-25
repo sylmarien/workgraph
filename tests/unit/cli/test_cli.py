@@ -60,6 +60,7 @@ from tests.util.run_records import (
 )
 from tests.util.terminal import PseudoTerminal, replay_terminal_lines, run_on_pty
 from tests.util.workflow_files import (
+    PASS_AND_FAIL_OUTCOME_ENTRIES,
     remove_agent,
     write_user_configuration,
     write_workflow,
@@ -199,18 +200,16 @@ def test_resume_help_lists_its_options(
     assert excinfo.value.code == 0
     captured = capsys.readouterr()
     assert captured.out == (
-        "usage: workgraph resume [-h] [--decision {accept,reject}]\n"
-        "                        [--feedback FEEDBACK] [--outcome OUTCOME]\n"
-        "                        [--handoff HANDOFF] [--add NAME=AMOUNT]\n"
-        "                        [--sub NAME=AMOUNT] [--set NAME=AMOUNT]\n"
-        "                        [--instruction INSTRUCTION] [--interactive]\n"
-        "                        [--print-command]\n"
+        "usage: workgraph resume [-h] [--decision DECISION] [--feedback FEEDBACK]\n"
+        "                        [--outcome OUTCOME] [--handoff HANDOFF]\n"
+        "                        [--add NAME=AMOUNT] [--sub NAME=AMOUNT]\n"
+        "                        [--set NAME=AMOUNT] [--instruction INSTRUCTION]\n"
+        "                        [--interactive] [--print-command]\n"
         "\n"
         "options:\n"
         "  -h, --help            show this help message and exit\n"
-        "  --decision {accept,reject}\n"
-        "                        Decision for the gate the run parked at.\n"
-        "  --feedback FEEDBACK   Feedback delivered with a reject.\n"
+        "  --decision DECISION   Decision for the gate the run parked at.\n"
+        "  --feedback FEEDBACK   Feedback delivered with the decision.\n"
         "  --outcome OUTCOME     Outcome of the agent node that the resume would enter,\n"
         "                        given without a node run of that node.\n"
         "  --handoff HANDOFF     Handoff delivered with the outcome.\n"
@@ -1073,7 +1072,8 @@ def test_status_reports_a_run_in_progress_before_its_first_node_run(
         pytest.param(
             "approve",
             "gate",
-            "parked at approve: Ship it? · spent 0s\nNo review material.\nspent time: 0 s\n",
+            "parked at approve: Ship it? · spent 0s\n"
+            "decisions: accept, reject (--feedback)\nNo review material.\nspent time: 0 s\n",
             id="parked",
         ),
         pytest.param("END", "end", "END · spent 0s\n", id="end"),
@@ -1174,7 +1174,16 @@ def test_status_prints_the_stop_line_plain_with_no_color(
             "approve",
             "gate",
             {},
-            "parked at approve: Ship it? · spent 0s\nNo review material.\nspent time: 0 s\n",
+            "parked at approve: Ship it? · spent 0s\ndecisions: accept, reject (--feedback)\n"
+            "No review material.\nspent time: 0 s\n",
+        ),
+        (
+            "gated",
+            "approve",
+            "budget",
+            {"reason": "node 'check': budget.time_soft of 1 s reached"},
+            "budget at approve · spent 0s\nnode 'check': budget.time_soft of 1 s reached\n"
+            "spent time: 0 s\n",
         ),
         (
             "steer",
@@ -1185,7 +1194,7 @@ def test_status_prints_the_stop_line_plain_with_no_color(
             "Review material from check:\nCheck failed.\nspent time: 0 s\n",
         ),
     ],
-    ids=["failure", "gate", "steer"],
+    ids=["failure", "gate", "budget-at-a-gate-node", "steer"],
 )
 def test_status_reports_the_stop_reason(
     project: Path,
@@ -1214,8 +1223,30 @@ def test_status_shows_the_review_material_of_a_parked_run(
     assert main(["status"]) == 0
     captured = capsys.readouterr()
     assert captured.out == (
-        "parked at approve: Ship the plan? · spent 0s\n"
+        "parked at approve: Ship the plan? · spent 0s\ndecisions: accept, reject (--feedback)\n"
         "Review material from plan:\nSplit the work in two.\nspent time: 0 s\n"
+    )
+    assert captured.err == ""
+
+
+def test_status_prints_no_decisions_line_when_the_workflow_file_declares_the_parked_node_as_another_kind(
+    parked_project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(
+        parked_project,
+        "gated",
+        {
+            "nodes.approve": {
+                "command": "true",
+                "outcomes": PASS_AND_FAIL_OUTCOME_ENTRIES,
+                "transitions": {"pass": "END", "fail": "END"},
+            }
+        },
+    )
+    assert main(["status"]) == 0
+    captured = capsys.readouterr()
+    assert captured.out == (
+        "parked at approve: None · spent 0s\nNo review material.\nspent time: 0 s\n"
     )
     assert captured.err == ""
 
@@ -1337,7 +1368,7 @@ def test_status_of_a_parked_run_reports_the_cost_limit_after_a_fallback(
     assert main(["status"]) == 0
     captured = capsys.readouterr()
     assert captured.out == (
-        "parked at ship: Ship it? · spent 1h02m · $2.27\nNo review material.\n"
+        "parked at ship: Ship it? · spent 1h02m · $2.27\ndecisions: accept, reject (--feedback)\nNo review material.\n"
         "spent time: 3770 s\nspent cost: 2.27 USD\ncost limit: 1 USD\n"
     )
     assert captured.err == ""
@@ -1409,7 +1440,8 @@ def test_status_honors_the_directory_flag(
     assert main(["--directory", str(target_directory), "status"]) == 0
     captured = capsys.readouterr()
     assert captured.out == (
-        "parked at approve: Ship it? · spent 0s\nNo review material.\nspent time: 0 s\n"
+        "parked at approve: Ship it? · spent 0s\n"
+        "decisions: accept, reject (--feedback)\nNo review material.\nspent time: 0 s\n"
     )
     assert captured.err == ""
 
@@ -1490,7 +1522,7 @@ def test_resume_runs_a_stopped_run_to_end(
     ("arguments", "error_line"),
     [
         (
-            ["resume", "--decision", "accept"],
+            ["resume", "--decision", "drpo"],
             "the run stopped at node 'check', not at a gate; drop --decision",
         ),
     ],
@@ -1640,6 +1672,7 @@ def test_resume_with_an_invalid_configuration_file_keeps_the_run_state_and_the_r
             None,
             4,
             "check: pass\napprove: parked\nparked at approve: Ship it? · spent Ns\n"
+            "decisions: accept, reject (--feedback)\n"
             "No review material.\n",
             "",
         ),

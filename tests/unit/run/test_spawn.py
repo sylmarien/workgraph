@@ -743,6 +743,7 @@ def test_an_agent_node_run_receives_the_outcome_names_of_its_outcome_entries_and
             pytest.raises(Park),
             "",
             "check: pass\napprove: parked\nparked at approve: Ship it? · spent Ns\n"
+            "decisions: accept, reject (--feedback)\n"
             "No review material.\n",
             build_stop_event("gate", "approve", question="Ship it?"),
             id="gate",
@@ -1032,6 +1033,7 @@ def test_fanned_out_ends_carry_map_and_no_spent_amounts_and_a_gate_parks(
         "checks: fail",
         "approve: parked",
         "parked at approve: Ship it? · spent Ns · $1.25",
+        "decisions: accept, reject (--feedback)",
         "Review material from checks:",
         "lint: pass",
         "",

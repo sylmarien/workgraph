@@ -31,6 +31,7 @@ from workgraph.run import (
     compute_time_limits,
     echo,
     find_stop_reason,
+    format_decisions_line,
     format_review_material,
     format_running_line,
     format_stop_line,
@@ -128,12 +129,8 @@ def _add_resume_parser(subparsers: "argparse._SubParsersAction[argparse.Argument
     resume_parser = subparsers.add_parser(
         "resume", help="Resume a stopped run, or deliver a decision to a parked one."
     )
-    resume_parser.add_argument(
-        "--decision",
-        choices=["accept", "reject"],
-        help="Decision for the gate the run parked at.",
-    )
-    resume_parser.add_argument("--feedback", help="Feedback delivered with a reject.")
+    resume_parser.add_argument("--decision", help="Decision for the gate the run parked at.")
+    resume_parser.add_argument("--feedback", help="Feedback delivered with the decision.")
     resume_parser.add_argument(
         "--outcome",
         help="Outcome of the agent node that the resume would enter,"
@@ -397,6 +394,9 @@ def _print_status(args: argparse.Namespace) -> int:
         echo(format_stopped_run_line(state, journal, workflow))
         if "reason" in state:
             print(state["reason"])
+        node_definition = workflow["nodes"][state["node"]]
+        if stop_reason == "gate" and "gate" in node_definition:
+            print(format_decisions_line(node_definition["outcomes"]))
         if stop_reason in ("gate", "steer"):
             print(format_review_material(state.get("handoff")))
         print(f"spent time: {state.get('spent_time', 0):.0f} s")

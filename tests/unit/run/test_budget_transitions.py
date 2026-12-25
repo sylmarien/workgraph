@@ -70,6 +70,7 @@ def test_a_reached_limit_with_a_budget_transition_writes_the_budget_event_and_en
     assert mask_durations(capsys.readouterr().out) == (
         "first: fail\napprove-more: parked\n"
         "parked at approve-more: The soft time limit is reached. Add 1 hour? · spent Ns\n"
+        "decisions: accept, reject (--feedback)\n"
         f"Review material from first:\n{first_handoff}\n"
     )
     [budget_event] = [event for event in read_journal_events() if event["event"] == "budget"]
@@ -109,19 +110,46 @@ def test_an_accept_to_continue_enters_the_continue_node_with_the_handoff_of_cont
     assert "continue" not in state
 
 
-def test_a_reject_to_continue_delivers_the_handoff_of_continue_and_not_the_feedback(
-    project: Path, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize(
+    ("overrides", "decision", "tone"),
+    [
+        pytest.param(
+            {"nodes.approve-more.transitions.reject": "CONTINUE"},
+            "reject",
+            "attention",
+            id="default-reject",
+        ),
+        pytest.param(
+            {
+                "nodes.approve-more": {
+                    "gate": "Add 1 hour?",
+                    "outcomes": [{"name": "extend", "feedback": True}],
+                    "transitions": {"extend": "CONTINUE"},
+                }
+            },
+            "extend",
+            "neutral",
+            id="declared-decision",
+        ),
+    ],
+)
+def test_a_decision_with_feedback_to_continue_delivers_the_handoff_of_continue_and_not_the_feedback(
+    project: Path,
+    capsys: pytest.CaptureFixture[str],
+    overrides: dict[str, object],
+    decision: str,
+    tone: str,
 ) -> None:
-    write_parked_budget_gate(project, {"nodes.approve-more.transitions.reject": "CONTINUE"})
-    resume_run(project, decision="reject", feedback="no", value_changes=SOFT_LIMIT_ADD)
+    write_parked_budget_gate(project, overrides)
+    resume_run(project, decision=decision, feedback="no", value_changes=SOFT_LIMIT_ADD)
     assert mask_durations(capsys.readouterr().out) == (
-        "approve-more: reject\nnext: pass\nEND · spent Ns\n"
+        f"approve-more: {decision}\nnext: pass\nEND · spent Ns\n"
     )
     [resume_event] = [event for event in read_journal_events() if event["event"] == "resume"]
     assert resume_event == {
         "event": "resume",
-        "decision": "reject",
-        "tone": "attention",
+        "decision": decision,
+        "tone": tone,
         "feedback": "no",
         "target": "next",
         "changed_values": {"budget.time_soft": 3600.1},

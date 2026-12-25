@@ -31,7 +31,7 @@ A node that fans out to a fixed set of nodes, runs them in parallel, and resolve
 _Avoid_: MapReduce node, parallel node
 
 **Gate node**:
-A node that parks the run and waits for a human decision. Its outcomes are fixed to `accept` and `reject`.
+A node that parks the run and waits for a human decision. It declares its decisions as outcome entries, and `accept` and `reject` are the default.
 _Avoid_: Approval node, checkpoint, human-in-the-loop
 
 **Steer node**:
@@ -46,7 +46,7 @@ Stopping a run at a gate node to wait for a decision, or at a steer node to wait
 _Avoid_: Pause, suspend, block
 
 **Decision**:
-The outcome a human gives a run parked at a gate node. `accept` forwards the pending handoff to the target node; `reject` returns feedback. A decision counts one visit of the gate. The resume then takes the transition of the decision, so a condition reads the visit count and the values that the resume changed.
+The outcome a human gives a run parked at a gate node. A decision with feedback delivers the feedback to the target node, and every other decision forwards the pending handoff. A decision counts one visit of the gate. The resume then takes the transition of the decision, so a condition reads the visit count and the values that the resume changed.
 _Avoid_: Approval, verdict
 
 **Review material**:
@@ -54,7 +54,7 @@ The pending handoff a gate node shows the human. At a steer node, it is the hand
 _Avoid_: Artifact, payload
 
 **Feedback**:
-Free text a human attaches to a `reject`. The gate node delivers it as its handoff.
+Free text a human attaches to a decision that requires it. The gate node delivers it as its handoff.
 _Avoid_: Comment, note
 
 **Instruction**:
@@ -337,11 +337,11 @@ Opening the agent session of a stopped run in an interactive harness session tha
 The resume that follows a take-over.
 
 **Outcome**:
-One value from a node's closed set of possible results. An agent node declares its outcomes as outcome entries: a name, or a table with a name and a tone. A command node declares each outcome entry as a table with a name and an `exit`, and optionally a tone and a `handoff`. A map node and a gate node have fixed outcomes, and a steer node has none.
+One value from a node's closed set of possible results. An agent node declares its outcomes as outcome entries: a name, or a table with a name and a tone. A command node declares each outcome entry as a table with a name and an `exit`, and optionally a tone and a `handoff`. A gate node declares outcome entries, each a name or a table with a name and optionally a tone and `feedback`, or has the default ones. A map node has fixed outcomes, and a steer node has none.
 _Avoid_: Result, status, exit state
 
 **Tone**:
-The verdict of an outcome: `success`, `attention`, `failure`, or `neutral`. An outcome entry without a tone has `neutral`. The fixed outcomes of the map node, `pass` and `fail`, have `success` and `failure`. The fixed outcomes of the gate node, `accept` and `reject`, have `success` and `attention`. An outcome entry of an agent node or a command node has its own tone, whatever its name. The journal records the tone of each outcome and decision, and the views draw a node run that ended with an outcome by its tone.
+The verdict of an outcome: `success`, `attention`, `failure`, or `neutral`. An outcome entry without a tone has `neutral`. The fixed outcomes of the map node, `pass` and `fail`, have `success` and `failure`. The default decisions of a gate node, `accept` and `reject`, have `success` and `attention`. An outcome entry of an agent node, a command node, or a gate node has its own tone, whatever its name. The journal records the tone of each outcome and decision, and the views draw a node run that ended with an outcome by its tone.
 _Avoid_: Severity, level, status
 
 **Handoff**:

@@ -13,7 +13,6 @@ fail = "END"
 
 [nodes.approve]
 gate = "Ship it?"
-outcomes = ["pass"]
 harness = "claude"
 model = "opus"
 effort = "high"

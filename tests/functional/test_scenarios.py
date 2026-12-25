@@ -1,7 +1,7 @@
 """The functional scenarios of the CLI boundary.
 
-Each test runs one scenario of #554, #608, #713, #744, #745, or #746 through the `workgraph`
-executable, one subprocess per CLI call.
+Each test runs one scenario of #554, #608, #713, #744, #745, #746, or #748 through the
+`workgraph` executable, one subprocess per CLI call.
 """
 
 import os
@@ -235,6 +235,7 @@ def test_a_gated_run_parks_reroutes_on_reject_and_ends_on_accept(project: Path) 
 check: pass
 approve: parked
 parked at approve: Ship it? · spent Ns
+decisions: accept, reject (--feedback)
 No review material.
 """,
     )
@@ -243,6 +244,7 @@ No review material.
         0,
         """\
 parked at approve: Ship it? · spent Ns
+decisions: accept, reject (--feedback)
 No review material.
 spent time: N s
 """,
@@ -255,6 +257,7 @@ approve: reject
 check: pass
 approve: parked
 parked at approve: Ship it? · spent Ns
+decisions: accept, reject (--feedback)
 Review material from approve:
 {"received": null, "feedback": "Add a test."}
 """,
@@ -281,6 +284,145 @@ END · spent Ns
 <time>  parked at approve: Ship it? · spent Ns
 <time>  approve: accept
 <time>  END · spent Ns
+""",
+    )
+
+
+def test_a_run_parks_at_a_gate_node_with_declared_decisions_and_each_resume_follows_the_chosen_one(
+    project: Path, home: Path
+) -> None:
+    """`revise` runs `design` again with the feedback, and `plan` ends the run through `plan`."""
+    write_workflow(project, "named_decisions")
+    run_record = f"{home}/.workgraph/run-records/default/<run id>"
+    parked_line = "parked at approve-design: Plan from this design? · spent Ns"
+    decisions_line = "decisions: plan, revise (--feedback), drop"
+
+    def build_design_handoff(node_run_name: str) -> str:
+        return (
+            f"true\nexit 0 -> done\n{run_record}/{node_run_name}.stdout\n"
+            f"{run_record}/{node_run_name}.stderr\n"
+        )
+
+    def build_park_output(node_run_name: str) -> str:
+        return (
+            f"approve-design: parked\n{parked_line}\n{decisions_line}\n"
+            f"Review material from design:\n{build_design_handoff(node_run_name)}"
+        )
+
+    assert_cli_call(
+        run_workgraph(project, "viz", "named_decisions", "--mermaid"),
+        0,
+        """\
+flowchart TD
+    design([design])
+    design -->|done| approve-design
+    design -->|fail| END
+    approve-design{{approve-design}}
+    approve-design -->|plan| plan
+    approve-design -->|revise| design
+    approve-design -->|drop| END
+    plan -->|pass| END
+    plan -->|fail| END
+""",
+    )
+    assert_cli_call(
+        run_workgraph(project, "run", "named_decisions", "issue #9"),
+        4,
+        f"design: done\n{build_park_output('design#1')}",
+    )
+    assert_cli_call(
+        run_workgraph(project, "status"),
+        0,
+        f"{parked_line}\n{decisions_line}\nReview material from design:\n"
+        f"{build_design_handoff('design#1')}spent time: N s\n",
+    )
+    entries_before = read_run_state_and_run_records_bytes(project)
+    assert_cli_call(
+        run_workgraph(project, "resume"),
+        1,
+        "",
+        "the run is parked at gate 'approve-design'; pass --decision plan, revise, drop\n",
+    )
+    assert_cli_call(
+        run_workgraph(project, "resume", "--decision", "drpo"),
+        1,
+        "",
+        "gate 'approve-design' has no decision 'drpo'; pass one of plan, revise, drop\n",
+    )
+    assert read_run_state_and_run_records_bytes(project) == entries_before
+    assert_cli_call(
+        run_workgraph(project, "resume", "--decision", "revise", "--feedback", "Add a test."),
+        4,
+        f"approve-design: revise\ndesign: done\n{build_park_output('design#2')}",
+    )
+    assert_cli_call(
+        run_workgraph(project, "resume", "--decision", "plan", "--instruction", "Keep it short."),
+        0,
+        "approve-design: plan\nplan: pass\nEND · spent Ns\n",
+    )
+    assert_cli_call(
+        run_workgraph(project, "show-node", "plan#1"),
+        0,
+        f"""\
+plan#1
+started  <time>
+ended    <time>  Ns
+cost     $0.00  spent $0.00
+
+── input ──
+issue #9
+
+Handoff from design:
+{build_design_handoff("design#2")}
+── stdout ──
+Keep it short.
+
+── stderr ──
+(empty)
+
+── outcome ──
+pass → END
+
+── handoff ──
+(none)
+
+""",
+    )
+    assert_cli_call(
+        run_workgraph(project, "show-journal"),
+        0,
+        """\
+<time>  run: named_decisions "issue #9"
+<time>  design#1: started
+<time>  design#1: done → approve-design  Ns
+<time>  parked at approve-design: Plan from this design? · spent Ns
+<time>  approve-design: revise
+<time>  design#2: started
+<time>  design#2: done → approve-design  Ns
+<time>  parked at approve-design: Plan from this design? · spent Ns
+<time>  approve-design: plan
+<time>  plan#1: started
+<time>  plan#1: pass → END  Ns
+<time>  END · spent Ns
+""",
+    )
+    assert_cli_call(
+        run_workgraph(project, "show-journal", "--graph"),
+        0,
+        """\
+✓ design#1          Ns
+│ done
+⬡ approve-design    Ns
+│ revise
+✓ design#2          Ns
+│ done
+⬡ approve-design    Ns
+│ plan
+✓ plan#1            Ns
+│ pass
+END
+
+run: named_decisions "issue #9" · spent Ns · END
 """,
     )
 
@@ -1914,6 +2056,7 @@ def test_a_soft_limit_takes_its_budget_transition_to_a_gate_and_an_accept_to_con
 first: fail
 approve-more: parked
 {parked_line}
+decisions: accept, reject (--feedback)
 Review material from first:
 sh -c 'sleep 0.2; exit 1'
 exit 1 -> fail

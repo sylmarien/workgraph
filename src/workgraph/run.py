@@ -585,6 +585,15 @@ def format_stop_line(
     return Text(head, style).append(_format_spent_text(state), GREY)
 
 
+def format_decisions_line(outcome_entries: tuple[OutcomeEntry, ...]) -> str:
+    """Format the line `decisions: <names>`, with ` (--feedback)` after each that requires it."""
+    decision_labels = [
+        f"{entry.name} (--feedback)" if entry.requires_feedback else entry.name
+        for entry in outcome_entries
+    ]
+    return f"decisions: {', '.join(decision_labels)}"
+
+
 def find_stop_reason(journal: list[dict[str, Any]]) -> str | None:
     """Return the reason of the stop event that ends the journal, or None without one."""
     last_event = journal[-1] if journal else {}
@@ -667,10 +676,11 @@ def resume_run(
     takes the lock on _LOCK_FILE before it reads the state, so it acts on the state the last
     run or resume left. After a failure, a budget stop, or an interrupt, a resume without
     outcome enters the node of the run state with the undelivered handoff. After a park at a
-    gate node, the run follows the gate's transition for the decision instead: accept forwards
-    the pending handoff, reject delivers the feedback as JSON. A decision counts one visit of
-    the gate. A decision whose chosen target is CONTINUE enters the node of continue with its
-    handoff. A decision drops continue, unless its chosen target is a steer node.
+    gate node, the run follows the gate's transition for the decision instead: a decision with
+    feedback delivers the feedback as JSON, and every other decision forwards the pending
+    handoff. A decision counts one visit of the gate. A decision whose chosen target is
+    CONTINUE enters the node of continue with its handoff. A decision drops continue, unless
+    its chosen target is a steer node.
     After a park at a steer node, a resume without outcome enters the sender with the handoff
     that the sender received. A resume at such a park takes no decision and no feedback and
     counts one visit of the steer node.
@@ -727,19 +737,18 @@ def resume_run(
             passed_handoff = None if handoff is None else (resumed_node, handoff)
             state.pop("instruction", None)
         else:
-            _check_decision(stopped_node, stop_reason, decision, feedback)
+            followed_entry = _check_decision(workflow, state, decision, feedback)
             if stop_reason == "steer":
                 _leave_steer_node(state)
             resumed_node = state["node"]
             node_label = f"gate '{resumed_node}'"
-            if decision is not None:
-                followed_entry = _find_outcome_entry(
-                    workflow["nodes"][resumed_node]["outcomes"], decision
+            if followed_entry is not None:
+                resume_event.update(
+                    decision=followed_entry.name, tone=followed_entry.tone, feedback=feedback
                 )
-                if followed_entry is None:
-                    raise DecisionError(f"node '{resumed_node}' has no outcome '{decision}'")
-                resume_event.update(decision=decision, tone=followed_entry.tone, feedback=feedback)
-                passed_handoff = _build_decision_handoff(state, resumed_node, decision, feedback)
+                passed_handoff = _build_decision_handoff(
+                    state, resumed_node, followed_entry, feedback
+                )
         _sync_declared_values(workflow, state)
         if stop_reason == "steer":
             _count_visit(state, stopped_node)
@@ -1011,7 +1020,7 @@ def _find_agent_node_to_resume(
     stop_reason = state.get("stopped")
     if stop_reason == "gate":
         raise DecisionError(f"the run is parked at gate '{state['node']}'; drop {option}")
-    _check_decision(state["node"], stop_reason, decision, feedback)
+    _check_decision(workflow, state, decision, feedback)
     if stop_reason == "steer":
         _leave_steer_node(state)
     node_name: str = state["node"]
@@ -1240,11 +1249,11 @@ def _enter_target_of_outcome(
 
 
 def _build_decision_handoff(
-    state: dict[str, Any], gate_name: str, decision: str, feedback: str | None
+    state: dict[str, Any], gate_name: str, decision_entry: OutcomeEntry, feedback: str | None
 ) -> tuple[str, str] | None:
-    """Return the pending handoff for accept, and the feedback as JSON from the gate for reject."""
+    """Return the feedback as JSON from the gate for a decision with feedback, else the pending one."""
     pending_handoff = _read_handoff(state.get("handoff"))
-    if decision != "reject":
+    if not decision_entry.requires_feedback:
         return pending_handoff
     received_text = pending_handoff[1] if pending_handoff else None
     return gate_name, json.dumps({"received": received_text, "feedback": feedback})
@@ -1257,26 +1266,51 @@ def _leave_steer_node(state: dict[str, Any]) -> None:
 
 
 def _check_decision(
-    node_name: str, stop_reason: str | None, decision: str | None, feedback: str | None
-) -> None:
+    workflow: WorkflowDefinition,
+    state: dict[str, Any],
+    decision: str | None,
+    feedback: str | None,
+) -> OutcomeEntry | None:
+    """Return the outcome entry of the decision, or None at a stop that is no park at a gate node.
+
+    It raises DecisionError for a decision or a feedback that does not fit the stop.
+    """
+    node_name, stop_reason = state["node"], state.get("stopped")
     if stop_reason == "steer":
         for option, option_value in (("--decision", decision), ("--feedback", feedback)):
             if option_value is not None:
                 raise DecisionError(f"the run is parked at steer node '{node_name}'; drop {option}")
-        return
-    parked = stop_reason == "gate"
-    if parked and decision is None:
+        return None
+    if stop_reason != "gate":
+        if decision is not None:
+            raise DecisionError(
+                f"the run stopped at node '{node_name}', not at a gate; drop --decision"
+            )
+        return None
+    node_definition = workflow["nodes"][node_name]
+    node_kind = find_node_kind(node_definition)
+    if node_kind != "gate":
+        article = "an" if node_kind == "agent" else "a"
         raise DecisionError(
-            f"the run is parked at gate '{node_name}'; pass --decision accept or reject"
+            f"node '{node_name}' is {article} {node_kind} node;"
+            " restore the gate node in the workflow file"
         )
-    if not parked and decision is not None:
+    outcome_entries = node_definition["outcomes"]
+    decision_names = ", ".join(entry.name for entry in outcome_entries)
+    if decision is None:
         raise DecisionError(
-            f"the run stopped at node '{node_name}', not at a gate; drop --decision"
+            f"the run is parked at gate '{node_name}'; pass --decision {decision_names}"
         )
-    if decision == "reject" and not feedback:
-        raise DecisionError("--decision reject requires --feedback")
-    if decision == "accept" and feedback is not None:
-        raise DecisionError("--decision accept does not take --feedback")
+    decision_entry = _find_outcome_entry(outcome_entries, decision)
+    if decision_entry is None:
+        raise DecisionError(
+            f"gate '{node_name}' has no decision '{decision}'; pass one of {decision_names}"
+        )
+    if decision_entry.requires_feedback and not feedback:
+        raise DecisionError(f"--decision {decision} requires --feedback")
+    if not decision_entry.requires_feedback and feedback is not None:
+        raise DecisionError(f"--decision {decision} does not take --feedback")
+    return decision_entry
 
 
 def _check_instruction(
@@ -1340,7 +1374,7 @@ def _run_nodes(run_context: _RunContext, stop_node: str) -> None:
     while current_node != END:
         node_definition = nodes[current_node]
         if "gate" in node_definition:
-            _park_at_gate(run_context, current_node, handoff, node_definition["gate"])
+            _park_at_gate(run_context, current_node, handoff, node_definition)
         if "steer" in node_definition:
             _park_at_steer(run_context, current_node, handoff, node_definition["steer"])
         received_handoff = handoff
@@ -1406,17 +1440,18 @@ def _park_at_gate(
     run_context: _RunContext,
     node_name: str,
     handoff: tuple[str, str] | None,
-    question: str,
+    node_definition: NodeDefinition,
 ) -> NoReturn:
-    """Stop the run at the gate, print the review material, and raise Park."""
+    """Stop the run at the gate node, print the decisions and the review material, and raise Park."""
     _stop_run(
         run_context,
         node_name,
         handoff,
         "gate",
-        question=question,
+        question=node_definition["gate"],
         progress_word="parked",
     )
+    print(format_decisions_line(node_definition["outcomes"]), flush=True)
     print(format_review_material(handoff), flush=True)
     raise Park
 
