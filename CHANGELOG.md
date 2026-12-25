@@ -2,6 +2,30 @@
 
 <!-- version list -->
 
+## v9.2.0 (2026-12-25)
+
+### Bug Fixes
+
+- Refuse keyctl in the containers of the node runs
+  ([`8f36500`](https://github.com/sylmarien/workgraph/commit/8f36500ebfe1f16f401bb5b343f9df1725dfc306))
+
+- Run wg-eco-pi on Claude Opus 5.6 and Claude Sonnet 5.6
+  ([`5fac5e9`](https://github.com/sylmarien/workgraph/commit/5fac5e9ea643101ff31d19144f5e028c72d96464))
+
+- Show the agent error message when a Claude spawn exits non-zero
+  ([`b07b63f`](https://github.com/sylmarien/workgraph/commit/b07b63f664e34add46b05f930b15fdd29da59a10))
+
+### Chores
+
+- Name the Claude Code models of the workflows by family
+  ([`7c7f882`](https://github.com/sylmarien/workgraph/commit/7c7f88267de446904bb0e52254adb73b3926130d))
+
+### Features
+
+- Pass the Codex argument list before resume
+  ([`fa5aaec`](https://github.com/sylmarien/workgraph/commit/fa5aaec70e09fc28f00c8e271fbf296d28c140ba))
+
+
 ## v9.1.1 (2026-12-21)
 
 ### Bug Fixes
