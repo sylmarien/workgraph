@@ -1282,6 +1282,14 @@ def test_directory_resume_reads_target_state_and_invocation_workflow(
             "running verify 3s… · spent 1m05s",
             id="ends-on-resume",
         ),
+        pytest.param(
+            [
+                {"event": "start", "ago": 20, "node": "implement#1", "kind": "agent"},
+                {"event": "resume", "ago": 3, "node": "implement", "outcome": "done"},
+            ],
+            "running verify 3s… · spent 1m05s",
+            id="ends-on-resume-with-an-outcome",
+        ),
     ],
 )
 def test_the_running_line_names_the_node_run_of_the_last_start(

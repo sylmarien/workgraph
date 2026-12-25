@@ -497,6 +497,53 @@ def test_reject_with_an_instruction_ends_the_prompt_after_the_feedback_handoff(
     assert resume_event["feedback"] == "F"
 
 
+@pytest.mark.parametrize(
+    ("decision_options", "node_name", "handoff_block"),
+    [
+        pytest.param(
+            {"decision": "accept"},
+            "build",
+            "Handoff from plan:\nSplit the work in two.",
+            id="accept",
+        ),
+        pytest.param(
+            {"decision": "reject", "feedback": "F"},
+            "plan",
+            'Handoff from approve:\n{"received": "Split the work in two.", "feedback": "F"}',
+            id="reject",
+        ),
+    ],
+)
+def test_a_decision_without_an_instruction_ends_the_prompt_with_the_stored_instruction(
+    project: Path,
+    fake_claude: None,
+    capsys: pytest.CaptureFixture[str],
+    decision_options: dict[str, Any],
+    node_name: str,
+    handoff_block: str,
+) -> None:
+    write_workflow(project, "gated_agents", {"nodes.plan.transitions.done": "END"})
+    write_previous_run(
+        project,
+        "gated_agents",
+        "approve",
+        "gate",
+        handoff=["plan", "Split the work in two."],
+        instruction="Apply ruling R.",
+    )
+    queue_responses(project, build_outcome_response("done"))
+    resume_run(project, **decision_options)
+    assert mask_durations(capsys.readouterr().out) == (
+        f"approve: {decision_options['decision']}\n{node_name}: done\nEND · spent Ns\n"
+    )
+    assert read_node_run_file(f"{node_name}#1", "prompt", project) == (
+        f"input\n\n{handoff_block}\n\nInstruction from the human:\nApply ruling R."
+    )
+    [resume_event] = read_project_journal_events(project, "resume")
+    assert "instruction" not in resume_event
+    assert "instruction" not in read_project_state(project)
+
+
 def test_a_resume_after_a_failure_ends_the_prompt_with_the_instruction(
     project: Path, fake_claude: None, capsys: pytest.CaptureFixture[str]
 ) -> None:

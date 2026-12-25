@@ -134,6 +134,12 @@ def _add_resume_parser(subparsers: "argparse._SubParsersAction[argparse.Argument
         help="Decision for the gate the run parked at.",
     )
     resume_parser.add_argument("--feedback", help="Feedback delivered with a reject.")
+    resume_parser.add_argument(
+        "--outcome",
+        help="Outcome of the agent node that the resume would enter,"
+        " given without a node run of that node.",
+    )
+    resume_parser.add_argument("--handoff", help="Handoff delivered with the outcome.")
     for operation, help_text in (
         ("add", "Add to a limit, a variable, a visit count, or a visit budget: <name>=<amount>."),
         (
@@ -319,9 +325,11 @@ def _run(args: argparse.Namespace) -> int:
 
 
 def _check_interactive_options(args: argparse.Namespace) -> None:
-    """Report the first usage error of --interactive and --print-command, which exits 2."""
+    """Report the first usage error of --interactive, --print-command, or --handoff, with exit 2."""
     if args.print_command and not args.interactive:
         args.report_usage_error("--print-command requires --interactive")
+    if args.handoff is not None and args.outcome is None:
+        args.report_usage_error("--handoff requires --outcome")
     if not args.interactive:
         return
     if args.value_changes:
@@ -329,6 +337,8 @@ def _check_interactive_options(args: argparse.Namespace) -> None:
         args.report_usage_error(f"--interactive does not take --{operation}")
     if args.instruction is not None:
         args.report_usage_error("--interactive does not take --instruction")
+    if args.outcome is not None:
+        args.report_usage_error("--interactive does not take --outcome")
 
 
 def _resume(args: argparse.Namespace) -> int:
@@ -347,6 +357,8 @@ def _resume(args: argparse.Namespace) -> int:
                 args.feedback,
                 args.value_changes or [],
                 instruction=args.instruction,
+                outcome=args.outcome,
+                handoff=args.handoff,
             )
         return None
 

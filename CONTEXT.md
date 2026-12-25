@@ -39,7 +39,7 @@ A node that declares `steer`, a non-empty text, and parks the run for the human.
 _Avoid_: Human node
 
 **Sender**:
-The node whose node run or decision chose the steer node as its target.
+The node whose node run or decision chose the steer node as its target. A node whose outcome a resume gives is the sender when the transition of that outcome chooses the steer node.
 
 **Park**:
 Stopping a run at a gate node to wait for a decision, or at a steer node to wait for the human. A park is not a failure.
@@ -58,7 +58,7 @@ Free text a human attaches to a `reject`. The gate node delivers it as its hando
 _Avoid_: Comment, note
 
 **Instruction**:
-Free text a human attaches to a resume. Every node run that starts while the run state holds an instruction receives it: an agent node run as the last part of its prompt, in the block that starts with the line `Instruction from the human:`, and a command node run in the file that `WORKGRAPH_INSTRUCTION` names. The handoff and the feedback stay unchanged. The run drops the instruction when it follows the transition of a node run's outcome. A command node run whose chosen outcome entry has `handoff = "forward"` keeps it for the next node run, unless its chosen target is `END`.
+Free text a human attaches to a resume. Every node run that starts while the run state holds an instruction receives it: an agent node run as the last part of its prompt, in the block that starts with the line `Instruction from the human:`, and a command node run in the file that `WORKGRAPH_INSTRUCTION` names. The handoff and the feedback stay unchanged. The run drops the instruction when it follows the transition of a node run's outcome. A resume that gives the outcome of a node drops the stored instruction, and the instruction of that resume goes to the next node run that starts. A command node run whose chosen outcome entry has `handoff = "forward"` keeps it for the next node run, unless its chosen target is `END`.
 _Avoid_: Note, comment, message
 
 **Defect**:
@@ -328,7 +328,7 @@ A node run ending without an outcome; the run stops, except when a budget transi
 _Avoid_: Crash
 
 **Resume**:
-Restarting a stopped run at the node where it stopped, from the run's saved state. Resuming a run parked at a gate node delivers a decision to the gate node instead of re-running it. Resuming a run parked at a steer node takes no decision and runs the sender again with the handoff that the sender received. A decision whose chosen target is `CONTINUE` enters the node that a budget transition routed the run away from. A resume at the target of a budget transition keeps the rules of that node run. A resume changes the limits, the variables, the visit counts, and the visit budgets of the run as its options state. A run at or past a limit resumes only when the resume raises the limit above the spent amount. After the budget stop of a visit budget, a run resumes only when the visit count is below the visit budget.
+Restarting a stopped run at the node where it stopped, from the run's saved state. Resuming a run parked at a gate node delivers a decision to the gate node instead of re-running it. Resuming a run parked at a steer node takes no decision and runs the sender again with the handoff that the sender received. A resume can give the outcome of the agent node that it would enter, the sender after a park at a steer node; the run then follows the transition of that outcome, and the node does not run again. A decision whose chosen target is `CONTINUE` enters the node that a budget transition routed the run away from. A resume at the target of a budget transition keeps the rules of that node run. A resume changes the limits, the variables, the visit counts, and the visit budgets of the run as its options state. A run at or past a limit resumes only when the resume raises the limit above the spent amount, or when the chosen target of its decision or outcome is `END`. After the budget stop of a visit budget, a run resumes only when the visit count is below the visit budget, or when the resume gives an outcome whose chosen target is `END`.
 
 **Take-over**:
 Opening the agent session of a stopped run in an interactive harness session that the human drives. The run stays stopped.
@@ -345,11 +345,11 @@ The verdict of an outcome: `success`, `attention`, `failure`, or `neutral`. An o
 _Avoid_: Severity, level, status
 
 **Handoff**:
-Optional free text a node run reports alongside its outcome. workgraph delivers it to the node the taken transition targets, then discards it. A command node writes no handoff. workgraph builds one from the node run output, as the `handoff` of the chosen outcome entry selects: `output` selects the header, the `stdout:` section, and the `stderr:` section, `stdout` and `stderr` select the header and one section, `forward` passes on the handoff that the node run received, unchanged, with its original source, and `none` passes on no handoff. The header holds the command, the line `exit <code> -> <outcome>`, and the absolute paths of the stdout file and the stderr file. A section holds the last 100 lines of its output file. A map node composes its handoff from one block per fanned-out node. The block of a fanned-out command node run with `forward` or `none` is its first line, `<node>: <outcome>`, alone. A gate node shows it to the human. A node with a slot also keeps the text of its passed handoff there. A command node receives the handoff in the file `WORKGRAPH_HANDOFF` names.
+Optional free text a node run reports alongside its outcome. workgraph delivers it to the node the taken transition targets, then discards it. A resume that gives the outcome of a node can give the handoff of that outcome. A command node writes no handoff. workgraph builds one from the node run output, as the `handoff` of the chosen outcome entry selects: `output` selects the header, the `stdout:` section, and the `stderr:` section, `stdout` and `stderr` select the header and one section, `forward` passes on the handoff that the node run received, unchanged, with its original source, and `none` passes on no handoff. The header holds the command, the line `exit <code> -> <outcome>`, and the absolute paths of the stdout file and the stderr file. A section holds the last 100 lines of its output file. A map node composes its handoff from one block per fanned-out node. The block of a fanned-out command node run with `forward` or `none` is its first line, `<node>: <outcome>`, alone. A gate node shows it to the human. A node with a slot also keeps the text of its passed handoff there. A command node receives the handoff in the file `WORKGRAPH_HANDOFF` names.
 _Avoid_: Payload, message, artifact
 
 **Store**:
-The named values a run keeps in its state across node runs and resumes. A node with a slot, an agent node or a command node, writes the text of the handoff that its node run passes on there: the handoff that the node run built, or the handoff that it received for a command node run with `handoff = "forward"`. The slot stays unchanged when the node run passes no handoff, after a failure, and when the chosen target is a steer node. A node that reads a slot receives its value on entry: an agent node in its prompt, a command node in a file.
+The named values a run keeps in its state across node runs and resumes. A node with a slot, an agent node or a command node, writes the text of the handoff that its node run passes on there: the handoff that the node run built, or the handoff that it received for a command node run with `handoff = "forward"`. The slot stays unchanged when the node run passes no handoff, after a failure, and when the chosen target is a steer node. A resume that gives the outcome of a node with a slot writes the handoff of that outcome there, unless it gives no handoff or the chosen target is a steer node. A node that reads a slot receives its value on entry: an agent node in its prompt, a command node in a file.
 
 **Slot**:
 One named value of the store, written by one node.
@@ -359,7 +359,7 @@ The routing from an outcome of a node run to a target node, `END`, or `CONTINUE`
 _Avoid_: Edge (in prose; fine in graph rendering), route
 
 **Budget transition**:
-The routing that a workflow declares for a budget: a target string or a list of transition entries in `[budget.transitions]` or in `[nodes.<node>.budget.transitions]`. Its target is a node or `END`. The run takes it when the budget is reached at the end of a node run, or when the hard limit kills a node run. The transitions of its target may name `CONTINUE`, the node that the run was about to enter or the killed node.
+The routing that a workflow declares for a budget: a target string or a list of transition entries in `[budget.transitions]` or in `[nodes.<node>.budget.transitions]`. Its target is a node or `END`. The run takes it when the budget is reached at the end of a node run, or when the hard limit kills a node run. A resume that gives the outcome of a node whose visit budget is reached takes it too. The transitions of its target may name `CONTINUE`, the node that the run was about to enter or the killed node.
 _Avoid_: Limit transition, budget route
 
 **Transition entry**:
@@ -374,7 +374,7 @@ _Avoid_: Guard, predicate, expression
 `END` and `CONTINUE`. A reserved name cannot name a node or an outcome. A transition target of `END` marks workflow completion. A transition target of `CONTINUE` names the node that a budget transition routed the run away from, and only the target of a budget transition may name it.
 
 **Visit count**:
-The number of node runs of a node that ended since the start of the run. A node run that fails or that is cut counts no visit, and a fanned-out node run counts none. A gate counts one visit for each decision, and a steer node counts one visit for each resume. A transition entry and a resume can change a visit count.
+The number of node runs of a node that ended since the start of the run. A node run that fails or that is cut counts no visit, and a fanned-out node run counts none. A gate counts one visit for each decision, and a steer node counts one visit for each resume. A resume that gives the outcome of a node counts one visit of that node. A transition entry and a resume can change a visit count.
 _Avoid_: Entry count
 
 **Budget**:
@@ -382,7 +382,7 @@ A bound that the run state holds: the soft limit, the hard limit, the cost limit
 _Avoid_: Quota
 
 **Visit budget**:
-The budget of a node on its visit count: `visits` of `[nodes.<node>.budget]`. workgraph checks it at the end of a node run of the node. A reached visit budget takes its budget transition, else gives the budget stop.
+The budget of a node on its visit count: `visits` of `[nodes.<node>.budget]`. workgraph checks it at the end of a node run of the node, and when a resume gives the outcome of the node. A reached visit budget takes its budget transition, else gives the budget stop.
 _Avoid_: Max visits, iteration cap
 
 **Variable**:
@@ -418,7 +418,7 @@ The sum of the USD costs the harness reports for a run's agent node runs, carrie
 _Avoid_: Usage, spend, burn
 
 **Budget stop**:
-Stopping a run because it reached a budget and no budget transition applies, or because it reached a budget at the end of the node run of the target of a budget transition. workgraph checks the budgets at the end of a node run and at a hard limit kill.
+Stopping a run because it reached a budget and no budget transition applies, or because it reached a budget at the end of the node run of the target of a budget transition, or when a resume gave the outcome of that target. workgraph checks the budgets at the end of a node run and at a hard limit kill, and it checks the visit budget of a node also when a resume gives the outcome of that node.
 _Avoid_: Timeout, abort
 
 **Test interface**:

@@ -1,0 +1,58 @@
+start = "plan"
+
+[defaults]
+harness = "claude"
+access = []
+
+[defaults.claude]
+model = "opus"
+effort = "high"
+
+[budget]
+time_soft = "1h"
+time_hard = "2h"
+cost = 100
+
+[variables]
+rounds = 3
+
+[nodes.plan]
+command = "true"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
+
+[nodes.plan.transitions]
+pass = "implement"
+fail = "END"
+
+[nodes.implement]
+agent = "implementer"
+outcomes = [{ name = "done", tone = "success" }, { name = "blocked", tone = "attention" }]
+store = "summary"
+
+[nodes.implement.budget]
+visits = 10
+
+[nodes.implement.transitions]
+done = "review"
+blocked = "ask-human"
+
+[nodes.review]
+agent = "reviewer"
+outcomes = ["approve", "changes"]
+
+[nodes.review.transitions]
+approve = "END"
+changes = "implement"
+
+[nodes.approve]
+gate = "Ship it?"
+
+[nodes.approve.transitions]
+accept = "END"
+reject = "END"
+
+[nodes.ask-human]
+steer = "What next?"

@@ -643,6 +643,9 @@ Every path back into an agent node resumes the agent session of the node's
 latest node run in the run: a transition, a
 [budget transition](#budget-transitions), a `CONTINUE`, a gate decision, a
 fan-out, and a `workgraph resume`. A failed node run's session is resumed too.
+[`resume --outcome`](commands.md#outcome-of-an-agent-node) starts no node
+run of the node that receives the outcome, and a later node run of that node
+resumes its agent session.
 
 - A fresh spawn receives the run input, the slot blocks, then the handoff
   block, each part separated by one blank line.
@@ -882,10 +885,14 @@ letters, digits, `_`, and `-`.
   passes no handoff leaves the slot unchanged, and so does a node run that ends
   with a failure and a node run whose chosen target is a steer node. A
   fanned-out node run writes its slot by the same rules.
+- [`resume --outcome`](commands.md#outcome-of-an-agent-node) writes the
+  text of `--handoff` to the slot of the node that receives the outcome. Without
+  `--handoff`, or when the chosen target is a steer node, the slot keeps its
+  value.
 - A new run starts with an empty store. `resume` keeps the store.
 - The delivered slots of a node run are the `read` slots that hold a value, in
   `read` order. workgraph reads them when the node run starts. A slot that no
-  node run has written is omitted.
+  node run and no `resume --outcome` has written is omitted.
 - A fanned-out node run receives the store as it stood when its map node run
   started. It never receives a write from a node of the same fan-out.
 - A slot block is the line `Store <slot>:` followed by the slot text on the
@@ -977,7 +984,9 @@ changes = [
 - At the end of a node run, workgraph evaluates the conditions of the list in
   file order. It chooses the first transition entry whose condition holds, else
   the last one. At a [decision](commands.md), `workgraph resume` does the same
-  for the transition of the decision.
+  for the transition of the decision, and with
+  [`--outcome`](commands.md#outcome-of-an-agent-node) for the transition of the
+  outcome.
 - The handoff, the store, and the instruction follow the target of the chosen
   transition entry as they follow a target string.
 - [`workgraph viz`](commands.md) labels the edge of a transition entry
@@ -1010,6 +1019,8 @@ token. A condition holds no `or`, no `not`, and no parentheses.
 - A comparison reads the current value of a limit, a visit budget, or a
   variable in the run state.
 - The visit count of a node without an ended node run is 0.
+  [`resume --outcome`](commands.md#outcome-of-an-agent-node) counts one visit
+  of the node that receives the outcome, without a node run.
 
 ### `add`, `sub`, and `set`
 
@@ -1072,6 +1083,11 @@ That resume runs these steps:
 the target of that transition entry. A chosen target `CONTINUE` enters the
 `CONTINUE` node with the handoff of `continue`, for `accept` and for `reject`.
 A decision drops `continue`, unless its chosen target is a steer node.
+
+[`resume --outcome`](commands.md#outcome-of-an-agent-node) chooses the
+transition entry of the outcome after it applies `--add`, `--sub`, and `--set`.
+[Outcome of an agent node](commands.md#outcome-of-an-agent-node) states its
+steps.
 
 ### Refusals of transition entries
 
@@ -1136,12 +1152,13 @@ The journal `journal.jsonl` of the run record holds the facts that
   `interrupted`. The message is the text the run state stores as `reason`. An
   interrupt stores no `reason`, so its message is `node '<node>': interrupted`.
 - `stop` carries `question`, the question of the gate, for the reason `gate`.
-- `stop` carries `sender`, the node whose node run or decision chose the steer
-  node as its target, and `steer`, the text of the steer node, for the reason
-  `steer`. Its `node` is the steer node.
+- `stop` carries `sender`, the node whose node run, decision, or
+  `resume --outcome` chose the steer node as its target, and `steer`, the text of
+  the steer node, for the reason `steer`. Its `node` is the steer node.
 - `budget` records a [budget transition](#budget-transitions). It carries
-  `node`, the node whose node run reached the budget, `budget`, the name of the
-  budget, `target`, the target of the chosen transition entry, and
+  `node`, the node whose node run reached the budget, or whose outcome
+  `resume --outcome` gave, `budget`, the name of the budget, `target`, the target
+  of the chosen transition entry, and
   `changed_values` when that transition entry changes a value. It prints no
   progress line.
 - `end` carries `tone`, the [tone](#outcome-entries-and-tones) of its
@@ -1149,19 +1166,27 @@ The journal `journal.jsonl` of the run record holds the facts that
   map node runs, fanned-out node runs included. An `end` that carries `failure`
   carries no `tone`.
 - `resume` carries `tone`, the tone of its `decision`: `success` for `accept`
-  and `attention` for `reject`. A `resume` without a decision carries no
+  and `attention` for `reject`. With `outcome`, `tone` is the tone of the
+  outcome entry. A `resume` without a decision and without an outcome carries no
   `tone`.
+- `resume` carries `node`, `outcome`, and `handoff` for
+  [`resume --outcome`](commands.md#outcome-of-an-agent-node). `node` is the
+  agent node that receives the outcome, the sender after a park at a steer node.
+  `handoff` is the text of `--handoff`, or `null` without it. The journal holds
+  no `start` event and no `end` event for the outcome.
 - `end` carries `target`, the node that the run enters, or `END`. A chosen
   target `CONTINUE` gives the `CONTINUE` node.
 - `resume` carries `target`, the `CONTINUE` node, for a decision whose chosen
-  target is `CONTINUE`.
+  target is `CONTINUE`. With `outcome`, `resume` always carries `target`: the
+  chosen target of the outcome, `END` included, or the `CONTINUE` node for
+  `CONTINUE`. A budget transition that the resume takes does not change it.
 - `end` carries `changed_values` when the chosen transition entry names a
   value in `add`, `sub`, or `set`. It is an object from value name to the value
   after the change. A value name is `budget.<limit>`, `<node>.budget.visits`,
   `<node>.visits`, or the name of a variable.
 - `resume` carries `changed_values` when an option of `workgraph resume` or the
-  transition entry of a decision names a value. The object holds each value
-  after the resume applied both.
+  transition entry of a decision or of an outcome names a value. The object holds
+  each value after the resume applied both.
 
 The run state holds `budget`, the current value of each limit, `variables`,
 the current value of each variable, `visit_budgets`, the current value of each
@@ -1213,8 +1238,10 @@ reject = "summary"
   for the last one.
 
 workgraph takes a budget transition at
-[step 5](#order-at-the-end-of-a-node-run) of the end of a node run, and, for
-`time_hard`, when the hard limit kills a node run:
+[step 5](#order-at-the-end-of-a-node-run) of the end of a node run. It also takes
+the `time_hard` budget transition when the hard limit kills a node run, and a
+`visits` budget transition at
+[`resume --outcome`](commands.md#outcome-of-an-agent-node). Each time:
 
 1. It chooses the transition entry of the budget transition, and it applies its
    `add`, `sub`, and `set`.
@@ -1226,19 +1253,22 @@ The run state holds `continue`:
 `{"node": "<node>", "handoff": [<source>, <text>]}`, with `null` for no
 handoff. `node` is the `CONTINUE` node.
 
-- At the end of a node run, the `CONTINUE` node is the node that the outcome
-  chose, and its handoff is the handoff that this node was about to receive.
+- At the end of a node run, and at `resume --outcome`, the `CONTINUE` node is
+  the node that the outcome chose, and its handoff is the handoff that this node
+  was about to receive.
 - After a hard limit kill, the `CONTINUE` node is the killed node, and its
   handoff is the handoff that the killed node run received. The node run of the
   `CONTINUE` node resumes the [agent session](#agent-sessions) of the killed
   node run.
 - The target of the budget transition receives the same handoff.
 - The run state holds `continue` until the run follows a transition of the node
-  run of that target. A node run and a decision whose chosen target is a steer
-  node keep `continue`. A failure, a park, and an interrupt of that node run
-  keep `continue`, so a resume enters the target under the same rules.
+  run of that target, or of the outcome that `resume --outcome` gives for that
+  target. A node run, a decision, and `resume --outcome` whose chosen target is a
+  steer node keep `continue`. A failure, a park, and an interrupt of that node
+  run keep `continue`, so a resume enters the target under the same rules.
 - At the end of the node run of that target, a reached budget gives the budget
-  stop.
+  stop. At `resume --outcome` for that target, a reached visit budget gives the
+  budget stop.
 - The hard limit kills no spawn of that node run.
 - A budget transition keeps the instruction that the run state holds.
 
@@ -1246,7 +1276,8 @@ handoff. `node` is the `CONTINUE` node.
 entry, it names the `CONTINUE` node of the run state. The `CONTINUE` node
 receives the handoff of `continue`, whatever the target of the budget
 transition reported. A `reject` to `CONTINUE` delivers that handoff and not the
-feedback.
+feedback, and `resume --outcome` to `CONTINUE` delivers it and not the text of
+`--handoff`.
 
 - Only a node that a budget transition targets may name `CONTINUE` in its
   transitions.
@@ -1306,10 +1337,13 @@ fail = "implement"
   node, and at the end of no other node run. A node run that ends at the visit
   budget reaches it for every outcome, unless its transition entry lowers the
   visit count, as `set = { test.visits = 0 }` does.
+- [`resume --outcome`](commands.md#outcome-of-an-agent-node) checks the visit
+  budget of the node that receives the outcome, unless the chosen target is `END`
+  or a steer node.
 - A reached visit budget takes its budget transition, or gives the
   [budget stop](#time-budget). After the budget stop of a visit budget,
   `resume` refuses, and records nothing, while the visit count is at or past the
-  visit budget.
+  visit budget, except a resume with `--outcome` whose chosen target is `END`.
 - `workgraph run` copies the declared visit budgets into the run state.
   `resume` keeps the current value of each one. It adds a declared visit budget
   that the run state lacks at its declared value, and it drops one that the
@@ -1368,8 +1402,8 @@ time_hard = 2700             # hard limit: kill the node run in progress
   state holds `reached_budget`, the name of the reached budget. The run state
   names the node that the resume enters, with the handoff that this node was
   about to receive: the node that the outcome chose, or the node that the hard
-  limit killed. The message names the node whose node run reached the budget,
-  with `<n>` in the `g` format of Python:
+  limit killed. The message names the node whose node run reached the budget, or
+  whose outcome `resume --outcome` gave, with `<n>` in the `g` format of Python:
   - `node '<node>': budget.time_hard of <n> s reached`
   - `node '<node>': budget.time_soft of <n> s reached`
   - `node '<node>': budget.cost of <n> USD reached`
@@ -1381,8 +1415,8 @@ time_hard = 2700             # hard limit: kill the node run in progress
   `--set` change the current value of `budget.time_soft` and
   `budget.time_hard` (see [Commands](commands.md)). `resume` refuses, and
   records nothing, when the spent time is at or past a limit after the options
-  and, at a decision, after the chosen transition entry. A decision whose
-  chosen target is `END` checks no limit.
+  and, at a decision or with `--outcome`, after the chosen transition entry. A
+  decision or an outcome whose chosen target is `END` checks no limit.
 - An edit of a limit in the workflow file applies to the next `workgraph run`.
   `resume` keeps the current value of each limit. It adds a declared limit
   that the run state lacks at its declared value, and it drops a limit that
@@ -1447,9 +1481,12 @@ cost = 5.0                   # stop at the end of the node run that reaches 5 US
 - A node run that never ends has no cost bound: declare `time_hard` with
   `cost`; the hard limit stops such a node run.
 - A [take-over](commands.md#take-over) adds turns to an agent session. On Claude
-  Code, Codex, and Copilot, the next spawn that resumes the agent session also
-  reports the cost of the interactive turns, so that node run can reach the cost
-  limit. On Pi and Amp, workgraph never counts the interactive turns.
+  Code, Codex, and Copilot, the cost of the interactive turns arrives only when a
+  later node run resumes the agent session: that spawn also reports it, so that
+  node run can reach the cost limit. When the run never enters the node again, as
+  can happen after [`resume --outcome`](commands.md#outcome-of-an-agent-node),
+  workgraph normally never counts it. On Pi and Amp, workgraph never counts the
+  interactive turns.
 - The run state holds the current value of the limit, and `workgraph run`
   copies the declared `cost` into it. `workgraph resume --add`, `--sub`, and
   `--set` change the current value of `budget.cost` (see
@@ -1587,14 +1624,16 @@ Rules, all validated at load time:
   `reject` delivers a handoff from the gate whose text is JSON:
   `{"received": <pending handoff text or null>, "feedback": "<text>"}`.
 - Entering a steer node parks the run (exit 4) with the handoff of the sender as
-  the review material. The sender is the node whose node run or decision chose
-  the steer node as its target. The run keeps or drops the instruction by the
-  rules of every transition.
+  the review material. The sender is the node whose node run, decision, or
+  `resume --outcome` chose the steer node as its target. The run keeps or drops
+  the instruction by the rules of every transition.
 - `workgraph resume` at a steer node takes no decision. It counts one visit of
   the steer node and runs the sender again with the handoff that the sender
   received. When the run state holds `continue`, that node run of the sender
   follows the rules of the node run of the target of a
   [budget transition](#budget-transitions).
+  With [`resume --outcome`](commands.md#outcome-of-an-agent-node), the resume
+  gives the outcome of the sender in place of a node run of the sender.
 - A node with `steer`, a non-empty string, is a steer node. It declares none of
   `outcomes`, `transitions`, `budget`, `store`, `read`, `access`, `harness`,
   `model`, `effort`, `arguments`, and `resume_arguments`. It is not the start
@@ -1623,7 +1662,10 @@ Rules, all validated at load time:
   the run. A node run ends with an outcome. A node run that
   fails, that the hard limit kills, or that an interrupt cuts counts no visit,
   and a fanned-out node run counts no visit. A gate counts one visit for each
-  decision, and a steer node counts one visit for each resume. [`add`, `sub`, and `set`](#add-sub-and-set) and the options of
+  decision, and a steer node counts one visit for each resume.
+  [`resume --outcome`](commands.md#outcome-of-an-agent-node) counts one visit
+  of the node that receives the outcome.
+  [`add`, `sub`, and `set`](#add-sub-and-set) and the options of
   `workgraph resume` change a visit count.
 - An agent node may report a free-text handoff with its outcome. workgraph
   delivers it to the next node's prompt after the run input and the slot
@@ -1642,7 +1684,9 @@ Rules, all validated at load time:
 - A command node run whose chosen outcome entry has `handoff = "forward"` passes
   the instruction to the next node run, unless its chosen target is `END`. The
   run drops the instruction when it follows the transition of any other
-  outcome.
+  outcome. [`resume --outcome`](commands.md#outcome-of-an-agent-node) drops the
+  stored instruction, and it keeps the `--instruction` of the same command for
+  the next node run that starts.
 - The `end` event of a command node run carries the handoff that workgraph built
   as `handoff`. It carries `"handoff": null` for `forward` and `none`.
 - The block of a fanned-out command node run in the handoff of its map node

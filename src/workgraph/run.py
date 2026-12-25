@@ -332,7 +332,8 @@ def run_workflow(
         state["run_record"] = str(run_record)
         _save_state(state, directory)
         _append_sandboxing_events(run_record, skipped_mounts, skipped_variables, removed_containers)
-        _run_nodes(workflow, state, directory, user_configuration, stop_node=state["node"])
+        run_context = _build_run_context(workflow, state, directory, user_configuration)
+        _run_nodes(run_context, stop_node=state["node"])
 
 
 def _create_run_record(
@@ -605,16 +606,17 @@ def format_stopped_run_line(
 
 
 def format_running_line(state: dict[str, Any], journal: list[dict[str, Any]]) -> Text:
-    """Format the running line of a run in progress from the journal's last start event.
+    """Format the running line of a run in progress from the last start, run, or resume event.
 
     `running <node run> <elapsed>… · spent <t>`; a fanned-out node run reads `<map>/<node run>`.
-    Before the first node run, the line names the node the run enters, timed from the
-    run or resume event.
+    After a run or a resume event, the line names the node of the run state, timed from that event.
     """
     last_started_event = next(
         event for event in reversed(journal) if event["event"] in ("start", "run", "resume")
     )
-    running_name = last_started_event.get("node", state["node"])
+    running_name = (
+        last_started_event["node"] if last_started_event["event"] == "start" else state["node"]
+    )
     if last_started_event.get("map"):
         running_name = f"{last_started_event['map']}/{running_name}"
     elapsed = datetime.now(UTC) - datetime.fromisoformat(last_started_event["time"])
@@ -656,34 +658,41 @@ def resume_run(
     feedback: str | None = None,
     value_changes: Sequence[tuple[str, str, str]] = (),
     instruction: str | None = None,
+    outcome: str | None = None,
+    handoff: str | None = None,
 ) -> None:
     """Resume the stopped run from its saved state.
 
     The resume reads the configuration files of the target, invocation, and home levels, then
     takes the lock on _LOCK_FILE before it reads the state, so it acts on the state the last
-    run or resume left. After a failure, a budget stop, or an interrupt, the run enters
-    the node of the run state with the undelivered handoff. After a park, the run
-    follows the gate's transition for the decision instead: accept forwards the pending
-    handoff, reject delivers the feedback as JSON. A decision counts one visit of the gate.
-    A decision whose chosen target is CONTINUE enters the node of continue with its
+    run or resume left. After a failure, a budget stop, or an interrupt, a resume without
+    outcome enters the node of the run state with the undelivered handoff. After a park at a
+    gate node, the run follows the gate's transition for the decision instead: accept forwards
+    the pending handoff, reject delivers the feedback as JSON. A decision counts one visit of
+    the gate. A decision whose chosen target is CONTINUE enters the node of continue with its
     handoff. A decision drops continue, unless its chosen target is a steer node.
-    After a park at a steer node, the run enters the sender with the handoff that the sender
-    received, and the resume takes no decision and no feedback and counts one visit of the
-    steer node.
+    After a park at a steer node, a resume without outcome enters the sender with the handoff
+    that the sender received. A resume at such a park takes no decision and no feedback and
+    counts one visit of the steer node.
+    outcome gives the outcome of the agent node that the resume would enter, the sender after a
+    park at a steer node, and handoff the handoff of that outcome. The resume counts one visit
+    of that node, writes the handoff to its slot, drops the stored instruction, and follows
+    the transition of the outcome without a node run of the node. It raises DecisionError when
+    the resume would enter no agent node or the node does not declare the outcome. A visit
+    budget that the node reaches takes its budget transition, else raises BudgetStop.
     The run state keeps the current values of the limits, the variables, the visit
     budgets, and the visit counts. The resume adds a newly declared limit, variable,
     or visit budget at its declared value and drops an undeclared one.
     value_changes holds the add, sub, and set options, each an operation, a name,
     and an amount text, which the resume applies in order. instruction stores a
     text in the run state and in the resume event; it replaces a stored
-    instruction, and a resume without it keeps the stored one. resume_run raises
-    DecisionError when the flags do not fit the run, when a value change names an
+    instruction, and a resume without it and without outcome keeps the stored one. resume_run
+    raises DecisionError when the flags do not fit the run, when a value change names an
     undeclared name, holds an amount that does not fit it, or names a name twice,
-    when instruction goes with a
-    decision whose transition targets END, or when the resume is not
-    a decision whose transition targets END and, after the value changes, a spent
-    amount is at or past a current limit or the visit count is at or past the
-    visit budget of the budget stop. resume_run raises
+    when instruction goes with a decision or an outcome whose transition targets END, or
+    when the resume is not a decision or an outcome whose transition targets END and, after
+    the value changes, a spent amount is at or past a current limit or the visit count is at
+    or past the visit budget of the budget stop. resume_run raises
     RecordError for a run state that predates the current format, and
     UserConfigurationError for an invalid configuration file before the lock.
     With sandboxing "podman", a missing podman on PATH raises SandboxingError before the
@@ -701,45 +710,61 @@ def resume_run(
     with _lock(directory):
         state, run_record, workflow = _load_stopped_run(directory)
         _check_path_placeholders(state["workflow"], workflow, directory)
-        current_node = state["node"]
+        stopped_node = state["node"]
         stop_reason = state.get("stopped")
-        _check_decision(current_node, stop_reason, decision, feedback)
-        decision_entry = None
-        if decision is not None:
-            decision_entry = _find_outcome_entry(
-                workflow["nodes"][current_node]["outcomes"], decision
+        followed_entry: OutcomeEntry | None = None
+        resume_event: dict[str, Any] = {}
+        passed_handoff: tuple[str, str] | None = None
+        if outcome is not None:
+            resumed_node = _find_agent_node_to_resume(
+                workflow, state, decision, feedback, "--outcome"
             )
-            if decision_entry is None:
-                raise DecisionError(f"node '{current_node}' has no outcome '{decision}'")
+            node_label = f"node '{resumed_node}'"
+            followed_entry = _find_declared_outcome(workflow, resumed_node, outcome)
+            resume_event.update(
+                node=resumed_node, outcome=outcome, tone=followed_entry.tone, handoff=handoff
+            )
+            passed_handoff = None if handoff is None else (resumed_node, handoff)
+            state.pop("instruction", None)
+        else:
+            _check_decision(stopped_node, stop_reason, decision, feedback)
+            if stop_reason == "steer":
+                _leave_steer_node(state)
+            resumed_node = state["node"]
+            node_label = f"gate '{resumed_node}'"
+            if decision is not None:
+                followed_entry = _find_outcome_entry(
+                    workflow["nodes"][resumed_node]["outcomes"], decision
+                )
+                if followed_entry is None:
+                    raise DecisionError(f"node '{resumed_node}' has no outcome '{decision}'")
+                resume_event.update(decision=decision, tone=followed_entry.tone, feedback=feedback)
+                passed_handoff = _build_decision_handoff(state, resumed_node, decision, feedback)
         _sync_declared_values(workflow, state)
-        if decision is not None or stop_reason == "steer":
-            _count_visit(state, current_node)
+        if stop_reason == "steer":
+            _count_visit(state, stopped_node)
+        if followed_entry is not None:
+            _count_visit(state, resumed_node)
         changed_values = _apply_value_changes(
             state, _parse_resume_value_changes(workflow, value_changes)
         )
-        target = None
-        if decision_entry is not None:
+        # A resume without a followed outcome enters the resumed node.
+        chosen_target = resumed_node
+        if followed_entry is not None:
             chosen_entry = _choose_transition_entry(
-                state, workflow["nodes"][current_node]["transitions"][decision_entry.name]
+                state, workflow["nodes"][resumed_node]["transitions"][followed_entry.name]
             )
             changed_values.update(_apply_value_changes(state, chosen_entry.value_changes))
-            target = chosen_entry.target
-        if target != END:
+            chosen_target = chosen_entry.target
+            _check_instruction(node_label, followed_entry.name, instruction, chosen_target)
+        if chosen_target != END:
             _check_budgets_at_resume(state)
-        _check_instruction(current_node, decision, instruction, target)
         user_configuration, skipped_mounts, skipped_variables = _check_start_when_sandboxed(
             state["workflow"], workflow, user_configuration, directory
         )
-        resume_event: dict[str, Any] = dict(
-            _apply_decision(
-                state,
-                current_node,
-                decision_entry,
-                feedback,
-                target,
-                _is_steer_node(workflow, target),
-            )
-        )
+        target, next_handoff = _resolve_target(state, chosen_target, passed_handoff)
+        if outcome is not None or chosen_target == CONTINUE:
+            resume_event["target"] = target
         if changed_values:
             resume_event["changed_values"] = changed_values
         if instruction is not None:
@@ -752,11 +777,13 @@ def resume_run(
         _copy_workflow_file(workflow, run_record)
         # The resume drops the stop it resumes from.
         state.update(stopped=None, reason=None, reached_budget=None)
-        _record_event(run_record, current_node, decision, "resume", **resume_event)
+        followed_outcome_name = None if followed_entry is None else followed_entry.name
+        _record_event(run_record, resumed_node, followed_outcome_name, "resume", **resume_event)
         _append_sandboxing_events(run_record, skipped_mounts, skipped_variables, removed_containers)
-        if stop_reason == "steer":
-            _leave_steer_node(state)
-        _run_nodes(workflow, state, directory, user_configuration, stop_node=current_node)
+        run_context = _build_run_context(workflow, state, directory, user_configuration)
+        if followed_entry is not None:
+            _enter_target_of_outcome(run_context, resumed_node, handoff, target, next_handoff)
+        _run_nodes(run_context, stop_node=resumed_node)
 
 
 def build_take_over_lines(
@@ -816,11 +843,10 @@ def _find_take_over(
     feedback: str | None,
 ) -> _TakeOver:
     """Return the take-over of the stopped run after its refusals, and write no file."""
-    state, run_record, workflow = stopped_run
-    node_name = _find_take_over_node(workflow, state, decision, feedback)
+    state, _, workflow = stopped_run
+    node_name = _find_agent_node_to_resume(workflow, state, decision, feedback, "--interactive")
     node_definition = workflow["nodes"][node_name]
-    state.setdefault("node_runs", {})
-    run_context = _RunContext(workflow, state, directory, run_record, user_configuration)
+    run_context = _build_run_context(workflow, state, directory, user_configuration)
     session = _take_session(run_context, node_name, node_definition)
     if session is None:
         raise DecisionError(f"node '{node_name}' has no agent session; drop --interactive")
@@ -970,26 +996,28 @@ def _wait_for_interactive_harness(
     return process.wait()
 
 
-def _find_take_over_node(
+def _find_agent_node_to_resume(
     workflow: WorkflowDefinition,
     state: dict[str, Any],
     decision: str | None,
     feedback: str | None,
+    option: str,
 ) -> str:
-    """Return the agent node whose agent session a take-over of the stopped run opens.
+    """Return the agent node that a resume of the stopped run would enter.
 
-    After a park at a steer node, it moves the run state to the sender.
+    After a park at a steer node, it moves the run state to the sender. A refusal names option as
+    the one to drop.
     """
     stop_reason = state.get("stopped")
     if stop_reason == "gate":
-        raise DecisionError(f"the run is parked at gate '{state['node']}'; drop --interactive")
+        raise DecisionError(f"the run is parked at gate '{state['node']}'; drop {option}")
     _check_decision(state["node"], stop_reason, decision, feedback)
     if stop_reason == "steer":
         _leave_steer_node(state)
     node_name: str = state["node"]
     node_kind = find_node_kind(workflow["nodes"][node_name])
     if node_kind != "agent":
-        raise DecisionError(f"node '{node_name}' is a {node_kind} node; drop --interactive")
+        raise DecisionError(f"node '{node_name}' is a {node_kind} node; drop {option}")
     return node_name
 
 
@@ -1181,35 +1209,45 @@ def _find_outcome_entry(
     return next((entry for entry in outcome_entries if entry.name == outcome_name), None)
 
 
-def _apply_decision(
-    state: dict[str, Any],
+def _find_declared_outcome(
+    workflow: WorkflowDefinition, node_name: str, outcome_name: str
+) -> OutcomeEntry:
+    """Return the outcome entry of the node that the name denotes; refuse an undeclared name."""
+    outcome_entries = workflow["nodes"][node_name]["outcomes"]
+    outcome_entry = _find_outcome_entry(outcome_entries, outcome_name)
+    if outcome_entry is None:
+        declared_names = ", ".join(entry.name for entry in outcome_entries)
+        raise DecisionError(
+            f"node '{node_name}' declares no outcome '{outcome_name}'; pass one of {declared_names}"
+        )
+    return outcome_entry
+
+
+def _enter_target_of_outcome(
+    run_context: _RunContext,
     node_name: str,
-    decision: OutcomeEntry | None,
-    feedback: str | None,
-    target: str | None,
-    enters_steer_node: bool,
-) -> dict[str, str | None]:
-    """Move the state along the gate transition for the decision and return the event fields."""
-    resume_event: dict[str, str | None] = {}
-    if decision is not None:
-        resume_event.update(decision=decision.name, tone=decision.tone, feedback=feedback)
-        continued: Any = state.get("continue")
-        if enters_steer_node:
-            state["steer"] = {"sender": node_name, "handoff": state.get("handoff")}
-        else:
-            state.pop("continue", None)
-        if target == CONTINUE:
-            target, state["handoff"] = continued["node"], continued["handoff"]
-            resume_event["target"] = target
-        elif decision.name == "reject":
-            saved_handoff = state.get("handoff")
-            received_text = saved_handoff[1] if saved_handoff else None
-            state["handoff"] = [
-                node_name,
-                json.dumps({"received": received_text, "feedback": feedback}),
-            ]
-        state["node"] = target
-    return resume_event
+    handoff_text: str | None,
+    target: str,
+    next_handoff: tuple[str, str] | None,
+) -> None:
+    """Write the node's slot, follow the transition to target, and save the node the run enters."""
+    _write_slot(run_context, run_context.workflow["nodes"][node_name], handoff_text, target)
+    received_handoff = _read_handoff(run_context.state.get("handoff"))
+    entered_node = _follow_transition(
+        run_context, node_name, received_handoff, target, next_handoff
+    )
+    _write_state(run_context, entered_node, next_handoff)
+
+
+def _build_decision_handoff(
+    state: dict[str, Any], gate_name: str, decision: str, feedback: str | None
+) -> tuple[str, str] | None:
+    """Return the pending handoff for accept, and the feedback as JSON from the gate for reject."""
+    pending_handoff = _read_handoff(state.get("handoff"))
+    if decision != "reject":
+        return pending_handoff
+    received_text = pending_handoff[1] if pending_handoff else None
+    return gate_name, json.dumps({"received": received_text, "feedback": feedback})
 
 
 def _leave_steer_node(state: dict[str, Any]) -> None:
@@ -1242,11 +1280,11 @@ def _check_decision(
 
 
 def _check_instruction(
-    node_name: str, decision: str | None, instruction: str | None, target: str | None
+    node_label: str, outcome_name: str, instruction: str | None, target: str
 ) -> None:
     if instruction is not None and target == END:
         raise DecisionError(
-            f"the {decision} transition of gate '{node_name}' targets END; drop --instruction"
+            f"the {outcome_name} transition of {node_label} targets END; drop --instruction"
         )
 
 
@@ -1280,21 +1318,25 @@ def _lock(directory: Path) -> Iterator[None]:
         yield
 
 
-def _run_nodes(
+def _build_run_context(
     workflow: WorkflowDefinition,
     state: dict[str, Any],
     directory: Path,
     user_configuration: UserConfiguration,
-    stop_node: str,
-) -> None:
-    """Run the nodes from the node of the run state until END or a stop, such as a park."""
-    nodes = workflow["nodes"]
-    current_node = state["node"]
-    handoff = _read_handoff(state.get("handoff"))
+) -> _RunContext:
+    """Add the spent amounts and node run counts that the state lacks and return its run context."""
     state.setdefault("spent_time", 0.0)
     state.setdefault("spent_cost", 0.0)
     state.setdefault("node_runs", {})
-    run_context = _RunContext(workflow, state, directory, get_run_record(state), user_configuration)
+    return _RunContext(workflow, state, directory, get_run_record(state), user_configuration)
+
+
+def _run_nodes(run_context: _RunContext, stop_node: str) -> None:
+    """Run the nodes from the node of the run state until END or a stop, such as a park."""
+    workflow, state = run_context.workflow, run_context.state
+    nodes = workflow["nodes"]
+    current_node = state["node"]
+    handoff = _read_handoff(state.get("handoff"))
     while current_node != END:
         node_definition = nodes[current_node]
         if "gate" in node_definition:
@@ -1317,34 +1359,47 @@ def _run_nodes(
             forwards_instruction = result.outcome.handoff == "forward" and target != END
             if not forwards_instruction:
                 state.pop("instruction", None)
-            if _is_steer_node(workflow, target):
-                # A park at a steer node keeps continue, and workgraph checks no budget before it.
-                state["steer"] = {"sender": current_node, "handoff": received_handoff}
-            else:
-                # The run state holds continue during the node run of the target of a budget
-                # transition.
-                ends_budget_target = state.pop("continue", None) is not None
-                reached_budget = (
-                    None if target == END else _find_reached_budget(state, current_node)
-                )
-                if reached_budget is not None:
-                    budget_transition = _find_budget_transition(workflow, reached_budget)
-                    if ends_budget_target or budget_transition is None:
-                        _stop_run_on_budget(
-                            run_context,
-                            target,
-                            handoff,
-                            _describe_reached_budget(state, current_node, reached_budget),
-                            reached_budget,
-                        )
-                    target = _take_budget_transition(
-                        run_context, current_node, reached_budget, target, handoff
-                    )
+            target = _follow_transition(
+                run_context, current_node, received_handoff, target, handoff
+            )
         # The state names the node the run enters, so an interrupted run resumes there.
         _write_state(run_context, target, handoff)
         stop_node = current_node
         current_node = target
     _stop_run(run_context, stop_node, None, "end")
+
+
+def _follow_transition(
+    run_context: _RunContext,
+    node_name: str,
+    received_handoff: tuple[str, str] | None,
+    target: str,
+    handoff: tuple[str, str] | None,
+) -> str:
+    """Follow the transition of the node's outcome to target and return the node the run enters.
+
+    received_handoff is the one the node received, and handoff is the one target receives. A reached
+    budget takes its budget transition, else gives the budget stop.
+    """
+    workflow, state = run_context.workflow, run_context.state
+    if _is_steer_node(workflow, target):
+        # A park at a steer node keeps continue, and workgraph checks no budget before it.
+        state["steer"] = {"sender": node_name, "handoff": received_handoff}
+        return target
+    # The run state holds continue during the node run of the target of a budget transition.
+    ends_budget_target = state.pop("continue", None) is not None
+    reached_budget = None if target == END else _find_reached_budget(state, node_name)
+    if reached_budget is None:
+        return target
+    if ends_budget_target or _find_budget_transition(workflow, reached_budget) is None:
+        _stop_run_on_budget(
+            run_context,
+            target,
+            handoff,
+            _describe_reached_budget(state, node_name, reached_budget),
+            reached_budget,
+        )
+    return _take_budget_transition(run_context, node_name, reached_budget, target, handoff)
 
 
 def _park_at_gate(
@@ -1572,13 +1627,8 @@ def _end_node_run_and_find_target(
         run_context.state, node_definition["transitions"][result.outcome.name]
     )
     changed_values = _apply_value_changes(run_context.state, chosen_entry.value_changes)
-    target = chosen_entry.target
     passed_handoff = _choose_passed_handoff(node_name, handoff, result)
-    if target == CONTINUE:
-        continued = run_context.state["continue"]
-        target, next_handoff = continued["node"], _read_handoff(continued["handoff"])
-    else:
-        next_handoff = None if target == END else passed_handoff
+    target, next_handoff = _resolve_target(run_context.state, chosen_entry.target, passed_handoff)
     _end_node_run(
         run_context,
         node_run_name,
@@ -1591,6 +1641,19 @@ def _end_node_run_and_find_target(
         changed_values=changed_values,
     )
     return target, next_handoff
+
+
+def _resolve_target(
+    state: dict[str, Any], chosen_target: str, passed_handoff: tuple[str, str] | None
+) -> tuple[str, tuple[str, str] | None]:
+    """Return the node that the run enters for the chosen target and the handoff that it receives.
+
+    CONTINUE gives the node and the handoff of continue, and END gives no handoff.
+    """
+    if chosen_target == CONTINUE:
+        continued = state["continue"]
+        return continued["node"], _read_handoff(continued["handoff"])
+    return chosen_target, None if chosen_target == END else passed_handoff
 
 
 def _count_visit(state: dict[str, Any], node_name: str) -> None:
@@ -1892,18 +1955,12 @@ def _end_node_run(
         progress_word = "failure"
         end_fields = {"failure": outcome_or_failure}
         event_handoff = handoff_text
-    writes_slot = (
-        "store" in node_definition
-        and handoff_text is not None
-        and not _is_steer_node(run_context.workflow, target)
-    )
-    if session is not None or writes_slot:
-        # A fan-out ends its node runs from several threads.
-        with _STATE_LOCK:
-            if session is not None:
-                run_context.state.setdefault("sessions", {})[node_name] = session
-            if writes_slot:
-                run_context.state.setdefault("store", {})[node_definition["store"]] = handoff_text
+    # A fan-out ends its node runs from several threads.
+    with _STATE_LOCK:
+        if session is not None:
+            run_context.state.setdefault("sessions", {})[node_name] = session
+        wrote_slot = _write_slot(run_context, node_definition, handoff_text, target)
+        if session is not None or wrote_slot:
             _save_state(run_context.state, run_context.directory)
     spent_amounts = (
         {} if map_name is not None else {key: run_context.state[key] for key in SPENT_AMOUNT_NAMES}
@@ -1924,6 +1981,26 @@ def _end_node_run(
         **spent_amounts,
         **_build_head_field(run_context.directory, node_definition),
     )
+
+
+def _write_slot(
+    run_context: _RunContext,
+    node_definition: NodeDefinition,
+    handoff_text: str | None,
+    target: str | None,
+) -> bool:
+    """Write the text to the node's slot in the run state in memory and return whether it wrote.
+
+    A node without store, a missing text, and a steer node as the target leave the slot.
+    """
+    if (
+        "store" not in node_definition
+        or handoff_text is None
+        or _is_steer_node(run_context.workflow, target)
+    ):
+        return False
+    run_context.state.setdefault("store", {})[node_definition["store"]] = handoff_text
+    return True
 
 
 def _collect_descendant_pidfds(spawn_pid: int, descendant_pidfds: list[int]) -> None:

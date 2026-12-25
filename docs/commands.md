@@ -32,13 +32,19 @@
   harness session that opens the agent session of the stopped run, and
   `--interactive --print-command` prints the shell line that opens it. Both
   leave the run stopped (see [Take-over](#take-over)).
+  `--outcome <outcome>` and `--handoff "<text>"` give the outcome of the agent
+  node that the resume would enter, without a node run of that node (see
+  [Outcome of an agent node](#outcome-of-an-agent-node)).
   `--instruction "<text>"` attaches free text to the resume. It works on
   every resume: with `--decision accept`, with `--decision reject --feedback`,
-  and with `--add`, `--sub`, and `--set`. A new instruction replaces a stored
-  one, and a resume without the option keeps it. `resume` refuses
-  `--instruction` when the decision routes to `END`, by its target string or by
-  its chosen [transition entry](workflow-files.md#transition-entries): it prints
+  with `--outcome`, and with `--add`, `--sub`, and `--set`. A new instruction
+  replaces a stored one, and a resume without the option keeps it. A resume with
+  `--outcome` drops a stored instruction. `resume` refuses `--instruction` when
+  the decision or the outcome routes to `END`, by its target string or by its
+  chosen [transition entry](workflow-files.md#transition-entries): it prints
   `the <decision> transition of gate '<gate>' targets END; drop --instruction`
+  or
+  `the <outcome> transition of node '<node>' targets END; drop --instruction`
   on stderr, exits 1, and changes nothing. After `resume` loads the workflow, it
   checks the argument lists of the agent nodes. When the directory is in no git
   repository and such a list holds a
@@ -187,7 +193,11 @@
     entry of the decision. The line reads `<gate>: <decision> → <target>` when
     the `resume` event carries `target`. The line `<gate>: <decision>` takes
     the color of the tone of the decision. A resume after a park at a steer node
-    prints `resumed`
+    without `--outcome` prints `resumed`
+  - `<node>: <outcome> → <target>` for a resume with `--outcome`, then
+    `<name>=<value>` for each value that the resume changed, by an option or by
+    the transition entry of the outcome. The text `<node>: <outcome> → <target>`
+    takes the color of the tone of the outcome.
   - the stop line
 
   A fanned-out node run reads `<map>/<node run>`. Its `FALLBACK` line and its
@@ -278,8 +288,11 @@
   `⬡ <node>  parked <wait>` while the run waits and `⬡ <node>  <wait>` after
   the resume. After the resume of a park at a gate node, the park row and the
   `│ <decision>` row that follows take the color of the tone of the decision.
-  The resume of a park at a steer node leaves the row without color, and a
-  `│ resumed` row follows. While the run waits, `<state>` of the header line is
+  The resume of a park at a steer node leaves the row without color, also with
+  `--outcome`, and a `│ resumed` row follows a resume without `--outcome`.
+  After every kind of stop, a resume with `--outcome` draws the row
+  `│ <node>: <outcome>`, and `<node>: <outcome>` takes the color of the tone of
+  the outcome. While the run waits, `<state>` of the header line is
   `parked at <gate> for <wait>: <question>` or
   `parked at <steer node> from <sender> for <wait>: <text>`. The chain ends on
   `END`, a park row, `✗ failure: <message>`, or `⚠ <reason> at <node>`. A cut
@@ -483,6 +496,8 @@ another directory.
 
 A run prints one line per node run: `<node>: <outcome>` or `<node>: failure`.
 A park at a steer node prints `<steer node>: parked`.
+[`resume --outcome`](#outcome-of-an-agent-node) prints `<node>: <outcome>` for
+the outcome.
 A fanned-out node prints as `<map>/<node>: <outcome>`, in completion order. A fanned-out node run
 that fails prints `<map>/<node>: failure`, and its map node counts it as not passing.
 The output ends on the stop line:
@@ -512,10 +527,12 @@ The line is colored on a terminal and plain when piped. Exit codes:
   review material.
 - `5` — budget stop: a node run ended with the spent time or the spent cost at
   or past a limit, or with the visit count of its node at or past the visit
-  budget, or the hard limit killed it. The output is the progress line
+  budget, or the hard limit killed it, or
+  [`resume --outcome`](#outcome-of-an-agent-node) found the visit count of the
+  node at or past its visit budget. The output is the progress line
   `<node>: budget` and the stop line, which name the node that the resume
-  enters. The error names the node whose node run reached the budget, and the
-  budget, such as `node '<node>': budget.time_soft of <n> s reached`.
+  enters. The error names the node that reached the budget, and the budget, such
+  as `node '<node>': budget.time_soft of <n> s reached`.
 - `130` — interrupted: Ctrl+C, SIGTERM, or SIGHUP during a node run, or
   SIGTERM or SIGHUP during a [take-over](#signals). A run started under
   `nohup` ignores SIGHUP. During a node run, the run kills the process group
@@ -527,10 +544,11 @@ The line is colored on a terminal and plain when piped. Exit codes:
 be resumed. What the resume does depends on the stop:
 
 - After a failure, a budget stop, or an interrupt, the run enters the node of
-  the run state.
+  the run state. With [`--outcome`](#outcome-of-an-agent-node), the run follows
+  the transition of that outcome of the node instead.
 - After a park at a gate node, `--decision accept|reject` prints
   `<gate>: <decision>` and follows the matching transition without re-running
-  the gate.
+  the gate. `resume` refuses `--outcome`.
 - After a park at a steer node, `resume` takes no decision. It refuses
   `--decision` with `the run is parked at steer node '<node>'; drop --decision`
   and `--feedback` with
@@ -549,6 +567,9 @@ be resumed. What the resume does depends on the stop:
     agent session.
   - A gate node parks again with that handoff as its review material.
 
+  With [`--outcome`](#outcome-of-an-agent-node), the resume gives the outcome of
+  the sender and does not run the sender.
+
 The resume delivers the instruction to the node run it starts. The run state
 keeps the instruction until the run follows the transition of a node run's
 outcome:
@@ -564,12 +585,17 @@ outcome:
   instruction. The node run that the next resume or the budget transition starts
   receives it.
 
+[`resume --outcome`](#outcome-of-an-agent-node) drops the stored instruction.
+The `--instruction` of the same resume goes to the next node run that starts,
+under the same rules.
+
 A resume into an agent node resumes the node's latest agent session. A run at
 or past a limit of a budget resumes only when `--add` or `--set` raises the
 limit above the spent amount; otherwise `resume` refuses (exit 1) and changes
-nothing. A decision whose chosen target is `END` checks no limit. After the
-budget stop of a [visit budget](workflow-files.md#visit-budget), the run
-resumes only when the visit count is below the visit budget.
+nothing. A decision or an outcome whose chosen target is `END` checks no limit.
+After the budget stop of a [visit budget](workflow-files.md#visit-budget), the
+run resumes only when the visit count is below the visit budget, or with an
+outcome whose chosen target is `END`.
 
 ## Resume options
 
@@ -601,19 +627,130 @@ declared value, and it drops one that the workflow file does not declare.
   declare or an amount that does not fit the name
 - `--<operation> <name>: the options name <name> twice`
 - One line per limit that the spent amount reaches after the options and, at a
-  decision, after the chosen transition entry, except at a decision whose
-  chosen target is `END`:
+  decision or with `--outcome`, after the chosen transition entry, except when
+  the chosen target of that entry is `END`:
   - `the run is at or past its soft time limit of <n> s; pass --add budget.time_soft=<duration> to resume`
   - `the run is at or past its hard time limit of <n> s; pass --add budget.time_hard=<duration> to resume`
   - `the run is at or past its cost limit of <n> USD; pass --add budget.cost=<usd> to resume`
 - `the visit count of node '<node>' is at or past its visit budget of <n>; pass --add <node>.budget.visits=<count> or --set <node>.visits=<count> to resume`,
-  after the budget stop of that visit budget
+  after the budget stop of that visit budget, except with an outcome whose
+  chosen target is `END`
 - `the run state at <path> predates the current format; start a new run with workgraph run --discard`,
   when the run state holds no `budget`, no `variables`, or no `visit_budgets`,
   or holds `stopped = "escalation"`
 
 A value without `=` is a usage error:
 `invalid value '<value>': expected <name>=<amount>`.
+
+## Outcome of an agent node
+
+`workgraph resume --outcome <outcome>` gives the outcome of the agent node that
+the resume would enter, and the run follows the transition of that outcome
+without a node run of that node. `--handoff "<text>"` gives the handoff of the
+outcome.
+
+```sh
+workgraph resume --outcome done --handoff "Implemented with the v2 API."
+```
+
+The options apply when `resume` would enter an agent node that no map node fans
+out. This holds after an interrupt, a failure, a budget stop, a park at a steer
+node, and a run that ended without a `stop` event. After a park at a steer node,
+`--outcome` gives the outcome of the sender. The node needs no agent session,
+and no [take-over](#take-over) needs to precede the command.
+
+workgraph treats the node as if a node run had ended with the outcome and the
+handoff. It starts no spawn, and it adds nothing to the spent time and the spent
+cost. The resume runs these steps:
+
+1. At a park at a steer node, workgraph counts one visit of the steer node.
+2. workgraph counts one visit of the node that receives the outcome.
+3. workgraph applies `--add`, `--sub`, and `--set`. With
+   `--set <node>.visits=0`, the visit count of the node is 0 after this step.
+4. workgraph chooses the
+   [transition entry](workflow-files.md#transition-entries) of the outcome by
+   its conditions and applies the `add`, `sub`, and `set` of that entry.
+5. When the chosen target is not `END`, workgraph refuses the resume, with the
+   lines of [every resume](#resume-options), in two cases:
+   - a time limit or the cost limit is reached after these steps;
+   - the stop is the budget stop of a
+     [visit budget](workflow-files.md#visit-budget), and the visit count of the
+     node of that budget is at or past the visit budget after these steps.
+6. workgraph prints `<node>: <outcome>` and writes the `resume`
+   [event](workflow-files.md#journal-events).
+7. workgraph writes the handoff to the [slot](workflow-files.md#store) of the
+   node when the node declares `store`. Without `--handoff`, or when the chosen
+   target is a steer node, the slot keeps its value. The chosen targets `END`
+   and `CONTINUE` do not prevent the write.
+8. workgraph checks the visit budget of the node, unless the chosen target is
+   `END` or a steer node. A reached visit budget takes its
+   [budget transition](workflow-files.md#budget-transitions), and it gives the
+   budget stop with exit code 5 without one. When the node is the target of the
+   budget transition that the run follows, a reached visit budget always gives
+   the budget stop.
+9. The run enters the target. The target receives the text of `--handoff` as
+   the handoff from the node, and no handoff without the option. When the chosen
+   target is `CONTINUE`, the `CONTINUE` node receives the handoff of `continue`
+   and not the text of `--handoff`.
+10. The agent session of the node stays available. A later node run of the node
+    resumes it, also when SIGKILL ended the run and only the run record holds
+    the agent session.
+
+The run state drops `continue`, unless the chosen target is a steer node. The
+budget transition of step 8 then stores its own `continue`, as at the end of a
+node run.
+
+No node receives the handoff when the chosen target is `END` or `CONTINUE`: only
+`journal.jsonl` holds its text, and the slot when the node declares `store`.
+
+Some targets stop the run:
+
+- A gate node parks the run with the text of `--handoff` as its review material.
+- A steer node parks the run with the node as its sender and the text of
+  `--handoff` as its review material. A later `resume` without `--outcome` runs
+  the sender again with the handoff that the sender had received before.
+- `END` ends the run with exit code 0. The `stop` event names the node that
+  received the outcome.
+
+### Usage errors of an outcome
+
+`resume` checks these combinations in this order before it reads a file, prints
+`workgraph resume: error: <message>` on stderr, and exits 2:
+
+| Combination | Message |
+| --- | --- |
+| `--print-command` without `--interactive` | `--print-command requires --interactive` |
+| `--handoff` without `--outcome` | `--handoff requires --outcome` |
+| `--interactive` with `--add`, `--sub`, `--set`, `--instruction`, or `--outcome` | `--interactive does not take <option>` |
+
+`<option>` is the first of `--add`, `--sub`, and `--set` in command-line order,
+else `--instruction`, else `--outcome`.
+
+### Refusals of an outcome
+
+Each refusal prints its line on stderr, exits 1, and changes neither the state
+file nor the journal. The errors that precede the check of the decision keep
+their lines and their order: the configuration files, the podman check, the
+lock, the run state, the run record, the workflow file, and the path
+placeholders. `resume --outcome` then checks these cases in this order:
+
+| Case | Line |
+| --- | --- |
+| The run is parked at a gate node, with or without `--decision` | `the run is parked at gate '<gate>'; drop --outcome` |
+| `--decision` or `--feedback` that `resume` refuses at the stop | the line of `resume` |
+| `resume` would enter a command, map, gate, or steer node | `node '<node>' is a <kind> node; drop --outcome` |
+| The node does not declare the outcome | `node '<node>' declares no outcome '<outcome>'; pass one of <outcomes>` |
+| A refused `--add`, `--sub`, or `--set` | the line of `resume` |
+| A budget of step 5 is reached | one line of `resume` per reached budget |
+| `--instruction`, when the chosen target is `END` | `the <outcome> transition of node '<node>' targets END; drop --instruction` |
+
+- After a park at a steer node, the node of the table is the sender.
+- `<outcomes>` lists the outcome names in the order of the outcome entries,
+  separated by commas.
+- With sandboxing `"podman"`, the start check, the removal of the leftover
+  containers, and the build of the prepared mounts follow these refusals and
+  precede step 6. Their failure also changes neither the state file nor the
+  journal.
 
 ## Take-over
 
@@ -634,17 +771,8 @@ agent prompt into the run state directory and nothing else. It exits 0 after it
 prints the line. With sandboxing `"podman"`, it applies no podman check and no
 start check, builds no prepared mount, and removes no leftover container.
 
-These combinations are usage errors. `resume` checks them in this order before
-it reads a file, prints `workgraph resume: error: <message>` on stderr, and
-exits 2:
-
-| Combination | Message |
-| --- | --- |
-| `--print-command` without `--interactive` | `--print-command requires --interactive` |
-| `--interactive` with `--add`, `--sub`, `--set`, or `--instruction` | `--interactive does not take <option>` |
-
-`<option>` is the first of `--add`, `--sub`, and `--set` in command-line order,
-else `--instruction`.
+[Usage errors of an outcome](#usage-errors-of-an-outcome) lists the usage errors
+of `--interactive` and `--print-command`.
 
 ### Node and agent session
 

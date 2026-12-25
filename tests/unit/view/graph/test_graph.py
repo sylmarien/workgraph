@@ -35,6 +35,8 @@ from tests.util.recorded_journals import (
     IN_PROGRESS_EVENTS,
     INTERRUPTED_EVENTS,
     INTERRUPTED_PR_RESUMED_EVENTS,
+    OUTCOME_AFTER_INTERRUPT_EVENTS,
+    OUTCOME_AFTER_STEER_EVENTS,
     OUTCOME_REQUEST_EVENTS,
     PARKED_EVENTS,
     PLAN_2_ENDED_EVENTS,
@@ -151,6 +153,40 @@ def test_the_graph_draws_the_park_at_a_steer_node_after_the_resume_without_the_c
         "\x1b[32mEND\x1b[0m\n"
         "\n"
         'run: steer "issue #9" · spent 3s · \x1b[32mEND\x1b[0m\n',
+        "",
+    )
+
+
+@pytest.mark.parametrize(
+    ("events", "rows"),
+    [
+        pytest.param(
+            OUTCOME_AFTER_INTERRUPT_EVENTS,
+            "◇ implement#1\x1b[38;5;248m  12m00s\x1b[0m\n"
+            "\x1b[1;33m⚠ interrupted at implement\x1b[0m\n",
+            id="after-an-interrupt",
+        ),
+        pytest.param(
+            OUTCOME_AFTER_STEER_EVENTS,
+            "\x1b[33m! implement#1\x1b[0m\x1b[38;5;248m  12m00s\x1b[0m"
+            "\x1b[38;5;248m  $0.35\x1b[0m\n"
+            "\x1b[38;5;248m│ \x1b[0m\x1b[33mblocked\x1b[0m\n"
+            "⬡ ask-human  \x1b[38;5;248m  1m00s\x1b[0m\n",
+            id="after-a-park-at-a-steer-node",
+        ),
+    ],
+)
+def test_the_graph_draws_the_outcome_that_a_resume_gives_in_the_color_of_its_tone(
+    project: Path, events: list[dict[str, Any]], rows: str
+) -> None:
+    write_record(project, events, set())
+    assert render_view_lines(show_graph(project), color=True) == (
+        rows + "\x1b[38;5;248m│ \x1b[0m\x1b[32mimplement: done\x1b[0m\n"
+        "\x1b[37m· review#1   \x1b[0m\x1b[38;5;248m  1m00s\x1b[0m\x1b[38;5;248m  $0.10\x1b[0m\n"
+        "\x1b[38;5;248m│ \x1b[0m\x1b[37mapprove\x1b[0m\n"
+        "\x1b[32mEND\x1b[0m\n"
+        "\n"
+        'run: implement_review "issue #9" · spent 13m00s · $0.45 · \x1b[32mEND\x1b[0m\n',
         "",
     )
 

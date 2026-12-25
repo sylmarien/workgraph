@@ -420,6 +420,8 @@ def _render_park(event: Event, resume_event: Event | None, name_width: int) -> T
 
 
 def _render_resume(event: Event) -> Text:
+    if event.get("outcome"):
+        return _render_edge(f"{event['node']}: {event['outcome']}", TONE_STYLES[read_tone(event)])
     if event.get("decision"):
         return _render_edge(event["decision"], TONE_STYLES[read_tone(event)])
     return _render_edge("resumed", GREY)
