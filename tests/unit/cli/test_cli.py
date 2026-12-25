@@ -200,7 +200,8 @@ def test_resume_help_lists_its_options(
     captured = capsys.readouterr()
     assert captured.out == (
         "usage: workgraph resume [-h] [--decision {accept,reject}]\n"
-        "                        [--feedback FEEDBACK] [--add NAME=AMOUNT]\n"
+        "                        [--feedback FEEDBACK] [--outcome OUTCOME]\n"
+        "                        [--handoff HANDOFF] [--add NAME=AMOUNT]\n"
         "                        [--sub NAME=AMOUNT] [--set NAME=AMOUNT]\n"
         "                        [--instruction INSTRUCTION] [--interactive]\n"
         "                        [--print-command]\n"
@@ -210,6 +211,9 @@ def test_resume_help_lists_its_options(
         "  --decision {accept,reject}\n"
         "                        Decision for the gate the run parked at.\n"
         "  --feedback FEEDBACK   Feedback delivered with a reject.\n"
+        "  --outcome OUTCOME     Outcome of the agent node that the resume would enter,\n"
+        "                        given without a node run of that node.\n"
+        "  --handoff HANDOFF     Handoff delivered with the outcome.\n"
         "  --add NAME=AMOUNT     Add to a limit, a variable, a visit count, or a visit\n"
         "                        budget: <name>=<amount>.\n"
         "  --sub NAME=AMOUNT     Subtract from a limit, a variable, a visit count, or a\n"
@@ -377,9 +381,30 @@ def test_resume_refuses_add_time_add_cost_and_a_value_change_without_an_equals_s
             "--interactive does not take --set",
             id="the-first-value-change-before-instruction",
         ),
+        pytest.param(["--handoff", "x"], "--handoff requires --outcome", id="handoff"),
+        pytest.param(
+            ["--interactive", "--outcome", "done"],
+            "--interactive does not take --outcome",
+            id="interactive-with-outcome",
+        ),
+        pytest.param(
+            ["--print-command", "--handoff", "x"],
+            "--print-command requires --interactive",
+            id="print-command-before-handoff",
+        ),
+        pytest.param(
+            ["--interactive", "--handoff", "x"],
+            "--handoff requires --outcome",
+            id="handoff-before-interactive",
+        ),
+        pytest.param(
+            ["--interactive", "--outcome", "done", "--instruction", "x"],
+            "--interactive does not take --instruction",
+            id="instruction-before-outcome",
+        ),
     ],
 )
-def test_resume_refuses_options_that_do_not_fit_interactive(
+def test_resume_refuses_options_that_do_not_fit_together(
     stopped_project: Path,
     capsys: pytest.CaptureFixture[str],
     arguments: list[str],
@@ -395,6 +420,17 @@ def test_resume_refuses_options_that_do_not_fit_interactive(
     assert captured.out == ""
     assert captured.err.splitlines()[-1] == f"workgraph resume: error: {message}"
     assert read_directory_bytes(stopped_project) == project_entries
+
+
+def test_resume_passes_the_outcome_and_the_handoff(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "implement_review", {"nodes.implement.transitions.done": "END"})
+    write_previous_run(project, "implement_review", "implement", "interrupted")
+    assert main(["resume", "--outcome", "done", "--handoff", "text"]) == 0
+    assert capsys.readouterr() == ("implement: done\nEND · spent 0s\n", "")
+    [resume_event] = read_project_journal_events(project, "resume")
+    assert (resume_event["outcome"], resume_event["handoff"]) == ("done", "text")
 
 
 def test_resume_interactive_print_command_prints_each_take_over_line(

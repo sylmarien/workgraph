@@ -1,6 +1,6 @@
 """The functional scenarios of the CLI boundary.
 
-Each test runs one scenario of #554, #608, #713, #744, or #745 through the `workgraph`
+Each test runs one scenario of #554, #608, #713, #744, #745, or #746 through the `workgraph`
 executable, one subprocess per CLI call.
 """
 
@@ -19,6 +19,7 @@ from tests.util.harness_output import (
     build_outcome_response,
     build_pi_response,
     find_flag_value,
+    queue_agent_responses,
     queue_responses,
     read_spawn_argv,
     read_spawn_prompts,
@@ -406,6 +407,156 @@ pass → END
 END
 
 run: steer "issue #9" · spent Ns · END
+""",
+    )
+
+
+def test_a_resume_gives_the_outcome_of_a_parked_agent_node_and_a_later_node_run_resumes_its_agent_session(
+    project: Path, fake_claude: None
+) -> None:
+    """A resume gives `done` for the parked `implement#1`, and `implement#2` resumes its session."""
+    write_workflow(project, "implement_review")
+    queue_agent_responses(
+        project,
+        "implementer",
+        build_outcome_response("blocked", "The database is down.", session="implement-1"),
+        build_outcome_response("done", session="implement-1"),
+    )
+    queue_agent_responses(
+        project,
+        "reviewer",
+        build_outcome_response("changes", "Add a test."),
+        build_outcome_response("approve"),
+    )
+    parked_line = "parked at ask-human from implement: What next? · spent Ns"
+    implement_node_run = """\
+implement#1
+started  <time>
+ended    <time>  Ns
+cost     $0.00  spent $0.00
+session  implement-1
+
+── input ──
+issue #9
+
+── stdout ──
+(none)
+
+── stderr ──
+(empty)
+
+── permission denials ──
+(none)
+
+── outcome ──
+blocked → ask-human
+
+── handoff ──
+The database is down.
+
+"""
+
+    assert_cli_call(
+        run_workgraph(project, "run", "implement_review", "issue #9"),
+        4,
+        f"""\
+plan: pass
+implement: blocked
+ask-human: parked
+{parked_line}
+Review material from implement:
+The database is down.
+""",
+    )
+    assert_cli_call(run_workgraph(project, "show-node", "implement#1"), 0, implement_node_run)
+    assert_cli_call(
+        run_workgraph(
+            project, "resume", "--outcome", "done", "--handoff", "Implemented with the v2 API."
+        ),
+        0,
+        """\
+implement: done
+review: changes
+implement: done
+review: approve
+END · spent Ns
+""",
+    )
+    spawns = read_spawn_argv(project)
+    assert len(spawns) == 4
+    assert find_flag_value(spawns[2], "--resume") == "implement-1"
+    assert_cli_call(
+        run_workgraph(project, "show-node", "review#1"),
+        0,
+        """\
+review#1
+started  <time>
+ended    <time>  Ns
+cost     $0.00  spent $0.00
+
+── input ──
+issue #9
+
+Handoff from implement:
+Implemented with the v2 API.
+
+── stdout ──
+(none)
+
+── stderr ──
+(empty)
+
+── permission denials ──
+(none)
+
+── outcome ──
+changes → implement
+
+── handoff ──
+Add a test.
+
+""",
+    )
+    assert_cli_call(run_workgraph(project, "show-node", "implement#1"), 0, implement_node_run)
+    assert_cli_call(
+        run_workgraph(project, "show-journal"),
+        0,
+        f"""\
+<time>  run: implement_review "issue #9"
+<time>  plan#1: started
+<time>  plan#1: pass → implement  Ns
+<time>  implement#1: started
+<time>  implement#1: blocked → ask-human  Ns  $0.00
+<time>  {parked_line}
+<time>  implement: done → review
+<time>  review#1: started
+<time>  review#1: changes → implement  Ns  $0.00
+<time>  implement#2: started  resumed implement#1
+<time>  implement#2: done → review  Ns  $0.00
+<time>  review#2: started
+<time>  review#2: approve → END  Ns  $0.00
+<time>  END · spent Ns
+""",
+    )
+    assert_cli_call(
+        run_workgraph(project, "show-journal", "--graph"),
+        0,
+        """\
+✓ plan#1       Ns
+│ pass
+! implement#1  Ns  $0.00
+│ blocked
+⬡ ask-human    Ns
+│ implement: done
+· review#1     Ns  $0.00
+│ changes
+✓ implement#2  Ns  $0.00  resumed implement#1
+│ done
+· review#2     Ns  $0.00
+│ approve
+END
+
+run: implement_review "issue #9" · spent Ns · END
 """,
     )
 

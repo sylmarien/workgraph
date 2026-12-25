@@ -48,6 +48,7 @@ from tests.util.recorded_journals import (
     INTERRUPTED_PR_RESUMED_EVENTS,
     INTERRUPTED_STOP_EVENT,
     JOURNAL_ENDED_OUTPUT,
+    OUTCOME_AFTER_STEER_EVENTS,
     OUTCOME_REQUEST_EVENTS,
     PARKED_EVENTS,
     PLAN_1_NODE_RUN_OUTPUT,
@@ -2117,6 +2118,74 @@ def test_show_journal_renders_the_park_at_a_steer_node_and_the_resume(project: P
 """
     )
     assert stderr_text == ""
+
+
+def test_show_journal_prints_the_outcome_that_a_resume_gives_in_the_color_of_its_tone_then_each_changed_value(
+    project: Path,
+) -> None:
+    write_record(project, OUTCOME_AFTER_STEER_EVENTS, set())
+    stdout_text, stderr_text = render_view_lines(show_journal(project, False, False), color=True)
+    assert stdout_text == (
+        "\x1b[38;5;248m2026-08-31T12:00:00+02:00  \x1b[0m"
+        'run: implement_review "issue #9"\n'
+        "\x1b[38;5;248m2026-08-31T12:00:00+02:00  \x1b[0m"
+        "\x1b[38;5;248mimplement#1: started\x1b[0m\n"
+        "\x1b[38;5;248m2026-08-31T12:12:00+02:00  \x1b[0m"
+        "implement#1: \x1b[33mblocked → ask-human\x1b[0m"
+        "\x1b[38;5;248m  12m00s\x1b[0m\x1b[38;5;248m  $0.35\x1b[0m\n"
+        "\x1b[38;5;248m2026-08-31T12:12:00+02:00  \x1b[0m"
+        "\x1b[1;33mparked at ask-human from implement: What next?\x1b[0m"
+        "\x1b[1;38;5;248m · spent 12m00s · $0.35\x1b[0m\n"
+        "\x1b[38;5;248m2026-08-31T12:13:00+02:00  \x1b[0m"
+        "\x1b[32mimplement: done → review\x1b[0m"
+        "\x1b[38;5;248m  implement.budget.visits=4\x1b[0m\n"
+        "\x1b[38;5;248m2026-08-31T12:13:00+02:00  \x1b[0m"
+        "\x1b[38;5;248mreview#1: started\x1b[0m\n"
+        "\x1b[38;5;248m2026-08-31T12:14:00+02:00  \x1b[0m"
+        "review#1: \x1b[37mapprove → END\x1b[0m"
+        "\x1b[38;5;248m  1m00s\x1b[0m\x1b[38;5;248m  $0.10\x1b[0m\n"
+        "\x1b[38;5;248m2026-08-31T12:14:00+02:00  \x1b[0m"
+        "\x1b[32mEND\x1b[0m\x1b[38;5;248m · spent 13m00s · $0.45\x1b[0m\n"
+    )
+    assert stderr_text == ""
+
+
+IMPLEMENT_1_BLOCKED_OUTPUT = """implement#1
+started  2026-08-31T12:00:00+02:00
+ended    2026-08-31T12:12:00+02:00  12m00s
+cost     $0.35  spent $0.35
+session  implement-1
+
+── input ──
+issue #9
+
+── stdout ──
+(empty)
+
+── stderr ──
+(empty)
+
+── permission denials ──
+(none)
+
+── outcome ──
+blocked → ask-human
+
+── handoff ──
+The database is down.
+
+"""
+
+
+@pytest.mark.parametrize("node_run_identifier", ["implement#1", "implement"])
+def test_show_node_shows_the_end_of_the_last_node_run_after_a_resume_that_gives_the_outcome_of_the_node(
+    project: Path, node_run_identifier: str
+) -> None:
+    write_record(project, OUTCOME_AFTER_STEER_EVENTS, set())
+    assert render_view_lines(show_node(project, node_run_identifier, False)) == (
+        IMPLEMENT_1_BLOCKED_OUTPUT,
+        "",
+    )
 
 
 @pytest.mark.parametrize("event_kind", ["heartbeat", "limit"])

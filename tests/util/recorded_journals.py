@@ -120,6 +120,86 @@ STEER_RESUMED_EVENTS = [
 ]
 
 
+# The resume at 780 s that gives implement the outcome done, then review#1, which ends the run.
+_GIVEN_OUTCOME_EVENTS = [
+    build_event(
+        "resume",
+        780,
+        node="implement",
+        outcome="done",
+        tone="success",
+        handoff="Implemented with the v2 API.",
+        target="review",
+        changed_values={"implement.budget.visits": 4},
+    ),
+    build_start_event(
+        "review#1",
+        780,
+        {"source": "implement", "text": "Implemented with the v2 API."},
+        kind="agent",
+        harness="claude",
+    ),
+    build_end_event(
+        "review#1",
+        840,
+        outcome="approve",
+        tone="neutral",
+        target="END",
+        cost=0.1,
+        spent_time=780,
+        spent_cost=0.45,
+    ),
+    build_event("stop", 840, reason="end", node="review", spent_time=780, spent_cost=0.45),
+]
+
+
+# implement#1 ends with blocked, the run parks at ask-human, and a resume gives the outcome done.
+OUTCOME_AFTER_STEER_EVENTS = [
+    build_event("run", 0, workflow="implement_review", input="issue #9", start="implement"),
+    build_start_event("implement#1", 0, kind="agent", harness="claude"),
+    build_end_event(
+        "implement#1",
+        720,
+        outcome="blocked",
+        tone="attention",
+        handoff="The database is down.",
+        target="ask-human",
+        cost=0.35,
+        session="implement-1",
+        spent_time=720,
+        spent_cost=0.35,
+    ),
+    build_event(
+        "stop",
+        720,
+        reason="steer",
+        node="ask-human",
+        sender="implement",
+        steer="What next?",
+        spent_time=720,
+        spent_cost=0.35,
+    ),
+    *_GIVEN_OUTCOME_EVENTS,
+]
+
+
+# An interrupt cuts implement#1, and a resume gives the outcome done.
+OUTCOME_AFTER_INTERRUPT_EVENTS = [
+    build_event("run", 0, workflow="implement_review", input="issue #9", start="implement"),
+    build_start_event("implement#1", 0, kind="agent", harness="claude"),
+    build_event(
+        "stop",
+        720,
+        reason="interrupted",
+        node="implement",
+        spent_time=720,
+        spent_cost=0,
+        message="node 'implement': interrupted",
+    ),
+    *_GIVEN_OUTCOME_EVENTS,
+]
+
+
 JOURNAL_ENDED_OUTPUT = """2026-08-31T12:00:00+02:00  run: observed "issue #5"
 2026-08-31T12:00:01+02:00  plan#1: started
 2026-08-31T12:00:31+02:00  plan#1: done → checks  30s  $0.42

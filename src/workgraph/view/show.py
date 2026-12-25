@@ -608,11 +608,12 @@ def _render_end_row_text(record: RunRecord, event: Event) -> Text:
 
 
 def _render_resume_row_text(event: Event, stopped_at_node: str) -> Text:
-    """Render a resume event: the decision and its target, or `resumed`, then each changed value."""
-    if event.get("decision"):
+    """Render a resume event: outcome or decision and target, or `resumed`, then changed values."""
+    outcome_name = event.get("outcome") or event.get("decision")
+    if outcome_name:
         target_text = f" → {event['target']}" if "target" in event else ""
         event_text = Text(
-            f"{stopped_at_node}: {event['decision']}{target_text}",
+            f"{event.get('node', stopped_at_node)}: {outcome_name}{target_text}",
             TONE_STYLES[read_tone(event)],
         )
     else:
