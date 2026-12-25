@@ -664,8 +664,8 @@ def test_the_outcome_request_starts_with_the_time_of_the_earlier_spawns_spent(
             ],
             f"{build_codex_thread_event('codex-thread-1')}\t{build_codex_response('done', 'h')}",
             "codex-thread-1",
-            slice(0, 5),
-            ["exec", "-C", ".", "resume", "codex-thread-1"],
+            slice(-5, None),
+            ["-C", ".", "resume", "codex-thread-1", "-"],
             id="codex",
         ),
         pytest.param(

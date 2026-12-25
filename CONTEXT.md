@@ -142,7 +142,7 @@ The table `[defaults.<harness>]` of a workflow file, one for each harness. It ho
 _Avoid_: Harness settings, harness defaults
 
 **Argument list**:
-A list of strings that a node or a harness table sets as `arguments` for a fresh spawn or as `resume_arguments` for a resumed spawn. Each item is one argument that workgraph appends to the argv of the spawn. A node list replaces the list of the harness table. A resumed spawn takes the first list that is set among the node `resume_arguments`, the node `arguments`, the table `resume_arguments`, and the table `arguments`; an empty list counts as set.
+A list of strings that a node or a harness table sets as `arguments` for a fresh spawn or as `resume_arguments` for a resumed spawn. Each item is one argument that workgraph adds to the argv of the spawn. A node list replaces the list of the harness table. A resumed spawn takes the first list that is set among the node `resume_arguments`, the node `arguments`, the table `resume_arguments`, and the table `arguments`; an empty list counts as set.
 _Avoid_: Flags, extra arguments
 
 **Path placeholder**:
@@ -158,7 +158,7 @@ workgraph's isolation of every spawn of a run, selected by `sandboxing` in the c
 _Avoid_: Sandbox, containerization
 
 **Codex sandbox**:
-The isolation Codex applies to its own commands, set by `--sandbox` in the argument list of a fresh spawn and by `-c sandbox_mode` in the argument list of a resumed spawn. It nests inside sandboxing.
+The isolation Codex applies to its own commands, set by `--sandbox` in the argument list of a fresh or a resumed spawn. It nests inside sandboxing.
 _Avoid_: Sandbox
 
 **Catalog**:

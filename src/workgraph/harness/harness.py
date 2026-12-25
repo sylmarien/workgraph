@@ -112,8 +112,9 @@ class Harness(Protocol):
 
         The first item of the argv is the harness name, which the spawn replaces with the harness command.
         The argv holds no prompt; the spawn delivers `invocation.prompt` on stdin.
-        The items of `invocation.spawn_arguments` follow the arguments of workgraph, in list order,
-        before the last argument `-` of Codex.
+        The items of `invocation.spawn_arguments` follow the arguments of workgraph, in list order.
+        The `-C . resume <session>` of a resumed Codex spawn and the last argument `-` of Codex
+        follow the items.
         """
 
     def read_result(

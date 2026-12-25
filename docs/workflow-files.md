@@ -426,11 +426,6 @@ arguments = [
   "-c", 'sandbox_workspace_write.writable_roots=["{run_git_directory}", "{working_tree_git_directory}"]',
   "-c", "features.unbounded_connection_retries=false",
 ]
-resume_arguments = [
-  "--skip-git-repo-check", "-c", 'sandbox_mode="workspace-write"',
-  "-c", 'sandbox_workspace_write.writable_roots=["{run_git_directory}", "{working_tree_git_directory}"]',
-  "-c", "features.unbounded_connection_retries=false",
-]
 
 [nodes.review]
 agent = "spec-review"
@@ -442,7 +437,7 @@ arguments = ["--permission-mode", "dontAsk", "--allowedTools", "Bash, Read, Glob
   `review` passes `--permission-mode dontAsk` and `--allowedTools`, and passes
   neither `--disallowedTools` nor `--settings`.
 - A Codex node that sets no list passes the `arguments` of `[defaults.codex]`
-  on a fresh spawn and its `resume_arguments` on a resumed spawn.
+  on a fresh spawn and on a resumed spawn.
 - The items `{run_git_directory}` and `{working_tree_git_directory}` are
   [path placeholders](#path-placeholders). workgraph replaces them with the run
   git directory and the working tree git directory.
@@ -475,14 +470,15 @@ takes the list that the resume rule gives. The harness command of the
 | Harness | Fresh spawn | Resumed spawn |
 | --- | --- | --- |
 | Claude | `claude -p --output-format stream-json --verbose --forward-subagent-text --json-schema <schema> --agents <agents JSON> --agent <agent> --model <model> --effort <effort> <items>` | The fresh argv with `--resume <session>` before `<items>` |
-| Codex | `codex exec --json --model <model> -c model_reasoning_effort=<effort> -c developer_instructions=<prompt> --output-schema <path> <items> -` | `codex exec -C . resume <session>`, then the fresh argv after `exec` |
+| Codex | `codex exec --json --model <model> -c model_reasoning_effort=<effort> -c developer_instructions=<prompt> --output-schema <path> <items> -` | The fresh argv with `-C . resume <session>` before `-` |
 | Pi | `pi --mode json --model <model> --thinking <effort> --system-prompt <prompt> --append-system-prompt <instruction> <items>` | The fresh argv with `--session <session>` before `<items>` |
 | Copilot | `copilot --output-format json --add-dir <agent directory> --agent <agent> --model <model> --reasoning-effort <effort> <items>` | The fresh argv with `--resume=<session>` before `<items>` |
 | Amp | `amp --execute=<message> --stream-json --no-archive-after-execute --mode <model> <items>`, with `--effort <effort>` before `<items>` when the model holds `/` | `amp threads continue <session> --execute=<outcome instruction> --stream-json <items>` |
 
-- workgraph appends the items after its own arguments, in list order. A Codex
-  spawn passes the items before its last argument `-`, which makes Codex read
-  the prompt from stdin.
+- workgraph adds the items after its own arguments, in list order. A fresh
+  Codex spawn passes the items before `-`. A resumed Codex spawn passes them
+  before `-C . resume <session> -`. The argument `-` makes Codex read the prompt
+  from stdin.
 - workgraph checks nothing in an item. It does not check whether an item
   repeats or contradicts an argument that workgraph passes itself. The argv
   holds such an item unchanged.
@@ -495,7 +491,7 @@ argument lists, because workgraph passes none of them itself.
 | Harness | Recommended arguments |
 | --- | --- |
 | Claude | `--permission-mode dontAsk`, `--disallowedTools ScheduleWakeup`, and `--settings` with `{"env": {"CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS": "1800000"}}` |
-| Codex | In `arguments`: `--skip-git-repo-check`, `--sandbox workspace-write`, and `-c sandbox_workspace_write.writable_roots=["{run_git_directory}", "{working_tree_git_directory}"]`. In `resume_arguments`: `--skip-git-repo-check`, `-c sandbox_mode="workspace-write"`, and the same `writable_roots` override. In both lists: `-c features.unbounded_connection_retries=false`. |
+| Codex | In `arguments`: `--skip-git-repo-check`, `--sandbox workspace-write`, `-c sandbox_workspace_write.writable_roots=["{run_git_directory}", "{working_tree_git_directory}"]`, and `-c features.unbounded_connection_retries=false`. |
 | Pi | None |
 | Copilot | `--no-ask-user` and `--no-auto-update` |
 | Amp | `--no-ide` |
@@ -503,38 +499,17 @@ argument lists, because workgraph passes none of them itself.
 [Agent definitions](agent-definitions.md) describes the effect of the Claude
 arguments on background work.
 
-`codex exec resume` accepts no `--sandbox`. A resumed Codex spawn that receives
-`--sandbox` exits with a non-zero code, so the node run makes a
-[fallback](#agent-sessions). A Codex workflow therefore sets the sandbox of a
-resumed spawn with `-c sandbox_mode="workspace-write"` in `resume_arguments`.
-A Codex node that sets `arguments` with `--sandbox` and no `resume_arguments`
-passes `--sandbox` on a resumed spawn too, because its `arguments` win over the
-`resume_arguments` of the harness table. `codex exec resume` accepts no
-`--approve-for-me`. A resumed Codex spawn that receives `--approve-for-me` exits
-with a non-zero code, and the node run makes a fallback.
+A resumed Codex spawn passes its argument list before `resume`. `--sandbox`,
+`--approve-for-me`, `--add-dir`, and `--profile` therefore work in one
+`arguments` list.
 
-A resumed Codex spawn keeps the automatic review of its agent session without
-`--approve-for-me`. It does not keep the Codex sandbox of `--approve-for-me`. It
-runs with the `read-only` Codex sandbox unless its argument list sets the Codex
-sandbox. A Codex node that passes `--approve-for-me` in `arguments` therefore
-sets `resume_arguments` without `--approve-for-me` and with
-`-c sandbox_mode="workspace-write"`. Its resumed spawn then has the automatic
-review and the Codex sandbox of its fresh spawn. The node table of such a node
-holds these two argument lists:
+Codex refuses `--worktree`, `--subagents`, `--no-subagents`, `--service-tier`,
+`--read-memories`, and `--no-read-memories` for a resumed session. A Codex node
+with one of these options in `arguments` sets `resume_arguments` without that
+option.
 
-```toml
-arguments = ["--approve-for-me"]
-resume_arguments = ["-c", 'sandbox_mode="workspace-write"']
-```
-
-In two other setups, the resumed spawn of such a node does not get the settings
-of its fresh spawn:
-
-- Without `resume_arguments`, the node passes `--approve-for-me` on a resumed
-  spawn, because its `arguments` win over the `resume_arguments` of the harness
-  table. The node run makes a fallback.
-- With `resume_arguments = []`, the resumed spawn runs with the automatic review
-  and the `read-only` Codex sandbox.
+A resumed Codex spawn whose argument list sets no Codex sandbox does not keep
+the Codex sandbox of its fresh spawn.
 
 From Codex 0.175.0, `-c` and `--config` take only a key of the legacy list of
 Codex. Codex fails the spawn on any other key, a nested key included, also
@@ -686,17 +661,18 @@ fan-out, and a `workgraph resume`. A failed node run's session is resumed too.
   and passes the agent definition again. The session keeps the definition of
   its first spawn, so an edited definition takes effect in a fresh session
   only. Codex runs
-  `codex exec -C . resume <session>`. `-C .` makes the directory where the
-  spawn starts, the target directory, the working directory of the resumed
-  agent session. A resumed Codex spawn passes the prompt of the current agent
-  definition. The agent session holds the prompt of its first spawn until Codex
-  compacts it. At a compaction, Codex rebuilds the agent session with the prompt
-  of the current spawn. An edited agent definition therefore takes effect in a
-  resumed Codex agent session at its next compaction. A resumed Codex spawn
-  passes the argument list of a resumed spawn, and it passes no sandbox and no
-  writable roots of workgraph. `codex exec resume` has no `--sandbox`, so the
-  argument list of a resumed spawn sets the sandbox with
-  `-c sandbox_mode=<value>`. Pi passes the arguments of workgraph of a fresh
+  `codex exec <arguments of a fresh spawn> -C . resume <session> -`. `-C .`
+  makes the directory where the spawn starts, the target directory, the working
+  directory of the resumed agent session. A resumed Codex spawn passes the
+  prompt of the current agent definition. The agent session holds the prompt of
+  its first spawn until Codex compacts it. At a compaction, Codex rebuilds the
+  agent session with the prompt of the current spawn. An edited agent
+  definition therefore takes effect in a resumed Codex agent session at its
+  next compaction. A resumed Codex spawn passes the argument list of a resumed
+  spawn before `-C . resume <session>`, and it passes no sandbox and no
+  writable roots of workgraph. The argument list of a resumed spawn sets the
+  Codex sandbox, with `--sandbox` as on a fresh spawn. Pi passes the arguments
+  of workgraph of a fresh
   spawn again, `--system-prompt` included, then `--session <session>`, then the
   argument list of a resumed spawn. Copilot passes the arguments of workgraph of
   a fresh spawn again, `--agent` and `--add-dir` included, then

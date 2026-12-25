@@ -99,9 +99,6 @@ def build_argv(invocation: AgentInvocation) -> Iterator[list[str]]:
     yield [
         "codex",
         "exec",
-        # `-C .` makes the directory where the spawn starts the working directory of the
-        # resumed agent session.
-        *([] if session is None else ["-C", ".", "resume", session]),
         "--json",
         "--model",
         invocation.model,
@@ -112,6 +109,9 @@ def build_argv(invocation: AgentInvocation) -> Iterator[list[str]]:
         "--output-schema",
         str(invocation.outcome_schema_path),
         *invocation.spawn_arguments,
+        # `-C .` makes the directory where the spawn starts the working directory of the
+        # resumed agent session.
+        *([] if session is None else ["-C", ".", "resume", session]),
         # The prompt `-` makes Codex read the prompt from stdin.
         "-",
     ]

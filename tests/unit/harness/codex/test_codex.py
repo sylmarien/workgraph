@@ -87,15 +87,6 @@ def read_estimated_result(
     return codex.read_result(invocation, stdout_lines)
 
 
-@pytest.mark.parametrize("session", [None, "sess-1"], ids=["fresh", "resumed"])
-def test_no_codex_argv_holds_the_prompt_or_a_separator(project: Path, session: str | None) -> None:
-    invocation = build_invocation(prompt="issue #9", session=session)
-    with codex.build_argv(invocation) as argv:
-        pass
-    assert "issue #9" not in argv
-    assert "--" not in argv
-
-
 def test_workgraph_writes_the_strict_codex_schema_to_the_invocation_path_and_leaves_it(
     tmp_path: Path,
 ) -> None:
@@ -173,10 +164,10 @@ def test_a_fresh_codex_argv_holds_the_arguments_of_workgraph_then_the_fresh_argu
 
 @pytest.mark.parametrize(
     "resume_arguments",
-    [[], ["--skip-git-repo-check", "-c", 'sandbox_mode="workspace-write"']],
+    [[], ["--skip-git-repo-check", "--sandbox", "workspace-write"]],
     ids=["empty list", "list with items"],
 )
-def test_a_resumed_codex_argv_holds_the_session_then_the_resume_argument_list_before_the_stdin_prompt(
+def test_a_resumed_codex_argv_holds_the_resume_argument_list_then_the_session_before_the_stdin_prompt(
     tmp_path: Path, resume_arguments: list[str]
 ) -> None:
     schema_path = tmp_path / "plan#1.schema.json"
@@ -192,10 +183,6 @@ def test_a_resumed_codex_argv_holds_the_session_then_the_resume_argument_list_be
     assert argv == [
         "codex",
         "exec",
-        "-C",
-        ".",
-        "resume",
-        "session-1",
         "--json",
         "--model",
         "gpt-5",
@@ -206,6 +193,10 @@ def test_a_resumed_codex_argv_holds_the_session_then_the_resume_argument_list_be
         "--output-schema",
         str(schema_path),
         *resume_arguments,
+        "-C",
+        ".",
+        "resume",
+        "session-1",
         "-",
     ]
 
