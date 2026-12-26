@@ -10,6 +10,8 @@ Variants of `graph`:
   C  one group per branch, drawn as the main chain: a node row, then an edge row
   D  one row per branch: its node runs follow each other on the row
 
+The human chose variant B of `graph` and variant C of `viz`.
+
 Variants of `viz`:
   A  an edge for each outcome that ends a branch, to one circle `END of a branch`
   B  the edges that end a branch go to a second box of the map node, where its outcomes leave
@@ -417,7 +419,7 @@ def main() -> None:
     graph_parser.add_argument("--variant", choices="ABCD", default="B")
     graph_parser.add_argument("--case", choices=CASES, default="loop")
     viz_parser = subparsers.add_parser("viz")
-    viz_parser.add_argument("--variant", choices="ABC", default="B")
+    viz_parser.add_argument("--variant", choices="ABC", default="C")
     viz_parser.add_argument("--workflow", choices=["small", "wg"], default="small")
     viz_parser.add_argument("--mermaid", action="store_true")
     args = parser.parse_args()
