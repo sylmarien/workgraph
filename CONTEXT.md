@@ -138,11 +138,14 @@ _Avoid_: Global config, settings file
 The runtime that executes an agent: `claude` (Claude Code), `codex` (the Codex CLI), `pi` (Pi), `copilot` (the GitHub Copilot CLI), or `amp` (the Amp CLI), selected by the `harness` setting. Claude reports the cost of a node run; Codex reports token usage, from which workgraph estimates the cost. Pi reports the cost of each model call, and workgraph sums them. Copilot reports the session cost in AI credits, and workgraph converts it to USD. Amp reports no cost in its output, so workgraph adds the Amp credits and the list-price estimate that `amp threads usage` reports for each spawn's time window.
 
 **Harness table**:
-The table `[defaults.<harness>]` of a workflow file, one for each harness. It holds the `model`, the `effort`, and the argument lists of that harness. An agent node takes each of them from its own value, else from the harness table of its harness. The harness table of another harness does not apply to it.
+The table `[defaults.<harness>]` of a workflow file, one for each harness. It holds the `model`, the `effort`, and the argument lists of that harness. An agent node takes each of them from its own value, else from its shared settings, else from the harness table of its harness. The harness table of another harness does not apply to it.
 _Avoid_: Harness settings, harness defaults
 
+**Shared settings**:
+A table `[shared.<name>]` of a workflow file that holds settings for several agent nodes or command nodes. A node takes them with `use`, and a key of the node replaces the same key of the shared settings.
+
 **Argument list**:
-A list of strings that a node or a harness table sets as `arguments` for a fresh spawn or as `resume_arguments` for a resumed spawn. Each item is one argument that workgraph adds to the argv of the spawn. A node list replaces the list of the harness table. A resumed spawn takes the first list that is set among the node `resume_arguments`, the node `arguments`, the table `resume_arguments`, and the table `arguments`; an empty list counts as set.
+A list of strings that a node, shared settings, or a harness table sets as `arguments` for a fresh spawn or as `resume_arguments` for a resumed spawn. Each item is one argument that workgraph adds to the argv of the spawn. workgraph looks for a list in the node, then in its shared settings, then in the harness table. A fresh spawn takes the first `arguments` that is set. A resumed spawn takes the first list that is set, and in each place `resume_arguments` comes before `arguments`. An empty list counts as set.
 _Avoid_: Flags, extra arguments
 
 **Path placeholder**:
@@ -352,7 +355,7 @@ _Avoid_: Payload, message, artifact
 The named values a run keeps in its state across node runs and resumes. A node with a slot, an agent node or a command node, writes the text of the handoff that its node run passes on there: the handoff that the node run built, or the handoff that it received for a command node run with `handoff = "forward"`. The slot stays unchanged when the node run passes no handoff, after a failure, and when the chosen target is a steer node. A resume that gives the outcome of a node with a slot writes the handoff of that outcome there, unless it gives no handoff or the chosen target is a steer node. A node that reads a slot receives its value on entry: an agent node in its prompt, a command node in a file.
 
 **Slot**:
-One named value of the store, written by one node.
+One named value of the store. Several nodes may write it, except two nodes that one map node fans out.
 
 **Transition**:
 The routing from an outcome of a node run to a target node, `END`, or `CONTINUE`. A transition is a target or a list of transition entries. The transitions of a node that no map node fans out are total: every outcome has one. A fanned-out node declares no transitions. A reached budget can route the run through a budget transition before it enters the target.
