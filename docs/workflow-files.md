@@ -515,7 +515,7 @@ takes the list that the resume rule gives. The harness command of the
 | Harness | Fresh spawn | Resumed spawn |
 | --- | --- | --- |
 | Claude | `claude -p --output-format stream-json --verbose --forward-subagent-text --json-schema <schema> --agents <agents JSON> --agent <agent> --model <model> --effort <effort> <items>` | The fresh argv with `--resume <session>` before `<items>` |
-| Codex | `codex exec --json --model <model> -c model_reasoning_effort=<effort> -c developer_instructions=<prompt> --output-schema <path> <items> -` | The fresh argv with `-C . resume <session>` before `-` |
+| Codex | `codex exec --json --model <model> --effort <effort> -c developer_instructions=<prompt> --output-schema <path> <items> -` | The fresh argv with `-C . resume <session>` before `-` |
 | Pi | `pi --mode json --model <model> --thinking <effort> --system-prompt <prompt> --append-system-prompt <instruction> <items>` | The fresh argv with `--session <session>` before `<items>` |
 | Copilot | `copilot --output-format json --add-dir <agent directory> --agent <agent> --model <model> --reasoning-effort <effort> <items>` | The fresh argv with `--resume=<session>` before `<items>` |
 | Amp | `amp --execute=<message> --stream-json --no-archive-after-execute --mode <model> <items>`, with `--effort <effort>` before `<items>` when the model holds `/` | `amp threads continue <session> --execute=<outcome instruction> --stream-json <items>` |
