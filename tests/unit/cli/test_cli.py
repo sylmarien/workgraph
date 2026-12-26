@@ -4,9 +4,12 @@ import contextlib
 import json
 import os
 import signal
-from collections.abc import Callable
+import sys
+from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from pathlib import Path
+from types import FrameType
 from typing import Any
 
 import pytest
@@ -2413,3 +2416,60 @@ def test_run_ends_every_fanned_out_spawn_when_a_second_sigint_arrives_during_the
     assert raised_signals == [signal.SIGINT]
     for pid_file in pid_files:
         wait_until_process_group_ends(int(pid_file.read_text()))
+
+
+@contextlib.contextmanager
+def interrupt_before_the_release_of_the_spawn_threads(
+    spawn_thread_count: int,
+) -> Iterator[None]:
+    """Send one SIGINT right before the release of the spawn threads.
+
+    The release is the first call of the submitting frame after spawn_thread_count submissions.
+    """
+    submitting_frames: list[FrameType | None] = []
+
+    def interrupt_at_the_release(frame: FrameType, event: str, _argument: object) -> None:
+        if event not in ("call", "c_call"):
+            return
+        calling_frame = frame.f_back if event == "call" else frame
+        if event == "call" and frame.f_code is ThreadPoolExecutor.submit.__code__:
+            submitting_frames.append(calling_frame)
+        elif (
+            len(submitting_frames) == spawn_thread_count and calling_frame is submitting_frames[-1]
+        ):
+            signal.raise_signal(signal.SIGINT)
+
+    sys.setprofile(interrupt_at_the_release)
+    try:
+        yield
+    finally:
+        sys.setprofile(None)
+
+
+@pytest.mark.parametrize(
+    ("workflow_name", "node_keys", "stop_node", "spawn_thread_count"),
+    [
+        pytest.param("minimal", ["nodes.check.command"], "check", 1, id="node_run"),
+        pytest.param(
+            "sleeps", ["nodes.slow.command", "nodes.slower.command"], "checks", 2, id="fan_out"
+        ),
+    ],
+)
+def test_an_interrupt_right_before_the_release_of_the_spawn_threads_ends_the_run(
+    project: Path,
+    capsys: pytest.CaptureFixture[str],
+    workflow_name: str,
+    node_keys: list[str],
+    stop_node: str,
+    spawn_thread_count: int,
+) -> None:
+    write_workflow(project, workflow_name, dict.fromkeys(node_keys, "touch ran"))
+
+    with interrupt_before_the_release_of_the_spawn_threads(spawn_thread_count):
+        exit_code = main(["run", workflow_name, "input"])
+
+    assert exit_code == 130
+    assert read_masked_output(capsys) == (f"interrupted at {stop_node} · spent Ns\n", "")
+    assert read_project_state()["stopped"] == "interrupted"
+    assert not is_run_lock_held(project)
+    assert not (project / "ran").exists()
