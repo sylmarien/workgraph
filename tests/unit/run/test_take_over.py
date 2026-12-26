@@ -8,7 +8,7 @@ import subprocess
 import termios
 import time
 import tomllib
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -1086,16 +1086,6 @@ def test_run_take_over_prints_the_failure_line_of_the_harness_before_the_stop_li
 REPEATED_SIGINT_RESPONSE = "RUNwhile :; do kill -INT $PPID; sleep 0.1; done"
 
 
-@pytest.fixture
-def restore_signal_handlers() -> Iterator[None]:
-    """Restore the handlers of SIGTERM and SIGHUP after the test."""
-    signal_numbers = (signal.SIGTERM, signal.SIGHUP)
-    previous_handlers = [signal.getsignal(signal_number) for signal_number in signal_numbers]
-    yield
-    for signal_number, previous_handler in zip(signal_numbers, previous_handlers, strict=True):
-        signal.signal(signal_number, previous_handler)
-
-
 def test_run_take_over_kills_no_harness_at_a_sigint_after_the_harness_has_cleared_isig(
     project: Path,
     fake_claude: None,
@@ -1202,7 +1192,6 @@ def test_run_take_over_sends_sighup_to_the_harness_on_a_termination_signal_and_w
     project: Path,
     fake_claude: None,
     capsys: pytest.CaptureFixture[str],
-    restore_signal_handlers: None,
     signal_name: str,
 ) -> None:
     signal.signal(signal.SIGTERM, signal.default_int_handler)
@@ -1258,7 +1247,6 @@ def test_run_take_over_keeps_an_ignored_sighup_ignored(
     project: Path,
     fake_claude: None,
     capsys: pytest.CaptureFixture[str],
-    restore_signal_handlers: None,
 ) -> None:
     signal.signal(signal.SIGHUP, signal.SIG_IGN)
     write_interrupted_plan(project)

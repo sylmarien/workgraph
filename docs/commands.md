@@ -564,7 +564,8 @@ The line is colored on a terminal and plain when piped. Exit codes:
   `nohup` ignores SIGHUP. During a node run, the run kills the process group
   and every descendant of every spawn in progress. It records a stop with
   reason `interrupted` and adds the node run's time to the spent time.
-  `resume` enters the node.
+  After a signal interrupts a node run, workgraph ignores each further
+  SIGINT, SIGTERM, and SIGHUP until it exits. `resume` enters the node.
 
 `workgraph resume` restarts a stopped run; a run that reached `END` cannot
 be resumed. What the resume does depends on the stop:

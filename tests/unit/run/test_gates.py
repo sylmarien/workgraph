@@ -5,7 +5,6 @@ import fcntl
 import functools
 import json
 import re
-import signal
 import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -1071,12 +1070,8 @@ def test_a_handled_interrupt_records_a_stop_that_adds_the_cut_node_run_to_the_sp
         "minimal",
         {"nodes.check.command": "sh -c 'sleep 1; kill -INT $PPID; sleep 60'"},
     )
-    previous_handler = signal.signal(signal.SIGINT, signal.default_int_handler)
-    try:
-        with pytest.raises(KeyboardInterrupt):
-            run_workflow("minimal", load_workflow("minimal", project), "input", project)
-    finally:
-        signal.signal(signal.SIGINT, previous_handler)
+    with pytest.raises(KeyboardInterrupt):
+        run_workflow("minimal", load_workflow("minimal", project), "input", project)
     captured = capsys.readouterr()
     assert re.fullmatch(r"interrupted at check · spent [1-9]\d*s\n", captured.out)
     assert captured.err == ""

@@ -145,7 +145,8 @@ def _run_podman(
 ) -> subprocess.CompletedProcess[bytes]:
     """Run podman in env with the arguments, with no stdin, and capture its stdout.
 
-    env defaults to workgraph's environment. It discards the stderr of podman.
+    env defaults to workgraph's environment. It discards the stderr of podman. podman runs in a new
+    session, so a signal to the process group of workgraph does not reach it.
     """
     return subprocess.run(
         ["podman", *podman_arguments],
@@ -154,6 +155,7 @@ def _run_podman(
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
+        start_new_session=True,
     )
 
 

@@ -49,14 +49,20 @@ def run_workgraph(directory: Path, *arguments: str) -> subprocess.CompletedProce
     )
 
 
-def start_workgraph(directory: Path, *arguments: str) -> subprocess.Popen[str]:
-    """Start the `workgraph` executable of the project environment in the directory, in the background."""
+def start_workgraph(
+    directory: Path, *arguments: str, start_new_session: bool = False
+) -> subprocess.Popen[str]:
+    """Start the `workgraph` executable of the project environment in the directory, in the background.
+
+    With start_new_session, workgraph leads its own session and process group.
+    """
     return subprocess.Popen(
         [Path(sys.executable).with_name("workgraph"), *arguments],
         cwd=directory,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
+        start_new_session=start_new_session,
     )
 
 

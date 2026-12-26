@@ -1,7 +1,8 @@
 """Fixtures of both test suites.
 
-They set the environment, the SIGINT handler, the projects, the clock, the run locks, the queued
-actions, podman, stdin, the standard streams, the fake executables, and git.
+They set the environment, the signal handlers, the projects, the clock, the run locks, the queued
+actions, podman, stdin, the standard streams, the fake executables, git, and the process groups that
+a teardown kills.
 """
 
 import contextlib
@@ -69,10 +70,29 @@ def fixed_environment(
 
 @pytest.fixture(autouse=True)
 def default_sigint_handler() -> Iterator[None]:
-    """Make a real SIGINT raise KeyboardInterrupt during the test, then restore the previous handler."""
-    previous_handler = signal.signal(signal.SIGINT, signal.default_int_handler)
+    """Make a real SIGINT raise KeyboardInterrupt during the test.
+
+    The teardown restores the handlers of SIGINT, SIGTERM, and SIGHUP.
+    """
+    previous_handlers = {
+        signal_number: signal.getsignal(signal_number)
+        for signal_number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+    }
+    signal.signal(signal.SIGINT, signal.default_int_handler)
     yield
-    signal.signal(signal.SIGINT, previous_handler)
+    for signal_number, previous_handler in previous_handlers.items():
+        signal.signal(signal_number, previous_handler)
+
+
+@pytest.fixture
+def pid_files_to_kill() -> Iterator[list[Path]]:
+    """Return a list of PID files; at teardown, kill the process group that each one names."""
+    pid_files: list[Path] = []
+    yield pid_files
+    for pid_file in pid_files:
+        if pid_file.exists():
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(int(pid_file.read_text()), signal.SIGKILL)
 
 
 @pytest.fixture
