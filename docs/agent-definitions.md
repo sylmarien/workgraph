@@ -155,9 +155,9 @@ The run input names a GitHub issue. Read it, implement it, write tests.
   Sandboxing `"podman"` is the only containment of an Amp node run.
 - The `model` and `effort` of an agent node always apply; frontmatter never
   overrides them. They map to Claude's `--model` and `--effort`, to
-  Codex's `--model` and `model_reasoning_effort`, to Pi's `--model` and
-  `--thinking`, to Copilot's `--model` and `--reasoning-effort`, and to Amp's
-  `--mode` and `--effort`. A fresh Amp spawn passes `--effort` only when
+  Codex's `--model` and `--effort`, to Pi's `--model` and `--thinking`, to
+  Copilot's `--model` and `--reasoning-effort`, and to Amp's `--mode` and
+  `--effort`. A fresh Amp spawn passes `--effort` only when
   `model` is a `provider/name` model; under any other mode, the mode decides
   the effort. A resumed Amp spawn passes neither flag, because the agent
   session keeps its model and effort. Amp accepts a model only when the active

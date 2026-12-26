@@ -127,7 +127,7 @@ harness on `PATH`: `claude` for `harness = "claude"`, `codex` for
 requires the harness command that a
 [configuration file](docs/configuration.md) sets.
 
-workgraph requires Claude Code 2.1.280 or later, Codex CLI 0.156.1 or
+workgraph requires Claude Code 2.1.280 or later, Codex CLI 0.180.0 or
 later, Pi 0.84.3 or later, GitHub Copilot CLI 1.0.114 or later, and Amp CLI
 0.0.1795478457 or later.
 
