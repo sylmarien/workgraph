@@ -19,8 +19,6 @@ graph:
 - `wg-eco` runs every agent node on Claude Code. It runs `claim`, `dispatch`,
   `implement`, `summary`, and `pr` on Sonnet and the other agent nodes on
   Opus.
-- `wg-eco-opus` declares the same graph and models as `wg-eco`, except that
-  `implement` runs on Opus at `high`.
 - `wg-eco-pi` declares the same graph as `wg-eco`, with every agent node on
   Pi. Each Pi node declares the `pi` access group instead of `claude`. The
   nodes that `wg-eco` runs on Opus run on `anthropic/claude-opus-5-6`, and the
@@ -33,16 +31,16 @@ graph:
 `acceptance-run` declares another graph. It runs an agent node, a command node,
 a gate node, and a map node of two agent nodes on Pi with Haiku 5.5.
 
-Each of the seven workflows sets the `model` and the `effort` in the [harness
+Each of the six workflows sets the `model` and the `effort` in the [harness
 table](#harness-tables-and-argument-lists) of its harness. A node sets its own
-`model` or `effort` where it differs from the table. `wg`, `wg-eco`, and
-`wg-eco-opus` name their models `fable`, `opus`, and `sonnet`. Claude Code runs
-the latest model of the family that its installed version knows. The workflows
-pass the tools and the permissions of their agent nodes in argument lists:
+`model` or `effort` where it differs from the table. `wg` and `wg-eco` name
+their models `fable`, `opus`, and `sonnet`. Claude Code runs the latest model of
+the family that its installed version knows. The workflows pass the tools and
+the permissions of their agent nodes in argument lists:
 
-- `wg`, `wg-eco`, and `wg-eco-opus` set these `arguments` in
-  `[defaults.claude]`: `--permission-mode dontAsk`,
-  `--disallowedTools ScheduleWakeup`, and `--settings` with
+- `wg` and `wg-eco` set these `arguments` in `[defaults.claude]`:
+  `--permission-mode dontAsk`, `--disallowedTools ScheduleWakeup`, and
+  `--settings` with
   `{"env": {"CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS": "1800000"}}`. Each agent
   node sets `arguments` with these three arguments. Each agent node except
   `summary` adds `--allowedTools` with the tools of its agent: `Bash` for
@@ -61,20 +59,18 @@ pass the tools and the permissions of their agent nodes in argument lists:
   nodes run with no tools.
 - `wg-amp` sets `arguments = ["--no-ide"]` in `[defaults.amp]`, and no node
   sets `arguments`.
-- A node list replaces the list of the harness table, so each node list of
-  `wg`, `wg-eco`, and `wg-eco-opus` repeats the three arguments of the harness
-  table.
+- A node list replaces the list of the harness table, so each node list of `wg`
+  and `wg-eco` repeats the three arguments of the harness table.
 - No workflow sets `resume_arguments`, so a resumed spawn takes the same items
   as a fresh spawn.
 
-The `claim` node runs first in `wg`, `wg-eco`, `wg-eco-opus`, `wg-eco-pi`,
-`wg-ds`, and `wg-amp`. When the run input names an issue without an
-assignee, it assigns the issue to the user of the `gh` token and sets the Status
-of the issue in the Project "Workgraph Kanban" to `In progress`. It leaves the
-Agent field empty. It changes nothing on an issue that has an assignee, and it
-skips a run input that names no issue. A failed `gh` command routes `blocked` to
-`ask-human`, a steer node of these workflows. The review material holds the
-failed command.
+The `claim` node runs first in `wg`, `wg-eco`, `wg-eco-pi`, `wg-ds`, and
+`wg-amp`. When the run input names an issue without an assignee, it assigns the
+issue to the user of the `gh` token and sets the Status of the issue in the
+Project "Workgraph Kanban" to `In progress`. It leaves the Agent field empty. It
+changes nothing on an issue that has an assignee, and it skips a run input that
+names no issue. A failed `gh` command routes `blocked` to `ask-human`, a steer
+node of these workflows. The review material holds the failed command.
 
 A defect without a diagnosis passes through `diagnose` before `design`. The
 `reset-tree` node runs `git reset --hard && git clean -fd -e .workgraph/`
