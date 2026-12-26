@@ -1,6 +1,6 @@
 """The functional scenarios of the CLI boundary.
 
-Each test runs one scenario of #554, #608, #713, #744, #745, #746, or #748 through the
+Each test runs one scenario of #554, #608, #713, #744, #745, #746, #748, or #755 through the
 `workgraph` executable, one subprocess per CLI call.
 """
 
@@ -1516,6 +1516,65 @@ END · spent Ns
 """,
     )
     assert_cli_call(run_workgraph(project, "status"), 0, "END · spent Ns\n")
+
+
+def test_a_resume_refuses_a_workflow_file_without_the_stopped_node_and_enters_the_node_after_its_restore(
+    project: Path,
+) -> None:
+    """`status` and `resume` refuse a file that lacks `wait`, and accept it once it declares `wait`."""
+    write_workflow(project, "interruptible")
+
+    started_run = start_workgraph(project, "run", "interruptible", "issue #9")
+    poll_until((project / "wait-started").exists)
+    started_run.send_signal(signal.SIGINT)
+    assert_cli_call(finish_started_call(started_run, ""), 130, "interrupted at wait · spent Ns\n")
+    interrupted_bytes = read_run_state_and_run_records_bytes(project)
+
+    write_workflow(project, "minimal", {"start": "wait"}, workflow_name="interruptible")
+    invalid_file_line = "interruptible: start node 'wait' does not exist\n"
+    assert_cli_call(run_workgraph(project, "status"), 1, "", invalid_file_line)
+    assert_cli_call(run_workgraph(project, "resume"), 1, "", invalid_file_line)
+
+    write_workflow(project, "minimal", workflow_name="interruptible")
+    refusal_line = (
+        "interruptible: the workflow declares no node 'wait', which the stopped run needs;"
+        " restore the node in the workflow file\n"
+    )
+    for arguments in (
+        ["status"],
+        ["resume"],
+        ["resume", "--interactive"],
+        ["resume", "--interactive", "--print-command"],
+    ):
+        assert_cli_call(run_workgraph(project, *arguments), 1, "", refusal_line)
+    assert read_run_state_and_run_records_bytes(project) == interrupted_bytes
+    assert_cli_call(
+        run_workgraph(project, "show-journal"),
+        0,
+        """\
+<time>  run: interruptible "issue #9"
+<time>  wait#1: started
+<time>  interrupted at wait · spent Ns
+""",
+    )
+
+    write_workflow(project, "interruptible")
+    assert_cli_call(
+        run_workgraph(project, "status"),
+        0,
+        """\
+interrupted at wait · spent Ns
+spent time: N s
+""",
+    )
+    assert_cli_call(
+        run_workgraph(project, "resume"),
+        0,
+        """\
+wait: pass
+END · spent Ns
+""",
+    )
 
 
 def test_a_follow_prints_the_events_and_the_output_as_they_arrive_until_the_run_stops(

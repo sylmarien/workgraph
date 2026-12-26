@@ -49,7 +49,15 @@
   or
   `the <outcome> transition of node '<node>' targets END; drop --instruction`
   on stderr, exits 1, and changes nothing. After `resume` loads the workflow, it
-  checks the argument lists of the agent nodes. When the directory is in no git
+  checks that the workflow file declares each node that the run state names, in
+  this order: the node where the run stopped, the sender of a park at a steer
+  node, and the `CONTINUE` node of a
+  [budget transition](workflow-files.md#budget-transitions). For the first node
+  that the file does not declare, `resume` prints
+  `<workflow>: the workflow declares no node '<node>', which the stopped run needs; restore the node in the workflow file`
+  on stderr, exits 1, and changes neither the state file, nor the journal, nor
+  the copy of the workflow file in the run record. `resume` then checks the
+  argument lists of the agent nodes. When the directory is in no git
   repository and such a list holds a
   [path placeholder](workflow-files.md#path-placeholders), `resume` prints
   `<workflow>: node '<node>': '<placeholder>' has no value, because the target directory is in no git repository`
@@ -75,6 +83,13 @@
     process holds the lock.
 
   A plain `resume` shows the previous stop until it writes its `resume` event.
+
+  The running line and the stop line of a run that reached `END` need no
+  workflow file. For another stopped or interrupted run, `status` reads the
+  workflow file. When the run state names a node that the file does not
+  declare, `status` prints
+  `<workflow>: the workflow declares no node '<node>', which the stopped run needs; restore the node in the workflow file`
+  on stderr, as `resume` does, and exits 1.
 
   A stopped or interrupted run then prints:
   - the stop message when the run recorded one;
@@ -520,7 +535,8 @@ The line is colored on a terminal and plain when piped. Exit codes:
 
 - `0` — the run reached `END`, or the harness of a
   [take-over](#take-over) that workgraph started exited 0.
-- `1` — invalid workflow, an invalid
+- `1` — invalid workflow, a node of a stopped run that the workflow file does
+  not declare, an invalid
   [configuration file](configuration.md#validation), a
   [path placeholder](workflow-files.md#path-placeholders) without a value, a
   run already in progress, a stopped run in the directory, nothing to resume,
@@ -765,8 +781,9 @@ else `--instruction`, else `--outcome`.
 Each refusal prints its line on stderr, exits 1, and changes neither the state
 file nor the journal. The errors that precede the check of the decision keep
 their lines and their order: the configuration files, the podman check, the
-lock, the run state, the run record, the workflow file, and the path
-placeholders. `resume --outcome` then checks these cases in this order:
+lock, the run state, the run record, the workflow file, the nodes of the run
+state, and the path placeholders. `resume --outcome` then checks these cases in
+this order:
 
 | Case | Line |
 | --- | --- |
@@ -827,7 +844,7 @@ changes no file. Both check the cases in this order:
 | --- | --- |
 | An invalid configuration file | the line of `resume` |
 | A process holds the lock | `a run is already in progress in <dir>` |
-| No state, a malformed run state, a run that reached `END`, a run state that predates the current format, a missing run record, or an invalid workflow file | the line of `resume` |
+| No state, a malformed run state, a run that reached `END`, a run state that predates the current format, a missing run record, an invalid workflow file, or a node of the run state that the workflow file does not declare | the line of `resume` |
 | The run is parked at a gate node, with or without `--decision` and `--feedback` | `the run is parked at gate '<gate>'; drop --interactive` |
 | `--decision` or `--feedback` that `resume` refuses at another stop | the line of `resume` |
 | `resume` would enter a command, map, gate, or steer node | `node '<node>' is a <kind> node; drop --interactive` |

@@ -102,6 +102,11 @@ passed verbatim as one argument.
      <path>: <reason>` error line, relay it and offer
      `workgraph run --discard <workflow> "<input>"`, with the same
      `--directory`. Run it as step 1 states.
+     When the error line is `<workflow>: the workflow declares no node
+     '<node>', which the stopped run needs; restore the node in the workflow
+     file`, the run is resumable after the user restores the node. Relay the
+     line and offer `workgraph resume` with the same `--directory` after the
+     restore. Run it as step 4 states.
      Every other error line means nothing is resumable.
 
    At exit codes 2, 4, 5, and 130, tell the user that the resume you

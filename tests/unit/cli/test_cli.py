@@ -1251,6 +1251,21 @@ def test_status_prints_no_decisions_line_when_the_workflow_file_declares_the_par
     assert captured.err == ""
 
 
+def test_status_refuses_a_stopped_run_whose_node_the_workflow_file_does_not_declare(
+    parked_project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(parked_project, "minimal", workflow_name="gated")
+    entries_before = read_run_state_and_run_records_bytes()
+    assert main(["status"]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == (
+        "gated: the workflow declares no node 'approve', which the stopped run needs;"
+        " restore the node in the workflow file\n"
+    )
+    assert read_run_state_and_run_records_bytes() == entries_before
+
+
 def test_status_reports_an_interrupted_run(
     project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

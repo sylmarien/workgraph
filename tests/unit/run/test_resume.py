@@ -30,6 +30,7 @@ from tests.util.journal_events import (
     write_previous_run,
     write_record,
     write_state,
+    write_workflow_copy,
 )
 from tests.util.paths import RUN_STATE_DIR, STATE_FILE
 from tests.util.processes import mask_durations, read_masked_output
@@ -63,6 +64,7 @@ from workgraph.run import (
     resume_run,
     run_workflow,
 )
+from workgraph.workflow import WorkflowError
 
 
 @pytest.fixture
@@ -370,6 +372,28 @@ def test_a_refused_resume_keeps_the_copy_of_the_workflow_file(
     assert capsys.readouterr().out == ""
     assert read_directory_bytes(written_run_record) == parked_record_bytes
     assert (project / STATE_FILE).read_bytes() == parked_state_bytes
+
+
+def test_resume_refuses_an_undeclared_node_of_the_run_state_before_the_path_placeholders_and_the_decision(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run_record = write_previous_run(project, "gated", "approve", "gate")
+    write_workflow_copy(run_record, "gated")
+    write_workflow(
+        project,
+        "argument_lists",
+        {"defaults.claude.arguments": ["{run_git_directory}"]},
+        workflow_name="gated",
+    )
+    bytes_before = read_run_state_and_run_records_bytes(project)
+    with pytest.raises(WorkflowError) as raised:
+        resume_run(project, decision="drpo")
+    assert str(raised.value) == (
+        "gated: the workflow declares no node 'approve', which the stopped run needs;"
+        " restore the node in the workflow file"
+    )
+    assert read_run_state_and_run_records_bytes(project) == bytes_before
+    assert capsys.readouterr() == ("", "")
 
 
 def test_resume_refuses_a_run_that_reached_end(

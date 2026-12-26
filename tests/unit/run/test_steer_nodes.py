@@ -151,22 +151,6 @@ def test_a_resume_at_a_steer_node_runs_the_command_sender_again_with_the_handoff
     assert resume_event == {"event": "resume", "instruction": "retry"}
 
 
-def test_a_resume_at_a_steer_node_that_the_workflow_no_longer_declares_runs_the_sender_again(
-    project: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    write_workflow(project, "steer")
-    park_run("steer", project)
-    write_workflow(
-        project, "steer", {"nodes.ask-human": None, "nodes.check.transitions.fail": "END"}
-    )
-    (project / "fixed").touch()
-    capsys.readouterr()
-    resume_run(project)
-    captured = capsys.readouterr()
-    assert mask_durations(captured.out) == "check: pass\nEND · spent Ns\n"
-    assert captured.err == ""
-
-
 @pytest.mark.parametrize(
     ("instruction", "instruction_block"),
     [

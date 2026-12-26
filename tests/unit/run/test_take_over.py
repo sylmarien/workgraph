@@ -410,12 +410,15 @@ def test_a_take_over_refuses_the_options_that_resume_refuses_at_another_stop(
     message: str,
 ) -> None:
     write_workflow(project, workflow_name)
+    steer_field = (
+        {"steer": {"sender": "implement", "handoff": None}} if stop_reason == "steer" else {}
+    )
     write_previous_run(
         project,
         workflow_name,
         node_name,
         stop_reason,
-        steer={"sender": "implement", "handoff": None},
+        **steer_field,
         sessions={"implement": "implement-1"},
         node_runs={"implement": 1},
     )
@@ -638,6 +641,18 @@ def test_a_take_over_refuses_a_run_that_resume_cannot_load(
     write_interrupted_plan(project)
     break_run(project)
     assert_refused(error_type, message.format(home=home, project=project))
+
+
+def test_a_take_over_refuses_a_run_whose_node_the_workflow_file_does_not_declare(
+    project: Path, assert_refused: Callable[..., None]
+) -> None:
+    write_workflow(project, "minimal", workflow_name="gated")
+    write_previous_run(project, "gated", "approve", "gate")
+    assert_refused(
+        WorkflowError,
+        "gated: the workflow declares no node 'approve', which the stopped run needs;"
+        " restore the node in the workflow file",
+    )
 
 
 # The first line of a take-over of the node plan with sandboxing "podman".

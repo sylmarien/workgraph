@@ -27,6 +27,7 @@ from workgraph.run import (
     RunInProgress,
     StoppedRunExists,
     build_take_over_lines,
+    check_nodes_of_run_state,
     compute_cost_limit,
     compute_time_limits,
     echo,
@@ -391,6 +392,7 @@ def _print_status(args: argparse.Namespace) -> int:
             echo(format_stop_line(state, "end"))
             return
         workflow = load_workflow(state["workflow"], args.directory)
+        check_nodes_of_run_state(state, workflow)
         echo(format_stopped_run_line(state, journal, workflow))
         if "reason" in state:
             print(state["reason"])

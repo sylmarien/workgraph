@@ -1,5 +1,6 @@
 """Tests for the run state."""
 
+from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
@@ -10,10 +11,12 @@ from tests.util.paths import RUN_STATE_DIR, STATE_FILE
 from tests.util.workflow_files import write_and_load_workflow
 from workgraph.run import (
     RecordError,
+    check_nodes_of_run_state,
     find_stop_reason,
     format_stopped_run_line,
     read_state,
 )
+from workgraph.workflow import WorkflowError
 
 SHAPE_REASON = 'expected a JSON object with string "workflow", "node", and "run_record"'
 
@@ -140,3 +143,76 @@ def test_format_stopped_run_line_names_the_stop_reason_of_the_last_journal_event
     workflow = write_and_load_workflow(project, workflow_name)
 
     assert format_stopped_run_line(state, journal, workflow).plain == expected_line
+
+
+@pytest.mark.parametrize(
+    ("state_fields", "undeclared_node"),
+    [
+        pytest.param({"node": "ghost"}, "ghost", id="stopped-node"),
+        pytest.param(
+            {"node": "ghost", "steer": {"sender": "note", "handoff": None}},
+            "ghost",
+            id="steer-node-with-a-declared-sender",
+        ),
+        pytest.param(
+            {"node": "ask-human", "steer": {"sender": "ghost", "handoff": None}},
+            "ghost",
+            id="sender",
+        ),
+        pytest.param(
+            {"node": "note", "continue": {"node": "ghost", "handoff": None}},
+            "ghost",
+            id="continue-node",
+        ),
+        pytest.param(
+            {"node": "ghost", "steer": {"sender": "phantom", "handoff": None}},
+            "ghost",
+            id="steer-node-before-its-sender",
+        ),
+        pytest.param(
+            {
+                "node": "ask-human",
+                "steer": {"sender": "ghost", "handoff": None},
+                "continue": {"node": "phantom", "handoff": None},
+            },
+            "ghost",
+            id="sender-before-the-continue-node",
+        ),
+    ],
+)
+def test_check_nodes_of_run_state_refuses_the_first_node_that_the_workflow_does_not_declare(
+    project: Path, state_fields: dict[str, Any], undeclared_node: str
+) -> None:
+    workflow = write_and_load_workflow(project, "steer_continue")
+
+    with pytest.raises(WorkflowError) as error_info:
+        check_nodes_of_run_state({"workflow": "steer_continue", **state_fields}, workflow)
+
+    assert str(error_info.value) == (
+        f"steer_continue: the workflow declares no node '{undeclared_node}',"
+        " which the stopped run needs; restore the node in the workflow file"
+    )
+
+
+def test_check_nodes_of_run_state_accepts_declared_nodes_and_changes_neither_argument(
+    project: Path,
+) -> None:
+    workflow = write_and_load_workflow(project, "steer_continue")
+    state = {
+        "workflow": "steer_continue",
+        "node": "ask-human",
+        "steer": {"sender": "note", "handoff": None},
+        "continue": {"node": "next", "handoff": None},
+        "visits": {"ghost": 1},
+        "visit_budgets": {"ghost": 2},
+        "sessions": {"ghost": "ghost-1"},
+        "node_runs": {"ghost": 1},
+        "reached_budget": "ghost.budget.visits",
+    }
+    state_before = deepcopy(state)
+    workflow_before = deepcopy(workflow)
+
+    check_nodes_of_run_state(state, workflow)
+
+    assert state == state_before
+    assert workflow == workflow_before

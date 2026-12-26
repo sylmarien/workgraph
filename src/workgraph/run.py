@@ -521,13 +521,36 @@ def _load_state(directory: Path) -> dict[str, Any]:
     return state
 
 
+def check_nodes_of_run_state(state: dict[str, Any], workflow: WorkflowDefinition) -> None:
+    """Raise WorkflowError for the first node of the run state that the workflow does not declare.
+
+    The order is the node, the sender of steer, and the node of continue.
+    """
+    node_names = [state["node"]]
+    if "steer" in state:
+        node_names.append(state["steer"]["sender"])
+    if "continue" in state:
+        node_names.append(state["continue"]["node"])
+    for node_name in node_names:
+        if node_name not in workflow["nodes"]:
+            raise WorkflowError(
+                f"{state['workflow']}: the workflow declares no node '{node_name}',"
+                " which the stopped run needs; restore the node in the workflow file"
+            )
+
+
 def _load_stopped_run(directory: Path) -> tuple[dict[str, Any], Path, WorkflowDefinition]:
-    """Return the state, the run record, and the workflow of the run that a resume continues."""
+    """Return the state, the run record, and the workflow of the run that a resume continues.
+
+    It raises WorkflowError for a node of the run state that the workflow does not declare.
+    """
     state = _load_state(directory)
     run_record = get_run_record(state)
     if not run_record.is_dir():
         raise NothingToResume(f"no run record at {run_record}; nothing to resume")
-    return state, run_record, load_workflow(state["workflow"], directory)
+    workflow = load_workflow(state["workflow"], directory)
+    check_nodes_of_run_state(state, workflow)
+    return state, run_record, workflow
 
 
 def format_review_material(handoff: Sequence[str] | None) -> str:
@@ -711,8 +734,10 @@ def resume_run(
     same. A failed build of a prepared mount raises SandboxingError before the resume event.
     The resume appends to the run record that the state names. resume_run raises
     NothingToResume when that run record is not a directory, before it loads the workflow.
+    A node of the run state that the workflow does not declare raises WorkflowError right
+    after the workflow loads, before the check of the path placeholders and before any write.
     A path placeholder without a value in an argument list of an agent node raises
-    WorkflowError right after the workflow loads, before any write.
+    WorkflowError before any write.
     Right before the resume event, the resume replaces the copy of the workflow file in the
     run record.
     """
