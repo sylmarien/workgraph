@@ -2148,14 +2148,14 @@ def _open_spawn_thread_pool(max_workers: int) -> Iterator[ThreadPoolExecutor]:
     try:
         with ThreadPoolExecutor(max_workers=max_workers) as pool:
             try:
-                # The pool joins no thread whose start an interrupt cuts: a task that waits for
-                # every start makes each submit start one thread.
-                every_thread_started = threading.Event()
+                # Each task waits up to 1 s for its release, so each submit starts one thread.
+                thread_releases: queue.SimpleQueue[None] = queue.SimpleQueue()
                 try:
                     for _ in range(max_workers):
-                        pool.submit(every_thread_started.wait)
+                        pool.submit(thread_releases.get, timeout=1)
                 finally:
-                    every_thread_started.set()
+                    for _ in range(max_workers):
+                        thread_releases.put(None)
                 yield pool
             except KeyboardInterrupt:
                 _cancel_spawns_in_progress()
