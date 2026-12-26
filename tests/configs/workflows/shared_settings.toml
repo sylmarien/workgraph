@@ -1,0 +1,74 @@
+start = "design"
+
+[defaults]
+harness = "claude"
+
+[defaults.claude]
+model = "opus"
+effort = "high"
+
+[shared.review]
+arguments = ["--permission-mode", "dontAsk", "--allowedTools", "Bash, Read, Glob, Grep"]
+read = ["design", "reply"]
+outcomes = ["pass", "fail", "stale"]
+access = ["system", "claude", "tree-ro", "git-ro", "github-read"]
+
+[shared.validate-review]
+script = "validate-review.py"
+access = ["system", "github-read"]
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
+
+[nodes.design]
+agent = "designer"
+outcomes = ["done"]
+store = "design"
+
+[nodes.design.transitions]
+done = "implement"
+
+[nodes.implement]
+agent = "implementer"
+outcomes = ["done"]
+store = "reply"
+
+[nodes.implement.transitions]
+done = "spec-review"
+
+[nodes.spec-review]
+use = "review"
+agent = "spec-review"
+store = "spec-review"
+
+[nodes.spec-review.transitions]
+pass = "validate-spec-review"
+fail = "END"
+stale = "END"
+
+[nodes.validate-spec-review]
+use = "validate-review"
+read = ["design", "spec-review"]
+
+[nodes.validate-spec-review.transitions]
+pass = "test-review"
+fail = "spec-review"
+
+[nodes.test-review]
+use = "review"
+agent = "test-review"
+store = "test-review"
+
+[nodes.test-review.transitions]
+pass = "validate-test-review"
+fail = "END"
+stale = "END"
+
+[nodes.validate-test-review]
+use = "validate-review"
+read = ["design", "test-review"]
+
+[nodes.validate-test-review.transitions]
+pass = "END"
+fail = "test-review"

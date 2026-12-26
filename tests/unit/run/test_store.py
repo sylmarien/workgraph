@@ -333,6 +333,22 @@ def test_a_fanned_out_node_writes_its_slot_and_reads_the_store_from_before_the_f
     assert read_project_state()["store"] == {"brief": "Brief.", "critique": "Critique 2."}
 
 
+def test_a_node_receives_the_text_of_the_latest_of_two_nodes_that_write_one_slot(
+    project: Path, fake_claude: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "store", {"nodes.plan.store": "brief", "nodes.build.read": ["brief"]})
+    queue_design_and_plan(project)
+    queue_agent_responses(project, "builder", build_outcome_response("done"))
+    start_run("store", "issue #9", project)
+    captured = capsys.readouterr()
+    assert mask_durations(captured.out) == WHOLE_RUN_OUTPUT
+    assert captured.err == ""
+    assert read_agent_prompts(project, "builder") == [
+        "issue #9\n\nStore brief:\nPlan.\n\nHandoff from plan:\nPlan."
+    ]
+    assert read_project_state()["store"] == {"brief": "Plan."}
+
+
 @pytest.mark.parametrize("handoff_mode", ["output", "forward", "none"])
 def test_the_slot_of_a_command_node_keeps_the_passed_handoff_of_its_outcome_entry(
     project: Path,
