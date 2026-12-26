@@ -387,4 +387,5 @@ def main() -> None:
                         console.print(plain if plain != line.plain else line, soft_wrap=True)
 
 
-main()
+if __name__ == "__main__":
+    main()
