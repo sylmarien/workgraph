@@ -5,7 +5,7 @@ import operator
 import os
 import re
 import tomllib
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, NoReturn, NotRequired, Required, TypedDict, cast
@@ -32,6 +32,7 @@ _RESERVED_NAMES = frozenset({END, CONTINUE})
 COMPARISON_OPERATORS = {"<": operator.lt, "<=": operator.le, ">": operator.gt, ">=": operator.ge}
 _AGENT_SETTINGS = ("harness", "model", "effort", "arguments", "resume_arguments")
 _NODE_KINDS = ("agent", "command", "script", "map", "gate", "steer")
+_NODE_KINDS_WITHOUT_PROCESS = ("map", "gate", "steer")
 _TIME_KEYS = ("time_soft", "time_hard")
 _BUDGET_KEYS = (*_TIME_KEYS, "cost")
 SPENT_AMOUNT_NAMES = ("spent_time", "spent_cost")
@@ -56,25 +57,30 @@ _TOP_LEVEL_SHAPES = {
     "start": "a non-empty string",
     "defaults": "a table",
     "nodes": "a table",
+    "shared": "a table",
     "budget": "any value",  # _validate_budget checks it
     "variables": "any value",  # _validate_variables checks it
 }
-_NODE_SHAPES = {
+_SHARED_SETTINGS_SHAPES = {
     "agent": "a non-empty string",
     "command": "a non-empty string",
     "script": "a non-empty string",
-    "gate": "a non-empty question",
-    "steer": "a non-empty string",
-    "map": NAME_LIST_SHAPE,
     "outcomes": OUTCOME_LIST_SHAPE,
     "store": ASCII_NAME_SHAPE,
     "read": SLOT_LIST_SHAPE,
-    "transitions": "a table",
-    "budget": "a table",
-    "resolve": "a string",
     "harness": "a string",
     **_HARNESS_TABLE_SHAPES,
     "access": ACCESS_SHAPE,
+}
+_NODE_SHAPES = {
+    **_SHARED_SETTINGS_SHAPES,
+    "use": "a non-empty string",
+    "gate": "a non-empty question",
+    "steer": "a non-empty string",
+    "map": NAME_LIST_SHAPE,
+    "transitions": "a table",
+    "budget": "a table",
+    "resolve": "a string",
 }
 _OUTCOME_ENTRY_SHAPES = {
     "name": "a non-empty string",
@@ -721,7 +727,7 @@ def _find_workflow_file(workflow_name: str, target_directory: Path) -> Path:
 
 
 def _validate_shapes(workflow_name: str, workflow: dict[str, Any]) -> None:
-    """Check the key set and the shapes of every table, and convert the budget, variables, and outcome entries."""
+    """Check every table, apply the shared settings, and convert the budget, variables, and outcomes."""
     prefix = f"{workflow_name}: "
     validate_table(prefix, workflow, _TOP_LEVEL_SHAPES, error_type=WorkflowError)
     nodes = workflow.get("nodes", {})
@@ -745,6 +751,8 @@ def _validate_shapes(workflow_name: str, workflow: dict[str, Any]) -> None:
         workflow["budget"] = _validate_budget(workflow_name, workflow["budget"])
     if "variables" in workflow:
         workflow["variables"] = _validate_variables(workflow_name, workflow["variables"])
+    shared_tables = workflow.pop("shared", {})
+    _validate_shared_tables(prefix, shared_tables)
     for node_name, node_definition in nodes.items():
         node_prefix = f"{prefix}node '{node_name}': "
         if "limits" in node_definition:
@@ -753,6 +761,8 @@ def _validate_shapes(workflow_name: str, workflow: dict[str, Any]) -> None:
                 f" set = {{ {node_name}.visits = 0 }} on the reset outcome"
             )
         validate_table(node_prefix, node_definition, _NODE_SHAPES, error_type=WorkflowError)
+        if "use" in node_definition:
+            _apply_shared_settings(node_prefix, node_definition, shared_tables)
         if "outcomes" in node_definition:
             node_definition["outcomes"] = _build_outcome_entries(
                 node_prefix, _find_outcome_rule_kind(node_definition), node_definition["outcomes"]
@@ -768,6 +778,57 @@ def _validate_shapes(workflow_name: str, workflow: dict[str, Any]) -> None:
         )
         for transition_key, transition in transitions.items():
             _validate_entry_shapes(f"{node_prefix}'transitions.{transition_key}': ", transition)
+
+
+def _validate_shared_tables(message_prefix: str, shared_tables: dict[str, Any]) -> None:
+    """Check the key set, the shapes, and the outcomes of every [shared.<name>] table."""
+    validate_table(
+        message_prefix,
+        shared_tables,
+        dict.fromkeys(shared_tables, "a table"),
+        "shared.",
+        error_type=WorkflowError,
+    )
+    for shared_name, shared_settings in shared_tables.items():
+        table_prefix = f"{message_prefix}[shared.{shared_name}]: "
+        validate_table(
+            table_prefix, shared_settings, _SHARED_SETTINGS_SHAPES, error_type=WorkflowError
+        )
+        if "outcomes" in shared_settings:
+            outcome_entries = _build_outcome_entries(
+                table_prefix,
+                _find_outcome_rule_kind(shared_settings),
+                shared_settings["outcomes"],
+            )
+            _validate_outcome_names(table_prefix, [entry.name for entry in outcome_entries])
+
+
+def _apply_shared_settings(
+    node_prefix: str, node_definition: dict[str, Any], shared_tables: dict[str, Any]
+) -> None:
+    """Replace `use` with the settings of its table that the node's own keys do not replace."""
+    for node_kind in _NODE_KINDS_WITHOUT_PROCESS:
+        if node_kind in node_definition:
+            raise WorkflowError(f"{node_prefix}a {node_kind} node cannot declare 'use'")
+    shared_name = node_definition.pop("use")
+    if shared_name not in shared_tables:
+        raise WorkflowError(
+            f"{node_prefix}'use': the workflow declares no table [shared.{shared_name}]"
+        )
+    node_sets_arguments = "arguments" in node_definition
+    for key, value in shared_tables[shared_name].items():
+        if key != "resume_arguments" or not node_sets_arguments:
+            node_definition.setdefault(key, value)
+    _validate_node_kind(node_prefix, node_definition)
+
+
+def _validate_outcome_names(message_prefix: str, outcomes: list[str]) -> None:
+    """Refuse an outcome that has a reserved name."""
+    for outcome in outcomes:
+        if outcome in _RESERVED_NAMES:
+            raise WorkflowError(
+                f"{message_prefix}'{outcome}' is reserved and cannot name an outcome"
+            )
 
 
 def _find_outcome_rule_kind(node_definition: dict[str, Any]) -> str:
@@ -953,7 +1014,7 @@ def _validate_workflow(workflow_name: str, workflow: dict[str, Any]) -> None:
         _validate_node(workflow_name, nodes, defaults, fanned_out_by, node_name, node_definition)
     _validate_budget_transitions(workflow_name, workflow, fanned_out_by)
     _validate_continue_targets(workflow_name, workflow)
-    _validate_slots(workflow_name, nodes)
+    _validate_slots(workflow_name, nodes, fanned_out_by)
 
 
 def _validate_budget_transitions(
@@ -1053,21 +1114,29 @@ def _validate_continue_targets(workflow_name: str, workflow: dict[str, Any]) -> 
                 )
 
 
-def _validate_slots(workflow_name: str, nodes: dict[str, NodeDefinition]) -> None:
-    """Check that each slot has one writer and that every read slot has a writer."""
-    writers: dict[str, str] = {}
+def _validate_slots(
+    workflow_name: str, nodes: dict[str, NodeDefinition], fanned_out_by: dict[str, str]
+) -> None:
+    """Check that no two nodes of one fan-out declare one slot and every read slot has a writer."""
+    declared_slots: set[str] = set()
+    fan_out_writers: dict[tuple[str, str], str] = {}
     for node_name, node_definition in nodes.items():
-        if "store" in node_definition:
-            slot = node_definition["store"]
-            if slot in writers:
-                raise WorkflowError(
-                    f"{workflow_name}: node '{node_name}': 'store': slot '{slot}'"
-                    f" is already declared by node '{writers[slot]}'"
-                )
-            writers[slot] = node_name
+        if "store" not in node_definition:
+            continue
+        slot = node_definition["store"]
+        declared_slots.add(slot)
+        if node_name not in fanned_out_by:
+            continue
+        map_node_name = fanned_out_by[node_name]
+        earlier_writer = fan_out_writers.setdefault((map_node_name, slot), node_name)
+        if earlier_writer != node_name:
+            raise WorkflowError(
+                f"{workflow_name}: node '{node_name}': 'store': slot '{slot}' is already declared"
+                f" by node '{earlier_writer}', and map node '{map_node_name}' runs both in parallel"
+            )
     for node_name, node_definition in nodes.items():
         for slot in node_definition.get("read", []):
-            if slot not in writers:
+            if slot not in declared_slots:
                 raise WorkflowError(
                     f"{workflow_name}: node '{node_name}': 'read': slot '{slot}'"
                     " is declared by no node's 'store'"
@@ -1118,7 +1187,7 @@ def _collect_fanned_out(workflow_name: str, nodes: dict[str, NodeDefinition]) ->
                 raise WorkflowError(
                     f"{workflow_name}: node '{node_name}': fanned-out node '{fanned_out_node}' does not exist"
                 )
-            for kind in ("map", "gate", "steer"):
+            for kind in _NODE_KINDS_WITHOUT_PROCESS:
                 if kind in nodes[fanned_out_node]:
                     raise WorkflowError(
                         f"{workflow_name}: node '{node_name}': fanned-out node '{fanned_out_node}'"
@@ -1140,6 +1209,19 @@ def find_node_kind(node_definition: NodeDefinition) -> str:
     return next(kind for kind in _NODE_KINDS if kind in node_definition)
 
 
+def _validate_node_kind(node_prefix: str, node_definition: Mapping[str, object]) -> None:
+    """Refuse a node with both 'command' and 'script', and a node without exactly one kind."""
+    if "command" in node_definition and "script" in node_definition:
+        raise WorkflowError(
+            f"{node_prefix}'script': a node cannot declare both 'command' and 'script'"
+        )
+    if sum(kind in node_definition for kind in _NODE_KINDS) != 1:
+        raise WorkflowError(
+            f"{node_prefix}declare exactly one of"
+            " 'agent', 'command', 'script', 'map', 'gate', or 'steer'"
+        )
+
+
 def _validate_node_name(node_name: str, fail: Callable[[str], NoReturn]) -> None:
     """Fail when the node name is reserved or ends with '#'."""
     if node_name in _RESERVED_NAMES:
@@ -1159,9 +1241,9 @@ def _validate_non_agent_node(
         fail(f"a {kind} node cannot declare 'outcomes'")
     if kind != "command" and "store" in node_definition:
         fail(f"a {kind} node cannot declare 'store'")
-    if kind in ("map", "gate", "steer") and "read" in node_definition:
+    if kind in _NODE_KINDS_WITHOUT_PROCESS and "read" in node_definition:
         fail(f"a {kind} node cannot declare 'read'")
-    if kind in ("map", "gate", "steer") and "access" in node_definition:
+    if kind in _NODE_KINDS_WITHOUT_PROCESS and "access" in node_definition:
         fail(f"a {kind} node cannot declare 'access'")
     for setting in _AGENT_SETTINGS:
         if setting in node_definition:
@@ -1300,21 +1382,18 @@ def _validate_node(
     node_name: str,
     node_definition: NodeDefinition,
 ) -> None:
+    node_prefix = f"{workflow_name}: node '{node_name}': "
+
     def fail(rule: str) -> NoReturn:
-        raise WorkflowError(f"{workflow_name}: node '{node_name}': {rule}")
+        raise WorkflowError(f"{node_prefix}{rule}")
 
     _validate_node_name(node_name, fail)
-    if "command" in node_definition and "script" in node_definition:
-        fail("'script': a node cannot declare both 'command' and 'script'")
-    if sum(kind in node_definition for kind in _NODE_KINDS) != 1:
-        fail("declare exactly one of 'agent', 'command', 'script', 'map', 'gate', or 'steer'")
+    _validate_node_kind(node_prefix, node_definition)
     if "agent" not in node_definition:
         outcomes = _validate_non_agent_node(node_definition, fail)
     else:
         outcomes = _validate_agent_node(node_definition, defaults, fail)
-    for outcome in outcomes:
-        if outcome in _RESERVED_NAMES:
-            fail(f"'{outcome}' is reserved and cannot name an outcome")
+    _validate_outcome_names(node_prefix, outcomes)
     if "LIMIT" in node_definition.get("transitions", {}) and "LIMIT" not in outcomes:
         fail(f"'transitions.LIMIT': declare [nodes.{node_name}.budget.transitions] visits")
     if node_name in fanned_out_by:

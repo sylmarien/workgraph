@@ -406,15 +406,17 @@ of that harness. `[defaults]` holds `harness`, `access`, and the harness
 tables. Each harness table is optional, and each key of a harness table is
 optional.
 
-An agent node resolves its settings in this way:
+An agent node looks for its settings in three places, in this order: the node,
+its [shared settings](#shared-settings), and the harness table.
 
-- `harness` is the `harness` of the node, else the `harness` of `[defaults]`.
-- `model`, `effort`, `arguments`, and `resume_arguments` are the value of the
-  node, else the value of the harness table of the node's harness. The harness
-  table of another harness does not apply to the node.
-- `model` and `effort` must resolve from the node or from the harness table of
-  its harness. The load fails otherwise.
-- An argument list that neither the node nor the harness table sets is empty.
+- `harness` is the `harness` of the node, else of its shared settings, else of
+  `[defaults]`.
+- `model` and `effort` are the value of the node, else of its shared settings,
+  else of the harness table of the node's harness. The harness table of another
+  harness does not apply to the node.
+- `model` and `effort` must resolve from one of the three places. The load fails
+  otherwise.
+- An argument list that no place sets is empty.
 
 The workflow file sets no harness command. The `[harnesses]` table of the
 [configuration files](configuration.md#harnesses) sets it.
@@ -424,19 +426,18 @@ strings, and each item is one argument.
 
 - `arguments` is the argument list of a fresh spawn. `resume_arguments` is the
   argument list of a resumed spawn.
-- A node list replaces the list of the harness table. A node cannot add items
-  to the list of the harness table, so a node that needs an item of the table
-  list repeats it.
-- A fresh spawn takes the `arguments` of the node, else the `arguments` of the
-  harness table.
-- A resumed spawn takes the first list that is set among these four, in this
-  order: the `resume_arguments` of the node, the `arguments` of the node, the
-  `resume_arguments` of the harness table, and the `arguments` of the harness
-  table. The `arguments` of the node therefore win over the `resume_arguments`
-  of the harness table.
+- A list of a node replaces the list of its shared settings, and a list of
+  shared settings replaces the list of the harness table. workgraph merges no
+  list, so a node that needs an item of a replaced list repeats it.
+- A fresh spawn takes the first `arguments` that is set in the node, its shared
+  settings, and the harness table, in this order.
+- A resumed spawn takes the first list that is set in the same order of places,
+  and in each place `resume_arguments` comes before `arguments`. The
+  `arguments` of a node therefore win over the `resume_arguments` of its shared
+  settings and of the harness table.
 - An empty list counts as set, and the lists after it in the order do not
   apply. A node with `resume_arguments = []` gives its resumed spawn no item.
-  Without any of the four lists, a resumed spawn takes no item.
+  Without any list in the three places, a resumed spawn takes no item.
 - workgraph passes no tool argument, no permission argument, no Codex sandbox
   argument, no web search override, and no `--trust` of its own. The author
   passes them in the argument lists, with the names and the syntax of the
@@ -500,6 +501,91 @@ A Codex node whose argument list passes the `writable_roots` override with the
 hooks and its `config` included. A Codex node whose list passes the
 `{working_tree_git_directory}` path placeholder in that override can run
 `git add` and `git commit` in a linked worktree.
+
+## Shared settings
+
+A table `[shared.<name>]` of a workflow file holds settings for several agent
+nodes or command nodes. The table is not a node. It never runs, and
+[`workgraph viz`](commands.md) does not draw it. An agent node or a command
+node, a script node included, takes the settings with `use = "<name>"`. `use`
+holds one name of a table of the same workflow file.
+
+This excerpt of a workflow file holds two tables and four nodes that take them:
+
+```toml
+[shared.review]
+arguments = ["--permission-mode", "dontAsk", "--allowedTools", "Bash, Read, Glob, Grep"]
+read = ["design", "reply"]
+outcomes = ["pass", "fail", "stale"]
+access = ["system", "claude", "tree-ro", "git-ro", "github-read"]
+
+[shared.validate-review]
+script = "validate-review.py"
+access = ["system", "github-read"]
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
+
+[nodes.spec-review]
+use = "review"
+agent = "spec-review"
+store = "spec-review"
+transitions = { pass = "validate-spec-review", fail = "END", stale = "END" }
+
+[nodes.validate-spec-review]
+use = "validate-review"
+read = ["design", "spec-review"]
+transitions = { pass = "END", fail = "spec-review" }
+
+[nodes.test-review]
+use = "review"
+agent = "test-review"
+store = "test-review"
+access = ["system", "claude", "tree-ro", "git-ro", "github-read", "uv", "podman"]
+transitions = { pass = "validate-test-review", fail = "END", stale = "END" }
+
+[nodes.validate-test-review]
+use = "validate-review"
+read = ["design", "test-review"]
+transitions = { pass = "END", fail = "test-review" }
+```
+
+- A key of the node replaces the whole value of the same key of the table.
+  workgraph merges no list. In the example, `test-review` gets exactly the seven
+  names of its own `access`.
+- A node that sets `arguments` takes no `resume_arguments` of the table (see
+  [Harness tables and argument lists](#harness-tables-and-argument-lists)).
+- Every check of a node applies to the node with its shared settings. A node
+  with `command` whose table holds `agent` therefore declares two kinds, and the
+  loader refuses it.
+- Nodes that take the same table share no state. Each node keeps its own
+  [agent session](#agent-sessions), visit count, and node run names.
+- The table accepts `agent`, `command`, `script`, `harness`, `model`, `effort`,
+  `arguments`, `resume_arguments`, `outcomes`, `access`, `read`, and `store`.
+  Each key has the shape that it has on a node. The table refuses every other
+  key, `use`, `transitions`, and `budget` included.
+- The loader checks the keys and the shapes of every table, also of a table that
+  no node uses. It accepts a table that no node uses.
+- The loader checks the `outcomes` of a table by the rules of the kind that the
+  table declares: an agent node with `agent`, else a command node with `command`
+  or `script`. A table without `agent`, `command`, and `script` gets only the
+  checks that all kinds share.
+- The loader looks for the agent definition and the script of a node only, never
+  of a table.
+
+The loader refuses the workflow with one of these messages:
+
+- `<workflow>: 'shared' must be a table`
+- `<workflow>: 'shared.<name>' must be a table`
+- `<workflow>: [shared.<name>]: unknown key '<key>'`
+- `<workflow>: [shared.<name>]: '<key>' must be <shape>`
+- `<workflow>: [shared.<name>]: ` and the text that follows `node '<node>': ` for
+  the same fault in the [`outcomes`](#outcome-entries-and-tones) of a node
+- `<workflow>: node '<node>': 'use' must be a non-empty string`
+- `<workflow>: node '<node>': 'use': the workflow declares no table [shared.<name>]`
+- `<workflow>: node '<node>': a <kind> node cannot declare 'use'`, for a map
+  node, a gate node, and a steer node
 
 ## The argv of a spawn
 
@@ -573,7 +659,8 @@ replaces with the absolute path of a git directory.
 - The rest of the item stays unchanged, other braces included, because an item
   can hold JSON or a TOML value.
 - The path placeholders work in the argument lists of every harness, in a node
-  list and in a harness table list, for a fresh spawn and for a resumed spawn.
+  list, in a list of [shared settings](#shared-settings), and in a harness table
+  list, for a fresh spawn and for a resumed spawn.
 
 In a linked worktree, the item
 `{"a": "{run_git_directory}", "b": "{working_tree_git_directory}"} {other}`
@@ -605,9 +692,9 @@ check the argument lists of the agent nodes:
 - `run` exits before it creates the run record.
 - `resume` exits before it appends the resume event. The journal holds no new
   resume event, and the state file stays unchanged.
-- The check reads only the lists that an agent node takes. A list of a harness
-  table that no agent node takes causes no failure, also when it holds a path
-  placeholder.
+- The check reads only the lists that an agent node takes. A list of shared
+  settings or of a harness table that no agent node takes causes no failure,
+  also when it holds a path placeholder.
 
 ## Access
 
@@ -638,8 +725,9 @@ access = ["notes", "cache"]  # replaces the [defaults] value
 
 - Each name is a non-empty string of ASCII letters, digits, `_`, and `-`. The
   list may be empty, and it may list a name twice.
-- `access` may sit in `[defaults]`. A node's `access` replaces the
-  `[defaults]` value. A node with neither has no access.
+- `access` may sit in `[defaults]`, in [shared settings](#shared-settings), and
+  on a node. A node takes its own `access`, else the `access` of its shared
+  settings, else the `[defaults]` value. A node with none of them has no access.
 - A map node and a gate node cannot declare `access`. They ignore the
   `[defaults]` value.
 - Every command that loads a workflow checks `access`, in both sandboxing
@@ -916,6 +1004,18 @@ An agent node or a command node declares `store = "<slot>"` to name the slot it
 writes. An agent node or a command node declares `read = ["<slot>", ...]` to
 name the slots it receives, in delivery order. A slot name is a non-empty string of ASCII
 letters, digits, `_`, and `-`.
+
+A node may take `store` and `read` from its
+[shared settings](#shared-settings). The `store` of a table counts only through a
+node that takes it.
+
+Several nodes may declare the same `store`. A later write replaces the value of
+the slot, so a node that reads the slot receives the text of the latest write.
+The loader refuses the same `store` on two nodes that one map node fans out,
+with `<workflow>: node '<node>': 'store': slot '<slot>' is already declared by node '<other>', and map node '<map>' runs both in parallel`.
+`<node>` is the later of the two nodes in the order of the workflow file. Nodes
+of two different map nodes may write one slot, and so may a fanned-out node and
+a node that is not fanned out.
 
 - The run state keeps the store under `store`, an object from slot name to
   text.
@@ -1545,15 +1645,18 @@ Rules, all validated at load time:
 - Every `[budget]` value is positive and finite. The loader refuses `nan`,
   `inf`, and a number too large for a float.
 - Each table accepts a closed set of keys. The loader refuses an unknown key:
-  - top level: `description`, `start`, `defaults`, `nodes`, `budget`,
+  - top level: `description`, `start`, `defaults`, `nodes`, `shared`, `budget`,
     `variables`;
   - `[defaults]`: `harness`, `access`, `claude`, `codex`, `pi`, `copilot`,
     `amp`;
   - a harness table, `[defaults.<harness>]`: `model`, `effort`, `arguments`,
     `resume_arguments`;
-  - a node: `agent`, `command`, `script`, `map`, `gate`, `steer`, `outcomes`,
-    `store`, `read`, `transitions`, `budget`, `resolve`, `harness`, `model`,
-    `effort`, `arguments`, `resume_arguments`, `access`;
+  - a node: `agent`, `command`, `script`, `map`, `gate`, `steer`, `use`,
+    `outcomes`, `store`, `read`, `transitions`, `budget`, `resolve`, `harness`,
+    `model`, `effort`, `arguments`, `resume_arguments`, `access`;
+  - a table of [shared settings](#shared-settings), `[shared.<name>]`: `agent`,
+    `command`, `script`, `harness`, `model`, `effort`, `arguments`,
+    `resume_arguments`, `outcomes`, `access`, `read`, `store`;
   - an [outcome entry](#outcome-entries-and-tones) table: `name`, `tone`,
     `exit`, `handoff`, `feedback`;
   - `[nodes.<node>.budget]`: `visits`, `transitions`;
@@ -1577,9 +1680,9 @@ Rules, all validated at load time:
 
   | Field | Accepted value |
   | --- | --- |
-  | `start`, `agent`, `command`, `script`, `gate`, `steer` | non-empty string |
+  | `start`, `agent`, `command`, `script`, `gate`, `steer`, `use` | non-empty string |
   | `description`, `resolve`, `harness`, `model`, `effort` | string |
-  | `nodes`, `nodes.<node>`, `defaults`, `defaults.<harness>`, `nodes.<node>.budget`, `transitions`, `variables` | table |
+  | `nodes`, `nodes.<node>`, `shared`, `shared.<name>`, `defaults`, `defaults.<harness>`, `nodes.<node>.budget`, `transitions`, `variables` | table |
   | `map` | non-empty list of distinct non-empty strings |
   | `outcomes` | non-empty list of non-empty strings and tables |
   | `name` of an outcome entry | non-empty string |
@@ -1630,8 +1733,9 @@ Rules, all validated at load time:
 - An agent node declares a non-empty `outcomes` list of
   [outcome entries](#outcome-entries-and-tones), in the string form or the
   table form, with no `exit`, no `handoff`, and no `feedback`. `harness` must
-  resolve from the node or `[defaults]`, and it is `claude`, `codex`, `pi`,
-  `copilot`, or `amp`. `model` and `effort` must each resolve from the node or from the
+  resolve from the node, its [shared settings](#shared-settings), or
+  `[defaults]`, and it is `claude`, `codex`, `pi`, `copilot`, or `amp`. `model`
+  and `effort` must each resolve from the node, its shared settings, or the
   harness table of its harness; the harness table of another harness does not
   resolve them. The agent settings are `harness`, `model`, `effort`,
   `arguments`, and `resume_arguments`.
@@ -1639,9 +1743,9 @@ Rules, all validated at load time:
   [outcome entries](#outcome-entries-and-tones), each with `exit` and none with
   `feedback`. It declares no agent settings.
 - A map node has the fixed outcomes `pass` and `fail`, resolved with
-  `resolve` over the fanned-out nodes' outcomes. It declares no `outcomes`,
-  no `store`, no `read`, no `access`, and no agent settings. One fan-out
-  counts as one visit to the map node.
+  `resolve` over the fanned-out nodes' outcomes. It declares no `use`, no
+  `outcomes`, no `store`, no `read`, no `access`, and no agent settings. One
+  fan-out counts as one visit to the map node.
 - A fanned-out node must have `pass` among its outcomes and declares no
   `budget` and no `transitions`. The loader refuses the key `transitions` with
   `<workflow>: node '<node>': a fanned-out node cannot declare 'transitions'`.
@@ -1660,9 +1764,9 @@ Rules, all validated at load time:
 - A gate node may declare `outcomes`, its decisions, as
   [outcome entries](#outcome-entries-and-tones) with no `exit` and no
   `handoff`. `accept` and `reject` are the default decisions. `gate` is a
-  non-empty question. It declares no `store`, `read`, `access`, `budget`, or
-  agent settings, and cannot be fanned out. It may be the target of a budget
-  transition.
+  non-empty question. It declares no `use`, `store`, `read`, `access`,
+  `budget`, or agent settings, and cannot be fanned out. It may be the target of
+  a budget transition.
 - Reaching a gate parks the run (exit 4) with the pending handoff as the
   review material. A decision with `feedback = true`, such as the default
   `reject`, delivers a handoff from the gate whose text is JSON:
@@ -1681,10 +1785,10 @@ Rules, all validated at load time:
   With [`resume --outcome`](commands.md#outcome-of-an-agent-node), the resume
   gives the outcome of the sender in place of a node run of the sender.
 - A node with `steer`, a non-empty string, is a steer node. It declares none of
-  `outcomes`, `transitions`, `budget`, `store`, `read`, `access`, `harness`,
-  `model`, `effort`, `arguments`, and `resume_arguments`. It is not the start
-  node, and no map node fans it out. The transition of an outcome and the
-  transition of a decision may target it, as a target string or as `to` of a
+  `use`, `outcomes`, `transitions`, `budget`, `store`, `read`, `access`,
+  `harness`, `model`, `effort`, `arguments`, and `resume_arguments`. It is not
+  the start node, and no map node fans it out. The transition of an outcome and
+  the transition of a decision may target it, as a target string or as `to` of a
   [transition entry](#transition-entries). One steer node may serve several
   senders. The loader refuses the workflow with one of these messages:
   - `<workflow>: node '<node>': 'steer' must be a non-empty string`
@@ -1692,8 +1796,8 @@ Rules, all validated at load time:
   - `<workflow>: start node '<node>' is a steer node`
   - `<workflow>: node '<map>': fanned-out node '<node>' is a steer node`
 - An agent node and a command node declare `store` and `read`, fanned-out nodes
-  included. Two nodes cannot declare one slot, and every `read` entry names a
-  slot that some node declares.
+  included. Two nodes that one map node fans out cannot declare one slot, and
+  every `read` entry names a slot that some node declares.
 - Transitions are total on every node that no map node fans out: every outcome
   maps to a target or to a list of [transition entries](#transition-entries). A
   target is a node name, `END`, or [`CONTINUE`](#budget-transitions).

@@ -779,6 +779,324 @@ def test_store_and_read_load_on_agent_and_command_nodes(
     assert node_definition.get("read") == read
 
 
+@pytest.mark.parametrize(
+    ("name", "overrides", "stores"),
+    [
+        pytest.param(
+            "store",
+            {"nodes.plan.store": "brief", "nodes.build.read": ["brief"]},
+            {"design": "brief", "plan": "brief"},
+            id="two-nodes-that-are-not-fanned-out",
+        ),
+        pytest.param(
+            "store_fan",
+            {
+                "nodes.review.map": ["critique", "probe"],
+                "nodes.summarize": {
+                    "map": ["audit"],
+                    "resolve": "all",
+                    "transitions": {"pass": "END", "fail": "END"},
+                },
+                "nodes.audit": {
+                    "agent": "auditor",
+                    "outcomes": ["pass", "fail"],
+                    "store": "critique",
+                },
+            },
+            {"critique": "critique", "audit": "critique"},
+            id="two-nodes-of-two-map-nodes",
+        ),
+        pytest.param(
+            "store_fan",
+            {
+                "nodes.design.store": "critique",
+                "nodes.audit.read": ["critique"],
+                "nodes.probe.read": ["critique"],
+            },
+            {"critique": "critique", "design": "critique"},
+            id="a-fanned-out-node-and-a-node-that-is-not-fanned-out",
+        ),
+    ],
+)
+def test_two_nodes_that_no_map_node_fans_out_together_load_with_the_same_slot(
+    project: Path, name: str, overrides: dict[str, object], stores: dict[str, str]
+) -> None:
+    write_workflow(project, name, overrides)
+    nodes = load_workflow(name, Path())["nodes"]
+    assert {node_name: nodes[node_name].get("store") for node_name in stores} == stores
+
+
+def test_a_workflow_loads_with_shared_settings_that_no_node_uses(project: Path) -> None:
+    shared_tables = {
+        "missing-agent": {"agent": "ghost"},
+        "missing-script": {"script": "ghost"},
+        "two-kinds": {"agent": "ghost", "command": "true"},
+        "no-kind": {"outcomes": [{"name": "pass", "exit": 0, "feedback": True}]},
+        "empty": {},
+    }
+    write_workflow(project, "minimal_shared_settings", {"shared": shared_tables})
+    workflow = load_workflow("minimal_shared_settings", Path())
+    assert workflow["nodes"] == {
+        "check": {
+            "command": "true",
+            "outcomes": PASS_AND_FAIL_LOADED_ENTRIES,
+            "transitions": {"pass": "END", "fail": "END"},
+            "budget": {},
+        }
+    }
+    assert "shared" not in workflow
+
+
+def test_two_nodes_with_the_same_shared_settings_load_with_each_key_of_the_table(
+    project: Path,
+) -> None:
+    write_script(project, "validate-review.py", "#!/bin/sh\n")
+    write_workflow(project, "shared_settings")
+    nodes = load_workflow("shared_settings", Path())["nodes"]
+    review_settings: dict[str, object] = {
+        "arguments": ["--permission-mode", "dontAsk", "--allowedTools", "Bash, Read, Glob, Grep"],
+        "read": ["design", "reply"],
+        "outcomes": (
+            OutcomeEntry("pass", "neutral"),
+            OutcomeEntry("fail", "neutral"),
+            OutcomeEntry("stale", "neutral"),
+        ),
+        "access": ["system", "claude", "tree-ro", "git-ro", "github-read"],
+        "budget": {},
+    }
+    validate_review_settings: dict[str, object] = {
+        "script": "validate-review.py",
+        "script_path": str(project / ".workgraph" / "scripts" / "validate-review.py"),
+        "access": ["system", "github-read"],
+        "outcomes": PASS_AND_FAIL_LOADED_ENTRIES,
+        "budget": {},
+    }
+    assert nodes["spec-review"] == {
+        **review_settings,
+        "agent": "spec-review",
+        "store": "spec-review",
+        "transitions": {"pass": "validate-spec-review", "fail": "END", "stale": "END"},
+    }
+    assert nodes["test-review"] == {
+        **review_settings,
+        "agent": "test-review",
+        "store": "test-review",
+        "transitions": {"pass": "validate-test-review", "fail": "END", "stale": "END"},
+    }
+    assert nodes["validate-spec-review"] == {
+        **validate_review_settings,
+        "read": ["design", "spec-review"],
+        "transitions": {"pass": "test-review", "fail": "spec-review"},
+    }
+    assert nodes["validate-test-review"] == {
+        **validate_review_settings,
+        "read": ["design", "test-review"],
+        "transitions": {"pass": "END", "fail": "test-review"},
+    }
+
+
+@pytest.mark.parametrize(
+    ("table", "transitions", "expected_outcomes"),
+    [
+        pytest.param(
+            {
+                "agent": "planner",
+                "harness": "codex",
+                "model": "table-model",
+                "effort": "table-effort",
+                "arguments": ["--fresh"],
+                "resume_arguments": ["--resumed"],
+                "outcomes": ["done"],
+                "access": ["cache"],
+                "read": ["result"],
+                "store": "result",
+            },
+            {"done": "END"},
+            (OutcomeEntry("done", "neutral"),),
+            id="agent-node",
+        ),
+        pytest.param(
+            {
+                "command": "false",
+                "outcomes": PASS_AND_FAIL_OUTCOME_ENTRIES,
+                "access": ["cache"],
+                "read": ["result"],
+                "store": "result",
+            },
+            {"pass": "END", "fail": "END"},
+            PASS_AND_FAIL_LOADED_ENTRIES,
+            id="command-node",
+        ),
+    ],
+)
+def test_a_node_takes_every_key_that_its_shared_settings_hold(
+    project: Path,
+    table: dict[str, object],
+    transitions: dict[str, str],
+    expected_outcomes: tuple[OutcomeEntry, ...],
+) -> None:
+    write_agent(project, "planner", PLANNER_DEFINITION)
+    write_workflow(
+        project,
+        "minimal_shared_settings",
+        {"shared.verdict": table, "nodes.check": {"use": "verdict", "transitions": transitions}},
+    )
+    assert load_workflow("minimal_shared_settings", Path())["nodes"]["check"] == {
+        **table,
+        "outcomes": expected_outcomes,
+        "transitions": transitions,
+        "budget": {},
+    }
+
+
+def test_a_key_of_a_node_replaces_the_whole_value_of_the_same_key_of_its_shared_settings(
+    project: Path,
+) -> None:
+    table = {
+        "agent": "planner",
+        "harness": "codex",
+        "model": "table-model",
+        "effort": "table-effort",
+        "arguments": ["--table-fresh"],
+        "resume_arguments": ["--table-resumed"],
+        "outcomes": ["done"],
+        "access": ["table-cache"],
+        "read": ["a"],
+        "store": "a",
+    }
+    node: dict[str, object] = {
+        "agent": "builder",
+        "harness": "pi",
+        "model": "node-model",
+        "effort": "node-effort",
+        "arguments": ["--node-fresh"],
+        "resume_arguments": ["--node-resumed"],
+        "outcomes": ["built"],
+        "access": ["node-cache"],
+        "read": ["b"],
+        "store": "b",
+        "transitions": {"built": "END"},
+    }
+    write_workflow(
+        project,
+        "minimal_shared_settings",
+        {"shared.verdict": table, "nodes.check": {"use": "verdict", **node}},
+    )
+    assert load_workflow("minimal_shared_settings", Path())["nodes"]["check"] == {
+        **node,
+        "outcomes": (OutcomeEntry("built", "neutral"),),
+        "budget": {},
+    }
+
+
+BOTH_SHARED_LISTS = {"arguments": ["--shared"], "resume_arguments": ["--shared-resumed"]}
+
+
+@pytest.mark.parametrize(
+    ("node_lists", "shared_lists", "expected_lists"),
+    [
+        pytest.param(
+            {"arguments": ["--node"]},
+            BOTH_SHARED_LISTS,
+            {"arguments": ["--node"]},
+            id="node-arguments",
+        ),
+        pytest.param(
+            {"arguments": []},
+            BOTH_SHARED_LISTS,
+            {"arguments": []},
+            id="empty-node-arguments",
+        ),
+        pytest.param(
+            {},
+            {"arguments": ["--shared"]},
+            {"arguments": ["--shared"]},
+            id="shared-arguments-alone",
+        ),
+        pytest.param({}, BOTH_SHARED_LISTS, BOTH_SHARED_LISTS, id="both-shared-lists"),
+        pytest.param(
+            {"resume_arguments": ["--node-resumed"]},
+            BOTH_SHARED_LISTS,
+            {"arguments": ["--shared"], "resume_arguments": ["--node-resumed"]},
+            id="node-resume-arguments",
+        ),
+        pytest.param(
+            {"arguments": ["--node"], "resume_arguments": ["--node-resumed"]},
+            BOTH_SHARED_LISTS,
+            {"arguments": ["--node"], "resume_arguments": ["--node-resumed"]},
+            id="both-node-lists",
+        ),
+    ],
+)
+def test_a_node_takes_the_argument_lists_of_its_shared_settings_that_its_own_lists_do_not_replace(
+    project: Path,
+    node_lists: dict[str, list[str]],
+    shared_lists: dict[str, list[str]],
+    expected_lists: dict[str, list[str]],
+) -> None:
+    harness_table = {
+        "model": "opus",
+        "effort": "high",
+        "arguments": ["--harness"],
+        "resume_arguments": ["--harness-resumed"],
+    }
+    node = {"use": "verdict", "agent": "planner", "transitions": {"pass": "END", "fail": "END"}}
+    write_workflow(
+        project,
+        "minimal_shared_settings",
+        {
+            "defaults.claude": harness_table,
+            "shared.verdict": {"outcomes": ["pass", "fail"], **shared_lists},
+            "nodes.check": {**node, **node_lists},
+        },
+    )
+    node_definition = load_workflow("minimal_shared_settings", Path())["nodes"]["check"]
+    assert {
+        key: value
+        for key, value in node_definition.items()
+        if key in ("arguments", "resume_arguments")
+    } == expected_lists
+
+
+@pytest.mark.parametrize(
+    ("table_outcomes", "node", "expected_outcomes"),
+    [
+        pytest.param(
+            ["pass", "fail"],
+            {"agent": "planner"},
+            (OutcomeEntry("pass", "neutral"), OutcomeEntry("fail", "neutral")),
+            id="string-entries-for-an-agent-node",
+        ),
+        pytest.param(
+            PASS_AND_FAIL_OUTCOME_ENTRIES,
+            {"command": "true"},
+            PASS_AND_FAIL_LOADED_ENTRIES,
+            id="entries-with-exit-for-a-command-node",
+        ),
+    ],
+)
+def test_shared_settings_without_a_kind_give_their_outcomes_to_an_agent_node_and_to_a_command_node(
+    project: Path,
+    table_outcomes: list[object],
+    node: dict[str, str],
+    expected_outcomes: tuple[OutcomeEntry, ...],
+) -> None:
+    write_workflow(
+        project,
+        "minimal_shared_settings",
+        {
+            "shared.verdict": {"outcomes": table_outcomes},
+            "nodes.check": {
+                "use": "verdict",
+                **node,
+                "transitions": {"pass": "END", "fail": "END"},
+            },
+        },
+    )
+    nodes = load_workflow("minimal_shared_settings", Path())["nodes"]
+    assert nodes["check"]["outcomes"] == expected_outcomes
+
+
 def test_access_loads_empty_or_with_a_repeated_name_on_command_and_agent_nodes_and_in_defaults(
     project: Path,
 ) -> None:
@@ -3048,10 +3366,14 @@ INVALID_WORKFLOWS = [
         for key, value in (("store", "approval"), ("read", ["approval"]))
     ),
     pytest.param(
-        "store",
-        {"nodes.plan.store": "brief"},
-        "node 'plan': 'store': slot 'brief' is already declared by node 'design'",
-        id="slot-declared-twice",
+        "store_fan",
+        {
+            "nodes.review.map": ["audit", "critique", "probe"],
+            "nodes.audit": {"agent": "auditor", "outcomes": ["pass", "fail"], "store": "critique"},
+        },
+        "node 'audit': 'store': slot 'critique' is already declared by node 'critique', and map"
+        " node 'review' runs both in parallel",
+        id="slot-declared-twice-in-one-fan-out",
     ),
     pytest.param(
         "store",
@@ -3253,6 +3575,218 @@ INVALID_WORKFLOWS = [
         {"nodes.plan.outcomes": ["CONTINUE"]},
         "node 'plan': 'CONTINUE' is reserved and cannot name an outcome",
         id="continue-as-outcome-name",
+    ),
+    pytest.param(
+        "minimal_shared_settings",
+        {"shared": 1},
+        "'shared' must be a table",
+        id="shared-not-a-table",
+    ),
+    pytest.param(
+        "minimal_shared_settings",
+        {"shared": {"verdict": 1}},
+        "'shared.verdict' must be a table",
+        id="shared-settings-not-a-table",
+    ),
+    *(
+        pytest.param(
+            "minimal_shared_settings",
+            {"shared.verdict": {key: value}},
+            f"[shared.verdict]: unknown key '{key}'",
+            id=f"{key}-in-shared-settings",
+        )
+        for key, value in (
+            ("use", "verdict"),
+            ("transitions", {"pass": "END"}),
+            ("budget", {"visits": 1}),
+            ("map", ["check"]),
+            ("limits", 1),
+        )
+    ),
+    *(
+        pytest.param(
+            "minimal_shared_settings",
+            {"shared.verdict": {key: value}},
+            f"[shared.verdict]: '{key}' must be {shape}",
+            id=f"{key}-of-the-wrong-shape-in-shared-settings",
+        )
+        for key, value, shape in (
+            ("agent", "", "a non-empty string"),
+            ("command", "", "a non-empty string"),
+            ("script", "", "a non-empty string"),
+            ("harness", 1, "a string"),
+            ("model", 1, "a string"),
+            ("effort", 1, "a string"),
+            ("arguments", "--x", "a list of strings"),
+            ("resume_arguments", "--x", "a list of strings"),
+            ("outcomes", [], "a non-empty list of non-empty strings and tables"),
+            ("read", [], SLOT_LIST_SHAPE),
+            ("access", "cache", ACCESS_SHAPE),
+            ("store", "a/b", SLOT_SHAPE),
+        )
+    ),
+    *(
+        pytest.param(
+            "minimal_shared_settings",
+            {"shared.verdict": table},
+            f"[shared.verdict]: {rule}",
+            id=case_id,
+        )
+        for case_id, table, rule in (
+            (
+                "exit-in-shared-settings-with-agent",
+                {"agent": "planner", "outcomes": ["done", {"name": "fail", "exit": 1}]},
+                "'outcomes': outcome entry 2: an agent node cannot declare 'exit'",
+            ),
+            (
+                "string-entry-in-shared-settings-with-command",
+                {"command": "true", "outcomes": ["pass"]},
+                "'outcomes': outcome entry 1: a command node declares each outcome entry as a"
+                " table",
+            ),
+            (
+                "string-entry-in-shared-settings-with-script",
+                {"script": "ghost", "outcomes": ["pass"]},
+                "'outcomes': outcome entry 1: a command node declares each outcome entry as a"
+                " table",
+            ),
+            (
+                "reserved-outcome-in-shared-settings",
+                {"outcomes": ["END"]},
+                "'END' is reserved and cannot name an outcome",
+            ),
+            (
+                "outcome-twice-in-shared-settings-without-a-kind",
+                {"outcomes": ["pass", "pass"]},
+                "'outcomes': outcome entry 2: outcome 'pass' is already declared",
+            ),
+        )
+    ),
+    pytest.param(
+        "minimal_shared_settings",
+        {"nodes.check": {"use": "", "command": "true"}},
+        "node 'check': 'use' must be a non-empty string",
+        id="empty-use",
+    ),
+    pytest.param(
+        "minimal_shared_settings",
+        {"nodes.check": {"use": "ghost", "command": "true"}},
+        "node 'check': 'use': the workflow declares no table [shared.ghost]",
+        id="use-that-names-no-table",
+    ),
+    pytest.param(
+        "agents",
+        {
+            "nodes.plan": {
+                "use": "verdict",
+                "agent": "planner",
+                "outcomes": ["done"],
+                "transitions": {"done": "END"},
+            }
+        },
+        "node 'plan': 'use': the workflow declares no table [shared.verdict]",
+        id="use-in-a-workflow-without-shared",
+    ),
+    *(
+        pytest.param(
+            "minimal_shared_settings",
+            {"nodes.check": {"use": "verdict", **node}},
+            f"node 'check': a {kind} node cannot declare 'use'",
+            id=f"use-on-{kind}-node",
+        )
+        for kind, node in (
+            ("map", {"map": ["lint"], "resolve": "all"}),
+            ("gate", {"gate": "Ship it?"}),
+            ("steer", {"steer": "Fix it, then resume."}),
+        )
+    ),
+    *(
+        pytest.param(
+            "minimal_shared_settings",
+            {"shared.verdict": table, "nodes.check": {"use": "verdict", **node}},
+            f"node 'check': {rule}",
+            id=case_id,
+        )
+        for case_id, table, node, rule in (
+            (
+                "command-node-with-string-entries-of-shared-settings",
+                {"outcomes": ["pass", "fail"]},
+                {"command": "true"},
+                "'outcomes': outcome entry 1: a command node declares each outcome entry as a"
+                " table",
+            ),
+            (
+                "command-node-with-shared-settings-that-hold-agent",
+                {"agent": "planner"},
+                {"command": "true", "outcomes": PASS_AND_FAIL_OUTCOME_ENTRIES},
+                EXACTLY_ONE_KIND_MESSAGE,
+            ),
+            (
+                "command-node-with-shared-settings-that-hold-agent-and-string-entries",
+                {"agent": "planner", "outcomes": ["pass", "fail"]},
+                {"command": "true"},
+                EXACTLY_ONE_KIND_MESSAGE,
+            ),
+            (
+                "agent-node-with-shared-settings-that-hold-command-and-exit-entries",
+                {"command": "true", "outcomes": PASS_AND_FAIL_OUTCOME_ENTRIES},
+                {"agent": "planner"},
+                EXACTLY_ONE_KIND_MESSAGE,
+            ),
+            (
+                "script-node-with-shared-settings-that-hold-command",
+                {"command": "true"},
+                {"script": "ghost", "outcomes": PASS_AND_FAIL_OUTCOME_ENTRIES},
+                "'script': a node cannot declare both 'command' and 'script'",
+            ),
+            (
+                "command-node-with-shared-settings-that-hold-model",
+                {"model": "opus"},
+                {"command": "true", "outcomes": PASS_AND_FAIL_OUTCOME_ENTRIES},
+                "a command node cannot declare 'model'",
+            ),
+        )
+    ),
+    pytest.param(
+        "minimal_shared_settings",
+        {
+            "start": "checks",
+            "shared.verdict": {"store": "result"},
+            "nodes": {
+                "checks": {
+                    "map": ["lint", "typecheck"],
+                    "resolve": "all",
+                    "transitions": {"pass": "END", "fail": "END"},
+                },
+                "lint": {
+                    "use": "verdict",
+                    "command": "true",
+                    "outcomes": PASS_AND_FAIL_OUTCOME_ENTRIES,
+                },
+                "typecheck": {
+                    "use": "verdict",
+                    "command": "true",
+                    "outcomes": PASS_AND_FAIL_OUTCOME_ENTRIES,
+                },
+            },
+        },
+        "node 'typecheck': 'store': slot 'result' is already declared by node 'lint', and map node"
+        " 'checks' runs both in parallel",
+        id="slot-of-shared-settings-declared-twice-in-one-fan-out",
+    ),
+    pytest.param(
+        "minimal_shared_settings",
+        {
+            "shared.verdict": {"store": "result"},
+            "nodes.check": {
+                "command": "true",
+                "outcomes": PASS_AND_FAIL_OUTCOME_ENTRIES,
+                "read": ["result"],
+                "transitions": {"pass": "END", "fail": "END"},
+            },
+        },
+        "node 'check': 'read': slot 'result' is declared by no node's 'store'",
+        id="read-of-the-slot-of-unused-shared-settings",
     ),
 ]
 

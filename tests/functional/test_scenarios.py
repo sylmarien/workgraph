@@ -1,7 +1,7 @@
 """The functional scenarios of the CLI boundary.
 
-Each test runs one scenario of #554, #608, #713, #744, #745, #746, #748, #755, or #767 through
-the `workgraph` executable, one subprocess per CLI call.
+Each test runs one scenario of #554, #608, #713, #744, #745, #746, #748, #755, #767, or #773
+through the `workgraph` executable, one subprocess per CLI call.
 """
 
 import os
@@ -42,7 +42,7 @@ from tests.util.processes import (
     sort_fan_out_lines,
     start_workgraph,
 )
-from tests.util.run_records import read_run_state_and_run_records_bytes
+from tests.util.run_records import read_project_state, read_run_state_and_run_records_bytes
 from tests.util.workflow_files import write_script, write_user_configuration, write_workflow
 
 
@@ -1494,6 +1494,164 @@ pass → END
 <time>  END · spent Ns
 """,
     )
+
+
+def test_a_run_ends_through_two_reviewers_and_two_script_nodes_that_take_shared_settings(
+    project: Path, fake_claude: None
+) -> None:
+    """The reviewers and the script nodes take their settings from two tables of shared settings."""
+    write_workflow(project, "shared_settings")
+    write_script(
+        project,
+        "validate-review.py",
+        """\
+#!/bin/sh
+for slot_file in "$WORKGRAPH_STORE"/*; do
+    echo "${slot_file##*/}: $(cat "$slot_file")"
+done
+""",
+    )
+    queue_responses(
+        project,
+        build_outcome_response("done", "Design.", session="design-1"),
+        build_outcome_response("done", "Reply.", session="implement-1"),
+        build_outcome_response("pass", "Spec findings.", session="spec-review-1"),
+        build_outcome_response("pass", "Test findings.", session="test-review-1"),
+    )
+
+    assert_cli_call(
+        run_workgraph(project, "viz", "shared_settings", "--mermaid"),
+        0,
+        """\
+flowchart TD
+    design([design])
+    design -->|done| implement
+    implement -->|done| spec-review
+    spec-review -->|pass| validate-spec-review
+    spec-review -->|fail| END
+    spec-review -->|stale| END
+    validate-spec-review -->|pass| test-review
+    validate-spec-review -->|fail| spec-review
+    test-review -->|pass| validate-test-review
+    test-review -->|fail| END
+    test-review -->|stale| END
+    validate-test-review -->|pass| END
+    validate-test-review -->|fail| test-review
+""",
+    )
+    assert_cli_call(
+        run_workgraph(project, "run", "shared_settings", "issue #9"),
+        0,
+        """\
+design: done
+implement: done
+spec-review: pass
+validate-spec-review: pass
+test-review: pass
+validate-test-review: pass
+END · spent Ns
+""",
+    )
+    assert_cli_call(
+        run_workgraph(project, "show-journal"),
+        0,
+        """\
+<time>  run: shared_settings "issue #9"
+<time>  design#1: started
+<time>  design#1: done → implement  Ns  $0.00
+<time>  implement#1: started
+<time>  implement#1: done → spec-review  Ns  $0.00
+<time>  spec-review#1: started
+<time>  spec-review#1: pass → validate-spec-review  Ns  $0.00
+<time>  validate-spec-review#1: started
+<time>  validate-spec-review#1: pass → test-review  Ns
+<time>  test-review#1: started
+<time>  test-review#1: pass → validate-test-review  Ns  $0.00
+<time>  validate-test-review#1: started
+<time>  validate-test-review#1: pass → END  Ns
+<time>  END · spent Ns
+""",
+    )
+    for reviewer, findings, target in (
+        ("spec-review", "Spec findings.", "test-review"),
+        ("test-review", "Test findings.", "END"),
+    ):
+        assert_cli_call(
+            run_workgraph(project, "show-node", f"validate-{reviewer}"),
+            0,
+            f"""\
+validate-{reviewer}#1
+started  <time>
+ended    <time>  Ns
+cost     $0.00  spent $0.00
+
+── input ──
+issue #9
+
+Script:
+{project}/.workgraph/scripts/validate-review.py
+
+Store design:
+Design.
+
+Store {reviewer}:
+{findings}
+
+Handoff from {reviewer}:
+{findings}
+
+── stdout ──
+design: Design.
+{reviewer}: {findings}
+
+── stderr ──
+(empty)
+
+── outcome ──
+pass → {target}
+
+── handoff ──
+(none)
+
+""",
+        )
+    _, _, spec_review_argv, test_review_argv = read_spawn_argv(project)
+    review_arguments = [
+        "--permission-mode",
+        "dontAsk",
+        "--allowedTools",
+        "Bash, Read, Glob, Grep",
+    ]
+    assert find_flag_value(spec_review_argv, "--agent") == "spec-review"
+    assert spec_review_argv[-4:] == review_arguments
+    assert find_flag_value(test_review_argv, "--agent") == "test-review"
+    assert test_review_argv[-4:] == review_arguments
+    slot_blocks = "Store design:\nDesign.\n\nStore reply:\nReply."
+    assert read_spawn_prompts(project)[2:] == [
+        f"issue #9\n\n{slot_blocks}\n\nHandoff from implement:\nReply.",
+        f"issue #9\n\n{slot_blocks}\n\nHandoff from spec-review:\nSpec findings.",
+    ]
+    state = read_project_state()
+    assert state["store"] == {
+        "design": "Design.",
+        "reply": "Reply.",
+        "spec-review": "Spec findings.",
+        "test-review": "Test findings.",
+    }
+    assert state["sessions"] == {
+        "design": "design-1",
+        "implement": "implement-1",
+        "spec-review": "spec-review-1",
+        "test-review": "test-review-1",
+    }
+    assert state["visits"] == {
+        "design": 1,
+        "implement": 1,
+        "spec-review": 1,
+        "validate-spec-review": 1,
+        "test-review": 1,
+        "validate-test-review": 1,
+    }
 
 
 def test_an_interrupt_cuts_the_node_run_and_a_resume_ends_the_run(project: Path) -> None:
