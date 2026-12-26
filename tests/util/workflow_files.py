@@ -158,3 +158,16 @@ def write_rework_project(project: Path) -> None:
     """Write the workflow whose single agent node loops back into itself."""
     write_workflow(project, "rework")
     write_agent(project, "planner", PLANNER_DEFINITION)
+
+
+def write_sleeping_fan_out_project(project: Path) -> list[Path]:
+    """Write the fan-out whose two commands write their PID file and sleep, and return the PID files."""
+    write_workflow(
+        project,
+        "sleeps",
+        {
+            "nodes.slow.command": "sh -c 'echo $$ > slow.part; mv slow.part slow.pid; sleep 60'",
+            "nodes.slower.command": "sh -c 'echo $$ > slower.part; mv slower.part slower.pid; sleep 60'",
+        },
+    )
+    return [project / "slow.pid", project / "slower.pid"]

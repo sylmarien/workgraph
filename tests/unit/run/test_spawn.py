@@ -13,7 +13,7 @@ import socket
 import subprocess
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, cast
 
@@ -81,6 +81,7 @@ from tests.util.workflow_files import (
     write_and_load_workflow,
     write_rework_project,
     write_script,
+    write_sleeping_fan_out_project,
     write_user_configuration,
     write_workflow,
 )
@@ -176,22 +177,6 @@ def read_script_run(directory: Path) -> dict[str, Any]:
 def list_file_names(directory: Path) -> list[str]:
     """Return the sorted names of the entries of the directory."""
     return sorted(path.name for path in directory.iterdir())
-
-
-def kill_process_groups(pid_files: list[Path]) -> None:
-    """Send SIGKILL to the process group that each existing PID file names."""
-    for pid_file in pid_files:
-        if pid_file.exists():
-            with contextlib.suppress(ProcessLookupError):
-                os.killpg(int(pid_file.read_text()), signal.SIGKILL)
-
-
-@pytest.fixture
-def pid_files_to_kill() -> Iterator[list[Path]]:
-    """Return a list of PID files; at teardown, kill the process group that each one names."""
-    pid_files: list[Path] = []
-    yield pid_files
-    kill_process_groups(pid_files)
 
 
 def read_fifo_when_process_group_ends(pid_file: Path, fifo_path: Path) -> None:
@@ -301,11 +286,9 @@ def interrupt_the_start_of_a_thread(
 
 
 @pytest.fixture
-def default_sigterm_handler() -> Iterator[None]:
+def default_sigterm_handler() -> None:
     """Make a real SIGTERM raise KeyboardInterrupt during the test."""
-    previous_handler = signal.signal(signal.SIGTERM, signal.default_int_handler)
-    yield
-    signal.signal(signal.SIGTERM, previous_handler)
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
 
 
 def load_command_workflow(project: Path, command: str, access: list[str]) -> WorkflowDefinition:
@@ -2463,15 +2446,7 @@ def test_an_interrupted_pi_node_run_counts_no_cost(
 def test_an_interrupt_cancels_every_fanned_out_spawn(
     project: Path, capsys: pytest.CaptureFixture[str], pid_files_to_kill: list[Path]
 ) -> None:
-    write_workflow(
-        project,
-        "sleeps",
-        {
-            "nodes.slow.command": "sh -c 'echo $$ > slow.part; mv slow.part slow.pid; sleep 60'",
-            "nodes.slower.command": "sh -c 'echo $$ > slower.part; mv slower.part slower.pid; sleep 60'",
-        },
-    )
-    pid_files = [project / "slow.pid", project / "slower.pid"]
+    pid_files = write_sleeping_fan_out_project(project)
     workflow = load_workflow("sleeps", Path())
     send_signal_when_every_file_exists(pid_files, signal.SIGINT)
     pid_files_to_kill.extend(pid_files)

@@ -1,14 +1,17 @@
 """The functional scenarios of the CLI boundary.
 
-Each test runs one scenario of #554, #608, #713, #744, #745, #746, #748, or #755 through the
-`workgraph` executable, one subprocess per CLI call.
+Each test runs one scenario of #554, #608, #713, #744, #745, #746, #748, #755, or #767 through
+the `workgraph` executable, one subprocess per CLI call.
 """
 
 import os
 import re
 import signal
 import subprocess
+import time
 from pathlib import Path
+
+import pytest
 
 from tests.util.git_repositories import init_repository
 from tests.util.harness_output import (
@@ -27,6 +30,8 @@ from tests.util.harness_output import (
 from tests.util.podman import (
     AGENT_CONTAINER_ACCESS,
     PODMAN_IMAGE,
+    install_podman_that_interrupts_the_process_group_of_its_parent,
+    is_container_running,
     list_run_containers,
     set_up_agent_container_mounts,
 )
@@ -1518,6 +1523,34 @@ END · spent Ns
     assert_cli_call(run_workgraph(project, "status"), 0, "END · spent Ns\n")
 
 
+def test_run_exits_130_under_repeated_sigint_and_a_resume_ends_the_run(project: Path) -> None:
+    """#767: SIGINT every 1 ms until the exit interrupts `wait#1`, and the resume reaches `END`."""
+    write_workflow(project, "interruptible")
+
+    started_run = start_workgraph(project, "run", "interruptible", "issue #9")
+    poll_until((project / "wait-started").exists)
+    while started_run.poll() is None:
+        started_run.send_signal(signal.SIGINT)
+        time.sleep(0.001)
+    assert_cli_call(finish_started_call(started_run, ""), 130, "interrupted at wait · spent Ns\n")
+    assert_cli_call(
+        run_workgraph(project, "status"),
+        0,
+        """\
+interrupted at wait · spent Ns
+spent time: N s
+""",
+    )
+    assert_cli_call(
+        run_workgraph(project, "resume"),
+        0,
+        """\
+wait: pass
+END · spent Ns
+""",
+    )
+
+
 def test_a_resume_refuses_a_workflow_file_without_the_stopped_node_and_enters_the_node_after_its_restore(
     project: Path,
 ) -> None:
@@ -1727,6 +1760,35 @@ done → check
         0,
         """\
 interrupted at plan · spent Ns
+spent time: N s
+""",
+    )
+    assert list_run_containers(project) == []
+
+
+def test_run_in_podman_removes_the_container_when_a_second_sigint_reaches_its_process_group_during_podman_rm(  # noqa: E501
+    project: Path,
+    home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    remove_project_containers: None,
+) -> None:
+    """#767: A second SIGINT to the process group of workgraph during `podman rm` leaves no container."""
+    write_user_configuration(home, "podman")
+    write_workflow(project, "command_with_access", {"nodes.check.command": "sleep 60"})
+    install_podman_that_interrupts_the_process_group_of_its_parent(tmp_path, monkeypatch, "rm")
+
+    started_run = start_workgraph(
+        project, "run", "command_with_access", "issue #9", start_new_session=True
+    )
+    poll_until(lambda: any(map(is_container_running, list_run_containers(project))))
+    os.killpg(started_run.pid, signal.SIGINT)
+    assert_cli_call(finish_started_call(started_run, ""), 130, "interrupted at check · spent Ns\n")
+    assert_cli_call(
+        run_workgraph(project, "status"),
+        0,
+        """\
+interrupted at check · spent Ns
 spent time: N s
 """,
     )

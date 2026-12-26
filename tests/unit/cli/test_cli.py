@@ -1,6 +1,7 @@
 """Unit tests of the command-line entry point."""
 
 import contextlib
+import json
 import os
 import signal
 from collections.abc import Callable
@@ -30,7 +31,12 @@ from tests.util.journal_events import (
 )
 from tests.util.paths import LOCK_FILE, RUN_STATE_DIR, STATE_FILE
 from tests.util.podman import install_failing_podman
-from tests.util.processes import mask_durations
+from tests.util.processes import (
+    mask_durations,
+    read_masked_output,
+    send_signal_when_every_file_exists,
+    wait_until_process_group_ends,
+)
 from tests.util.recorded_journals import (
     AT_CHECKS_2_EVENTS,
     CHECKS_2_ENDED_EVENTS,
@@ -62,6 +68,7 @@ from tests.util.terminal import PseudoTerminal, replay_terminal_lines, run_on_pt
 from tests.util.workflow_files import (
     PASS_AND_FAIL_OUTCOME_ENTRIES,
     remove_agent,
+    write_sleeping_fan_out_project,
     write_user_configuration,
     write_workflow,
     write_workflow_text,
@@ -2240,40 +2247,39 @@ def test_remove_run_records_reads_the_configuration_files_of_the_directory_flag_
     assert list_run_records(home_records_directory) == [home_run_record]
 
 
-def test_an_ignored_sigint_still_interrupts(
-    project: Path, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize(
+    "ignored_signal",
+    [pytest.param(signal.SIGINT, id="sigint"), pytest.param(signal.SIGTERM, id="sigterm")],
+)
+def test_an_ignored_sigint_or_sigterm_still_interrupts(
+    project: Path, capsys: pytest.CaptureFixture[str], ignored_signal: signal.Signals
 ) -> None:
-    previous_handler = signal.signal(signal.SIGINT, signal.SIG_IGN)
-    try:
-        exit_code = main(["status"])
-        handler_after_the_call = signal.getsignal(signal.SIGINT)
-    finally:
-        signal.signal(signal.SIGINT, previous_handler)
+    signal.signal(ignored_signal, signal.SIG_IGN)
+
+    exit_code = main(["status"])
 
     assert exit_code == 1
     captured = capsys.readouterr()
     assert captured.out == ""
     assert captured.err == "no run in .\n"
-    assert handler_after_the_call is signal.default_int_handler
+    with pytest.raises(KeyboardInterrupt):
+        signal.raise_signal(ignored_signal)
 
 
 def test_an_ignored_sighup_stays_ignored(project: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    previous_handler = signal.signal(signal.SIGHUP, signal.SIG_IGN)
-    try:
-        exit_code = main(["status"])
-        handler_after_the_call = signal.getsignal(signal.SIGHUP)
-    finally:
-        signal.signal(signal.SIGHUP, previous_handler)
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)
+
+    exit_code = main(["status"])
 
     assert exit_code == 1
     captured = capsys.readouterr()
     assert captured.out == ""
     assert captured.err == "no run in .\n"
-    assert handler_after_the_call is signal.SIG_IGN
+    assert signal.getsignal(signal.SIGHUP) is signal.SIG_IGN
 
 
 @pytest.mark.parametrize("signal_name", ["INT", "TERM", "HUP"])
-def test_a_signal_interrupts_the_run_and_releases_the_lock(
+def test_a_signal_interrupts_the_run_releases_the_lock_and_leaves_the_signals_ignored(
     project: Path, capsys: pytest.CaptureFixture[str], signal_name: str
 ) -> None:
     write_workflow(
@@ -2281,14 +2287,129 @@ def test_a_signal_interrupts_the_run_and_releases_the_lock(
         "minimal",
         {"nodes.check.command": f"sh -c 'kill -{signal_name} $PPID; sleep 10'"},
     )
-    previous_handler = signal.signal(signal.SIGHUP, signal.SIG_DFL)
-    try:
-        exit_code = main(["run", "minimal", "input"])
-    finally:
-        signal.signal(signal.SIGHUP, previous_handler)
+    signal.signal(signal.SIGHUP, signal.SIG_DFL)
+
+    exit_code = main(["run", "minimal", "input"])
 
     assert exit_code == 130
     captured = capsys.readouterr()
     assert mask_durations(captured.out) == "interrupted at check · spent Ns\n"
     assert captured.err == ""
     assert not is_run_lock_held(project)
+    for signal_number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        assert signal.getsignal(signal_number) is signal.SIG_IGN
+
+
+def raise_signal_at_cancellation_point(
+    monkeypatch: pytest.MonkeyPatch, cancellation_point: str, signal_number: signal.Signals
+) -> list[signal.Signals]:
+    """Raise the signal once at one point of the cancellation, and return the list of raised signals."""
+    raised_signals: list[signal.Signals] = []
+    send_signal_to_group = os.killpg
+    send_signal_through_pidfd = signal.pidfd_send_signal
+    replace_file = os.replace
+
+    def raise_once_at(reached_point: str) -> None:
+        if reached_point == cancellation_point and not raised_signals:
+            raised_signals.append(signal_number)
+            signal.raise_signal(signal_number)
+
+    def send_to_group_and_raise(group_id: int, sent_signal: int) -> None:
+        if sent_signal == signal.SIGSTOP:
+            raise_once_at("before_sigstop")
+        if sent_signal == signal.SIGKILL:
+            raise_once_at("before_sigkill")
+        send_signal_to_group(group_id, sent_signal)
+        if sent_signal == signal.SIGSTOP:
+            raise_once_at("after_sigstop")
+
+    def raise_and_send_through_pidfd(pidfd: int, sent_signal: int) -> None:
+        raise_once_at("before_descendant_sigkill")
+        send_signal_through_pidfd(pidfd, sent_signal)
+
+    def raise_and_replace_file(source_path: str, target_path: Path) -> None:
+        if json.loads(Path(source_path).read_text()).get("stopped") == "interrupted":
+            raise_once_at("before_the_stop_is_recorded")
+        replace_file(source_path, target_path)
+
+    monkeypatch.setattr(os, "killpg", send_to_group_and_raise)
+    monkeypatch.setattr(signal, "pidfd_send_signal", raise_and_send_through_pidfd)
+    monkeypatch.setattr(os, "replace", raise_and_replace_file)
+    return raised_signals
+
+
+@pytest.mark.parametrize(
+    ("cancellation_point", "second_signal"),
+    [
+        pytest.param("before_sigstop", signal.SIGINT, id="sigint_before_sigstop"),
+        pytest.param("after_sigstop", signal.SIGINT, id="sigint_after_sigstop"),
+        pytest.param("before_sigkill", signal.SIGINT, id="sigint_before_sigkill"),
+        pytest.param(
+            "before_descendant_sigkill", signal.SIGINT, id="sigint_before_descendant_sigkill"
+        ),
+        pytest.param(
+            "before_the_stop_is_recorded", signal.SIGINT, id="sigint_before_the_stop_is_recorded"
+        ),
+        pytest.param("after_sigstop", signal.SIGTERM, id="sigterm_after_sigstop"),
+        pytest.param("after_sigstop", signal.SIGHUP, id="sighup_after_sigstop"),
+    ],
+)
+def test_run_completes_the_cancellation_when_a_second_signal_arrives(
+    project: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    pid_files_to_kill: list[Path],
+    cancellation_point: str,
+    second_signal: signal.Signals,
+) -> None:
+    write_workflow(
+        project,
+        "minimal",
+        {
+            "nodes.check.command": (
+                "sh -c 'setsid sh -c \"echo \\$\\$ > child.part; mv child.part child.pid;"
+                ' exec sleep 60" & while [ ! -f child.pid ]; do sleep 0.01; done;'
+                " echo $$ > spawn.pid; kill -INT $PPID; wait'"
+            )
+        },
+    )
+    pid_files = [project / "spawn.pid", project / "child.pid"]
+    pid_files_to_kill.extend(pid_files)
+    signal.signal(signal.SIGHUP, signal.SIG_DFL)
+    raised_signals = raise_signal_at_cancellation_point(
+        monkeypatch, cancellation_point, second_signal
+    )
+
+    exit_code = main(["run", "minimal", "input"])
+
+    assert exit_code == 130
+    assert read_masked_output(capsys) == ("interrupted at check · spent Ns\n", "")
+    assert read_project_state()["stopped"] == "interrupted"
+    assert not is_run_lock_held(project)
+    assert raised_signals == [second_signal]
+    for pid_file in pid_files:
+        wait_until_process_group_ends(int(pid_file.read_text()))
+
+
+def test_run_ends_every_fanned_out_spawn_when_a_second_sigint_arrives_during_the_first_cancellation(
+    project: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    pid_files_to_kill: list[Path],
+) -> None:
+    pid_files = write_sleeping_fan_out_project(project)
+    pid_files_to_kill.extend(pid_files)
+    raised_signals = raise_signal_at_cancellation_point(
+        monkeypatch, "before_sigkill", signal.SIGINT
+    )
+    send_signal_when_every_file_exists(pid_files, signal.SIGINT)
+
+    exit_code = main(["run", "sleeps", "input"])
+
+    assert exit_code == 130
+    assert read_masked_output(capsys) == ("interrupted at checks · spent Ns\n", "")
+    assert read_project_state()["stopped"] == "interrupted"
+    assert not is_run_lock_held(project)
+    assert raised_signals == [signal.SIGINT]
+    for pid_file in pid_files:
+        wait_until_process_group_ends(int(pid_file.read_text()))

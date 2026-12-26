@@ -8,6 +8,7 @@ import sys
 from collections.abc import Callable, Iterable
 from importlib.metadata import version
 from pathlib import Path
+from types import FrameType
 
 from rich.cells import cell_len
 from rich.console import Console, Group
@@ -72,10 +73,18 @@ def main(argv: list[str] | None = None) -> int:
     # A harness that stops a background command sends SIGTERM and a closed terminal sends SIGHUP;
     # both end the run as Ctrl+C does. A background shell ignores SIGINT, so main sets it too.
     # A SIGHUP that nohup ignores stays ignored.
-    signal.signal(signal.SIGINT, signal.default_int_handler)
-    signal.signal(signal.SIGTERM, signal.default_int_handler)
+    has_signal_arrived = False
+
+    def interrupt_at_first_signal(_signal_number: int, _frame: FrameType | None) -> None:
+        nonlocal has_signal_arrived
+        if not has_signal_arrived:
+            has_signal_arrived = True
+            raise KeyboardInterrupt
+
+    signal.signal(signal.SIGINT, interrupt_at_first_signal)
+    signal.signal(signal.SIGTERM, interrupt_at_first_signal)
     if signal.getsignal(signal.SIGHUP) is not signal.SIG_IGN:
-        signal.signal(signal.SIGHUP, signal.default_int_handler)
+        signal.signal(signal.SIGHUP, interrupt_at_first_signal)
     parser = _build_parser()
     args = parser.parse_args(argv)
     match args.command:
@@ -495,6 +504,9 @@ def _report_exit_code(command_action: Callable[[], bool | None]) -> int:
         print(error, file=sys.stderr)
         return 5
     except KeyboardInterrupt:
+        # Ignore each further signal, also while Python shuts down.
+        for signal_number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            signal.signal(signal_number, signal.SIG_IGN)
         return 130
     return 1 if succeeded is False else 0
 

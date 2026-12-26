@@ -213,6 +213,38 @@ def install_podman_with_info_output(
     )
 
 
+def install_podman_that_records_its_process_group(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, recorded_subcommand: str
+) -> Path:
+    """Put a podman on PATH that records its process group for the subcommand, then runs the real one.
+
+    Return the file that receives the process group ID.
+    """
+    process_group_file = tmp_path / "podman-process-group"
+    _install_podman_stand_in(
+        tmp_path / "process-group-podman",
+        monkeypatch,
+        recorded_subcommand,
+        f"cut -d ' ' -f 5 /proc/$$/stat > {shlex.quote(str(process_group_file))}",
+    )
+    return process_group_file
+
+
+def install_podman_that_interrupts_the_process_group_of_its_parent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, interrupting_subcommand: str
+) -> None:
+    """Put a podman on PATH that sends SIGINT to a process group for the subcommand, then runs podman.
+
+    The ID of the group is the PID of the parent, so the parent must lead its process group.
+    """
+    _install_podman_stand_in(
+        tmp_path / "interrupting-podman",
+        monkeypatch,
+        interrupting_subcommand,
+        'kill -INT "-$PPID"',
+    )
+
+
 def set_default_seccomp_profile(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, profile_path: Path
 ) -> None:

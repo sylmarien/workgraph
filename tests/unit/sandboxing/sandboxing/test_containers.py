@@ -23,6 +23,7 @@ from tests.util.podman import (
     VARIABLE_ENTRY_WITH_A_LITERAL_AND_A_RENAMED_HOST_VARIABLE,
     inspect_run_container,
     install_failing_podman,
+    install_podman_that_records_its_process_group,
     is_container_running,
     list_run_containers,
     parse_environment,
@@ -113,11 +114,15 @@ def test_remove_leftover_containers_fails_at_the_first_podman_rm_that_fails(
     assert all(is_container_running(container_name) for container_name in container_names)
 
 
-def test_remove_container_removes_a_running_container(project: Path) -> None:
+def test_remove_container_runs_podman_outside_the_process_group_of_workgraph(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     container_name = start_labelled_container(os.path.realpath(project))
+    process_group_file = install_podman_that_records_its_process_group(tmp_path, monkeypatch, "rm")
 
     remove_container(container_name, None)
 
+    assert int(process_group_file.read_text()) != os.getpgrp()
     container_exists = subprocess.run(["podman", "container", "exists", container_name])
     assert container_exists.returncode == 1
 
