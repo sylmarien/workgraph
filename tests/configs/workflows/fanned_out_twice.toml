@@ -2,7 +2,10 @@ start = "checks"
 
 [nodes.checks]
 map = ["lint", "typecheck"]
-resolve = "all"
+outcomes = [
+  { name = "pass", all = "pass", tone = "success" },
+  { name = "fail", tone = "failure" },
+]
 
 [nodes.checks.transitions]
 pass = "END"
@@ -24,7 +27,10 @@ outcomes = [
 
 [nodes.rechecks]
 map = ["lint"]
-resolve = "any"
+outcomes = [
+  { name = "pass", any = "pass", tone = "success" },
+  { name = "fail", tone = "failure" },
+]
 
 [nodes.rechecks.transitions]
 pass = "END"

@@ -1,5 +1,6 @@
 """Unit tests of visit budgets, time budgets, and cost budgets."""
 
+import json
 import os
 import select
 import signal
@@ -12,6 +13,7 @@ import pytest
 
 from tests.util.harness_output import (
     build_outcome_response,
+    queue_agent_responses,
     queue_responses,
     read_spawn_prompts,
     set_up_cost_run,
@@ -25,7 +27,9 @@ from tests.util.processes import (
 from tests.util.run_records import (
     ANY_SPENT_SECONDS,
     AtLeastSeconds,
+    build_command_handoff,
     find_event,
+    find_event_index,
     list_run_records,
     read_node_run_file,
     read_project_journal,
@@ -33,6 +37,7 @@ from tests.util.run_records import (
     read_run_state_and_run_records_bytes,
 )
 from tests.util.workflow_files import (
+    MAP_PASS_AND_FAIL_OUTCOME_ENTRIES,
     PLANNER_DEFINITION,
     write_agent,
     write_and_load_workflow,
@@ -365,7 +370,7 @@ def test_a_resume_keeps_the_current_values_adds_a_newly_declared_value_and_drops
         {
             "nodes.checks": {
                 "map": ["lint"],
-                "resolve": "all",
+                "outcomes": MAP_PASS_AND_FAIL_OUTCOME_ENTRIES,
                 "budget": {"visits": 7},
                 "transitions": {"pass": "END", "fail": "END"},
             }
@@ -951,31 +956,81 @@ def test_an_interrupt_during_the_sigint_wait_at_the_hard_limit_cuts_the_node_run
                 os.killpg(int(spawn_pid_file.read_text()), signal.SIGKILL)
 
 
-def test_a_map_node_run_whose_fanned_out_node_run_the_hard_limit_killed_gives_the_budget_stop_at_its_end(
-    project: Path, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize(
+    ("overrides", "slower_line"),
+    [
+        pytest.param({}, "checks/slower: pass", id="the-other-branch-passes"),
+        pytest.param(
+            {
+                "nodes.slower.command": "workgraph-no-such-cmd",
+                "nodes.checks.outcomes": [
+                    {"name": "broken", "any": "FAILURE"},
+                    {"name": "pass", "all": "pass"},
+                    {"name": "fail"},
+                ],
+                "nodes.checks.transitions": {"broken": "END", "pass": "END", "fail": "END"},
+            },
+            "checks/slower: failure",
+            id="the-other-branch-fails",
+        ),
+    ],
+)
+def test_a_hard_limit_kill_in_a_fan_out_gives_the_budget_stop_at_the_map_node_once_every_branch_has_ended(
+    project: Path,
+    capsys: pytest.CaptureFixture[str],
+    overrides: dict[str, object],
+    slower_line: str,
 ) -> None:
-    workflow = write_and_load_workflow(project, "sleeps_hard_limit")
+    workflow = write_and_load_workflow(project, "sleeps_hard_limit", overrides)
     with pytest.raises(BudgetStop) as error_info:
         run_workflow("sleeps_hard_limit", workflow, "input", project)
-    assert str(error_info.value) == "node 'checks': budget.time_hard of 0.5 s reached"
-    assert sorted(mask_durations(capsys.readouterr().out).splitlines()) == [
-        "budget at checks · spent Ns",
-        "checks/slow: failure",
-        "checks/slower: pass",
-        "checks: budget",
-        "checks: fail",
-    ]
-    assert find_event(project, "slow#1", "end")["failure"] == (
-        "node 'slow': budget.time_hard of 0.5 s reached"
-    )
+    message = "node 'checks': budget.time_hard of 0.5 s reached"
+    assert str(error_info.value) == message
+    output_lines = mask_durations(capsys.readouterr().out).splitlines()
+    assert sorted(output_lines[:2]) == ["checks/slow: failure", slower_line]
+    assert output_lines[2:] == ["checks: failure", "checks: budget", "budget at checks · spent Ns"]
+    journal = read_project_journal()
+    checks_end_index = find_event_index(journal, "checks#1", "end")
+    for fanned_out_run_name in ("slow#1", "slower#1"):
+        assert find_event_index(journal, fanned_out_run_name, "end") < checks_end_index
+    assert journal[checks_end_index]["failure"] == message
+    assert "outcome" not in journal[checks_end_index]
     state = read_project_state()
     assert (state["node"], state["stopped"], state["reached_budget"]) == (
         "checks",
         "budget",
         "budget.time_hard",
     )
-    assert state["visits"] == {"checks": 1}
+    assert state["visits"] == {}
     assert state["spent_time"] == AtLeastSeconds(0.5)
+
+
+def test_a_hard_limit_kill_in_a_fan_out_counts_the_cost_of_every_fanned_out_node_run(
+    project: Path, fake_claude: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    workflow = write_and_load_workflow(
+        project, "hard_budget_fan", {"budget.transitions": None, "nodes.wait": None}
+    )
+    queue_agent_responses(
+        project, "reviewer", json.dumps({"type": "result", "total_cost_usd": 0.5}) + "\tSLEEP10"
+    )
+    queue_agent_responses(project, "tester", build_outcome_response("pass", cost=0.25))
+    with pytest.raises(BudgetStop) as error_info:
+        run_workflow("hard_budget_fan", workflow, "input", project)
+    assert str(error_info.value) == "node 'checks': budget.time_hard of 2.5 s reached"
+    output_lines = mask_durations(capsys.readouterr().out).splitlines()
+    assert output_lines[0] == "first: fail"
+    assert sorted(output_lines[1:3]) == ["checks/review: failure", "checks/test: pass"]
+    assert output_lines[3:] == [
+        "checks: failure",
+        "checks: budget",
+        "budget at checks · spent Ns · $0.75",
+    ]
+    assert find_event(project, "checks#1", "end")["cost"] == 0.75
+    state = read_project_state()
+    assert state["spent_cost"] == 0.75
+    assert state["handoff"] == ["first", build_command_handoff("false", 1, "fail", "first#1")]
+    assert state["visits"] == {"first": 1}
 
 
 def test_an_interrupt_during_the_sigint_wait_at_the_hard_limit_cuts_every_fanned_out_node_run(

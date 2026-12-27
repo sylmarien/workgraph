@@ -5,7 +5,10 @@ time_hard = 0.5
 
 [nodes.checks]
 map = ["slow", "slower"]
-resolve = "all"
+outcomes = [
+  { name = "pass", all = "pass", tone = "success" },
+  { name = "fail", tone = "failure" },
+]
 
 [nodes.checks.transitions]
 pass = "END"

@@ -48,7 +48,8 @@ the permissions of their agent nodes in argument lists:
   `Bash, Read, Edit, Write, Glob, Grep, Agent` for `implement`, and
   `Bash, Read, Glob, Grep` for the other agent nodes. The `summary` node adds
   `--tools` with an empty string and `--strict-mcp-config`, so its spawn has
-  `StructuredOutput` as its only tool.
+  `StructuredOutput` as its only tool. The four reviewers take their list from
+  `[shared.review]`.
 - `wg-eco-pi`, `wg-ds`, and `acceptance-run` set `arguments = ["--no-tools"]`
   in `[defaults.pi]`. In `wg-eco-pi` and `wg-ds`, each agent node except
   `summary` sets `arguments = ["--tools", "<tools>"]`: `<tools>` is
@@ -56,11 +57,13 @@ the permissions of their agent nodes in argument lists:
   `read,bash,grep,find,ls` for the other agent nodes. The `summary` node takes
   the list of the harness table and runs with no tools. In `acceptance-run`,
   the `verify` node sets `arguments = ["--tools", "bash"]`, and the other agent
-  nodes run with no tools.
+  nodes run with no tools. The four reviewers of `wg-eco-pi` and `wg-ds` take
+  their list from `[shared.review]`.
 - `wg-amp` sets `arguments = ["--no-ide"]` in `[defaults.amp]`, and no node
   sets `arguments`.
-- A node list replaces the list of the harness table, so each node list of `wg`
-  and `wg-eco` repeats the three arguments of the harness table.
+- A list of a node or of shared settings replaces the list of the harness
+  table, so each such list of `wg` and `wg-eco` repeats the three arguments of
+  the harness table.
 - No workflow sets `resume_arguments`, so a resumed spawn takes the same items
   as a fresh spawn.
 
@@ -92,8 +95,8 @@ evidence as a pull request comment headed `## Acceptance evidence`.
 The `review` node fans out to `spec-review`, `standards-review`,
 `overengineering-review`, and `test-review`. Each reviewer reads the slots
 `design` and `reply` and reports findings, suggestions, and observations. A
-finding or a suggestion with the status `new` or `outstanding` fails the
-review. A reviewer that reports `stale` also fails the review. The `implement` node writes the `reply` slot. The slot lists each
+reviewer reports `fail` for a finding or a suggestion with the status `new` or
+`outstanding`. The `implement` node writes the `reply` slot. The slot lists each
 finding and each suggestion that `implement` left, with its reason. A reviewer
 reports such an item `resolved` when the reason holds. The slot also holds the
 decisions of `implement`. A decision records a point that `implement` decided
@@ -101,6 +104,22 @@ itself, with its reason and what the human checks on the pull request. The
 `acceptance` node also reads the `reply` slot. The `pr` node lists each
 decision and each suggestion not taken with the reason of `implement` in the
 pull request body.
+
+The four reviewers take the [shared settings](#shared-settings) of
+`[shared.review]`, which holds `arguments`, `read`, `outcomes`, and `access`.
+Each reviewer sets its own `agent` and `store`, and `test-review` also sets its
+own `access`. In `wg-amp`, the table holds no `arguments`. In `wg-ds`, it also
+holds `effort = "max"`.
+
+The `review` node takes the first of these outcomes whose condition holds:
+
+- `stale`, when a reviewer reports `stale`.
+- `broken`, when the node run of a reviewer fails.
+- `pass`, when every reviewer reports `pass`. The run goes to `pr`.
+- `fail`, in every other case. The run goes to `review-loop`.
+
+`stale` and `broken` park the run at `ask-human`. A `resume` enters `review`
+again and runs the four reviews.
 
 The `review-loop` node runs after a `review` that ends with `fail`. It writes
 the output of `git rev-parse HEAD` to the file
@@ -110,8 +129,9 @@ When the file holds the current HEAD, `implement` made no commit since the
 review, and the run goes to `summary` and then to `pr`. Otherwise the run goes
 to `test`. `review-loop` declares a [visit budget](#visit-budget) of 3. Its
 third node run takes the budget transition to `summary`, which receives the
-handoff of `review`. One run enters `review` at most 3 times: the first entry
-and 2 entries after `review-loop`.
+handoff of `review`. The review loop enters `review` at most 3 times: the first
+entry and 2 entries after `review-loop`. Each `resume` after `ask-human` adds
+one entry.
 
 `validate-plan` and `validate-acceptance` declare a visit budget of 4, and
 `test` and `acceptance` a visit budget of 6. The `pass` transition of each of
@@ -179,7 +199,14 @@ A third node kind fans out:
 ```toml
 [nodes.checks]
 map = ["lint", "typecheck"]  # nodes declared in this workflow, run in parallel
-resolve = "all"              # pass iff every fanned-out node passes; "any": at least one
+outcomes = [                 # pass iff every branch gives pass, else fail
+  { name = "pass", all = "pass", tone = "success" },
+  { name = "fail", tone = "failure" },
+]
+
+[nodes.checks.transitions]
+pass = "END"
+fail = "implement"
 ```
 
 A fourth node kind parks the run for a human decision:
@@ -264,11 +291,11 @@ glyph and the color of the tone of its outcome. The `show-journal` event lines
 and `show-node` use the color (see [Commands](commands.md)).
 
 - An outcome entry without `tone` has the tone `neutral`.
-- The fixed outcomes and the default decisions have these tones. The map node
-  has `pass`, which is `success`, and `fail`, which is `failure`. A gate node
-  without `outcomes` has `accept`, which is `success`, and `reject`, which is
-  `attention`. An outcome entry of an agent node, a command node, or a gate node
-  named `pass`, `fail`, `accept`, or `reject` takes its own tone.
+- The default decisions have fixed tones. A gate node without `outcomes` has
+  `accept`, which is `success`, and `reject`, which is `attention`.
+- An outcome entry of an agent node, a command node, a map node, or a gate node
+  has its own tone, also when its name is `pass`, `fail`, `accept`, or
+  `reject`.
 - The outcome schema and the prompt of an agent node run list the outcome names
   only, in the order of the outcome entries. workgraph checks the reported
   outcome against the names. The message
@@ -318,7 +345,7 @@ outcomes = [
   process (see [Sandboxing](sandboxing.md#container)).
 - `tone` follows the rules of an agent node. An outcome entry without `tone`
   has the tone `neutral`.
-- `END` and `CONTINUE` cannot name an outcome of a command node.
+- `END`, `CONTINUE`, and `FAILURE` cannot name an outcome of a command node.
 
 In the example, `tier.py` exits with code 11, so the node run ends with `high`.
 Its handoff holds the header with `exit 11 -> high`, then the last 100 lines of
@@ -361,6 +388,38 @@ exit <code> -> <outcome>
 - An output file that holds zero bytes has no section. When both output files
   are empty, the text ends after the stderr path line.
 
+The `outcomes` of a map node is a non-empty list of outcome entries. A map node
+declares each outcome entry as a table that holds `name`, that may hold `tone`,
+and that holds a condition, except on the last outcome entry.
+
+```toml
+[nodes.review]
+map = ["spec-review", "standards-review", "overengineering-review", "test-review"]
+outcomes = [
+  { name = "stale", any = "stale", tone = "attention" },
+  { name = "broken", any = "FAILURE", tone = "attention" },
+  { name = "pass", all = "pass", tone = "success" },
+  { name = "fail", tone = "failure" },
+]
+```
+
+A branch is one fanned-out node of the map node, and it gives the map node the
+outcome of its node run.
+
+- A condition is exactly one of `any` and `all`. Its value is one name or a
+  non-empty list of names.
+- `any` holds when at least one branch gives one of the names. `all` holds when
+  every branch gives one of the names.
+- `FAILURE` stands for a branch that a failure ended.
+- The map node run ends with the first outcome entry whose condition holds,
+  else with the last one. A list of one outcome entry is valid.
+- A branch can give every outcome of its fanned-out node, and `FAILURE`. Some
+  branch can give each name of a condition. Each branch can give at least one
+  name of an `all` condition.
+
+In the example, the map node run ends with `stale` when a reviewer reports
+`stale`, also when another reviewer fails.
+
 The loader refuses the workflow with one of these messages, each after
 `<workflow>: node '<node>': `. `<n>` counts the outcome entries from 1.
 
@@ -369,6 +428,8 @@ The loader refuses the workflow with one of these messages, each after
   is neither a non-empty string nor a table
 - `a command node must declare a non-empty 'outcomes' list`, for a command node
   or a script node without `outcomes`
+- `a map node must declare a non-empty 'outcomes' list`, for a map node without
+  `outcomes`
 - `'outcomes': outcome entry <n>: unknown key '<key>'`
 - `'outcomes': outcome entry <n>: missing 'name'`
 - `'outcomes': outcome entry <n>: 'name' must be a non-empty string`
@@ -377,6 +438,8 @@ The loader refuses the workflow with one of these messages, each after
   name that an earlier outcome entry declares, in either form
 - `'<name>' is reserved and cannot name an outcome`, for the name of both forms
 - `'outcomes': outcome entry <n>: a command node declares each outcome entry as a table`,
+  for a string entry
+- `'outcomes': outcome entry <n>: a map node declares each outcome entry as a table`,
   for a string entry
 - `'outcomes': outcome entry <n>: missing 'exit'`
 - `'outcomes': outcome entry <n>: 'exit' must be an integer from 0 to 255, a non-empty list of integers from 0 to 255, or "catchall"`
@@ -387,12 +450,22 @@ The loader refuses the workflow with one of these messages, each after
 - `'outcomes': no outcome entry declares exit = "catchall"`
 - `'outcomes': outcome entry <n>: 'handoff' must be "output", "stdout", "stderr", "forward", or "none"`
 - `'outcomes': outcome entry <n>: an agent node cannot declare 'exit'`, and the
-  same message with `'handoff'` or `'feedback'`
-- `'outcomes': outcome entry <n>: a command node cannot declare 'feedback'`,
-  also for a script node
+  same message with `'handoff'`, `'feedback'`, `'any'`, or `'all'`
+- `'outcomes': outcome entry <n>: a command node cannot declare 'feedback'`, and
+  the same message with `'any'` or `'all'`, also for a script node
 - `'outcomes': outcome entry <n>: a gate node cannot declare 'exit'`, and the
-  same message with `'handoff'`
+  same message with `'handoff'`, `'any'`, or `'all'`
+- `'outcomes': outcome entry <n>: a map node cannot declare 'exit'`, and the
+  same message with `'handoff'` or `'feedback'`
 - `'outcomes': outcome entry <n>: 'feedback' must be a boolean`
+- `'outcomes': outcome entry <n>: '<any or all>' must be a non-empty string or a non-empty list of non-empty strings`
+- `'outcomes': outcome entry <n>: declare only one of 'any' and 'all'`
+- `'outcomes': outcome entry <n>: every outcome entry but the last holds 'any' or 'all'`
+- `'outcomes': outcome entry <n>: the last outcome entry holds no 'any' and no 'all'`
+- `'outcomes': outcome entry <n>: '<any or all>': no branch gives the outcome '<name>'`.
+  `<name>` is the first such name of the list.
+- `'outcomes': outcome entry <n>: 'all': the branch '<fanned-out node>' gives none of the names`.
+  `<fanned-out node>` is the first such branch in `map` order.
 - `missing a transition for outcome '<name>'`, for an outcome or a decision
   without a transition
 - `transition key '<key>' is not an outcome of the node`
@@ -570,7 +643,8 @@ transitions = { pass = "END", fail = "test-review" }
 - The loader checks the `outcomes` of a table by the rules of the kind that the
   table declares: an agent node with `agent`, else a command node with `command`
   or `script`. A table without `agent`, `command`, and `script` gets only the
-  checks that all kinds share.
+  checks that all kinds share. The check of a node that takes such a table
+  refuses `any` and `all`.
 - The loader looks for the agent definition and the script of a node only, never
   of a table.
 
@@ -1400,7 +1474,8 @@ handoff. `node` is the `CONTINUE` node.
 - After a hard limit kill, the `CONTINUE` node is the killed node, and its
   handoff is the handoff that the killed node run received. The node run of the
   `CONTINUE` node resumes the [agent session](#agent-sessions) of the killed
-  node run.
+  node run. After the kill of a fanned-out node run, the `CONTINUE` node is the
+  map node.
 - The target of the budget transition receives the same handoff.
 - The run state holds `continue` until the run follows a transition of the node
   run of that target, or of the outcome that `resume --outcome` gives for that
@@ -1537,8 +1612,13 @@ time_hard = 2700             # hard limit: kill the node run in progress
   run carries `failure` with the message
   `node '<node>': budget.time_hard of <n> s reached`, and the run takes the
   `time_hard` budget transition. Without one, the run gets the budget stop at the
-  killed node. A killed fanned-out node counts as not passing, and the map node
-  run goes on. The check at its end finds the hard limit reached.
+  killed node.
+- A hard limit kill of a fanned-out node run ends the map node run without an
+  outcome, once every branch has ended. The `end` event of the map node run
+  carries `failure` with the message of the map node. No condition reads a kill,
+  and a kill decides over a failure of another branch. The run takes the
+  `time_hard` budget transition, or gets the budget stop at the map node. Every
+  branch runs again when the run enters the map node.
 - Budget stop: the run stops with exit 5 and `stopped = "budget"`, and the run
   state holds `reached_budget`, the name of the reached budget. The run state
   names the node that the resume enters, with the handoff that this node was
@@ -1652,13 +1732,13 @@ Rules, all validated at load time:
   - a harness table, `[defaults.<harness>]`: `model`, `effort`, `arguments`,
     `resume_arguments`;
   - a node: `agent`, `command`, `script`, `map`, `gate`, `steer`, `use`,
-    `outcomes`, `store`, `read`, `transitions`, `budget`, `resolve`, `harness`,
-    `model`, `effort`, `arguments`, `resume_arguments`, `access`;
+    `outcomes`, `store`, `read`, `transitions`, `budget`, `harness`, `model`,
+    `effort`, `arguments`, `resume_arguments`, `access`;
   - a table of [shared settings](#shared-settings), `[shared.<name>]`: `agent`,
     `command`, `script`, `harness`, `model`, `effort`, `arguments`,
     `resume_arguments`, `outcomes`, `access`, `read`, `store`;
   - an [outcome entry](#outcome-entries-and-tones) table: `name`, `tone`,
-    `exit`, `handoff`, `feedback`;
+    `exit`, `handoff`, `feedback`, `any`, `all`;
   - `[nodes.<node>.budget]`: `visits`, `transitions`;
   - `[nodes.<node>.budget.transitions]`: `visits`;
   - a [transition entry](#transition-entries): `to`, `when`, `add`, `sub`,
@@ -1676,12 +1756,14 @@ Rules, all validated at load time:
 
   A node with the key `limits` fails with
   `<workflow>: node '<node>': 'limits': declare [nodes.<node>.budget] visits, and set = { <node>.visits = 0 } on the reset outcome`.
+  A node with the key `resolve` fails with
+  `<workflow>: node '<node>': 'resolve': declare 'outcomes' with the conditions 'any' and 'all'`.
 - Each field holds a value of one shape:
 
   | Field | Accepted value |
   | --- | --- |
   | `start`, `agent`, `command`, `script`, `gate`, `steer`, `use` | non-empty string |
-  | `description`, `resolve`, `harness`, `model`, `effort` | string |
+  | `description`, `harness`, `model`, `effort` | string |
   | `nodes`, `nodes.<node>`, `shared`, `shared.<name>`, `defaults`, `defaults.<harness>`, `nodes.<node>.budget`, `transitions`, `variables` | table |
   | `map` | non-empty list of distinct non-empty strings |
   | `outcomes` | non-empty list of non-empty strings and tables |
@@ -1690,6 +1772,7 @@ Rules, all validated at load time:
   | `exit` of an outcome entry | an integer from 0 to 255, a non-empty list of integers from 0 to 255, or `"catchall"` |
   | `handoff` of an outcome entry | `"output"`, `"stdout"`, `"stderr"`, `"forward"`, or `"none"` |
   | `feedback` of an outcome entry | boolean |
+  | `any` and `all` of an outcome entry | non-empty string, or a non-empty list of non-empty strings |
   | `store` | non-empty string of ASCII letters, digits, `_`, and `-` |
   | `read` | non-empty list of distinct non-empty strings of ASCII letters, digits, `_`, and `-` |
   | `access` | list of non-empty strings of ASCII letters, digits, `_`, and `-` |
@@ -1732,8 +1815,8 @@ Rules, all validated at load time:
   execute the script file of a script node.
 - An agent node declares a non-empty `outcomes` list of
   [outcome entries](#outcome-entries-and-tones), in the string form or the
-  table form, with no `exit`, no `handoff`, and no `feedback`. `harness` must
-  resolve from the node, its [shared settings](#shared-settings), or
+  table form, with no `exit`, `handoff`, `feedback`, `any`, or `all`. `harness`
+  must resolve from the node, its [shared settings](#shared-settings), or
   `[defaults]`, and it is `claude`, `codex`, `pi`, `copilot`, or `amp`. `model`
   and `effort` must each resolve from the node, its shared settings, or the
   harness table of its harness; the harness table of another harness does not
@@ -1741,29 +1824,30 @@ Rules, all validated at load time:
   `arguments`, and `resume_arguments`.
 - A command node declares a non-empty `outcomes` list of
   [outcome entries](#outcome-entries-and-tones), each with `exit` and none with
-  `feedback`. It declares no agent settings.
-- A map node has the fixed outcomes `pass` and `fail`, resolved with
-  `resolve` over the fanned-out nodes' outcomes. It declares no `use`, no
-  `outcomes`, no `store`, no `read`, no `access`, and no agent settings. One
-  fan-out counts as one visit to the map node.
-- A fanned-out node must have `pass` among its outcomes and declares no
-  `budget` and no `transitions`. The loader refuses the key `transitions` with
+  `feedback`, `any`, or `all`. It declares no agent settings.
+- A map node declares a non-empty `outcomes` list of
+  [outcome entries](#outcome-entries-and-tones) with conditions. It declares no
+  `use`, no `store`, no `read`, no `access`, and no agent settings. One fan-out
+  counts as one visit to the map node.
+- A fanned-out node may declare any outcomes, and the loader accepts an outcome
+  that no condition names. It declares no `budget` and no `transitions`. The
+  loader refuses the key `transitions` with
   `<workflow>: node '<node>': a fanned-out node cannot declare 'transitions'`.
   It cannot be the start node, a transition target, a map node, or fanned out
-  twice. An outcome other than `pass` counts as not passing. Its failure also
-  counts as not passing and never stops the run.
+  twice. A failure of its node run ends its branch, and the other branches go
+  on.
 - A map node's handoff holds one block per fanned-out node, in `map`
   order, separated by one blank line. A block opens with
   `<node>: <outcome>`. The node's handoff text follows on the next lines
-  when there is any. A failed node's block opens with
-  `<node>: failure`, and its body is the failure string. The successor sees
+  when there is any. A failed branch's block opens with
+  `<node>: FAILURE`, and its body is the failure string. The successor sees
   the map node as the handoff source. A map node never forwards the handoff
   it received. A handoff delivered to the map node is forwarded to every
   fanned-out node. A fanned-out agent node run and a fanned-out command node
   run receive the instruction as any other node run does.
 - A gate node may declare `outcomes`, its decisions, as
-  [outcome entries](#outcome-entries-and-tones) with no `exit` and no
-  `handoff`. `accept` and `reject` are the default decisions. `gate` is a
+  [outcome entries](#outcome-entries-and-tones) with no `exit`, `handoff`,
+  `any`, or `all`. `accept` and `reject` are the default decisions. `gate` is a
   non-empty question. It declares no `use`, `store`, `read`, `access`,
   `budget`, or agent settings, and cannot be fanned out. It may be the target of
   a budget transition.
@@ -1801,8 +1885,9 @@ Rules, all validated at load time:
 - Transitions are total on every node that no map node fans out: every outcome
   maps to a target or to a list of [transition entries](#transition-entries). A
   target is a node name, `END`, or [`CONTINUE`](#budget-transitions).
-- `END` and `CONTINUE` are reserved. `END` as a transition target completes the
-  run.
+- `END`, `CONTINUE`, and `FAILURE` are reserved, and none of them names a node
+  or an outcome. `END` as a transition target completes the run. `FAILURE` is
+  valid only in a condition of an outcome entry.
 - The loader refuses a target that names no node. It prints these messages for
   one such target, and the first two name a steer node as its replacement:
   - `<workflow>: node '<node>': transition target 'ESCALATE' does not exist; declare a steer node and target it`

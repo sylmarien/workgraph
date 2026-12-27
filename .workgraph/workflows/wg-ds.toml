@@ -190,9 +190,16 @@ fail = "acceptance"
 
 [nodes.review]
 map = ["spec-review", "standards-review", "overengineering-review", "test-review"]
-resolve = "all"
+outcomes = [
+  { name = "stale", any = "stale", tone = "attention" },
+  { name = "broken", any = "FAILURE", tone = "attention" },
+  { name = "pass", all = "pass", tone = "success" },
+  { name = "fail", tone = "failure" },
+]
 
 [nodes.review.transitions]
+stale = "ask-human"
+broken = "ask-human"
 pass = "pr"
 fail = "review-loop"
 
@@ -216,40 +223,32 @@ visits = "summary"
 pass = "implement"
 fail = "implement"
 
-[nodes.spec-review]
-agent = "spec-review"
+[shared.review]
 arguments = ["--tools", "read,bash,grep,find,ls"]
 effort = "max"
 read = ["design", "reply"]
-store = "spec-review"
 outcomes = ["pass", "fail", "stale"]
 access = ["system", "pi", "tree-ro", "git-ro", "github-read"]
+
+[nodes.spec-review]
+use = "review"
+agent = "spec-review"
+store = "spec-review"
 
 [nodes.standards-review]
+use = "review"
 agent = "standards-review"
-arguments = ["--tools", "read,bash,grep,find,ls"]
-effort = "max"
-read = ["design", "reply"]
 store = "standards-review"
-outcomes = ["pass", "fail", "stale"]
-access = ["system", "pi", "tree-ro", "git-ro", "github-read"]
 
 [nodes.overengineering-review]
+use = "review"
 agent = "overengineering-review"
-arguments = ["--tools", "read,bash,grep,find,ls"]
-effort = "max"
-read = ["design", "reply"]
 store = "overengineering-review"
-outcomes = ["pass", "fail", "stale"]
-access = ["system", "pi", "tree-ro", "git-ro", "github-read"]
 
 [nodes.test-review]
+use = "review"
 agent = "test-review"
-arguments = ["--tools", "read,bash,grep,find,ls"]
-effort = "max"
-read = ["design", "reply"]
 store = "test-review"
-outcomes = ["pass", "fail", "stale"]
 access = ["system", "pi", "tree-ro", "git-ro", "github-read", "uv", "podman"]
 
 [nodes.summary]

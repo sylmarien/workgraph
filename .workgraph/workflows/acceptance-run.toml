@@ -39,7 +39,10 @@ reject = "report"
 
 [nodes.fan]
 map = ["choose", "verify"]
-resolve = "all"
+outcomes = [
+  { name = "pass", all = "pass", tone = "success" },
+  { name = "fail", tone = "failure" },
+]
 
 [nodes.fan.transitions]
 pass = "END"

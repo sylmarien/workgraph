@@ -27,8 +27,16 @@ _Avoid_: Hook, checker
 A command node that declares a script in place of a command.
 
 **Map node**:
-A node that fans out to a fixed set of nodes, runs them in parallel, and resolves its own `pass`/`fail` outcome from theirs: `all` requires every fanned-out node to report `pass`, `any` requires at least one. An outcome of a fanned-out node other than `pass` counts as not passing, and so does its failure; a failure never stops the run.
+A node that runs its branches in parallel. It waits for all of them, then takes the first outcome entry whose condition holds, else the last one.
 _Avoid_: MapReduce node, parallel node
+
+**Branch**:
+One of the parallel parts of a map node: one agent node or command node that `map` lists. A branch gives the map node the outcome of its node run. A failure of the node run ends the branch without an outcome.
+_Avoid_: Lane, path, track
+
+**Fanned-out node**:
+The node of a branch.
+_Avoid_: Child node, mapped node
 
 **Gate node**:
 A node that parks the run and waits for a human decision. It declares its decisions as outcome entries, and `accept` and `reject` are the default.
@@ -327,7 +335,7 @@ The line that reports a run in progress: the node run in progress and its elapse
 _Avoid_: Progress bar, spinner, live line
 
 **Failure**:
-A node run ending without an outcome; the run stops, except when a budget transition follows a hard limit kill.
+A node run ending without an outcome. The failure of a fanned-out node run ends its branch, and the other branches go on, unless the hard limit killed the node run. Every other failure stops the run, except when a budget transition follows.
 _Avoid_: Crash
 
 **Resume**:
@@ -340,15 +348,19 @@ Opening the agent session of a stopped run in an interactive harness session tha
 The resume that follows a take-over.
 
 **Outcome**:
-One value from a node's closed set of possible results. An agent node declares its outcomes as outcome entries: a name, or a table with a name and a tone. A command node declares each outcome entry as a table with a name and an `exit`, and optionally a tone and a `handoff`. A gate node declares outcome entries, each a name or a table with a name and optionally a tone and `feedback`, or has the default ones. A map node has fixed outcomes, and a steer node has none.
+One value from a node's closed set of possible results. A node declares its outcomes as outcome entries. A gate node that declares none has the default ones, and a steer node has no outcome.
 _Avoid_: Result, status, exit state
 
+**Outcome entry**:
+One item of the `outcomes` of a node: an outcome name, or a table with a name and optionally a tone. The table of a command node also has an `exit`, and optionally a `handoff`. The table of a gate node can have `feedback`. A command node and a map node declare every outcome entry as a table. An outcome entry of a map node has a condition, except the last one.
+_Avoid_: Rule
+
 **Tone**:
-The verdict of an outcome: `success`, `attention`, `failure`, or `neutral`. An outcome entry without a tone has `neutral`. The fixed outcomes of the map node, `pass` and `fail`, have `success` and `failure`. The default decisions of a gate node, `accept` and `reject`, have `success` and `attention`. An outcome entry of an agent node, a command node, or a gate node has its own tone, whatever its name. The journal records the tone of each outcome and decision, and the views draw a node run that ended with an outcome by its tone.
+The verdict of an outcome: `success`, `attention`, `failure`, or `neutral`. An outcome entry without a tone has `neutral`. The default decisions of a gate node, `accept` and `reject`, have `success` and `attention`. Every outcome entry has its own tone, whatever its name. The journal records the tone of each outcome and decision, and the views draw a node run that ended with an outcome by its tone.
 _Avoid_: Severity, level, status
 
 **Handoff**:
-Optional free text a node run reports alongside its outcome. workgraph delivers it to the node the taken transition targets, then discards it. A resume that gives the outcome of a node can give the handoff of that outcome. A command node writes no handoff. workgraph builds one from the node run output, as the `handoff` of the chosen outcome entry selects: `output` selects the header, the `stdout:` section, and the `stderr:` section, `stdout` and `stderr` select the header and one section, `forward` passes on the handoff that the node run received, unchanged, with its original source, and `none` passes on no handoff. The header holds the command, the line `exit <code> -> <outcome>`, and the absolute paths of the stdout file and the stderr file. A section holds the last 100 lines of its output file. A map node composes its handoff from one block per fanned-out node. The block of a fanned-out command node run with `forward` or `none` is its first line, `<node>: <outcome>`, alone. A gate node shows it to the human. A node with a slot also keeps the text of its passed handoff there. A command node receives the handoff in the file `WORKGRAPH_HANDOFF` names.
+Optional free text a node run reports alongside its outcome. workgraph delivers it to the node the taken transition targets, then discards it. A resume that gives the outcome of a node can give the handoff of that outcome. A command node writes no handoff. workgraph builds one from the node run output, as the `handoff` of the chosen outcome entry selects: `output` selects the header, the `stdout:` section, and the `stderr:` section, `stdout` and `stderr` select the header and one section, `forward` passes on the handoff that the node run received, unchanged, with its original source, and `none` passes on no handoff. The header holds the command, the line `exit <code> -> <outcome>`, and the absolute paths of the stdout file and the stderr file. A section holds the last 100 lines of its output file. A map node composes its handoff from one block per branch. The first line of a block is `<first node>: <outcome>`, or `<first node>: FAILURE` for a branch that a failure ended. The handoff that the last node run of the branch passes on follows, or the failure message. The block is its first line alone when that node run passes on no handoff, or when the branch only forwarded the handoff that the map node received. A gate node shows it to the human. A node with a slot also keeps the text of its passed handoff there. A command node receives the handoff in the file `WORKGRAPH_HANDOFF` names.
 _Avoid_: Payload, message, artifact
 
 **Store**:
@@ -370,11 +382,11 @@ One table of a transition list: a target, a condition on each but the last one, 
 _Avoid_: Branch, case, rule
 
 **Condition**:
-The `when` text of a transition entry: one comparison, or several comparisons joined by `and`. A comparison compares a visit count, the spent time, or the spent cost with a literal, a limit name, a visit budget, or a variable.
+The test that selects a transition entry or an outcome entry of a map node. In a transition entry, it is the `when` text: one comparison, or several comparisons joined by `and`. A comparison compares a visit count, the spent time, or the spent cost with a literal, a limit name, a visit budget, or a variable. In an outcome entry, it is `any` or `all` with one outcome name or a list of names. `any` holds when at least one branch gave one of the names, and `all` holds when every branch did. The name `FAILURE` stands for a branch that a failure ended.
 _Avoid_: Guard, predicate, expression
 
 **Reserved name**:
-`END` and `CONTINUE`. A reserved name cannot name a node or an outcome. A transition target of `END` marks workflow completion. A transition target of `CONTINUE` names the node that a budget transition routed the run away from, and only the target of a budget transition may name it.
+`END`, `CONTINUE`, and `FAILURE`. A reserved name cannot name a node or an outcome. A transition target of `END` marks workflow completion. `FAILURE` is valid only in the condition of an outcome entry. A transition target of `CONTINUE` names the node that a budget transition routed the run away from, and only the target of a budget transition may name it.
 
 **Visit count**:
 The number of node runs of a node that ended since the start of the run. A node run that fails or that is cut counts no visit, and a fanned-out node run counts none. A gate counts one visit for each decision, and a steer node counts one visit for each resume. A resume that gives the outcome of a node counts one visit of that node. A transition entry and a resume can change a visit count.
@@ -401,7 +413,7 @@ The spent time at which a run takes a budget transition, else gets the budget st
 _Avoid_: Warning threshold, grace limit
 
 **Hard limit**:
-The spent time at which workgraph kills the node run in progress: the current value of `budget.time_hard` in the run state. The killed node run counts no visit, and the kill takes the budget transition of the hard limit, else gives the budget stop. The hard limit kills no spawn of the node run of the target of a budget transition.
+The spent time at which workgraph kills every node run in progress: the current value of `budget.time_hard` in the run state. The killed node run counts no visit, and the kill takes the budget transition of the hard limit, else gives the budget stop. A kill in a branch ends the map node run without an outcome. The hard limit kills no spawn of the node run of the target of a budget transition.
 _Avoid_: Timeout, kill limit
 
 **Spent time**:

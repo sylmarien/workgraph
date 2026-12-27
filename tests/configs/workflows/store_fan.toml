@@ -17,7 +17,10 @@ done = "review"
 
 [nodes.review]
 map = ["critique", "audit", "probe"]
-resolve = "all"
+outcomes = [
+  { name = "pass", all = "pass", tone = "success" },
+  { name = "fail", tone = "failure" },
+]
 
 [nodes.review.transitions]
 pass = "summarize"

@@ -40,6 +40,7 @@ from tests.util.run_records import (
     read_run_state_and_run_records_bytes,
 )
 from tests.util.workflow_files import (
+    MAP_PASS_AND_FAIL_OUTCOME_ENTRIES,
     PASS_AND_FAIL_OUTCOME_ENTRIES,
     PLANNER_DEFINITION,
     write_agent,
@@ -511,7 +512,7 @@ COMMAND_NODE_AT_APPROVE = {
                 "nodes.check.transitions": None,
                 "nodes.approve": {
                     "map": ["check"],
-                    "resolve": "all",
+                    "outcomes": MAP_PASS_AND_FAIL_OUTCOME_ENTRIES,
                     "transitions": {"pass": "END", "fail": "END"},
                 },
             },

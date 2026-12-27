@@ -13,7 +13,6 @@ from workgraph.validation import (
     ASCII_NAME_SHAPE,
     EXCLUDE_SHAPE,
     GROUP_SHAPE,
-    HARNESS_COMMAND_SHAPE,
     HOME_SHAPE,
     HOSTS_SHAPE,
     INCLUDE_SHAPE,
@@ -27,6 +26,7 @@ from workgraph.validation import (
     RUN_MOUNT_SOURCES,
     SANDBOXING_SHAPE,
     SELINUX_SHAPE,
+    STRING_OR_STRING_LIST_SHAPE,
     VARIABLE_NAME_SHAPE,
     VARIABLE_VALUE_SHAPE,
     is_ascii_name,
@@ -519,7 +519,7 @@ def _read_configuration_file(path: Path) -> dict[str, Any]:
     validate_table(
         message_prefix,
         configuration.get("harnesses", {}),
-        dict.fromkeys(HARNESS_NAMES, HARNESS_COMMAND_SHAPE),
+        dict.fromkeys(HARNESS_NAMES, STRING_OR_STRING_LIST_SHAPE),
         "harnesses.",
         error_type=UserConfigurationError,
     )

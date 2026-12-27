@@ -1,5 +1,6 @@
 """Unit tests of budget transitions and CONTINUE."""
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -9,12 +10,14 @@ from tests.util.harness_output import (
     build_claude_session_event,
     build_outcome_response,
     find_flag_value,
+    queue_agent_responses,
     queue_responses,
     read_spawn_argv,
 )
 from tests.util.journal_events import write_previous_run
 from tests.util.processes import mask_durations
 from tests.util.run_records import (
+    build_command_handoff,
     find_event,
     find_event_index,
     list_run_records,
@@ -427,6 +430,49 @@ def test_the_continue_node_after_a_hard_limit_kill_resumes_the_agent_session_of_
         for argv in read_spawn_argv(project)
     ] == [None, "plan-1"]
     assert find_event(project, "plan#2", "start")["session"] == "plan-1"
+
+
+def test_a_hard_limit_kill_in_a_fan_out_takes_the_budget_transition_and_continue_runs_every_branch_again(
+    project: Path, fake_claude: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    workflow = write_and_load_workflow(project, "hard_budget_fan")
+    killed_response = json.dumps({"type": "result", "total_cost_usd": 0.5}) + "\tSLEEP10"
+    queue_agent_responses(
+        project,
+        "reviewer",
+        build_claude_session_event("review-1") + "\t" + killed_response,
+        build_outcome_response("pass"),
+    )
+    queue_agent_responses(
+        project,
+        "tester",
+        build_outcome_response("pass", cost=0.25),
+        build_outcome_response("pass"),
+    )
+    run_workflow("hard_budget_fan", workflow, "input", project)
+    output_lines = mask_durations(capsys.readouterr().out).splitlines()
+    assert output_lines[0] == "first: fail"
+    assert sorted(output_lines[1:3]) == ["checks/review: failure", "checks/test: pass"]
+    assert output_lines[3:5] == ["checks: failure", "wait: pass"]
+    assert sorted(output_lines[5:7]) == ["checks/review: pass", "checks/test: pass"]
+    assert output_lines[7:] == ["checks: pass", "END · spent Ns · $0.75"]
+    [budget_event] = read_project_journal_events(project, "budget")
+    assert (budget_event["node"], budget_event["budget"], budget_event["target"]) == (
+        "checks",
+        "budget.time_hard",
+        "wait",
+    )
+    first_handoff = {
+        "source": "first",
+        "text": build_command_handoff("false", 1, "fail", "first#1"),
+    }
+    for node_run_name in ("checks#2", "review#2", "test#2"):
+        assert read_start_handoff(project, node_run_name) == first_handoff
+    assert find_event(project, "review#2", "start")["session"] == "review-1"
+    assert find_event(project, "checks#1", "end")["cost"] == 0.75
+    state = read_project_state()
+    assert state["visits"] == {"first": 1, "wait": 1, "checks": 1}
+    assert "continue" not in state
 
 
 def test_a_resume_at_the_target_of_a_budget_transition_enters_the_continue_node_that_the_run_state_holds(

@@ -24,6 +24,11 @@ PASS_AND_FAIL_OUTCOME_ENTRIES: list[dict[str, object]] = [
     {"name": "fail", "exit": "catchall", "tone": "failure"},
 ]
 
+MAP_PASS_AND_FAIL_OUTCOME_ENTRIES: list[dict[str, object]] = [
+    {"name": "pass", "all": "pass", "tone": "success"},
+    {"name": "fail", "tone": "failure"},
+]
+
 PLANNER_DEFINITION = (
     Path(__file__).parent.parent / "configs" / "agents" / "planner.md"
 ).read_text()

@@ -201,8 +201,6 @@ and every suggestion.
   states the change.
 - A finding that a commit on `origin/main..HEAD` already addresses gets no
   change.
-- A failure block of a map node handoff (`<node>: failure`) is not a finding
-  and gets no change.
 - The report of `test` is the failure handoff of the command node. Its list of
   uncommitted paths needs no change after the discard.
 

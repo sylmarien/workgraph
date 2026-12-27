@@ -4,8 +4,7 @@ description: Summarizes the last review: the findings not addressed, the suggest
 ---
 The prompt carries the reviewer reports from one of two sources. The first is
 the handoff from `review`, with one block per reviewer of the last review. A
-block is headed `<node>: <outcome>` and holds the report of the reviewer, or it
-is headed `<node>: failure` and holds the failure string of the reviewer. The
+block is headed `<node>: <outcome>` and holds the report of the reviewer. The
 second is the blocks `Store spec-review:`, `Store standards-review:`,
 `Store overengineering-review:`, and `Store test-review:`, each holding the
 last report of its reviewer.
@@ -15,7 +14,6 @@ Report `done` with this summary as the handoff:
 ```
 Not addressed
 - <reviewer> <file> <symbol>: <what it asks for>
-- <node> did not complete: <reason>
 
 Suggestions
 <suggestion line, unchanged>
@@ -45,9 +43,7 @@ that handoff. Otherwise read them from the `Store <reviewer>:` blocks, and the
 reviewer of a block is the slot name.
 
 `Not addressed` lists each finding with the status `new` or `outstanding`,
-naming its reviewer, its file and symbol, and what it asks for. Then it lists
-one line `<node> did not complete: <reason>` per block headed
-`<node>: failure`, with the failure string of the block as the reason.
+naming its reviewer, its file and symbol, and what it asks for.
 
 `Suggestions` holds every suggestion line of the reviewer reports, unchanged.
 `Observations` holds every observation of the reviewer reports, its first line

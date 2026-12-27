@@ -2,8 +2,10 @@ start = "checks"
 
 [nodes.checks]
 map = ["lint", "typecheck"]
-resolve = "all"
-outcomes = ["pass"]
+outcomes = [
+  { name = "pass", all = "pass", tone = "success" },
+  { name = "fail", tone = "failure" },
+]
 harness = "claude"
 model = "opus"
 effort = "high"
