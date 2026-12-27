@@ -3384,3 +3384,154 @@ def test_with_nodes_follow_after_a_fallback_and_an_outcome_request_prints_the_th
         + "[workgraph#] 2026-08-31T12:01:40+02:00  parked at ship: Ship it? · spent 1m39s · $1.02\n",
         "",
     )
+
+
+_BRANCH_FIELDS: dict[str, Any] = {"map": "review", "branch": "spec-review"}
+# An ended run whose branch of spec-review runs two nodes.
+BRANCHED_EVENTS = [
+    build_event("run", 0, workflow="branched_review", input="issue #5", start="review"),
+    build_start_event("review#1", 0, kind="map"),
+    build_start_event("spec-review#1", 0, kind="agent", harness="claude", **_BRANCH_FIELDS),
+    build_end_event(
+        "spec-review#1",
+        1,
+        outcome="pass",
+        tone="neutral",
+        target="validate-spec-review",
+        cost=0.0,
+        **_BRANCH_FIELDS,
+    ),
+    build_start_event("validate-spec-review#1", 1, kind="command", **_BRANCH_FIELDS),
+    build_end_event(
+        "validate-spec-review#1",
+        3,
+        outcome="pass",
+        tone="success",
+        target="END",
+        cost=0.0,
+        **_BRANCH_FIELDS,
+    ),
+    build_end_event(
+        "review#1",
+        3,
+        outcome="pass",
+        tone="success",
+        target="END",
+        cost=0.0,
+        spent_time=3,
+        spent_cost=0,
+    ),
+    build_event("stop", 3, reason="end", node="review", spent_time=3, spent_cost=0),
+]
+
+
+def test_show_journal_names_a_later_node_run_with_its_branch_and_prints_its_target(
+    project: Path,
+) -> None:
+    write_record(project, BRANCHED_EVENTS, {"review"})
+    stdout_text, stderr_text = render_view_lines(show_journal(project, False, False))
+    assert stdout_text == (
+        """2026-08-31T12:00:00+02:00  run: branched_review "issue #5"
+2026-08-31T12:00:00+02:00  review#1: started
+2026-08-31T12:00:00+02:00  review/spec-review#1: started
+2026-08-31T12:00:01+02:00  review/spec-review#1: pass → validate-spec-review  1s  $0.00
+2026-08-31T12:00:01+02:00  review/spec-review/validate-spec-review#1: started
+2026-08-31T12:00:03+02:00  review/spec-review/validate-spec-review#1: pass → END  2s
+2026-08-31T12:00:03+02:00  review#1: pass → END  3s
+2026-08-31T12:00:03+02:00  END · spent 3s
+"""
+    )
+    assert stderr_text == ""
+
+
+def test_with_nodes_names_a_later_node_run_with_its_branch_in_the_origins(project: Path) -> None:
+    write_record(
+        project,
+        BRANCHED_EVENTS,
+        {"review"},
+        {
+            "validate-spec-review#1.stdout": "checked\n",
+            "validate-spec-review#1.stderr": "warning\n",
+        },
+    )
+    stdout_text, stderr_text = render_view_lines(show_journal(project, True, False))
+    assert stdout_text == (
+        """[workgraph#] 2026-08-31T12:00:00+02:00  run: branched_review "issue #5"
+[workgraph#] 2026-08-31T12:00:00+02:00  review#1: started
+[workgraph#] 2026-08-31T12:00:00+02:00  review/spec-review#1: started
+[workgraph#] 2026-08-31T12:00:01+02:00  review/spec-review#1: pass → validate-spec-review  1s  $0.00
+[workgraph#] 2026-08-31T12:00:01+02:00  review/spec-review/validate-spec-review#1: started
+[review/spec-review/validate-spec-review#1] checked
+[review/spec-review/validate-spec-review#1 stderr] warning
+[workgraph#] 2026-08-31T12:00:03+02:00  review/spec-review/validate-spec-review#1: pass → END  2s
+[workgraph#] 2026-08-31T12:00:03+02:00  review#1: pass → END  3s
+[workgraph#] 2026-08-31T12:00:03+02:00  END · spent 3s
+"""
+    )
+    assert stderr_text == ""
+
+
+@pytest.mark.parametrize(
+    ("node_run_identifier", "expected_output"),
+    [
+        pytest.param(
+            "validate-spec-review#1",
+            """review/spec-review/validate-spec-review#1
+started  2026-08-31T12:00:01+02:00
+ended    2026-08-31T12:00:03+02:00  2s
+cost     $0.00
+
+── input ──
+issue #5
+
+── stdout ──
+(empty)
+
+── stderr ──
+(empty)
+
+── outcome ──
+pass → END
+
+── handoff ──
+(none)
+
+""",
+            id="later-node",
+        ),
+        pytest.param(
+            "review#1",
+            """review#1
+started  2026-08-31T12:00:00+02:00
+ended    2026-08-31T12:00:03+02:00  3s
+cost     $0.00  spent $0.00
+
+── input ──
+issue #5
+
+── stdout ──
+(none: map node)
+
+── stderr ──
+(none: map node)
+
+── outcome ──
+pass → END
+  review/spec-review#1  pass → validate-spec-review  1s
+  review/spec-review/validate-spec-review#1  pass → END  2s
+
+── handoff ──
+(none)
+
+""",
+            id="map-node",
+        ),
+    ],
+)
+def test_show_node_names_a_later_node_run_with_its_branch(
+    project: Path, node_run_identifier: str, expected_output: str
+) -> None:
+    write_record(project, BRANCHED_EVENTS, {"review"})
+    stdout_text, stderr_text = render_view_lines(show_node(project, node_run_identifier, False))
+    assert stdout_text == expected_output
+    assert stderr_text == ""

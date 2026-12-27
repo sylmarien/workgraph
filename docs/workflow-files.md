@@ -403,8 +403,7 @@ outcomes = [
 ]
 ```
 
-A branch is one fanned-out node of the map node, and it gives the map node the
-outcome of its node run.
+`map` lists the first node of each [branch](#branches).
 
 - A condition is exactly one of `any` and `all`. Its value is one name or a
   non-empty list of names.
@@ -413,9 +412,11 @@ outcome of its node run.
 - `FAILURE` stands for a branch that a failure ended.
 - The map node run ends with the first outcome entry whose condition holds,
   else with the last one. A list of one outcome entry is valid.
-- A branch can give every outcome of its fanned-out node, and `FAILURE`. Some
-  branch can give each name of a condition. Each branch can give at least one
-  name of an `all` condition.
+- A branch can give an outcome of one of its nodes when the transition of that
+  outcome, or one of its transition entries, targets `END`. It can give every
+  outcome of a first node without `transitions`. It can also give `FAILURE`.
+- Some branch can give each name of a condition. Each branch can give at least
+  one name of an `all` condition.
 
 In the example, the map node run ends with `stale` when a reviewer reports
 `stale`, also when another reviewer fails.
@@ -464,11 +465,177 @@ The loader refuses the workflow with one of these messages, each after
 - `'outcomes': outcome entry <n>: the last outcome entry holds no 'any' and no 'all'`
 - `'outcomes': outcome entry <n>: '<any or all>': no branch gives the outcome '<name>'`.
   `<name>` is the first such name of the list.
-- `'outcomes': outcome entry <n>: 'all': the branch '<fanned-out node>' gives none of the names`.
-  `<fanned-out node>` is the first such branch in `map` order.
+- `'outcomes': outcome entry <n>: 'all': the branch '<first node>' gives none of the names`.
+  `<first node>` names the first such branch in `map` order.
 - `missing a transition for outcome '<name>'`, for an outcome or a decision
   without a transition
 - `transition key '<key>' is not an outcome of the node`
+
+## Branches
+
+`map` lists the first node of each branch. A branch holds that node and every
+node that the transitions reach from there.
+
+```toml
+[nodes.review]
+map = ["spec-review", "test-review"]
+outcomes = [
+  { name = "stale", any = "stale", tone = "attention" },
+  { name = "broken", any = "FAILURE", tone = "attention" },
+  { name = "pass", all = "pass", tone = "success" },
+  { name = "fail", tone = "failure" },
+]
+transitions = { stale = "END", broken = "END", pass = "END", fail = "END" }
+
+[nodes.spec-review]
+agent = "spec-review"
+outcomes = ["pass", "fail", "stale"]
+transitions = { pass = "validate-spec-review", fail = "END", stale = "END" }
+
+[nodes.validate-spec-review]
+script = "validate-spec-review.py"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
+transitions = { pass = "END", fail = "spec-review" }
+
+[nodes.test-review]
+agent = "test-review"
+outcomes = ["pass", "fail"]
+```
+
+In the example, the branch of `spec-review` holds `spec-review` and
+`validate-spec-review`, and the branch of `test-review` holds `test-review`.
+
+- A branch holds agent nodes and command nodes, and it may go back to one of
+  its nodes. A node belongs to at most one branch.
+- A transition of a fanned-out node is a target string or a list of
+  [transition entries](#transition-entries). A target is a node of the same
+  branch, or `END`.
+- The target `END` ends the branch, and the branch gives the outcome of its
+  last node run.
+- The `transitions` of a fanned-out node name every outcome. Only the first
+  node of a branch may have no `transitions`. The branch then holds that node
+  alone, and each of its outcomes ends the branch.
+- A fanned-out node declares no `budget`.
+- A fanned-out node is not the start node, and no transition from outside its
+  branch targets it.
+- Nodes of one branch may declare the same [`store`](#store).
+
+The branches of one map node run in parallel, so they share no value that one of
+them changes:
+
+- When one branch changes a value, no other branch of the map node changes it or
+  reads it. The rule covers variables, visit counts, and visit budgets.
+- A node run changes the visit count of its node. A transition entry changes
+  each value of its [`add`, `sub`, and `set`](#add-sub-and-set). A `when` reads
+  each value that it names, thresholds included.
+- A node that is not fanned out may read and change every one of these values.
+  A branch may read a value that no other branch changes, such as
+  `review.visits`.
+- A transition of a fanned-out node changes no limit. Its `when` may read a
+  limit.
+
+The loader refuses the workflow with one of these messages, each after
+`<workflow>: `. It reports the first four before the others.
+
+- `node '<map>': fanned-out node '<node>' does not exist`
+- `node '<map>': fanned-out node '<node>' is a <kind> node`, for a map, gate, or
+  steer node in a branch
+- `node '<map>': fanned-out node '<node>' is in the branches '<first node>' and '<first node>'`,
+  with the branches in `map` order
+- `node '<map>': fanned-out node '<node>' is already fanned out by map node '<map>'`,
+  for a node in the branches of two map nodes
+- `<place>: transition target '<node>' is fanned out by map node '<map>'`, for a
+  transition or a budget transition from outside the branches
+- `start node '<node>' is fanned out by map node '<map>'`
+- `node '<node>': 'store': slot '<slot>' is already declared by node '<other>', and map node '<map>' runs both in parallel`,
+  for one slot in two branches of one map node
+- `node '<node>': missing a transition for outcome '<outcome>'`, for a later
+  node of a branch, and for a first node with `transitions`
+- `node '<node>': a fanned-out node cannot declare 'budget'`
+- `node '<node>': 'transitions.<key>': transition entry <n>: '<operation>.<limit>': a fanned-out node cannot change a limit`
+- `node '<map>': branch '<first node>' changes '<value>', and branch '<first node>' reads or changes it`.
+  The line names the branch that changes the value first. When both branches
+  change it, the line names them in `map` order.
+
+### Node runs of a branch
+
+- The branches of a map node run run in parallel, and each branch runs its
+  nodes one after the other. The map node run ends when every branch has ended.
+- The first node of a branch receives the handoff that the map node received.
+  Each later node receives the handoff that the previous node run of its branch
+  passes on.
+- At the end of each node run with an outcome, workgraph adds its cost to the
+  spent cost, runs steps 1 to 4 of the
+  [order at the end of a node run](#order-at-the-end-of-a-node-run), stores the
+  agent session, writes the slot, and saves the run state. It checks the budgets
+  after the map node run.
+- A `when` in a branch reads `spent_cost` with the cost of every ended node run
+  of every branch. It reads `spent_time` as the spent time at the start of the
+  map node run plus the time since then.
+- A node run that fails ends its branch, and the branch gives `FAILURE`,
+  whatever an earlier node run gave. The other branches go on.
+- Each branch receives the instruction of the run state and drops it on its
+  own, by the rules of [`resume --instruction`](commands.md). The run state
+  keeps it until the map node run ends with an outcome.
+
+### Loops in a branch
+
+The loader accepts a loop without a bound. A condition bounds a loop, such as
+`when = "spec-review.visits < 3"` on the transition that goes back, and so does
+[`time_hard`](#time-budget). A new fan-out keeps the visit counts, so a
+condition on a visit count reads the node runs of every fan-out of the run. A
+[`set`](#add-sub-and-set) on a transition of the map node, such as
+`set = { spec-review.visits = 0 }`, resets a visit count.
+
+### A review that does not always run
+
+The first node of such a branch is a command node that decides whether the rest
+of the branch runs. It carries the name of the review, because the first node of
+a branch names the block.
+
+```toml
+[nodes.review]
+map = ["spec-review", "security-review"]
+outcomes = [
+  { name = "error", any = "error", tone = "attention" },
+  { name = "broken", any = "FAILURE", tone = "attention" },
+  { name = "pass", all = ["pass", "skipped"], tone = "success" },
+  { name = "fail", tone = "failure" },
+]
+transitions = { error = "ask-human", broken = "ask-human", pass = "pr", fail = "implement" }
+
+[nodes.security-review]
+command = "sh .workgraph/scripts/needs-tier.sh standard"
+outcomes = [
+  { name = "needed", exit = 0, handoff = "forward" },
+  { name = "skipped", exit = 10, handoff = "none" },
+  { name = "error", exit = "catchall", tone = "failure" },
+]
+transitions = { needed = "security-review-agent", skipped = "END", error = "END" }
+
+[nodes.security-review-agent]
+agent = "security-review"
+store = "security-review"
+outcomes = ["pass", "fail"]
+transitions = { pass = "END", fail = "END" }
+```
+
+`needs-tier.sh` stands for a script of the project that exits with 0 when the run
+needs the review and with 10 when it does not.
+
+- A skipped review starts no agent. Its block is the line
+  `security-review: skipped`.
+- `all = ["pass", "skipped"]` counts a skipped review as passed. With
+  `all = "pass"` alone, the last outcome entry covers a skipped branch, and the
+  loader does not report it.
+- A skipped review writes no slot, so the slot keeps the review of an earlier
+  round. To replace it, the command node declares the same
+  [`store`](#store) as its agent node, and `skipped` takes `handoff = "stdout"`.
+  The handoff of the command node run then replaces the slot and stands in the
+  block.
 
 ## Harness tables and argument lists
 
@@ -843,7 +1010,7 @@ and `wg-ds` declare it with `pi` in place of `claude`, and the
 ## Agent sessions
 
 Every path back into an agent node resumes the agent session of the node's
-latest node run in the run: a transition, a
+latest node run in the run: a transition, in a branch too, a
 [budget transition](#budget-transitions), a `CONTINUE`, a gate decision, a
 fan-out, and a `workgraph resume`. A failed node run's session is resumed too.
 [`resume --outcome`](commands.md#outcome-of-an-agent-node) starts no node
@@ -855,8 +1022,8 @@ resumes its agent session.
 - A resumed spawn receives the slot blocks, then the handoff block in the
   `Handoff from <source>:` form, without the run input. Without a handoff, the
   last part is the line `The run re-entered <node> with no handoff.`
-- When the run holds an instruction from `workgraph resume --instruction`, the
-  instruction block is the last part of the prompt of a fresh spawn, a resumed
+- When a node run receives an instruction from `workgraph resume --instruction`,
+  the instruction block is the last part of the prompt of a fresh spawn, a resumed
   spawn, and the fresh spawn of a fallback. The block is the line
   `Instruction from the human:`, then the text on the next lines, after one
   blank line.
@@ -1085,11 +1252,12 @@ node that takes it.
 
 Several nodes may declare the same `store`. A later write replaces the value of
 the slot, so a node that reads the slot receives the text of the latest write.
-The loader refuses the same `store` on two nodes that one map node fans out,
+The loader refuses the same `store` on two nodes of different
+[branches](#branches) of one map node,
 with `<workflow>: node '<node>': 'store': slot '<slot>' is already declared by node '<other>', and map node '<map>' runs both in parallel`.
 `<node>` is the later of the two nodes in the order of the workflow file. Nodes
-of two different map nodes may write one slot, and so may a fanned-out node and
-a node that is not fanned out.
+of one branch may write one slot, so may nodes of two different map nodes, and
+so may a fanned-out node and a node that is not fanned out.
 
 - The run state keeps the store under `store`, an object from slot name to
   text.
@@ -1108,8 +1276,10 @@ a node that is not fanned out.
 - The delivered slots of a node run are the `read` slots that hold a value, in
   `read` order. workgraph reads them when the node run starts. A slot that no
   node run and no `resume --outcome` has written is omitted.
-- A fanned-out node run receives the store as it stood when its map node run
-  started. It never receives a write from a node of the same fan-out.
+- A slot that a node of another branch of the same map node writes has, for a
+  fanned-out node run, the value that it held when the map node run started.
+  workgraph omits the slot when it held none. Every other slot has its current
+  value, so a node run reads what an earlier node of its own branch wrote.
 - A slot block is the line `Store <slot>:` followed by the slot text on the
   next lines.
 
@@ -1124,7 +1294,7 @@ handoff, and the instruction in files, fanned-out command nodes included:
   `<run state directory>/<node run>.handoff`. The environment variable
   `WORKGRAPH_HANDOFF` holds the file path. This applies with or without
   `read`.
-- A command node run that starts while the run state holds an instruction finds
+- A command node run that receives an instruction finds
   the text in the file `<run state directory>/<node run>.instruction`. The
   environment variable `WORKGRAPH_INSTRUCTION` holds the file path. This
   applies with or without `read` and with or without an incoming handoff.
@@ -1132,7 +1302,7 @@ handoff, and the instruction in files, fanned-out command nodes included:
   of the target directory. The files hold UTF-8 text.
 - `WORKGRAPH_STORE` is unset for a node without `read`, `WORKGRAPH_HANDOFF` is
   unset when the node has no incoming handoff, and `WORKGRAPH_INSTRUCTION` is
-  unset when the run state holds no instruction. In each case workgraph removes
+  unset when the node run receives no instruction. In each case workgraph removes
   a value that its own environment sets. Without an instruction, workgraph
   creates no `.instruction` file.
 - The file delivery changes neither the outcome nor the handoff the node run
@@ -1215,7 +1385,7 @@ token. A condition holds no `or`, no `not`, and no parentheses.
 
 | Part | Form |
 | --- | --- |
-| value | `<node>.visits`, the visit count of a node that no map node fans out; `spent_time`, the spent time in seconds; `spent_cost`, the spent cost in USD |
+| value | `<node>.visits`, the visit count of a node; `spent_time`, the spent time in seconds; `spent_cost`, the spent cost in USD |
 | operator | `<`, `<=`, `>`, or `>=` |
 | threshold | a literal, a limit name, a visit budget, or a variable |
 
@@ -1248,8 +1418,8 @@ fail = "implement"
 - `add`, `sub`, and `set` each hold a table from a name to an amount.
 - A name is a variable, a limit name that `[budget]` declares,
   `<node>.budget.visits` for a node that declares a visit budget, or
-  `<node>.visits` for a node that no map node fans out. The keys of nested
-  tables join with `.`, so `test.visits = 0` names `test.visits`.
+  `<node>.visits` for a node. The keys of nested tables join with `.`, so
+  `test.visits = 0` names `test.visits`.
 - An amount is a whole number for a visit count and a visit budget, a number of
   USD for `budget.cost`, a duration for `budget.time_soft` and
   `budget.time_hard`, and a number or a duration for a variable. Each amount is
@@ -1258,8 +1428,8 @@ fail = "implement"
   it. A `sub` on a visit count stops at 0. A limit, a visit budget, and a
   variable can go below 0.
 - One transition entry names a name at most once across the three keys.
-- A transition entry can change the visit count of every node that no map node
-  fans out.
+- A transition entry can change the visit count of every node. The rules of
+  [Branches](#branches) restrict a transition entry of a fanned-out node.
 
 ### Order at the end of a node run
 
@@ -1283,7 +1453,9 @@ fail = "implement"
 
 workgraph then saves the run state and enters the node. The conditions and
 step 5 read the spent amounts that include the node run that ended. workgraph
-checks no budget before a node run.
+checks no budget before a node run. A node run of a
+[branch](#node-runs-of-a-branch) runs steps 1 to 4, and workgraph checks the
+budgets after the map node run.
 
 A gate node run ends when `workgraph resume --decision` delivers the decision.
 That resume runs these steps:
@@ -1390,7 +1562,12 @@ The journal `journal.jsonl` of the run record holds the facts that
   `handoff` is the text of `--handoff`, or `null` without it. The journal holds
   no `start` event and no `end` event for the outcome.
 - `end` carries `target`, the node that the run enters, or `END`. A chosen
-  target `CONTINUE` gives the `CONTINUE` node.
+  target `CONTINUE` gives the `CONTINUE` node. For a fanned-out node run,
+  `target` is the next node of its branch, or `END` when the branch ends.
+  `target` is `null` after a failure.
+- `start` and `end` of a fanned-out node run carry `map`, the map node, and
+  `branch`, the first node of the [branch](#branches). The `end` event of a
+  fanned-out node run carries no spent amounts.
 - `resume` carries `target`, the `CONTINUE` node, for a decision whose chosen
   target is `CONTINUE`. With `outcome`, `resume` always carries `target`: the
   chosen target of the outcome, `END` included, or the `CONTINUE` node for
@@ -1594,10 +1771,11 @@ time_hard = 2700             # hard limit: kill the node run in progress
   be positive and finite.
 - Either key may be absent. `time_hard` must not be below `time_soft`.
 - Spent time is the sum of the wall-clock durations of the run's node runs,
-  carried across resumes. A map node's run counts once, as the wall-clock of
-  the fan-out. Time while the run is stopped does not count, so the spent time
-  leaves out the interactive session of a [take-over](commands.md#take-over).
-  The run state stores it as `spent_time`.
+  carried across resumes. A map node run counts once, as its own wall-clock
+  duration, and its fanned-out node runs add nothing. Time while the run is
+  stopped does not count, so the spent time leaves out the interactive session
+  of a [take-over](commands.md#take-over). The run state stores it as
+  `spent_time`.
 - Soft limit: at the end of a node run, when the spent time is at or past the
   soft limit, the run takes the `time_soft`
   [budget transition](#budget-transitions), or gets the budget stop. The node run
@@ -1607,8 +1785,9 @@ time_hard = 2700             # hard limit: kill the node run in progress
   the spawn to exit. workgraph then kills the process group and every
   descendant of the spawn. It also kills a descendant that the spawn started
   outside its process group before the SIGINT, even when the spawn exits on
-  the SIGINT. The spent time includes the wait. Each fanned-out node gets the
-  time left at the start of the fan-out. The `end` event of the killed node
+  the SIGINT. The spent time includes the wait. All branches of a map node run
+  share the end time that the hard limit sets, and each node run of a branch
+  gets the time that is left when it starts. The `end` event of the killed node
   run carries `failure` with the message
   `node '<node>': budget.time_hard of <n> s reached`, and the run takes the
   `time_hard` budget transition. Without one, the run gets the budget stop at the
@@ -1619,6 +1798,13 @@ time_hard = 2700             # hard limit: kill the node run in progress
   and a kill decides over a failure of another branch. The run takes the
   `time_hard` budget transition, or gets the budget stop at the map node. Every
   branch runs again when the run enters the map node.
+- When no time is left, a branch does not start its next node. The journal gets
+  no event for that node, the node keeps its agent session and its node run
+  count, and the branch counts as killed. While the run state holds `continue`,
+  the hard limit kills no node run of a branch and keeps no node from starting.
+- After an interrupt, no branch starts its next node. That node keeps its agent
+  session and its node run count, and `resume` runs every branch again from its
+  first node.
 - Budget stop: the run stops with exit 5 and `stopped = "budget"`, and the run
   state holds `reached_budget`, the name of the reached budget. The run state
   names the node that the resume enters, with the handoff that this node was
@@ -1660,6 +1846,11 @@ cost = 5.0                   # stop at the end of the node run that reaches 5 US
   a non-numeric, negative, non-finite, or too-large one, adds nothing; a
   failed agent run adds the cost it reported. The run state
   stores it as `spent_cost`.
+- A fanned-out node run adds its cost to the spent cost when it ends, and the
+  end of the map node run adds none. The cost of a map node run is the sum of
+  the costs of its fanned-out node runs. The spent cost keeps the ended node
+  runs after an interrupt, so `resume` then refuses a run whose spent cost is at
+  or past the limit.
 - A Claude node run reports `total_cost_usd`, computed at list API prices.
   API-key users pay that amount; subscription users see an accounting figure.
 - A Codex node run reports an estimate computed from its token usage at
@@ -1697,8 +1888,8 @@ cost = 5.0                   # stop at the end of the node run that reaches 5 US
   run takes the `cost` [budget transition](#budget-transitions), or gets the
   [budget stop](#time-budget), as for a soft time limit.
   The node run in progress always finishes; there is no mid-node cost check.
-  A map fan-out can therefore overshoot the limit by the cost of its
-  fanned-out nodes.
+  A map node run can therefore overshoot the limit by the cost of its
+  fanned-out node runs.
 - A node run that never ends has no cost bound: declare `time_hard` with
   `cost`; the hard limit stops such a node run.
 - A [take-over](commands.md#take-over) adds turns to an agent session. On Claude
@@ -1830,21 +2021,21 @@ Rules, all validated at load time:
   `use`, no `store`, no `read`, no `access`, and no agent settings. One fan-out
   counts as one visit to the map node.
 - A fanned-out node may declare any outcomes, and the loader accepts an outcome
-  that no condition names. It declares no `budget` and no `transitions`. The
-  loader refuses the key `transitions` with
-  `<workflow>: node '<node>': a fanned-out node cannot declare 'transitions'`.
-  It cannot be the start node, a transition target, a map node, or fanned out
-  twice. A failure of its node run ends its branch, and the other branches go
-  on.
-- A map node's handoff holds one block per fanned-out node, in `map`
-  order, separated by one blank line. A block opens with
-  `<node>: <outcome>`. The node's handoff text follows on the next lines
-  when there is any. A failed branch's block opens with
-  `<node>: FAILURE`, and its body is the failure string. The successor sees
-  the map node as the handoff source. A map node never forwards the handoff
-  it received. A handoff delivered to the map node is forwarded to every
-  fanned-out node. A fanned-out agent node run and a fanned-out command node
-  run receive the instruction as any other node run does.
+  that no condition names. It declares no `budget`, and its `transitions`
+  follow the rules of [Branches](#branches). It cannot be the start node, a map
+  node, or a node of two branches. No transition from outside its branch can
+  target it. A failure of its node run ends its branch, and the other branches
+  go on.
+- A map node's handoff holds one block per branch, in `map` order, separated by
+  one blank line. A block opens with `<first node>: <outcome>`, the outcome of
+  the last node run of the branch. The handoff that this node run passes on
+  follows on the next lines. The block is its first line alone when the node run
+  passes on no handoff, or when the branch only forwarded the handoff that the
+  map node received. The block of a branch that a failure ended opens with
+  `<first node>: FAILURE`, and its body is the failure string. The successor
+  sees the map node as the handoff source. A map node never forwards the handoff
+  it received. The first node of every branch receives the handoff delivered to
+  the map node.
 - A gate node may declare `outcomes`, its decisions, as
   [outcome entries](#outcome-entries-and-tones) with no `exit`, `handoff`,
   `any`, or `all`. `accept` and `reject` are the default decisions. `gate` is a
@@ -1880,14 +2071,16 @@ Rules, all validated at load time:
   - `<workflow>: start node '<node>' is a steer node`
   - `<workflow>: node '<map>': fanned-out node '<node>' is a steer node`
 - An agent node and a command node declare `store` and `read`, fanned-out nodes
-  included. Two nodes that one map node fans out cannot declare one slot, and
-  every `read` entry names a slot that some node declares.
-- Transitions are total on every node that no map node fans out: every outcome
-  maps to a target or to a list of [transition entries](#transition-entries). A
-  target is a node name, `END`, or [`CONTINUE`](#budget-transitions).
+  included. Two nodes of different branches of one map node cannot declare one
+  slot, and every `read` entry names a slot that some node declares.
+- Transitions are total: every outcome maps to a target or to a list of
+  [transition entries](#transition-entries). A target is a node name, `END`, or
+  [`CONTINUE`](#budget-transitions). Only the first node of a branch may declare
+  no `transitions`.
 - `END`, `CONTINUE`, and `FAILURE` are reserved, and none of them names a node
-  or an outcome. `END` as a transition target completes the run. `FAILURE` is
-  valid only in a condition of an outcome entry.
+  or an outcome. `END` as a transition target completes the run, or ends the
+  branch for a fanned-out node. `FAILURE` is valid only in a condition of an
+  outcome entry.
 - The loader refuses a target that names no node. It prints these messages for
   one such target, and the first two name a steer node as its replacement:
   - `<workflow>: node '<node>': transition target 'ESCALATE' does not exist; declare a steer node and target it`
@@ -1895,9 +2088,9 @@ Rules, all validated at load time:
   - `<workflow>: [budget.transitions]: '<key>': transition target 'ESCALATE' does not exist`
 - The visit count of a node counts its node runs that ended since the start of
   the run. A node run ends with an outcome. A node run that
-  fails, that the hard limit kills, or that an interrupt cuts counts no visit,
-  and a fanned-out node run counts no visit. A gate counts one visit for each
-  decision, and a steer node counts one visit for each resume.
+  fails, that the hard limit kills, or that an interrupt cuts counts no visit.
+  A gate counts one visit for each decision, and a steer node counts one visit
+  for each resume.
   [`resume --outcome`](commands.md#outcome-of-an-agent-node) counts one visit
   of the node that receives the outcome.
   [`add`, `sub`, and `set`](#add-sub-and-set) and the options of
@@ -1924,9 +2117,5 @@ Rules, all validated at load time:
   the next node run that starts.
 - The `end` event of a command node run carries the handoff that workgraph built
   as `handoff`. It carries `"handoff": null` for `forward` and `none`.
-- The block of a fanned-out command node run in the handoff of its map node
-  opens with `<node>: <outcome>`. The handoff that workgraph built follows on
-  the next lines. The block of an outcome entry with `handoff = "forward"` or
-  `handoff = "none"` is the first line only.
 - A spawn failure or a hard time limit is a node failure and reports no
   handoff.

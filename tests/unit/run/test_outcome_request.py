@@ -798,7 +798,7 @@ def test_a_fanned_out_agent_node_run_makes_its_own_outcome_request(
         events_by_node_run.setdefault(event["node"], []).append(event)
     fanned_out_start = {"event": "start", "handoff": None, "map": "checks"}
     claude_start = {**fanned_out_start, "kind": "agent", "harness": "claude"}
-    fanned_out_end = {"event": "end", "outcome": "pass", "target": None, "map": "checks"}
+    fanned_out_end = {"event": "end", "outcome": "pass", "target": "END", "map": "checks"}
     agent_fanned_out_end = {**fanned_out_end, "tone": "neutral"}
     assert events_by_node_run == {
         "checks#1": [
@@ -817,7 +817,7 @@ def test_a_fanned_out_agent_node_run_makes_its_own_outcome_request(
             },
         ],
         "lint#1": [
-            {**claude_start, "node": "lint#1"},
+            {**claude_start, "node": "lint#1", "branch": "lint"},
             {
                 "event": "outcome_request",
                 "node": "lint#1",
@@ -827,24 +827,33 @@ def test_a_fanned_out_agent_node_run_makes_its_own_outcome_request(
             {
                 **agent_fanned_out_end,
                 "node": "lint#1",
+                "branch": "lint",
                 "handoff": "Lint clean.",
                 "cost": 0.8,
                 "session": "s1",
             },
         ],
         "review#1": [
-            {**claude_start, "node": "review#1"},
+            {**claude_start, "node": "review#1", "branch": "review"},
             {
                 **agent_fanned_out_end,
                 "node": "review#1",
+                "branch": "review",
                 "handoff": "Two nits.",
                 "cost": 0.25,
                 "session": "review-1",
             },
         ],
         "smoke#1": [
-            {**fanned_out_start, "node": "smoke#1", "kind": "command"},
-            {**fanned_out_end, "tone": "success", "node": "smoke#1", "handoff": None, "cost": 0},
+            {**fanned_out_start, "node": "smoke#1", "branch": "smoke", "kind": "command"},
+            {
+                **fanned_out_end,
+                "tone": "success",
+                "node": "smoke#1",
+                "branch": "smoke",
+                "handoff": None,
+                "cost": 0,
+            },
         ],
         "summarize#1": [
             {
@@ -893,7 +902,7 @@ def test_a_fanned_out_agent_node_run_makes_its_own_outcome_request(
     assert read_node_run_file("lint#1", "prompt") == OUTCOME_REQUEST_MESSAGE
     assert read_node_run_events("lint#1", "stdout") == [json.loads(lint_response)]
     state = read_project_state()
-    assert state["visits"] == {"checks": 1, "summarize": 1}
+    assert state["visits"] == {"checks": 1, "lint": 1, "review": 1, "smoke": 1, "summarize": 1}
     assert state["node_runs"] == {"checks": 1, "lint": 1, "review": 1, "smoke": 1, "summarize": 1}
     assert state["spent_cost"] == 1.05
     assert state["sessions"] == {"lint": "s1", "review": "review-1"}

@@ -1,0 +1,40 @@
+start = "review"
+
+[defaults]
+harness = "claude"
+
+[defaults.claude]
+model = "opus"
+effort = "high"
+
+[nodes.review]
+map = ["spec-review", "test-review"]
+outcomes = [
+  { name = "stale", any = "stale", tone = "attention" },
+  { name = "broken", any = "FAILURE", tone = "attention" },
+  { name = "pass", all = "pass", tone = "success" },
+  { name = "fail", tone = "failure" },
+]
+
+[nodes.review.transitions]
+stale = "END"
+broken = "END"
+pass = "END"
+fail = "END"
+
+[nodes.spec-review]
+agent = "spec-review"
+outcomes = ["pass", "fail", "stale"]
+transitions = { pass = "validate-spec-review", fail = "END", stale = "END" }
+
+[nodes.validate-spec-review]
+command = "true"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
+transitions = { pass = "END", fail = "spec-review" }
+
+[nodes.test-review]
+agent = "test-review"
+outcomes = ["pass", "fail"]

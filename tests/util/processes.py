@@ -1,7 +1,9 @@
 """Helpers that run workgraph, mask its output, and wait for processes."""
 
+import itertools
 import os
 import re
+import shlex
 import subprocess
 import sys
 import threading
@@ -18,6 +20,25 @@ DURATION_PATTERN = re.compile(r"(?<![\w.])\d+( ?s)\b")
 def mask_durations(output: str) -> str:
     """Replace the count of every duration with N, since a real run takes a variable time."""
     return DURATION_PATTERN.sub(r"N\1", output)
+
+
+def list_progress_lines(output: str) -> list[str]:
+    """Return the lines of the masked output with each group of fanned-out progress lines sorted."""
+    return [
+        line
+        for is_fanned_out, lines in itertools.groupby(
+            mask_durations(output).splitlines(), key=lambda line: "/" in line.partition(":")[0]
+        )
+        for line in (sorted(lines) if is_fanned_out else lines)
+    ]
+
+
+def build_journal_wait(pattern: str) -> str:
+    """Return the shell script that waits for a journal line that matches the grep pattern."""
+    return (
+        f"until grep -qs {shlex.quote(pattern)}"
+        ' "$HOME"/.workgraph/run-records/*/*/journal.jsonl; do sleep 0.01; done'
+    )
 
 
 def write_executable(path: Path, text: str) -> None:

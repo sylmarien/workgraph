@@ -1,11 +1,12 @@
 """The functional scenarios of the CLI boundary.
 
-Each test runs one scenario of #554, #608, #713, #744, #745, #746, #748, #755, #767, #773, or
-#774 through the `workgraph` executable, one subprocess per CLI call.
+Each test runs one scenario of #554, #608, #713, #744, #745, #746, #748, #755, #767, #773, #774,
+or #775 through the `workgraph` executable, one subprocess per CLI call.
 """
 
 import os
 import re
+import shlex
 import signal
 import subprocess
 import time
@@ -36,6 +37,7 @@ from tests.util.podman import (
     set_up_agent_container_mounts,
 )
 from tests.util.processes import (
+    build_journal_wait,
     mask_durations,
     poll_until,
     run_workgraph,
@@ -1863,9 +1865,9 @@ def test_a_follow_prints_the_events_and_the_output_as_they_arrive_until_the_run_
         [
             '<time>  run: sleeps "issue #9"',
             "<time>  checks#1: started",
-            "<time>  checks/slow#1: pass  Ns",
+            "<time>  checks/slow#1: pass → END  Ns",
             "<time>  checks/slow#1: started",
-            "<time>  checks/slower#1: pass  Ns",
+            "<time>  checks/slower#1: pass → END  Ns",
             "<time>  checks/slower#1: started",
             "<time>  checks#1: pass → END  Ns",
             "<time>  END · spent Ns",
@@ -1889,7 +1891,7 @@ ended    <time>  Ns
 cost     $0.00
 
 ── outcome ──
-pass
+pass → END
 
 ── handoff ──
 (none)
@@ -2552,4 +2554,166 @@ pass → END
 (none)
 
 """,
+    )
+
+
+def test_a_check_sends_a_review_back_in_its_branch_and_the_views_show_each_node_run(
+    project: Path, fake_claude: None
+) -> None:
+    check_once = shlex.join(
+        ["sh", "-c", "echo checking; test -f checked || { touch checked; exit 1; }"]
+    )
+    write_workflow(project, "branched_review", {"nodes.validate-spec-review.command": check_once})
+    # The first review waits for the other branch, so one order of the later events is possible.
+    wait_for_test_review = "RUN" + build_journal_wait('"end".*"test-review#1"')
+    first_review = build_outcome_response("pass", "First review.", session="spec-session")
+    queue_agent_responses(
+        project,
+        "spec-review",
+        f"{wait_for_test_review}\t{first_review}",
+        build_outcome_response("pass", "Second review.", session="spec-session"),
+    )
+    queue_agent_responses(project, "test-review", build_outcome_response("pass", "Tests fine."))
+
+    assert_cli_call(
+        run_workgraph(project, "viz", "branched_review", "--mermaid"),
+        0,
+        """\
+flowchart TD
+    review([review])
+    review --> spec-review
+    review --> test-review
+    review -->|stale| END
+    review -->|broken| END
+    review -->|pass| END
+    review -->|fail| END
+    spec-review -->|pass| validate-spec-review
+    spec-review -->|fail| END
+    spec-review -->|stale| END
+    validate-spec-review -->|pass| END
+    validate-spec-review -->|fail| spec-review
+""",
+    )
+    assert_cli_call(
+        run_workgraph(project, "run", "branched_review", "issue #9"),
+        0,
+        """\
+review/test-review: pass
+review/spec-review: pass
+review/spec-review/validate-spec-review: fail
+review/spec-review: pass
+review/spec-review/validate-spec-review: pass
+review: pass
+END · spent Ns
+""",
+    )
+    # The first two lines of the branches and the end of test-review have no fixed order.
+    assert_fan_out_call(
+        run_workgraph(project, "show-journal"),
+        0,
+        [(2, 5)],
+        [
+            '<time>  run: branched_review "issue #9"',
+            "<time>  review#1: started",
+            "<time>  review/spec-review#1: started",
+            "<time>  review/test-review#1: pass → END  Ns  $0.00",
+            "<time>  review/test-review#1: started",
+            "<time>  review/spec-review#1: pass → validate-spec-review  Ns  $0.00",
+            "<time>  review/spec-review/validate-spec-review#1: started",
+            "<time>  review/spec-review/validate-spec-review#1: fail → spec-review  Ns",
+            "<time>  review/spec-review#2: started  resumed spec-review#1",
+            "<time>  review/spec-review#2: pass → validate-spec-review  Ns  $0.00",
+            "<time>  review/spec-review/validate-spec-review#2: started",
+            "<time>  review/spec-review/validate-spec-review#2: pass → END  Ns",
+            "<time>  review#1: pass → END  Ns",
+            "<time>  END · spent Ns",
+        ],
+    )
+    assert_cli_call(
+        run_workgraph(project, "show-node", "validate-spec-review"),
+        0,
+        """\
+review/spec-review/validate-spec-review#2
+started  <time>
+ended    <time>  Ns
+cost     $0.00
+
+── input ──
+issue #9
+
+Handoff from spec-review:
+Second review.
+
+── stdout ──
+checking
+
+── stderr ──
+(empty)
+
+── outcome ──
+pass → END
+
+── handoff ──
+(none)
+
+""",
+    )
+    # The two first node runs of the branches start in no fixed order.
+    assert_fan_out_call(
+        run_workgraph(project, "show-node", "review"),
+        0,
+        [(16, 18)],
+        [
+            "review#1",
+            "started  <time>",
+            "ended    <time>  Ns",
+            "cost     $0.00  spent $0.00",
+            "",
+            "── input ──",
+            "issue #9",
+            "",
+            "── stdout ──",
+            "(none: map node)",
+            "",
+            "── stderr ──",
+            "(none: map node)",
+            "",
+            "── outcome ──",
+            "pass → END",
+            "  review/spec-review#1  pass → validate-spec-review  Ns",
+            "  review/test-review#1  pass → END  Ns",
+            "  review/spec-review/validate-spec-review#1  fail → spec-review  Ns",
+            "  review/spec-review#2  pass → validate-spec-review  Ns",
+            "  review/spec-review/validate-spec-review#2  pass → END  Ns",
+            "",
+            "── handoff ──",
+            "spec-review: pass",
+            "Second review.",
+            "",
+            "test-review: pass",
+            "Tests fine.",
+        ],
+    )
+    assert_fan_out_call(
+        run_workgraph(project, "show-journal", "--with-nodes"),
+        0,
+        [(2, 5)],
+        [
+            '[workgraph#] <time>  run: branched_review "issue #9"',
+            "[workgraph#] <time>  review#1: started",
+            "[workgraph#] <time>  review/spec-review#1: started",
+            "[workgraph#] <time>  review/test-review#1: pass → END  Ns  $0.00",
+            "[workgraph#] <time>  review/test-review#1: started",
+            "[workgraph#] <time>  review/spec-review#1: pass → validate-spec-review  Ns  $0.00",
+            "[workgraph#] <time>  review/spec-review/validate-spec-review#1: started",
+            "[review/spec-review/validate-spec-review#1] checking",
+            "[workgraph#] <time>  review/spec-review/validate-spec-review#1: fail → spec-review  Ns",
+            "[workgraph#] <time>  review/spec-review#2: started  resumed spec-review#1",
+            "[workgraph#] <time>  review/spec-review#2: pass → validate-spec-review  Ns  $0.00",
+            "[workgraph#] <time>  review/spec-review/validate-spec-review#2: started",
+            "[review/spec-review/validate-spec-review#2] checking",
+            "[workgraph#] <time>  review/spec-review/validate-spec-review#2: pass → END  Ns",
+            "[workgraph#] <time>  review#1: pass → END  Ns",
+            "[workgraph#] <time>  END · spent Ns",
+        ],
     )

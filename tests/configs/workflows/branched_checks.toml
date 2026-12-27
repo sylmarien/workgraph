@@ -1,0 +1,59 @@
+start = "prepare"
+
+[budget]
+time_hard = 3600
+
+[defaults]
+harness = "claude"
+
+[defaults.claude]
+model = "opus"
+effort = "high"
+
+[nodes.prepare]
+command = "printf prepared"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "stdout" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
+transitions = { pass = "checks", fail = "checks" }
+
+[nodes.checks]
+map = ["lint", "smoke"]
+outcomes = [
+  { name = "pass", all = "pass", tone = "success" },
+  { name = "fail", tone = "failure" },
+]
+transitions = { pass = "END", fail = "END" }
+
+[nodes.lint]
+command = "true"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
+transitions = { pass = "typecheck", fail = "END" }
+
+[nodes.typecheck]
+command = "true"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
+transitions = { pass = "END", fail = "lint" }
+
+[nodes.smoke]
+command = "true"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
+transitions = { pass = "report", fail = "END" }
+
+[nodes.report]
+command = "true"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
+transitions = { pass = "END", fail = "END" }

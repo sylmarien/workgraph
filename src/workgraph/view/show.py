@@ -16,6 +16,7 @@ from workgraph.run import (
     JOURNAL_FILE_NAME,
     RecordError,
     build_run_record_file_path,
+    format_display_name,
     format_duration,
     format_removed_container,
     format_running_line,
@@ -332,7 +333,7 @@ def _render_header(record: RunRecord, node_run_name: str) -> list[Text]:
     start_event = record.start_events[node_run_name]
     resumed_suffix = format_resumed_suffix(record, node_run_name)
     return [
-        Text(_format_display_name(start_event), "bold"),
+        Text(format_display_name(start_event), "bold"),
         Text(f"started  {_format_local_time(start_event['time'])}{resumed_suffix}", GREY),
     ]
 
@@ -531,7 +532,7 @@ class _JournalRenderer:
         With include_partial, a trailing partial line renders as a line.
         """
         stdout_reader, stderr_reader = output_readers
-        origin = _format_display_name(self.record.start_events[node_run_name])
+        origin = format_display_name(self.record.start_events[node_run_name])
         stdout_lines = stdout_reader.read_lines(include_partial)
         transcript_harness = self.record.find_transcript_harness(node_run_name, self.raw)
         if transcript_harness is not None:
@@ -551,7 +552,7 @@ class _JournalRenderer:
                 event_text = Text(f'run: {event["workflow"]} "{event["input"]}"')
             case "start":
                 resumed_suffix = format_resumed_suffix(record, event["node"])
-                event_text = Text(f"{_format_display_name(event)}: started{resumed_suffix}", GREY)
+                event_text = Text(f"{format_display_name(event)}: started{resumed_suffix}", GREY)
             case "end":
                 event_text = _render_end_row_text(record, event)
             case "budget":
@@ -591,7 +592,7 @@ class _JournalRenderer:
 
 def _render_end_row_text(record: RunRecord, event: Event) -> Text:
     """Render an end event: outcome, duration, cost of an agent node run, head range, changed values."""
-    event_text = Text(f"{_format_display_name(event)}: ").append_text(
+    event_text = Text(f"{format_display_name(event)}: ").append_text(
         _render_end_text(record, event["node"])
     )
     event_text.append(
@@ -719,14 +720,6 @@ def _resolve_node_run(node_run_identifier: str, start_events: dict[str, Event]) 
     return node_runs[-1]
 
 
-def _format_display_name(event: Event) -> str:
-    """Return the node run name; `<map>/<node>#<n>` for a fanned-out node run.
-
-    The run's progress line names a fanned-out node run the same way.
-    """
-    return f"{event['map']}/{event['node']}" if event.get("map") else str(event["node"])
-
-
 def _format_local_time(journal_time: str) -> str:
     """Return a journal time as local ISO 8601 with the offset."""
     return datetime.fromisoformat(journal_time).astimezone().isoformat(timespec="seconds")
@@ -791,7 +784,7 @@ def _render_outcome(record: RunRecord, node_run_name: str, now: datetime | None)
             event for event in record.events[first_index:last_index] if event["event"] == "start"
         )
         for fanned_out_start in fanned_out_starts:
-            fanned_out_line = Text(f"  {_format_display_name(fanned_out_start)}  ").append_text(
+            fanned_out_line = Text(f"  {format_display_name(fanned_out_start)}  ").append_text(
                 _render_outcome_text(record, fanned_out_start["node"], now)
             )
             if fanned_out_start["node"] in record.end_events:

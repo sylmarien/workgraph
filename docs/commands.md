@@ -78,7 +78,8 @@
     while a process holds the lock;
   - `running <node run> <elapsed>…` with the spent suffix of the stop line
     when the journal ends on another event and a process holds the lock; a
-    fanned-out node run reads `<map>/<node run>`;
+    fanned-out node run reads `<map>/<node run>`, or
+    `<map>/<first node>/<node run>` for a later node of a branch;
   - `interrupted at <node> · …` when the journal ends on another event and no
     process holds the lock.
 
@@ -108,7 +109,8 @@
 - `workgraph show-node <node>#<n>` — review one node run of the run in the
   current directory; `<node>` alone names the node's last node run. The
   command reads only the state and the run record and needs no workflow file,
-  with and without `--follow`. Times are local ISO 8601. Every header label pads to
+  with and without `--follow`. The first line is the name of the node run, as
+  `show-journal` prints it. Times are local ISO 8601. Every header label pads to
   the width of `started  `, so `fallback` is followed by one space and
   `session` by two. The header lists, in order:
   - the start time, then `resumed <predecessor>` when the node run resumed an
@@ -204,7 +206,8 @@
     `start` and `end` events both carry `head` and the two differ. A node run
     line then ends on `<name>=<value>` for each value that its transition entry
     changed. The text `<outcome> → <target>` takes the color of the tone of the
-    outcome on every node kind.
+    outcome on every node kind. The `<target>` of a fanned-out node run is the
+    next node of its branch, or `END`.
   - `<node>: <budget> → <target>` for a `budget` event, then `<name>=<value>`
     for each value that the event carries
   - `<node run>: FALLBACK → fresh spawn  <error>` when a resumed spawn exits
@@ -223,8 +226,14 @@
     takes the color of the tone of the outcome.
   - the stop line
 
-  A fanned-out node run reads `<map>/<node run>`. Its `FALLBACK` line and its
-  `OUTCOME REQUEST` line read `<node run>`.
+  The first node of a [branch](workflow-files.md#branches) reads
+  `<map>/<node run>`. Every other node of a branch reads
+  `<map>/<first node>/<node run>`, such as
+  `review/spec-review/validate-spec-review#1`. A fanned-out node run whose
+  events carry no `branch`, from an older journal, reads as the first node of a
+  branch. The running line, `show-node`, and the origins of `--with-nodes` use
+  the same names. The `FALLBACK` line and the `OUTCOME REQUEST` line of a
+  fanned-out node run read `<node run>`.
 
   On a terminal, the event lines and the `outcome` section of `show-node`
   take the color of a [tone](workflow-files.md#outcome-entries-and-tones):
@@ -238,7 +247,8 @@
   `interrupted at <node> · …` otherwise.
   `--with-nodes` prints a node run's stdout and stderr before its end line,
   the output of every node run in progress before the untimestamped last
-  line, and prefixes every line with its origin:
+  line, and prefixes every line with its origin, where `<node run>` is the name
+  of the node run as above:
   - `[workgraph#] ` for a journal event
   - `[<node run>] ` for a stdout line
   - `[<node run> stderr] ` for a stderr line
@@ -521,9 +531,11 @@ A run prints one line per node run: `<node>: <outcome>` or `<node>: failure`.
 A park at a steer node prints `<steer node>: parked`.
 [`resume --outcome`](#outcome-of-an-agent-node) prints `<node>: <outcome>` for
 the outcome.
-A fanned-out node prints as `<map>/<node>: <outcome>`, in completion order. A
-fanned-out node run that fails prints `<map>/<node>: failure`, and its branch
-gives `FAILURE` to the conditions of the map node.
+A node run of a [branch](workflow-files.md#branches) prints as
+`<map>/<node>: <outcome>` for the first node of the branch, and as
+`<map>/<first node>/<node>: <outcome>` for every other node, in completion order.
+A node run of a branch that fails prints `failure` in place of the outcome, and
+its branch gives `FAILURE` to the conditions of the map node.
 The output ends on the stop line:
 
 - `END`, `parked at <gate>: <question>`,
@@ -618,6 +630,12 @@ outcome:
 The `--instruction` of the same resume goes to the next node run that starts,
 under the same rules.
 
+In a [fan-out](workflow-files.md#node-runs-of-a-branch), each branch receives the
+instruction of the run state and drops it on its own. A command node run with
+`handoff = "forward"` whose chosen target is not `END` keeps it for the next node
+of the branch, and any other node run with an outcome drops it for the branch.
+The run state keeps the instruction until the map node run ends with an outcome.
+
 A resume into an agent node resumes the node's latest agent session. A run at
 or past a limit of a budget resumes only when `--add` or `--set` raises the
 limit above the spent amount; otherwise `resume` refuses (exit 1) and changes
@@ -661,7 +679,7 @@ order. One command names a name once.
 | --- | --- | --- |
 | `budget.time_soft`, `budget.time_hard` | a time limit that the workflow declares | a number of seconds or a duration string |
 | `budget.cost` | the cost limit that the workflow declares | a number of USD |
-| `<node>.visits` | the visit count of a node that no map node fans out | a whole number |
+| `<node>.visits` | the visit count of a node | a whole number |
 | `<node>.budget.visits` | the visit budget of a node that declares one | a whole number |
 | `<name>` | a variable of the workflow | a number or a duration string |
 

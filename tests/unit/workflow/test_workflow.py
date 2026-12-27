@@ -712,6 +712,14 @@ def test_map_workflow_renders_fan_out_edges(project: Path) -> None:
     assert render_mermaid(load_workflow("fan", Path())) == FAN_MERMAID
 
 
+def test_a_map_node_loads_the_nodes_of_each_branch_by_first_node(project: Path) -> None:
+    write_workflow(project, "branched_review")
+    assert load_workflow("branched_review", Path())["nodes"]["review"]["branches"] == {
+        "spec-review": ["spec-review", "validate-spec-review"],
+        "test-review": ["test-review"],
+    }
+
+
 GATED_MERMAID = """\
 flowchart TD
     check([check])
@@ -725,6 +733,53 @@ flowchart TD
 def test_gate_workflow_renders_a_hexagon(project: Path) -> None:
     write_workflow(project, "gated")
     assert render_mermaid(load_workflow("gated", Path())) == GATED_MERMAID
+
+
+BRANCHED_REVIEW_MERMAID = """\
+flowchart TD
+    review([review])
+    review --> spec-review
+    review --> test-review
+    review -->|stale| END
+    review -->|broken| END
+    review -->|pass| END
+    review -->|fail| END
+    spec-review -->|pass| validate-spec-review
+    spec-review -->|fail| END
+    spec-review -->|stale| END
+    validate-spec-review -->|pass| END
+    validate-spec-review -->|fail| spec-review"""
+
+
+def test_render_mermaid_draws_the_transitions_of_the_nodes_of_a_branch(project: Path) -> None:
+    write_workflow(project, "branched_review")
+    assert render_mermaid(load_workflow("branched_review", Path())) == BRANCHED_REVIEW_MERMAID
+
+
+@pytest.mark.parametrize(
+    "targets",
+    [
+        pytest.param(["validate-spec-review", "END"], id="the-last-entry"),
+        pytest.param(["END", "validate-spec-review"], id="an-entry-before-the-last"),
+    ],
+)
+def test_an_outcome_with_a_transition_entry_that_targets_end_counts_as_an_outcome_of_the_branch(
+    project: Path, targets: list[str]
+) -> None:
+    conditional_target, last_target = targets
+    write_workflow(
+        project,
+        "branched_review",
+        {
+            "nodes.spec-review.transitions.stale": [
+                {"when": "spent_cost < 1", "to": conditional_target},
+                {"to": last_target},
+            ]
+        },
+    )
+    nodes = load_workflow("branched_review", Path())["nodes"]
+    transition = nodes["spec-review"]["transitions"]["stale"]
+    assert [entry.target for entry in cast(list[TransitionEntry], transition)] == targets
 
 
 TOOL_PERMISSION_AND_SANDBOX_VALUES = {
@@ -865,9 +920,30 @@ def test_store_and_read_load_on_agent_and_command_nodes(
             {"critique": "critique", "design": "critique"},
             id="a-fanned-out-node-and-a-node-that-is-not-fanned-out",
         ),
+        pytest.param(
+            "branched_review",
+            {
+                "nodes.spec-review": {
+                    "agent": "spec-review",
+                    "outcomes": ["pass", "fail"],
+                    "transitions": {"pass": "validate-spec-review", "fail": "END"},
+                    "store": "report",
+                },
+                "nodes.validate-spec-review": {
+                    "command": "true",
+                    "outcomes": PASS_AND_FAIL_OUTCOME_ENTRIES,
+                    "transitions": {"pass": "END", "fail": "spec-review"},
+                    "store": "report",
+                },
+                "nodes.review.outcomes": MAP_PASS_AND_FAIL_OUTCOME_ENTRIES,
+                "nodes.review.transitions": {"pass": "END", "fail": "END"},
+            },
+            {"spec-review": "report", "validate-spec-review": "report"},
+            id="two-nodes-of-one-branch",
+        ),
     ],
 )
-def test_two_nodes_that_no_map_node_fans_out_together_load_with_the_same_slot(
+def test_two_nodes_that_no_map_node_runs_in_parallel_load_with_the_same_slot(
     project: Path, name: str, overrides: dict[str, object], stores: dict[str, str]
 ) -> None:
     write_workflow(project, name, overrides)
@@ -1968,6 +2044,7 @@ def test_split_value_name_returns_the_run_state_table_of_the_name_and_its_key_th
         ("sub", "max_rounds", "30m", 1800.0),
         ("sub", "max_rounds", 1, 1.0),
         ("add", "check.budget.visits", "2", 2),
+        ("set", "lint.visits", "0", 0),
     ],
 )
 def test_parse_value_change_returns_the_amount_in_visits_usd_or_seconds(
@@ -1982,7 +2059,6 @@ def test_parse_value_change_returns_the_amount_in_visits_usd_or_seconds(
     ("overrides", "name", "message"),
     [
         (None, "ghost.visits", "the workflow declares no node 'ghost'"),
-        (None, "lint.visits", "node 'lint' is fanned out and has no visit count"),
         (
             None,
             "lint.budget.visits",
@@ -2397,11 +2473,176 @@ INVALID_WORKFLOWS = [
         "node 'rechecks': fanned-out node 'lint' is already fanned out by map node 'checks'",
         id="fanned-out-twice",
     ),
-    pytest.param(
-        "transitions_on_fanned_out_node",
-        None,
-        "node 'lint': a fanned-out node cannot declare 'transitions'",
-        id="transitions-on-fanned-out-node",
+    *(
+        pytest.param("branched_review", overrides, message, id=case_id)
+        for case_id, overrides, message in (
+            (
+                "map-node-in-a-branch",
+                {
+                    "nodes.validate-spec-review": {
+                        "map": ["test-review"],
+                        "outcomes": MAP_PASS_AND_FAIL_OUTCOME_ENTRIES,
+                        "transitions": {"pass": "END", "fail": "END"},
+                    }
+                },
+                "node 'review': fanned-out node 'validate-spec-review' is a map node",
+            ),
+            (
+                "gate-node-in-a-branch",
+                {
+                    "nodes.validate-spec-review": {
+                        "gate": "Ship it?",
+                        "transitions": {"accept": "END", "reject": "spec-review"},
+                    }
+                },
+                "node 'review': fanned-out node 'validate-spec-review' is a gate node",
+            ),
+            (
+                "steer-node-in-a-branch",
+                {"nodes.validate-spec-review": {"steer": "Fix it, then resume."}},
+                "node 'review': fanned-out node 'validate-spec-review' is a steer node",
+            ),
+            (
+                "node-in-two-branches-of-one-map-node",
+                {
+                    "nodes.test-review": {
+                        "agent": "test-review",
+                        "outcomes": ["pass", "fail"],
+                        "transitions": {"pass": "validate-spec-review", "fail": "END"},
+                    }
+                },
+                "node 'review': fanned-out node 'validate-spec-review' is in the branches"
+                " 'spec-review' and 'test-review'",
+            ),
+            (
+                "later-node-in-a-branch-of-a-second-map-node",
+                {
+                    "nodes.review.map": ["spec-review"],
+                    "nodes.test-review": {
+                        "map": ["validate-spec-review"],
+                        "outcomes": MAP_PASS_AND_FAIL_OUTCOME_ENTRIES,
+                        "transitions": {"pass": "END", "fail": "END"},
+                    },
+                },
+                "node 'test-review': fanned-out node 'validate-spec-review' is already fanned out"
+                " by map node 'review'",
+            ),
+            (
+                "transition-to-a-later-node-of-a-branch",
+                {"nodes.review.transitions.fail": "validate-spec-review"},
+                "node 'review': transition target 'validate-spec-review' is fanned out by map node"
+                " 'review'",
+            ),
+            (
+                "budget-transition-to-a-later-node-of-a-branch",
+                {
+                    "nodes.review": {
+                        "map": ["spec-review", "test-review"],
+                        "outcomes": MAP_PASS_AND_FAIL_OUTCOME_ENTRIES,
+                        "transitions": {"pass": "END", "fail": "END"},
+                        "budget": {
+                            "visits": 2,
+                            "transitions": {"visits": "validate-spec-review"},
+                        },
+                    }
+                },
+                "node 'review': 'budget.transitions.visits': transition target"
+                " 'validate-spec-review' is fanned out by map node 'review'",
+            ),
+            (
+                "later-node-of-a-branch-as-start",
+                {"start": "validate-spec-review"},
+                "start node 'validate-spec-review' is fanned out by map node 'review'",
+            ),
+            (
+                "slot-in-two-branches-of-one-map-node",
+                {
+                    "nodes.validate-spec-review": {
+                        "command": "true",
+                        "outcomes": PASS_AND_FAIL_OUTCOME_ENTRIES,
+                        "transitions": {"pass": "END", "fail": "spec-review"},
+                        "store": "report",
+                    },
+                    "nodes.test-review": {
+                        "agent": "test-review",
+                        "outcomes": ["pass", "fail"],
+                        "store": "report",
+                    },
+                },
+                "node 'test-review': 'store': slot 'report' is already declared by node"
+                " 'validate-spec-review', and map node 'review' runs both in parallel",
+            ),
+            (
+                "later-node-without-transitions",
+                {"nodes.validate-spec-review.transitions": None},
+                "node 'validate-spec-review': missing a transition for outcome 'pass'",
+            ),
+            (
+                "first-node-with-a-missing-transition",
+                {"nodes.spec-review.transitions.stale": None},
+                "node 'spec-review': missing a transition for outcome 'stale'",
+            ),
+            (
+                "first-node-with-an-empty-transitions-table",
+                {"nodes.spec-review.transitions": {}},
+                "node 'spec-review': missing a transition for outcome 'pass'",
+            ),
+            (
+                "any-of-an-outcome-that-does-not-end-a-branch",
+                {"nodes.spec-review.transitions.stale": "validate-spec-review"},
+                "node 'review': 'outcomes': outcome entry 1: 'any': no branch gives the outcome"
+                " 'stale'",
+            ),
+            (
+                "all-that-a-branch-of-two-nodes-cannot-meet",
+                {
+                    "nodes.review.outcomes": [{"name": "holds", "all": "fail"}, {"name": "else"}],
+                    "nodes.review.transitions": {"holds": "END", "else": "END"},
+                    "nodes.spec-review.transitions.fail": "validate-spec-review",
+                },
+                "node 'review': 'outcomes': outcome entry 1: 'all': the branch 'spec-review' gives"
+                " none of the names",
+            ),
+            (
+                "fanned-out-transition-entry-without-to",
+                {
+                    "nodes.spec-review.transitions.fail": [
+                        {"when": "spent_cost < 1"},
+                        {"to": "END"},
+                    ]
+                },
+                "node 'spec-review': 'transitions.fail': transition entry 1: missing 'to'",
+            ),
+            (
+                "fanned-out-node-with-an-unknown-target",
+                {"nodes.spec-review.transitions.fail": "ghost"},
+                "node 'spec-review': transition target 'ghost' does not exist",
+            ),
+            (
+                "fanned-out-node-that-targets-continue",
+                {"nodes.spec-review.transitions.fail": "CONTINUE"},
+                "node 'spec-review': 'transitions.fail': only the target of a budget transition"
+                " can transition to 'CONTINUE'",
+            ),
+            (
+                "later-node-of-a-branch-that-targets-continue",
+                {"nodes.validate-spec-review.transitions.fail": "CONTINUE"},
+                "node 'validate-spec-review': 'transitions.fail': only the target of a budget"
+                " transition can transition to 'CONTINUE'",
+            ),
+            (
+                "budget-on-a-later-node-of-a-branch",
+                {
+                    "nodes.validate-spec-review": {
+                        "command": "true",
+                        "outcomes": PASS_AND_FAIL_OUTCOME_ENTRIES,
+                        "transitions": {"pass": "END", "fail": "spec-review"},
+                        "budget": {"visits": 2},
+                    }
+                },
+                "node 'validate-spec-review': a fanned-out node cannot declare 'budget'",
+            ),
+        )
     ),
     pytest.param(
         "minimal",
@@ -3090,18 +3331,6 @@ INVALID_WORKFLOWS = [
     ),
     pytest.param(
         "value_names",
-        {
-            "nodes.checks.transitions.fail": [
-                {"when": "lint.visits < 3", "to": "END"},
-                {"to": "check"},
-            ]
-        },
-        "node 'checks': 'transitions.fail': transition entry 1: 'when': 'lint.visits':"
-        " node 'lint' is fanned out and has no visit count",
-        id="visit-count-of-a-fanned-out-node",
-    ),
-    pytest.param(
-        "value_names",
         {"nodes.check.transitions.pass": [{"to": "lint"}]},
         "node 'check': 'transitions.pass': transition entry 1:"
         " transition target 'lint' is fanned out by map node 'checks'",
@@ -3163,13 +3392,6 @@ INVALID_WORKFLOWS = [
         "node 'review': 'transitions.fail': transition entry 1: 'add.budget.cost':"
         " the workflow declares no limit 'budget.cost'",
         id="value-change-of-an-undeclared-limit",
-    ),
-    pytest.param(
-        "value_names",
-        {"nodes.check.transitions.pass": [{"to": "END", "set": {"lint": {"visits": 0}}}]},
-        "node 'check': 'transitions.pass': transition entry 1: 'set.lint.visits':"
-        " node 'lint' is fanned out and has no visit count",
-        id="value-change-of-a-fanned-out-node",
     ),
     pytest.param(
         "gated",
@@ -4062,7 +4284,72 @@ INVALID_WORKFLOWS = [
         "node 'lint': a command node must declare a non-empty 'outcomes' list",
         id="fanned-out-node-without-outcomes",
     ),
+    *(
+        pytest.param("branch_values", overrides, message, id=case_id)
+        for case_id, overrides, message in (
+            (
+                "two-branches-change-one-variable",
+                {"nodes.typecheck.transitions.pass": [{"to": "END", "add": {"rounds": 1}}]},
+                "node 'checks': branch 'lint' changes 'rounds', and branch 'typecheck' reads or"
+                " changes it",
+            ),
+            (
+                "branch-compares-with-a-variable-that-another-branch-changes",
+                {"nodes.typecheck.transitions.pass": [{"to": "END", "sub": {"max_retries": 1}}]},
+                "node 'checks': branch 'typecheck' changes 'max_retries', and branch 'lint' reads"
+                " or changes it",
+            ),
+            (
+                "branch-reads-the-visit-count-of-a-node-of-another-branch",
+                {
+                    "nodes.typecheck.transitions.pass": [
+                        {"when": "lint.visits < 3", "to": "typecheck"},
+                        {"to": "END"},
+                    ]
+                },
+                "node 'checks': branch 'lint' changes 'lint.visits', and branch 'typecheck' reads"
+                " or changes it",
+            ),
+            (
+                "two-branches-change-one-visit-budget",
+                {
+                    "nodes.lint.transitions.pass": [
+                        {"to": "END", "add": {"check": {"budget": {"visits": 1}}}}
+                    ],
+                    "nodes.typecheck.transitions.pass": [
+                        {"to": "END", "add": {"check": {"budget": {"visits": 1}}}}
+                    ],
+                },
+                "node 'checks': branch 'lint' changes 'check.budget.visits', and branch"
+                " 'typecheck' reads or changes it",
+            ),
+        )
+    ),
+    *(
+        pytest.param(
+            "branch_values",
+            {
+                "nodes.typecheck.transitions.pass": [
+                    {"to": "END", operation: {"budget": {"cost": 1}}}
+                ]
+            },
+            "node 'typecheck': 'transitions.pass': transition entry 1:"
+            f" '{operation}.budget.cost': a fanned-out node cannot change a limit",
+            id=f"{operation}-of-a-limit-on-a-fanned-out-node",
+        )
+        for operation in ("add", "sub", "set")
+    ),
 ]
+
+
+def test_a_workflow_loads_when_no_branch_changes_a_value_that_another_branch_uses(
+    project: Path,
+) -> None:
+    write_workflow(project, "branch_values")
+    assert load_workflow("branch_values", Path())["nodes"]["checks"]["branches"] == {
+        "lint": ["lint", "fix"],
+        "typecheck": ["typecheck"],
+    }
 
 
 @pytest.mark.parametrize(

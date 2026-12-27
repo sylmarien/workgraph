@@ -1,0 +1,76 @@
+start = "check"
+
+[budget]
+cost = 5
+
+[variables]
+rounds = 0
+max_retries = 2
+
+[nodes.check]
+command = "true"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
+
+[nodes.check.budget]
+visits = 5
+
+[nodes.check.transitions]
+pass = [
+  { when = "lint.visits < rounds and typecheck.visits < max_retries", to = "checks", set = { rounds = 0, max_retries = 2, lint.visits = 0, fix.visits = 0, typecheck.visits = 0 }, add = { check.budget.visits = 1 } },
+  { to = "END" },
+]
+fail = "END"
+
+[nodes.checks]
+map = ["lint", "typecheck"]
+outcomes = [
+  { name = "pass", all = "pass", tone = "success" },
+  { name = "fail", tone = "failure" },
+]
+
+[nodes.checks.transitions]
+pass = "END"
+fail = "check"
+
+[nodes.lint]
+command = "true"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
+
+[nodes.lint.transitions]
+pass = "END"
+fail = "fix"
+
+[nodes.fix]
+command = "true"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
+
+[nodes.fix.transitions]
+pass = [
+  { when = "lint.visits < rounds and fix.visits < max_retries and checks.visits < 2", to = "lint", add = { rounds = 1 } },
+  { to = "END" },
+]
+fail = "END"
+
+[nodes.typecheck]
+command = "true"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
+
+[nodes.typecheck.transitions]
+pass = "END"
+fail = [
+  { when = "typecheck.visits < max_retries and checks.visits < 2", to = "typecheck" },
+  { when = "spent_cost < budget.cost", to = "typecheck" },
+  { to = "END" },
+]

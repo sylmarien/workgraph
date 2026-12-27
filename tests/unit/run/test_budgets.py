@@ -957,9 +957,9 @@ def test_an_interrupt_during_the_sigint_wait_at_the_hard_limit_cuts_the_node_run
 
 
 @pytest.mark.parametrize(
-    ("overrides", "slower_line"),
+    ("overrides", "slower_line", "visits"),
     [
-        pytest.param({}, "checks/slower: pass", id="the-other-branch-passes"),
+        pytest.param({}, "checks/slower: pass", {"slower": 1}, id="the-other-branch-passes"),
         pytest.param(
             {
                 "nodes.slower.command": "workgraph-no-such-cmd",
@@ -971,6 +971,7 @@ def test_an_interrupt_during_the_sigint_wait_at_the_hard_limit_cuts_the_node_run
                 "nodes.checks.transitions": {"broken": "END", "pass": "END", "fail": "END"},
             },
             "checks/slower: failure",
+            {},
             id="the-other-branch-fails",
         ),
     ],
@@ -980,6 +981,7 @@ def test_a_hard_limit_kill_in_a_fan_out_gives_the_budget_stop_at_the_map_node_on
     capsys: pytest.CaptureFixture[str],
     overrides: dict[str, object],
     slower_line: str,
+    visits: dict[str, int],
 ) -> None:
     workflow = write_and_load_workflow(project, "sleeps_hard_limit", overrides)
     with pytest.raises(BudgetStop) as error_info:
@@ -1001,7 +1003,7 @@ def test_a_hard_limit_kill_in_a_fan_out_gives_the_budget_stop_at_the_map_node_on
         "budget",
         "budget.time_hard",
     )
-    assert state["visits"] == {}
+    assert state["visits"] == visits
     assert state["spent_time"] == AtLeastSeconds(0.5)
 
 
@@ -1030,7 +1032,7 @@ def test_a_hard_limit_kill_in_a_fan_out_counts_the_cost_of_every_fanned_out_node
     state = read_project_state()
     assert state["spent_cost"] == 0.75
     assert state["handoff"] == ["first", build_command_handoff("false", 1, "fail", "first#1")]
-    assert state["visits"] == {"first": 1}
+    assert state["visits"] == {"first": 1, "test": 1}
 
 
 def test_an_interrupt_during_the_sigint_wait_at_the_hard_limit_cuts_every_fanned_out_node_run(

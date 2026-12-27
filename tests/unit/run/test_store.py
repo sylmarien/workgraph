@@ -1,7 +1,7 @@
 """Unit tests of the store, the handoff, and the map nodes of a run."""
 
-import itertools
 import json
+import shlex
 from pathlib import Path
 from typing import Any
 
@@ -12,11 +12,17 @@ from tests.util.harness_output import (
     find_flag_value,
     queue_agent_responses,
     queue_responses,
+    read_agent_prompts,
     read_spawn_argv,
     read_spawn_prompts,
 )
 from tests.util.paths import FIXTURES_DIR
-from tests.util.processes import install_script, mask_durations
+from tests.util.processes import (
+    build_journal_wait,
+    install_script,
+    list_progress_lines,
+    mask_durations,
+)
 from tests.util.run_records import (
     ANY_SPENT_SECONDS,
     build_command_handoff,
@@ -50,10 +56,7 @@ FAILED_BUILD_OUTPUT = "design: done\nplan: done\nbuild: failure\nfailure at buil
 SPLIT_HANDOFF_PROMPT = "issue #9\n\nHandoff from plan:\nSplit the work in two."
 STALE_COMMAND = "sh -c 'exit 10'"
 MISSING_COMMAND = "workgraph-no-such-cmd"
-WAIT_FOR_A_FAILURE_EVENT_COMMAND = (
-    'sh -c \'until grep -qs failure "$HOME"/.workgraph/run-records/*/*/journal.jsonl; '
-    "do sleep 0.01; done'"
-)
+WAIT_FOR_A_FAILURE_EVENT_COMMAND = shlex.join(["sh", "-c", build_journal_wait("failure")])
 
 
 def start_run(
@@ -74,15 +77,6 @@ def read_store_files(store_directory: Path) -> dict[str, str]:
     return {path.name: path.read_text() for path in store_directory.iterdir()}
 
 
-def read_agent_prompts(project: Path, agent_name: str) -> list[str]:
-    """Return the prompts of the spawns of the agent, in order."""
-    return [
-        prompt
-        for argv, prompt in zip(read_spawn_argv(project), read_spawn_prompts(project), strict=True)
-        if find_flag_value(argv, "--agent") == agent_name
-    ]
-
-
 def queue_design_and_plan(
     project: Path, brief: str | None = "Brief.", plan: str | None = "Plan."
 ) -> None:
@@ -94,17 +88,6 @@ def queue_design_and_plan(
 def build_delivery_path(directory: Path, label: str) -> Path:
     """Return the directory a report-delivery command wrote in the working directory."""
     return directory / f"delivered-{label}"
-
-
-def list_progress_lines(output: str) -> list[str]:
-    """Return the lines of the masked output with each group of fanned-out progress lines sorted."""
-    return [
-        line
-        for is_fanned_out, lines in itertools.groupby(
-            mask_durations(output).splitlines(), key=lambda line: "/" in line.partition(":")[0]
-        )
-        for line in (sorted(lines) if is_fanned_out else lines)
-    ]
 
 
 def drop_event_time(event: dict[str, Any]) -> dict[str, Any]:
@@ -703,7 +686,7 @@ def test_map_all_passes_when_every_fanned_out_node_passes(
         "run_record": str(run_record),
         "input": "input",
         "node": "END",
-        "visits": {"checks": 1},
+        "visits": {"checks": 1, "lint": 1, "typecheck": 1},
         "budget": {},
         "variables": {},
         "visit_budgets": {},
@@ -724,6 +707,7 @@ def test_map_all_passes_when_every_fanned_out_node_passes(
             "kind": "command",
             "handoff": None,
             "map": "checks",
+            "branch": node_run_name.removesuffix("#1"),
         }
         assert drop_event_time(find_event(project, node_run_name, "end")) == {
             "event": "end",
@@ -731,8 +715,9 @@ def test_map_all_passes_when_every_fanned_out_node_passes(
             "outcome": "pass",
             "tone": "success",
             "handoff": None,
-            "target": None,
+            "target": "END",
             "map": "checks",
+            "branch": node_run_name.removesuffix("#1"),
             "cost": 0,
         }
     assert drop_event_time(find_event(project, "checks#1", "end")) == {
@@ -1001,7 +986,7 @@ def test_a_map_node_takes_its_last_outcome_entry_when_a_branch_gives_an_outcome_
         "review: skip\nNothing to review.\n\nlint: pass",
     )
     review_end = find_event(project, "review#1", "end")
-    assert (review_end["outcome"], review_end["target"]) == ("skip", None)
+    assert (review_end["outcome"], review_end["target"]) == ("skip", "END")
 
 
 def test_a_failed_fanned_out_node_run_ends_its_branch_and_the_other_branch_goes_on(
@@ -1054,7 +1039,7 @@ def test_a_map_node_run_that_reaches_its_visit_budget_takes_its_budget_transitio
         "END · spent Ns",
     ]
     assert captured.err == ""
-    assert read_project_state()["visits"] == {"checks": 2}
+    assert read_project_state()["visits"] == {"checks": 2, "lint": 2, "typecheck": 2}
     [budget_event] = read_project_journal_events(Path(), "budget")
     assert (budget_event["node"], budget_event["budget"], budget_event["target"]) == (
         "checks",
@@ -1094,7 +1079,7 @@ def test_resume_reruns_the_entire_fan_out(
         "budget at checks · spent Ns",
     ]
     assert captured.err == ""
-    assert read_project_state()["visits"] == {"checks": 3}
+    assert read_project_state()["visits"] == {"checks": 3, "lint": 3, "typecheck": 3}
 
 
 def test_map_delivers_its_incoming_handoff_to_fanned_out_nodes(

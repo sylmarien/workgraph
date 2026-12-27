@@ -471,7 +471,7 @@ def test_a_hard_limit_kill_in_a_fan_out_takes_the_budget_transition_and_continue
     assert find_event(project, "review#2", "start")["session"] == "review-1"
     assert find_event(project, "checks#1", "end")["cost"] == 0.75
     state = read_project_state()
-    assert state["visits"] == {"first": 1, "wait": 1, "checks": 1}
+    assert state["visits"] == {"first": 1, "wait": 1, "checks": 1, "review": 1, "test": 2}
     assert "continue" not in state
 
 

@@ -169,6 +169,8 @@ class NodeDefinition(_AgentSettings, total=False):
     script: str
     script_path: str
     map: list[str]
+    # The nodes of each branch of a map node, by the first node of the branch.
+    branches: dict[str, list[str]]
     gate: str
     steer: str
     outcomes: Required[tuple["OutcomeEntry", ...]]
@@ -279,6 +281,7 @@ def load_workflow(workflow_name: str, target_directory: Path) -> WorkflowDefinit
             node_definition["outcomes"] = _DEFAULT_OUTCOME_ENTRIES[find_node_kind(node_definition)]
     workflow_definition = cast(WorkflowDefinition, workflow)
     _build_transition_entries(workflow_name, workflow_definition)
+    _validate_branch_values(workflow_name, workflow_definition)
     return workflow_definition
 
 
@@ -427,6 +430,79 @@ def _find_compared_value_kind(workflow: WorkflowDefinition, value_name: str) -> 
     raise ValueError(f"unknown value '{value_name}'")
 
 
+def _validate_branch_values(workflow_name: str, workflow: WorkflowDefinition) -> None:
+    """Refuse a changed limit in a branch, and a value that one branch changes and another uses."""
+    nodes = workflow["nodes"]
+    for map_node_name, map_node_definition in nodes.items():
+        branches = map_node_definition.get("branches", {})
+        for branch_nodes in branches.values():
+            for node_name in branch_nodes:
+                _validate_unchanged_limits(
+                    f"{workflow_name}: node '{node_name}': ", nodes[node_name]
+                )
+        branch_values = {
+            first_node: _list_branch_values(nodes, branch_nodes)
+            for first_node, branch_nodes in branches.items()
+        }
+        for changing_branch, (changed_names, _) in branch_values.items():
+            for value_name in changed_names:
+                for other_branch, (_, used_names) in branch_values.items():
+                    if other_branch != changing_branch and value_name in used_names:
+                        raise WorkflowError(
+                            f"{workflow_name}: node '{map_node_name}': branch '{changing_branch}'"
+                            f" changes '{value_name}', and branch '{other_branch}' reads or"
+                            " changes it"
+                        )
+
+
+def _validate_unchanged_limits(node_prefix: str, node_definition: NodeDefinition) -> None:
+    """Refuse a transition entry of the node that changes a limit."""
+    for transition_key, entry_number, transition_entry in _list_transition_entries(node_definition):
+        for value_change in transition_entry.value_changes:
+            if split_value_name(value_change.name)[0] == "budget":
+                raise WorkflowError(
+                    f"{node_prefix}'transitions.{transition_key}': transition entry"
+                    f" {entry_number}: '{value_change.operation}.{value_change.name}': a"
+                    " fanned-out node cannot change a limit"
+                )
+
+
+def _list_branch_values(
+    nodes: dict[str, NodeDefinition], branch_nodes: list[str]
+) -> tuple[list[str], set[str]]:
+    """Return the names that the branch changes, and the names that it changes or reads."""
+    transition_entries = [
+        transition_entry
+        for node_name in branch_nodes
+        for _, _, transition_entry in _list_transition_entries(nodes[node_name])
+    ]
+    changed_names = [f"{node_name}.visits" for node_name in branch_nodes] + [
+        value_change.name
+        for transition_entry in transition_entries
+        for value_change in transition_entry.value_changes
+    ]
+    read_names = [
+        name
+        for transition_entry in transition_entries
+        for comparison in transition_entry.comparisons
+        for name in (comparison.value_name, comparison.threshold)
+        if isinstance(name, str)
+    ]
+    return changed_names, {*changed_names, *read_names}
+
+
+def _list_transition_entries(
+    node_definition: NodeDefinition,
+) -> list[tuple[str, int, TransitionEntry]]:
+    """Return the key, the number, and the transition entry of each entry of the transitions."""
+    return [
+        (transition_key, entry_number, transition_entry)
+        for transition_key, transition in node_definition["transitions"].items()
+        if isinstance(transition, list)
+        for entry_number, transition_entry in enumerate(transition, start=1)
+    ]
+
+
 def parse_duration(duration: object) -> float:
     """Return the seconds a duration denotes: a positive number, or a string with unit s, m, h, or d.
 
@@ -541,11 +617,8 @@ def _find_value_kind(workflow: WorkflowDefinition, name: str) -> str:
             raise ValueError(f"the workflow declares no visit budget '{name}'")
         return "visits"
     if table_name == "visits":
-        node_name = key
-        if node_name not in workflow["nodes"]:
-            raise ValueError(f"the workflow declares no node '{node_name}'")
-        if any(node_name in node.get("map", []) for node in workflow["nodes"].values()):
-            raise ValueError(f"node '{node_name}' is fanned out and has no visit count")
+        if key not in workflow["nodes"]:
+            raise ValueError(f"the workflow declares no node '{key}'")
         return "visits"
     if table_name == "budget":
         if key not in workflow["budget"]:
@@ -1061,7 +1134,7 @@ def _validate_workflow(workflow_name: str, workflow: dict[str, Any]) -> None:
         _validate_node(workflow_name, nodes, defaults, fanned_out_by, node_name, node_definition)
     _validate_outcome_conditions(workflow_name, nodes)
     _validate_budget_transitions(workflow_name, workflow, fanned_out_by)
-    _validate_continue_targets(workflow_name, workflow)
+    _validate_continue_targets(workflow_name, workflow, fanned_out_by)
     _validate_slots(workflow_name, nodes, fanned_out_by)
 
 
@@ -1071,9 +1144,10 @@ def _validate_outcome_conditions(workflow_name: str, nodes: dict[str, NodeDefini
         if "map" not in node_definition:
             continue
         branch_outcomes = {
-            fanned_out_node: {entry.name for entry in nodes[fanned_out_node]["outcomes"]}
-            | {FAILURE}
-            for fanned_out_node in node_definition["map"]
+            first_node: {FAILURE}.union(
+                *(_list_ending_outcomes(nodes[branch_node]) for branch_node in branch_nodes)
+            )
+            for first_node, branch_nodes in node_definition["branches"].items()
         }
         for entry_number, outcome_entry in enumerate(node_definition["outcomes"], start=1):
             condition = outcome_entry.condition
@@ -1090,11 +1164,22 @@ def _validate_outcome_conditions(workflow_name: str, nodes: dict[str, NodeDefini
                     )
             if condition.quantifier != "all":
                 continue
-            for fanned_out_node, outcomes in branch_outcomes.items():
+            for first_node, outcomes in branch_outcomes.items():
                 if outcomes.isdisjoint(condition.outcome_names):
                     raise WorkflowError(
-                        f"{message_prefix}the branch '{fanned_out_node}' gives none of the names"
+                        f"{message_prefix}the branch '{first_node}' gives none of the names"
                     )
+
+
+def _list_ending_outcomes(node_definition: NodeDefinition) -> list[str]:
+    """Return the outcomes of a fanned-out node that can end its branch."""
+    if "transitions" not in node_definition:
+        return [entry.name for entry in node_definition["outcomes"]]
+    return [
+        outcome_name
+        for outcome_name, transition in node_definition["transitions"].items()
+        if END in _list_transition_targets(cast(str | list[dict[str, str]], transition))
+    ]
 
 
 def _validate_budget_transitions(
@@ -1136,10 +1221,10 @@ def _validate_budget_transition(
 
 
 def _list_transition_targets(transition: str | list[dict[str, str]]) -> list[str]:
-    """Return the target string, or the target of each transition entry."""
+    """Return the target string, or the target of each transition entry that holds one."""
     if isinstance(transition, str):
         return [transition]
-    return [entry_table["to"] for entry_table in transition]
+    return [entry_table["to"] for entry_table in transition if "to" in entry_table]
 
 
 def _collect_budget_transition_targets(workflow: dict[str, Any]) -> set[str]:
@@ -1159,7 +1244,9 @@ def _collect_budget_transition_targets(workflow: dict[str, Any]) -> set[str]:
     }
 
 
-def _validate_continue_targets(workflow_name: str, workflow: dict[str, Any]) -> None:
+def _validate_continue_targets(
+    workflow_name: str, workflow: dict[str, Any], fanned_out_by: dict[str, str]
+) -> None:
     """Check that only a budget transition can enter a node that names CONTINUE."""
     nodes = workflow["nodes"]
     node_targets = {
@@ -1187,7 +1274,8 @@ def _validate_continue_targets(workflow_name: str, workflow: dict[str, Any]) -> 
                 raise WorkflowError(
                     f"{prefix}only the target of a budget transition can transition to '{CONTINUE}'"
                 )
-            if target in continue_nodes:
+            # A fanned-out node that names CONTINUE fails the check above.
+            if target in continue_nodes and target not in fanned_out_by:
                 raise WorkflowError(
                     f"{prefix}node '{target}' transitions to '{CONTINUE}', so only a budget"
                     " transition can target it"
@@ -1197,7 +1285,7 @@ def _validate_continue_targets(workflow_name: str, workflow: dict[str, Any]) -> 
 def _validate_slots(
     workflow_name: str, nodes: dict[str, NodeDefinition], fanned_out_by: dict[str, str]
 ) -> None:
-    """Check that no two nodes of one fan-out declare one slot and every read slot has a writer."""
+    """Check that no two branches of one map node declare one slot and every read slot has a writer."""
     declared_slots: set[str] = set()
     fan_out_writers: dict[tuple[str, str], str] = {}
     for node_name, node_definition in nodes.items():
@@ -1208,8 +1296,9 @@ def _validate_slots(
         if node_name not in fanned_out_by:
             continue
         map_node_name = fanned_out_by[node_name]
+        branches = nodes[map_node_name]["branches"]
         earlier_writer = fan_out_writers.setdefault((map_node_name, slot), node_name)
-        if earlier_writer != node_name:
+        if _find_branch(branches, earlier_writer) != _find_branch(branches, node_name):
             raise WorkflowError(
                 f"{workflow_name}: node '{node_name}': 'store': slot '{slot}' is already declared"
                 f" by node '{earlier_writer}', and map node '{map_node_name}' runs both in parallel"
@@ -1259,27 +1348,59 @@ def _validate_variables(workflow_name: str, variables: object) -> dict[str, floa
 
 
 def _collect_fanned_out(workflow_name: str, nodes: dict[str, NodeDefinition]) -> dict[str, str]:
-    """Map each fanned-out node to its map node, checking the fan-out lists."""
+    """Set the branches of each map node and return the map node of each node of a branch.
+
+    A branch holds the node that `map` lists and every node that its transitions reach.
+    """
     fanned_out_by: dict[str, str] = {}
-    for node_name, node_definition in nodes.items():
-        for fanned_out_node in node_definition.get("map", []):
-            if fanned_out_node not in nodes:
-                raise WorkflowError(
-                    f"{workflow_name}: node '{node_name}': fanned-out node '{fanned_out_node}' does not exist"
-                )
-            for kind in _NODE_KINDS_WITHOUT_PROCESS:
-                if kind in nodes[fanned_out_node]:
+    for map_node_name, map_node_definition in nodes.items():
+        if "map" not in map_node_definition:
+            continue
+        message_prefix = f"{workflow_name}: node '{map_node_name}': fanned-out node "
+        branches: dict[str, list[str]] = {}
+        map_node_definition["branches"] = branches
+        for first_node in map_node_definition["map"]:
+            if first_node not in nodes:
+                raise WorkflowError(f"{message_prefix}'{first_node}' does not exist")
+            branch_nodes = branches[first_node] = [first_node]
+            # The loop also reads the names that it appends.
+            for node_name in branch_nodes:
+                node_prefix = f"{message_prefix}'{node_name}'"
+                for kind in _NODE_KINDS_WITHOUT_PROCESS:
+                    if kind in nodes[node_name]:
+                        raise WorkflowError(f"{node_prefix} is a {kind} node")
+                if node_name in fanned_out_by:
+                    if fanned_out_by[node_name] != map_node_name:
+                        raise WorkflowError(
+                            f"{node_prefix} is already fanned out by map node"
+                            f" '{fanned_out_by[node_name]}'"
+                        )
                     raise WorkflowError(
-                        f"{workflow_name}: node '{node_name}': fanned-out node '{fanned_out_node}'"
-                        f" is a {kind} node"
+                        f"{node_prefix} is in the branches '{_find_branch(branches, node_name)}'"
+                        f" and '{first_node}'"
                     )
-            if fanned_out_node in fanned_out_by:
-                raise WorkflowError(
-                    f"{workflow_name}: node '{node_name}': fanned-out node '{fanned_out_node}'"
-                    f" is already fanned out by map node '{fanned_out_by[fanned_out_node]}'"
-                )
-            fanned_out_by[fanned_out_node] = node_name
+                fanned_out_by[node_name] = map_node_name
+                for target in _list_next_nodes(nodes, node_name):
+                    if target not in branch_nodes:
+                        branch_nodes.append(target)
     return fanned_out_by
+
+
+def _list_next_nodes(nodes: dict[str, NodeDefinition], node_name: str) -> list[str]:
+    """Return the nodes that the transitions of the node target, in transition order."""
+    return [
+        target
+        for transition in nodes[node_name].get("transitions", {}).values()
+        for target in _list_transition_targets(cast(str | list[dict[str, str]], transition))
+        if target in nodes and target not in _RESERVED_NAMES
+    ]
+
+
+def _find_branch(branches: dict[str, list[str]], node_name: str) -> str:
+    """Return the first node of the first branch that holds the node."""
+    return next(
+        first_node for first_node, branch_nodes in branches.items() if node_name in branch_nodes
+    )
 
 
 def find_node_kind(node_definition: NodeDefinition) -> str:
@@ -1358,16 +1479,6 @@ def _validate_agent_node(
     return outcomes
 
 
-def _validate_fanned_out_node(
-    node_definition: NodeDefinition, fail: Callable[[str], NoReturn]
-) -> None:
-    """Check that a fanned-out node declares no budget and no transitions."""
-    if "budget" in node_definition:
-        fail("a fanned-out node cannot declare 'budget'")
-    if "transitions" in node_definition:
-        fail("a fanned-out node cannot declare 'transitions'")
-
-
 def _validate_transitions(
     node_definition: NodeDefinition,
     outcomes: list[str],
@@ -1375,7 +1486,7 @@ def _validate_transitions(
     fanned_out_by: dict[str, str],
     fail: Callable[[str], NoReturn],
 ) -> None:
-    """Check the transitions and the budget transition of a node that is not fanned out."""
+    """Check the transitions and the budget transition of a node."""
     transitions = node_definition.get("transitions", {})
     for outcome in outcomes:
         if outcome not in transitions:
@@ -1470,7 +1581,13 @@ def _validate_node(
     _validate_outcome_names(node_prefix, outcomes)
     if "LIMIT" in node_definition.get("transitions", {}) and "LIMIT" not in outcomes:
         fail(f"'transitions.LIMIT': declare [nodes.{node_name}.budget.transitions] visits")
-    if node_name in fanned_out_by:
-        _validate_fanned_out_node(node_definition, fail)
+    if node_name not in fanned_out_by:
+        _validate_transitions(node_definition, outcomes, nodes, fanned_out_by, fail)
         return
-    _validate_transitions(node_definition, outcomes, nodes, fanned_out_by, fail)
+    if "budget" in node_definition:
+        fail("a fanned-out node cannot declare 'budget'")
+    is_first_node = node_name in nodes[fanned_out_by[node_name]]["branches"]
+    # A first node without `transitions` is the only node of its branch.
+    if not is_first_node or "transitions" in node_definition:
+        # Every existing target of a fanned-out node is a node of its branch.
+        _validate_transitions(node_definition, outcomes, nodes, {}, fail)
