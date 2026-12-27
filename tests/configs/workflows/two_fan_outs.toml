@@ -1,0 +1,59 @@
+start = "checks"
+
+[budget]
+time_hard = 2.5
+
+[budget.transitions]
+time_hard = "extension"
+
+[nodes.checks]
+map = ["lint", "test"]
+outcomes = [
+  { name = "pass", all = "pass", tone = "success" },
+  { name = "fail", tone = "failure" },
+]
+transitions = { pass = "END", fail = "END" }
+
+[nodes.lint]
+command = "true"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
+
+[nodes.test]
+command = "sh -c 'test -f killed || { touch killed; exec sleep 10; }'"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
+
+[nodes.extension]
+map = ["measure", "estimate"]
+outcomes = [
+  { name = "broken", any = "FAILURE", tone = "attention" },
+  { name = "pass", all = "pass", tone = "success" },
+  { name = "fail", tone = "failure" },
+]
+
+[nodes.extension.transitions]
+broken = "ask-human"
+pass = [{ to = "CONTINUE", add = { budget.time_hard = 3600 } }]
+fail = "END"
+
+[nodes.measure]
+command = "true"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
+
+[nodes.estimate]
+command = "true"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
+
+[nodes.ask-human]
+steer = "Repair the estimate, then resume."

@@ -1,0 +1,54 @@
+start = "review"
+
+[budget]
+time_hard = 2.5
+
+[budget.transitions]
+time_hard = "note"
+
+[defaults]
+harness = "claude"
+
+[defaults.claude]
+model = "opus"
+effort = "high"
+
+[nodes.review]
+map = ["spec-review", "test-review"]
+outcomes = [
+  { name = "pass", all = "pass", tone = "success" },
+  { name = "fail", tone = "failure" },
+]
+transitions = { pass = "END", fail = "END" }
+
+[nodes.spec-review]
+agent = "spec-review"
+store = "spec-review"
+outcomes = ["pass", "fail"]
+transitions = { pass = "validate-spec-review", fail = "END" }
+
+[nodes.validate-spec-review]
+command = "sh -c 'test -f slept || { touch slept; exec sleep 10; }'"
+read = ["spec-review", "test-review", "note"]
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
+transitions = { pass = "END", fail = "spec-review" }
+
+[nodes.test-review]
+agent = "test-review"
+store = "test-review"
+outcomes = ["pass", "fail"]
+
+[nodes.note]
+agent = "note"
+store = "note"
+outcomes = ["pass", "fail"]
+
+[nodes.note.transitions]
+pass = [{ to = "CONTINUE", add = { budget.time_hard = 3600 } }]
+fail = "ask-human"
+
+[nodes.ask-human]
+steer = "Remove the cause that the handoff names, then resume."

@@ -12,15 +12,22 @@ from tests.util.harness_output import (
     find_flag_value,
     queue_agent_responses,
     queue_responses,
+    read_agent_prompts,
     read_spawn_argv,
 )
 from tests.util.journal_events import write_previous_run
-from tests.util.processes import mask_durations
+from tests.util.processes import (
+    build_interrupt_once_command,
+    list_progress_lines,
+    mask_durations,
+    write_executable,
+)
 from tests.util.run_records import (
     build_command_handoff,
     find_event,
     find_event_index,
     list_run_records,
+    list_start_handoffs_after_the_resume,
     read_journal_events,
     read_project_journal,
     read_project_journal_events,
@@ -31,6 +38,8 @@ from workgraph.harness.harness import NodeFailure
 from workgraph.run import BudgetStop, Park, resume_run, run_workflow
 
 SOFT_LIMIT_ADD = [("add", "budget.time_soft", "1h")]
+HARD_LIMIT_ADD = [("add", "budget.time_hard", "1h")]
+CONTINUE_WITH_AN_HOUR = [{"to": "CONTINUE", "add": {"budget.time_hard": 3600}}]
 
 
 def read_start_handoff(project: Path, node_run_name: str) -> object:
@@ -41,6 +50,32 @@ def read_start_handoff(project: Path, node_run_name: str) -> object:
 def build_failure_handoff_of_a(run_record: Path) -> str:
     """Return the handoff of the failed node run a#1 of soft_budget_note."""
     return f"sh -c 'sleep 0.2; exit 1'\nexit 1 -> fail\n{run_record}/a#1.stdout\n{run_record}/a#1.stderr"
+
+
+def write_run_at_wait(
+    project: Path, stop_reason: str, dropped_instruction: bool = False, **state_fields: Any
+) -> None:
+    """Write the run of hard_budget_fan at wait, whose run state holds checks as continue.
+
+    In the fan-out of checks, the branch of review has no outcome and the branch of test gave pass.
+    """
+    handoff = ["first", "first failed"]
+    review_entry = {
+        "node": "review",
+        "handoff": handoff,
+        "dropped_instruction": dropped_instruction,
+    }
+    branches = {"review": review_entry, "test": {"outcome": "pass", "block": "test: pass"}}
+    write_previous_run(
+        project,
+        "hard_budget_fan",
+        "wait",
+        stop_reason,
+        handoff=handoff,
+        fan_out={"checks": {"store": {}, "branches": branches}},
+        **{"continue": {"node": "checks", "handoff": handoff}},
+        **state_fields,
+    )
 
 
 def write_parked_budget_gate(project: Path, overrides: dict[str, object] | None = None) -> None:
@@ -432,7 +467,7 @@ def test_the_continue_node_after_a_hard_limit_kill_resumes_the_agent_session_of_
     assert find_event(project, "plan#2", "start")["session"] == "plan-1"
 
 
-def test_a_hard_limit_kill_in_a_fan_out_takes_the_budget_transition_and_continue_runs_every_branch_again(
+def test_a_hard_limit_kill_in_a_fan_out_takes_the_budget_transition_and_continue_starts_only_the_killed_branch(
     project: Path, fake_claude: None, capsys: pytest.CaptureFixture[str]
 ) -> None:
     workflow = write_and_load_workflow(project, "hard_budget_fan")
@@ -443,19 +478,20 @@ def test_a_hard_limit_kill_in_a_fan_out_takes_the_budget_transition_and_continue
         build_claude_session_event("review-1") + "\t" + killed_response,
         build_outcome_response("pass"),
     )
-    queue_agent_responses(
-        project,
-        "tester",
-        build_outcome_response("pass", cost=0.25),
-        build_outcome_response("pass"),
-    )
+    queue_agent_responses(project, "tester", build_outcome_response("pass", cost=0.25))
     run_workflow("hard_budget_fan", workflow, "input", project)
-    output_lines = mask_durations(capsys.readouterr().out).splitlines()
-    assert output_lines[0] == "first: fail"
-    assert sorted(output_lines[1:3]) == ["checks/review: failure", "checks/test: pass"]
-    assert output_lines[3:5] == ["checks: failure", "wait: pass"]
-    assert sorted(output_lines[5:7]) == ["checks/review: pass", "checks/test: pass"]
-    assert output_lines[7:] == ["checks: pass", "END · spent Ns · $0.75"]
+    captured = capsys.readouterr()
+    assert list_progress_lines(captured.out) == [
+        "first: fail",
+        "checks/review: failure",
+        "checks/test: pass",
+        "checks: failure",
+        "wait: pass",
+        "checks/review: pass",
+        "checks: pass",
+        "END · spent Ns · $0.75",
+    ]
+    assert captured.err == ""
     [budget_event] = read_project_journal_events(project, "budget")
     assert (budget_event["node"], budget_event["budget"], budget_event["target"]) == (
         "checks",
@@ -466,13 +502,466 @@ def test_a_hard_limit_kill_in_a_fan_out_takes_the_budget_transition_and_continue
         "source": "first",
         "text": build_command_handoff("false", 1, "fail", "first#1"),
     }
-    for node_run_name in ("checks#2", "review#2", "test#2"):
+    for node_run_name in ("checks#2", "review#2"):
         assert read_start_handoff(project, node_run_name) == first_handoff
+    assert find_event(project, "checks#2", "start")["kept_branches"] == {"test": "pass"}
+    assert read_project_state()["node_runs"] == {
+        "first": 1,
+        "checks": 2,
+        "review": 2,
+        "test": 1,
+        "wait": 1,
+    }
     assert find_event(project, "review#2", "start")["session"] == "review-1"
     assert find_event(project, "checks#1", "end")["cost"] == 0.75
     state = read_project_state()
-    assert state["visits"] == {"first": 1, "wait": 1, "checks": 1, "review": 1, "test": 2}
+    assert state["visits"] == {"first": 1, "wait": 1, "checks": 1, "review": 1, "test": 1}
     assert "continue" not in state
+    assert "fan_out" not in state
+
+
+def test_a_map_node_that_its_own_time_hard_budget_transition_targets_starts_only_the_branches_without_an_outcome(
+    project: Path, fake_claude: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    workflow = write_and_load_workflow(
+        project,
+        "hard_budget_fan",
+        {"budget.transitions.time_hard": "checks", "nodes.wait": None},
+    )
+    queue_agent_responses(project, "reviewer", "SLEEP10", build_outcome_response("pass"))
+    queue_agent_responses(project, "tester", build_outcome_response("pass"))
+    run_workflow("hard_budget_fan", workflow, "input", project)
+    captured = capsys.readouterr()
+    assert list_progress_lines(captured.out) == [
+        "first: fail",
+        "checks/review: failure",
+        "checks/test: pass",
+        "checks: failure",
+        "checks/review: pass",
+        "checks: pass",
+        "END · spent Ns",
+    ]
+    assert captured.err == ""
+    [budget_event] = read_project_journal_events(project, "budget")
+    assert (budget_event["budget"], budget_event["target"]) == ("budget.time_hard", "checks")
+    first_handoff = {
+        "source": "first",
+        "text": build_command_handoff("false", 1, "fail", "first#1"),
+    }
+    for node_run_name in ("checks#2", "review#2"):
+        assert read_start_handoff(project, node_run_name) == first_handoff
+    assert read_project_state()["node_runs"] == {"first": 1, "checks": 2, "review": 2, "test": 1}
+    assert "continue" not in read_project_state()
+
+
+@pytest.mark.parametrize(
+    ("wait_node", "stop_reason", "resume_arguments", "wait_line"),
+    [
+        pytest.param(
+            {
+                "gate": "Add an hour?",
+                "transitions": {"accept": CONTINUE_WITH_AN_HOUR, "reject": "END"},
+            },
+            "gate",
+            {"decision": "accept"},
+            "wait: accept",
+            id="decision",
+        ),
+        pytest.param(
+            {
+                "agent": "waiter",
+                "outcomes": ["pass"],
+                "transitions": {"pass": CONTINUE_WITH_AN_HOUR},
+            },
+            "failure",
+            {"outcome": "pass"},
+            "wait: pass",
+            id="outcome",
+        ),
+    ],
+)
+def test_a_resume_that_chooses_continue_goes_on_with_the_fan_out_of_the_continue_node(
+    project: Path,
+    fake_claude: None,
+    capsys: pytest.CaptureFixture[str],
+    wait_node: dict[str, object],
+    stop_reason: str,
+    resume_arguments: dict[str, Any],
+    wait_line: str,
+) -> None:
+    write_workflow(project, "hard_budget_fan", {"nodes.wait": wait_node})
+    write_run_at_wait(project, stop_reason)
+    queue_agent_responses(project, "reviewer", build_outcome_response("pass"))
+    resume_run(project, **resume_arguments)
+    captured = capsys.readouterr()
+    assert mask_durations(captured.out) == (
+        f"{wait_line}\nchecks/review: pass\nchecks: pass\nEND · spent Ns\n"
+    )
+    assert captured.err == ""
+    assert list(list_start_handoffs_after_the_resume(project)) == ["checks#1", "review#1"]
+    assert find_event(project, "checks#1", "start")["kept_branches"] == {"test": "pass"}
+    assert read_start_handoff(project, "review#1") == {"source": "first", "text": "first failed"}
+    state = read_project_state()
+    assert state["node"] == "END"
+    assert "continue" not in state
+    assert "fan_out" not in state
+
+
+def test_a_decision_that_chooses_another_transition_than_continue_drops_the_fan_out_of_the_continue_node(
+    project: Path, fake_claude: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(
+        project,
+        "hard_budget_fan",
+        {
+            "nodes.wait": {
+                "gate": "Add an hour?",
+                "transitions": {"accept": CONTINUE_WITH_AN_HOUR, "reject": "checks"},
+            }
+        },
+    )
+    write_run_at_wait(project, "gate")
+    queue_agent_responses(project, "reviewer", build_outcome_response("pass"))
+    queue_agent_responses(project, "tester", build_outcome_response("pass"))
+    resume_run(project, decision="reject", feedback="no")
+    captured = capsys.readouterr()
+    assert list_progress_lines(captured.out) == [
+        "wait: reject",
+        "checks/review: pass",
+        "checks/test: pass",
+        "checks: pass",
+        "END · spent Ns",
+    ]
+    assert captured.err == ""
+    assert sorted(list_start_handoffs_after_the_resume(project)) == [
+        "checks#1",
+        "review#1",
+        "test#1",
+    ]
+    assert "kept_branches" not in find_event(project, "checks#1", "start")
+    feedback_handoff = json.dumps({"received": "first failed", "feedback": "no"})
+    assert read_start_handoff(project, "checks#1") == {"source": "wait", "text": feedback_handoff}
+    state = read_project_state()
+    assert state["node"] == "END"
+    assert "continue" not in state
+    assert "fan_out" not in state
+
+
+@pytest.mark.parametrize(
+    "wait_target",
+    [pytest.param("checks", id="directly"), pytest.param("first", id="through-another-node")],
+)
+def test_a_transition_other_than_continue_that_leads_to_the_map_node_starts_a_new_fan_out(
+    project: Path, fake_claude: None, capsys: pytest.CaptureFixture[str], wait_target: str
+) -> None:
+    workflow = write_and_load_workflow(
+        project,
+        "hard_budget_fan",
+        {"nodes.wait.transitions.pass": [{"to": wait_target, "add": {"budget.time_hard": 3600}}]},
+    )
+    queue_agent_responses(project, "reviewer", "SLEEP10", build_outcome_response("pass"))
+    queue_agent_responses(
+        project, "tester", build_outcome_response("pass"), build_outcome_response("pass")
+    )
+    run_workflow("hard_budget_fan", workflow, "input", project)
+    captured = capsys.readouterr()
+    assert list_progress_lines(captured.out) == [
+        "first: fail",
+        "checks/review: failure",
+        "checks/test: pass",
+        "checks: failure",
+        "wait: pass",
+        *(["first: fail"] if wait_target == "first" else []),
+        "checks/review: pass",
+        "checks/test: pass",
+        "checks: pass",
+        "END · spent Ns",
+    ]
+    assert captured.err == ""
+    assert "kept_branches" not in find_event(project, "checks#2", "start")
+    state: dict[str, Any] = read_project_state()
+    assert (state["visits"]["review"], state["visits"]["test"]) == (1, 2)
+    assert "continue" not in state
+    assert "fan_out" not in state
+
+
+def test_a_budget_stop_after_continue_keeps_the_fan_out_for_the_resume(
+    project: Path, fake_claude: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    workflow = write_and_load_workflow(
+        project, "hard_budget_fan", {"nodes.wait.transitions.pass": "CONTINUE"}
+    )
+    queue_agent_responses(project, "reviewer", "SLEEP10", build_outcome_response("pass"))
+    queue_agent_responses(project, "tester", build_outcome_response("pass"))
+    with pytest.raises(BudgetStop):
+        run_workflow("hard_budget_fan", workflow, "input", project)
+    captured = capsys.readouterr()
+    assert list_progress_lines(captured.out) == [
+        "first: fail",
+        "checks/review: failure",
+        "checks/test: pass",
+        "checks: failure",
+        "wait: pass",
+        "checks: budget",
+        "budget at checks · spent Ns",
+    ]
+    assert captured.err == ""
+    first_handoff = build_command_handoff("false", 1, "fail", "first#1")
+    state = read_project_state()
+    assert (state["node"], state["stopped"]) == ("checks", "budget")
+    assert "continue" not in state
+    assert state["fan_out"] == {
+        "checks": {
+            "store": {},
+            "branches": {
+                "review": {
+                    "node": "review",
+                    "handoff": ["first", first_handoff],
+                    "dropped_instruction": False,
+                },
+                "test": {"outcome": "pass", "block": "test: pass"},
+            },
+        }
+    }
+    resume_run(project, value_changes=HARD_LIMIT_ADD)
+    captured = capsys.readouterr()
+    assert list_progress_lines(captured.out) == [
+        "checks/review: pass",
+        "checks: pass",
+        "END · spent Ns",
+    ]
+    assert captured.err == ""
+    assert find_event(project, "checks#2", "start")["kept_branches"] == {"test": "pass"}
+    assert "fan_out" not in read_project_state()
+
+
+@pytest.mark.parametrize(
+    ("estimate_command", "stop_error", "stop_lines"),
+    [
+        pytest.param(
+            build_interrupt_once_command("measure#1"),
+            KeyboardInterrupt,
+            ["extension/measure: pass", "interrupted at extension · spent Ns"],
+            id="interrupt",
+        ),
+        pytest.param(
+            "./run-estimate",
+            Park,
+            [
+                "extension/estimate: failure",
+                "extension/measure: pass",
+                "extension: broken",
+                "ask-human: parked",
+                "parked at ask-human from extension: Repair the estimate, then resume. · spent Ns",
+                "Review material from extension:",
+                "measure: pass",
+                "",
+                "estimate: FAILURE",
+                "node 'estimate': spawn failure: [Errno 2] No such file or directory:"
+                " './run-estimate'",
+            ],
+            id="park-through-failure",
+        ),
+    ],
+)
+def test_two_map_nodes_each_go_on_with_their_own_fan_out(
+    project: Path,
+    capsys: pytest.CaptureFixture[str],
+    estimate_command: str,
+    stop_error: type[BaseException],
+    stop_lines: list[str],
+) -> None:
+    workflow = write_and_load_workflow(
+        project, "two_fan_outs", {"nodes.estimate.command": estimate_command}
+    )
+    with pytest.raises(stop_error):
+        run_workflow("two_fan_outs", workflow, "input", project)
+    captured = capsys.readouterr()
+    assert list_progress_lines(captured.out) == [
+        "checks/lint: pass",
+        "checks/test: failure",
+        "checks: failure",
+        *stop_lines,
+    ]
+    assert captured.err == ""
+    stopped_state: dict[str, Any] = read_project_state()
+    assert sorted(stopped_state["fan_out"]) == ["checks", "extension"]
+    # The command of estimate in the park case runs this executable.
+    write_executable(project / "run-estimate", "#!/bin/sh\n")
+    resume_run(project, value_changes=HARD_LIMIT_ADD)
+    captured = capsys.readouterr()
+    assert list_progress_lines(captured.out) == [
+        "extension/estimate: pass",
+        "extension: pass",
+        "checks/test: pass",
+        "checks: pass",
+        "END · spent Ns",
+    ]
+    assert captured.err == ""
+    assert list(list_start_handoffs_after_the_resume(project)) == [
+        "extension#2",
+        "estimate#2",
+        "checks#2",
+        "test#2",
+    ]
+    assert find_event(project, "extension#2", "start")["kept_branches"] == {"measure": "pass"}
+    assert find_event(project, "checks#2", "start")["kept_branches"] == {"lint": "pass"}
+    state = read_project_state()
+    assert "continue" not in state
+    assert "fan_out" not in state
+
+
+def test_a_branch_reads_the_slot_of_another_branch_from_the_start_of_the_fan_out_after_continue(
+    project: Path, fake_claude: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "slot_review")
+    write_previous_run(
+        project,
+        "slot_review",
+        "review",
+        "failure",
+        store={"spec-review": "Report R1", "test-review": "Tests T1"},
+    )
+    queue_agent_responses(
+        project, "spec-review", build_outcome_response("pass", handoff="Report R2")
+    )
+    queue_agent_responses(
+        project, "test-review", build_outcome_response("pass", handoff="Tests T2")
+    )
+    queue_agent_responses(project, "note", build_outcome_response("pass", handoff="N1"))
+    resume_run(project)
+    captured = capsys.readouterr()
+    assert list_progress_lines(captured.out) == [
+        "review/spec-review/validate-spec-review: failure",
+        "review/spec-review: pass",
+        "review/test-review: pass",
+        "review: failure",
+        "note: pass",
+        "review/spec-review/validate-spec-review: pass",
+        "review: pass",
+        "END · spent Ns",
+    ]
+    assert captured.err == ""
+    assert find_event(project, "validate-spec-review#2", "start")["store"] == {
+        "spec-review": "Report R2",
+        "test-review": "Tests T1",
+        "note": "N1",
+    }
+    assert read_project_state()["store"] == {
+        "spec-review": "Report R2",
+        "test-review": "Tests T2",
+        "note": "N1",
+    }
+
+
+def test_a_park_of_the_target_of_a_budget_transition_at_a_steer_node_keeps_the_fan_out_of_the_continue_node(
+    project: Path, fake_claude: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    workflow = write_and_load_workflow(project, "slot_review")
+    queue_agent_responses(
+        project, "spec-review", build_outcome_response("pass", handoff="Report R2")
+    )
+    queue_agent_responses(
+        project, "test-review", build_outcome_response("pass", handoff="Tests T2")
+    )
+    queue_agent_responses(
+        project,
+        "note",
+        build_outcome_response("fail"),
+        build_outcome_response("pass", handoff="N1"),
+    )
+    with pytest.raises(Park):
+        run_workflow("slot_review", workflow, "input", project)
+    capsys.readouterr()
+    parked_state: dict[str, Any] = read_project_state()
+    assert (parked_state["node"], parked_state["stopped"]) == ("ask-human", "steer")
+    assert parked_state["continue"]["node"] == "review"
+    assert list(parked_state["fan_out"]) == ["review"]
+    resume_run(project, value_changes=HARD_LIMIT_ADD)
+    captured = capsys.readouterr()
+    assert list_progress_lines(captured.out) == [
+        "note: pass",
+        "review/spec-review/validate-spec-review: pass",
+        "review: pass",
+        "END · spent Ns",
+    ]
+    assert captured.err == ""
+    assert list(list_start_handoffs_after_the_resume(project)) == [
+        "note#2",
+        "review#2",
+        "validate-spec-review#2",
+    ]
+    assert find_event(project, "review#2", "start")["kept_branches"] == {"test-review": "pass"}
+    state = read_project_state()
+    assert "continue" not in state
+    assert "fan_out" not in state
+
+
+def test_a_new_instruction_that_the_target_of_a_budget_transition_forwards_reaches_a_branch_that_dropped_an_earlier_one(
+    project: Path, fake_claude: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "hard_budget_fan")
+    write_run_at_wait(project, "failure", dropped_instruction=True, instruction="Old")
+    queue_agent_responses(project, "reviewer", build_outcome_response("pass"))
+    resume_run(project, instruction="New")
+    captured = capsys.readouterr()
+    assert mask_durations(captured.out) == (
+        "wait: pass\nchecks/review: pass\nchecks: pass\nEND · spent Ns\n"
+    )
+    assert captured.err == ""
+    assert read_agent_prompts(project, "reviewer") == [
+        "input\n\nHandoff from first:\nfirst failed\n\nInstruction from the human:\nNew"
+    ]
+    state = read_project_state()
+    assert "instruction" not in state
+    assert "fan_out" not in state
+
+
+def test_a_decision_whose_chosen_target_is_a_steer_node_keeps_the_fan_out_of_the_continue_node(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(
+        project,
+        "slot_review",
+        {
+            "nodes.validate-spec-review.read": ["spec-review", "test-review"],
+            "nodes.note": {
+                "gate": "Go on?",
+                "transitions": {"accept": CONTINUE_WITH_AN_HOUR, "reject": "ask-human"},
+            },
+        },
+    )
+    fan_out = {
+        "store": {},
+        "branches": {
+            "spec-review": {
+                "node": "validate-spec-review",
+                "handoff": ["spec-review", "Report."],
+                "dropped_instruction": False,
+            },
+            "test-review": {"outcome": "pass", "block": "test-review: pass"},
+        },
+    }
+    continued: dict[str, Any] = {"continue": {"node": "review", "handoff": None}}
+    write_previous_run(
+        project, "slot_review", "note", "gate", fan_out={"review": fan_out}, **continued
+    )
+    with pytest.raises(Park):
+        resume_run(project, decision="reject", feedback="no")
+    captured = capsys.readouterr()
+    feedback_handoff = json.dumps({"received": None, "feedback": "no"})
+    assert mask_durations(captured.out) == (
+        "note: reject\nask-human: parked\n"
+        "parked at ask-human from note: Remove the cause that the handoff names, then resume."
+        " · spent Ns\n"
+        f"Review material from note:\n{feedback_handoff}\n"
+    )
+    assert captured.err == ""
+    assert list(list_start_handoffs_after_the_resume(project)) == []
+    state: dict[str, Any] = read_project_state()
+    assert (state["node"], state["stopped"]) == ("ask-human", "steer")
+    assert state["continue"] == {"node": "review", "handoff": None}
+    assert state["fan_out"] == {"review": fan_out}
 
 
 def test_a_resume_at_the_target_of_a_budget_transition_enters_the_continue_node_that_the_run_state_holds(

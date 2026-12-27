@@ -38,6 +38,9 @@ _Avoid_: Lane, path, track
 A node of a branch.
 _Avoid_: Child node, mapped node
 
+**Fan-out**:
+One execution of the branches of a map node. It can last over several node runs of the map node. A map node run goes on with the previous fan-out in two cases. In the first case, the previous map node run gave no outcome, and the run comes back by a resume, by `CONTINUE`, or by a budget transition that targets the map node. In the second case, the run parked at a steer node through an outcome entry whose condition is `any = "FAILURE"` alone. Every other map node run starts a new fan-out. When a fan-out goes on, a branch that gave an outcome keeps it, and every other branch starts at the node where it stopped.
+
 **Gate node**:
 A node that parks the run and waits for a human decision. It declares its decisions as outcome entries, and `accept` and `reject` are the default.
 _Avoid_: Approval node, checkpoint, human-in-the-loop
@@ -339,7 +342,7 @@ A node run ending without an outcome. The failure of a fanned-out node run ends 
 _Avoid_: Crash
 
 **Resume**:
-Restarting a stopped run at the node where it stopped, from the run's saved state. Resuming a run parked at a gate node delivers a decision to the gate node instead of re-running it. Resuming a run parked at a steer node takes no decision and runs the sender again with the handoff that the sender received. A resume can give the outcome of the agent node that it would enter, the sender after a park at a steer node; the run then follows the transition of that outcome, and the node does not run again. A decision whose chosen target is `CONTINUE` enters the node that a budget transition routed the run away from. A resume at the target of a budget transition keeps the rules of that node run. A resume changes the limits, the variables, the visit counts, and the visit budgets of the run as its options state. A run at or past a limit resumes only when the resume raises the limit above the spent amount, or when the chosen target of its decision or outcome is `END`. After the budget stop of a visit budget, a run resumes only when the visit count is below the visit budget, or when the resume gives an outcome whose chosen target is `END`.
+Restarting a stopped run at the node where it stopped, from the run's saved state. Resuming a run parked at a gate node delivers a decision to the gate node instead of re-running it. Resuming a run parked at a steer node takes no decision and runs the sender again with the handoff that the sender received. A resume that enters a map node goes on with its fan-out or starts a new one. A resume can give the outcome of the agent node that it would enter, the sender after a park at a steer node; the run then follows the transition of that outcome, and the node does not run again. A decision whose chosen target is `CONTINUE` enters the node that a budget transition routed the run away from. A resume at the target of a budget transition keeps the rules of that node run. A resume changes the limits, the variables, the visit counts, and the visit budgets of the run as its options state. A run at or past a limit resumes only when the resume raises the limit above the spent amount, or when the chosen target of its decision or outcome is `END`. After the budget stop of a visit budget, a run resumes only when the visit count is below the visit budget, or when the resume gives an outcome whose chosen target is `END`.
 
 **Take-over**:
 Opening the agent session of a stopped run in an interactive harness session that the human drives. The run stays stopped.

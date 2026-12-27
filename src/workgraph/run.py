@@ -182,8 +182,9 @@ class _Branch:
 
     handoff is the one that the map node received. instruction is the one of the run state at the
     start of the map node run. spent_time_at_start is the spent time at that moment, and
-    started_monotonic is the monotonic clock at that moment. store_at_start is the store at that
-    moment, and other_branch_slots holds the slots that the nodes of the other branches write.
+    started_monotonic is the monotonic clock at that moment. store_at_start is the store at the
+    start of the fan-out, and other_branch_slots holds the slots that the nodes of the other
+    branches write.
     """
 
     map_name: str
@@ -742,8 +743,9 @@ def resume_run(
     The resume reads the configuration files of the target, invocation, and home levels, then
     takes the lock on _LOCK_FILE before it reads the state, so it acts on the state the last
     run or resume left. After a failure, a budget stop, or an interrupt, a resume without
-    outcome enters the node of the run state with the undelivered handoff. After a park at a
-    gate node, the run follows the gate's transition for the decision instead: a decision with
+    outcome enters the node of the run state with the undelivered handoff. A map node that it
+    enters goes on with the fan-out that the run state holds for it, else it starts a new one.
+    After a park at a gate node, the run follows the gate's transition for the decision instead: a decision with
     feedback delivers the feedback as JSON, and every other decision forwards the pending
     handoff. A decision counts one visit of the gate. A decision whose chosen target is
     CONTINUE enters the node of continue with its handoff. A decision drops continue, unless
@@ -848,6 +850,7 @@ def resume_run(
         if instruction is not None:
             state["instruction"] = instruction
             resume_event["instruction"] = instruction
+            _clear_dropped_instructions(state)
         removed_containers = _remove_leftover_containers_when_sandboxed(
             user_configuration, directory
         )
@@ -860,6 +863,7 @@ def resume_run(
         _append_sandboxing_events(run_record, skipped_mounts, skipped_variables, removed_containers)
         run_context = _build_run_context(workflow, state, directory, user_configuration)
         if followed_entry is not None:
+            _drop_fan_outs(run_context, resumed_node, followed_entry, chosen_target)
             _enter_target_of_outcome(run_context, resumed_node, handoff, target, next_handoff)
         _run_nodes(run_context, stop_node=resumed_node)
 
@@ -1407,6 +1411,14 @@ def _check_instruction(
         )
 
 
+def _clear_dropped_instructions(state: dict[str, Any]) -> None:
+    """Mark each branch without an outcome as one that has not dropped the instruction."""
+    for fan_out in state.get("fan_out", {}).values():
+        for entry in fan_out["branches"].values():
+            if "outcome" not in entry:
+                entry["dropped_instruction"] = False
+
+
 def is_run_lock_held(directory: Path) -> bool:
     """Return whether a process holds the lock on _LOCK_FILE in the directory."""
     try:
@@ -1518,6 +1530,31 @@ def _follow_transition(
             reached_budget,
         )
     return _take_budget_transition(run_context, node_name, reached_budget, target, handoff)
+
+
+def _drop_fan_outs(
+    run_context: _RunContext, node_name: str, outcome_entry: OutcomeEntry, chosen_target: str
+) -> None:
+    """Drop the fan-outs that end with the transition of the node's outcome entry to chosen_target.
+
+    CONTINUE and a steer node keep the fan-out of the node of continue, unless it is the one of
+    node_name. A steer node keeps the fan-out of node_name after an outcome entry whose condition is
+    any = "FAILURE" alone.
+    """
+    state = run_context.state
+    parks = _is_steer_node(run_context.workflow, chosen_target)
+    kept_map_names = set()
+    if parks or chosen_target == CONTINUE:
+        kept_map_names = {state.get("continue", {}).get("node")} - {node_name}
+    if parks and outcome_entry.condition == OutcomeCondition("any", (FAILURE,)):
+        kept_map_names.add(node_name)
+    kept_fan_outs = {
+        map_name: fan_out
+        for map_name, fan_out in state.pop("fan_out", {}).items()
+        if map_name in kept_map_names
+    }
+    if kept_fan_outs:
+        state["fan_out"] = kept_fan_outs
 
 
 def _park_at_gate(
@@ -1735,8 +1772,9 @@ def _end_node_run_and_find_target(
 ) -> tuple[str, tuple[str, str] | None]:
     """End the node run and return the node the run enters next with the handoff it receives.
 
-    The next node receives the passed handoff of the node run. A chosen target END gives no
-    handoff, and a chosen target CONTINUE gives the node and the handoff of continue.
+    It drops the fan-outs that end with the transition. The next node receives the passed handoff of
+    the node run. A chosen target END gives no handoff, and a chosen target CONTINUE gives the node
+    and the handoff of continue.
     """
     _count_visit(run_context.state, node_name)
     chosen_entry, changed_values = _choose_entry_and_apply_value_changes(
@@ -1755,6 +1793,7 @@ def _end_node_run_and_find_target(
         target,
         changed_values=changed_values,
     )
+    _drop_fan_outs(run_context, node_name, result.outcome, chosen_entry.target)
     return target, next_handoff
 
 
@@ -1998,6 +2037,10 @@ def _take_session_and_start_node_run(
     # no session while the node run is in progress. An interruption stores the session
     # of the node run.
     resumed_session = _take_session(run_context, node_name, node_definition)
+    kept_branches = None
+    if "map" in node_definition:
+        # The save of _name_next_node_run writes the fan-out before the first node run of a branch.
+        kept_branches = _enter_fan_out(run_context, node_name, node_definition, handoff)
     node_run_name = _name_next_node_run(run_context, node_name)
     store = run_context.state.get("store", {})
     delivered_slots = _collect_delivered_slots(
@@ -2011,8 +2054,69 @@ def _take_session_and_start_node_run(
         delivered_slots,
         branch=branch,
         session=resumed_session,
+        kept_branches=kept_branches,
     )
     return node_run_name, resumed_session, delivered_slots
+
+
+def _enter_fan_out(
+    run_context: _RunContext,
+    map_name: str,
+    node_definition: NodeDefinition,
+    handoff: tuple[str, str] | None,
+) -> dict[str, str] | None:
+    """Hold in the run state the fan-out of the map node run, which receives the handoff.
+
+    It goes on with the fan-out that the run state holds for the map node, else it starts a new one.
+    It returns the outcome of each branch that has one by its first node, in map order, and None for
+    a new fan-out.
+    """
+    fan_outs = run_context.state.setdefault("fan_out", {})
+    held_fan_out = fan_outs.get(map_name)
+    held_branch_entries = {} if held_fan_out is None else held_fan_out["branches"]
+    branch_entries = {
+        first_node: _choose_branch_entry(
+            held_branch_entries.get(first_node), node_definition["branches"][first_node], handoff
+        )
+        for first_node in node_definition["map"]
+    }
+    fan_outs[map_name] = {
+        "store": dict(run_context.state.get("store", {}))
+        if held_fan_out is None
+        else held_fan_out["store"],
+        "branches": branch_entries,
+    }
+    if held_fan_out is None:
+        return None
+    return {
+        first_node: entry["outcome"]
+        for first_node, entry in branch_entries.items()
+        if "outcome" in entry
+    }
+
+
+def _choose_branch_entry(
+    held_entry: dict[str, Any] | None,
+    branch_nodes: list[str],
+    handoff: tuple[str, str] | None,
+) -> dict[str, Any]:
+    """Return the held entry of the branch, else a new entry at its first node with the handoff.
+
+    branch_nodes holds the nodes of the branch, the first node first. A held entry that names a node
+    outside them gives a new entry, which keeps the dropped_instruction of the held one.
+    """
+    if held_entry is None:
+        return _build_branch_entry(branch_nodes[0], handoff, False)
+    if "outcome" in held_entry or held_entry["node"] in branch_nodes:
+        return held_entry
+    return _build_branch_entry(branch_nodes[0], handoff, held_entry["dropped_instruction"])
+
+
+def _build_branch_entry(
+    node_name: str, handoff: tuple[str, str] | None, dropped_instruction: bool
+) -> dict[str, Any]:
+    """Return the entry of a branch that runs the node next with the handoff."""
+    return {"node": node_name, "handoff": handoff, "dropped_instruction": dropped_instruction}
 
 
 def _collect_delivered_slots(
@@ -2030,6 +2134,7 @@ def _start_node_run(
     delivered_slots: dict[str, str],
     branch: _Branch | None = None,
     session: str | None = None,
+    kept_branches: dict[str, str] | None = None,
 ) -> None:
     """Create the output files of a command or agent node run, then journal its start.
 
@@ -2040,7 +2145,8 @@ def _start_node_run(
     of the branch.
     It carries store, the delivered slots, only when there are any, session only when the node
     run resumes one, and head, the SHA of HEAD, only for a command or agent node run in a work
-    tree with a commit.
+    tree with a commit. It carries kept_branches only for a map node run that goes on with a
+    fan-out.
     """
     if "map" not in node_definition:
         for stream in ("stdout", "stderr"):
@@ -2061,6 +2167,7 @@ def _start_node_run(
         **({"store": delivered_slots} if delivered_slots else {}),
         **_build_branch_fields(branch),
         **({} if session is None else {"session": session}),
+        **({} if kept_branches is None else {"kept_branches": kept_branches}),
         **_build_head_field(run_context.directory, node_definition),
     )
 
@@ -2793,7 +2900,7 @@ def _run_node_by_kind(
 def _build_branch_store(branch: _Branch, store: dict[str, str]) -> dict[str, str]:
     """Return the store that a node of the branch reads.
 
-    A slot that another branch writes holds its value at the start of the map node run.
+    A slot that another branch writes holds its value at the start of the fan-out.
     """
     return {
         **branch.store_at_start,
@@ -2831,8 +2938,8 @@ def _end_fanned_out_node_run(
     node_run_name: str,
     handoff: tuple[str, str] | None,
     result: _NodeRunResult,
-) -> tuple[str, tuple[str, str] | None]:
-    """End a node run of a branch with an outcome and return its target and its passed handoff.
+) -> None:
+    """End a node run of a branch with an outcome and replace the entry of the branch.
 
     A node without transitions targets END.
     """
@@ -2852,6 +2959,21 @@ def _end_fanned_out_node_run(
                 branch.compute_spent_time(),
             )
             target = chosen_entry.target
+        branch_entries = run_context.state["fan_out"][branch.map_name]["branches"]
+        if target == END:
+            block = f"{branch.first_node}: {result.outcome.name}"
+            # A block never holds the handoff that the map node received.
+            if passed_handoff is not None and passed_handoff != branch.handoff:
+                block += f"\n{passed_handoff[1]}"
+            branch_entries[branch.first_node] = {"outcome": result.outcome.name, "block": block}
+        else:
+            dropped_instruction = branch_entries[branch.first_node]["dropped_instruction"]
+            branch_entries[branch.first_node] = _build_branch_entry(
+                target,
+                passed_handoff,
+                dropped_instruction or not _keeps_instruction(result.outcome, target),
+            )
+        # _end_node_run saves the entry, the spent cost, the visit count, and the slot together.
         _end_node_run(
             run_context,
             node_run_name,
@@ -2864,7 +2986,6 @@ def _end_fanned_out_node_run(
             branch=branch,
             changed_values=changed_values,
         )
-    return target, passed_handoff
 
 
 def _run_branch(run_context: _RunContext, branch: _Branch) -> _BranchSummary:
@@ -2872,10 +2993,10 @@ def _run_branch(run_context: _RunContext, branch: _Branch) -> _BranchSummary:
 
     A node run that fails ends its branch, and the other branches go on.
     """
-    node_name, handoff = branch.first_node, branch.handoff
-    instruction = branch.instruction
+    branch_entries = run_context.state["fan_out"][branch.map_name]["branches"]
     branch_cost = 0.0
-    while True:
+    while "outcome" not in (entry := branch_entries[branch.first_node]):
+        node_name, handoff = entry["node"], _read_handoff(entry["handoff"])
         node_definition = run_context.workflow["nodes"][node_name]
         started_node_run = _start_fanned_out_node_run(run_context, branch, node_name, handoff)
         if started_node_run is None:
@@ -2888,7 +3009,7 @@ def _run_branch(run_context: _RunContext, branch: _Branch) -> _BranchSummary:
                 node_run_name,
                 node_definition,
                 handoff,
-                instruction,
+                None if entry["dropped_instruction"] else branch.instruction,
                 delivered_slots,
                 resumed_session,
                 branch.compute_spent_time(),
@@ -2913,21 +3034,19 @@ def _run_branch(run_context: _RunContext, branch: _Branch) -> _BranchSummary:
                 f"{branch.first_node}: {FAILURE}\n{error}",
             )
         branch_cost += result.cost
-        node_name, handoff = _end_fanned_out_node_run(
-            run_context, branch, node_run_name, handoff, result
-        )
-        if not _keeps_instruction(result.outcome, node_name):
-            instruction = None
-        if node_name == END:
-            block = f"{branch.first_node}: {result.outcome.name}"
-            # A block never holds the handoff that the map node received.
-            if handoff is not None and handoff is not branch.handoff:
-                block += f"\n{handoff[1]}"
-            return _BranchSummary(result.outcome.name, False, branch_cost, block)
+        _end_fanned_out_node_run(run_context, branch, node_run_name, handoff, result)
+    return _build_ended_branch_summary(entry, branch_cost)
+
+
+def _build_ended_branch_summary(entry: dict[str, str], cost: float) -> _BranchSummary:
+    """Return the summary of a branch from the entry that holds its outcome."""
+    return _BranchSummary(entry["outcome"], False, cost, entry["block"])
 
 
 def _run_fan_out(run_context: _RunContext, branches: list[_Branch]) -> tuple[_BranchSummary, ...]:
-    """Run the branches in parallel and return the summary of each branch, in map order."""
+    """Run the branches in parallel and return the summary of each branch, in the given order."""
+    if not branches:
+        return ()
     with _open_spawn_thread_pool(len(branches)) as pool:
         branch_futures = [pool.submit(_run_branch, run_context, branch) for branch in branches]
         _wait_for_futures(branch_futures)
@@ -2961,29 +3080,40 @@ def _run_map(
     map_name = parse_node_name(node_run_name)
     started_monotonic = time.monotonic()
     nodes = run_context.workflow["nodes"]
-    store_at_start = dict(run_context.state.get("store", {}))
-    branch_summaries = _run_fan_out(
-        run_context,
-        [
-            _Branch(
-                map_name,
-                first_node,
-                handoff,
-                run_context.state.get("instruction"),
-                spent_time,
-                started_monotonic,
-                store_at_start,
-                frozenset(
-                    nodes[node_name]["store"]
-                    for other_first_node, node_names in node_definition["branches"].items()
-                    if other_first_node != first_node
-                    for node_name in node_names
-                    if "store" in nodes[node_name]
-                ),
-            )
-            for first_node in node_definition["map"]
-        ],
+    fan_out = run_context.state["fan_out"][map_name]
+    branches_to_run = [
+        _Branch(
+            map_name,
+            first_node,
+            handoff,
+            run_context.state.get("instruction"),
+            spent_time,
+            started_monotonic,
+            fan_out["store"],
+            frozenset(
+                nodes[node_name]["store"]
+                for other_first_node, node_names in node_definition["branches"].items()
+                if other_first_node != first_node
+                for node_name in node_names
+                if "store" in nodes[node_name]
+            ),
+        )
+        for first_node in node_definition["map"]
+        if "outcome" not in fan_out["branches"][first_node]
+    ]
+    run_summaries = dict(
+        zip(
+            (branch.first_node for branch in branches_to_run),
+            _run_fan_out(run_context, branches_to_run),
+            strict=True,
+        )
     )
+    # A branch that does not run adds no cost.
+    branch_summaries = [
+        run_summaries.get(first_node)
+        or _build_ended_branch_summary(fan_out["branches"][first_node], 0.0)
+        for first_node in node_definition["map"]
+    ]
     fanned_out_cost = sum(summary.cost for summary in branch_summaries)
     if any(summary.was_killed for summary in branch_summaries):
         raise _HardLimitFailure(

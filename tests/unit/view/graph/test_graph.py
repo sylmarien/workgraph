@@ -1138,3 +1138,33 @@ def test_graph_follow_pulses_the_resumed_glyph_until_the_fallback(
     )
     assert frame_texts[5] == GRAPH_FELL_BACK_AT_PLAN_2_OUTPUT
     assert frame_texts[-1] == GRAPH_FELL_BACK_PARKED_OUTPUT
+
+
+def test_a_map_node_run_without_a_fanned_out_node_run_draws_no_fan_out(dev_project: Path) -> None:
+    events = [
+        build_event("run", 0, workflow="observed", input="issue #5", start="checks"),
+        build_start_event(
+            "checks#2", 1, kind="map", kept_branches={"lint": "pass", "test": "pass"}
+        ),
+        build_end_event(
+            "checks#2",
+            1,
+            outcome="pass",
+            tone="success",
+            target="END",
+            cost=0.0,
+            spent_time=0,
+            spent_cost=0,
+        ),
+        build_event("stop", 1, reason="end", node="checks", spent_time=0, spent_cost=0),
+    ]
+    write_record(dev_project, events, {"checks"})
+    assert render_view_lines(show_graph(dev_project)) == (
+        """✓ checks#2  0s
+│ pass
+END
+
+run: observed "issue #5" · spent 0s · END
+""",
+        "",
+    )

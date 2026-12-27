@@ -1,7 +1,7 @@
 """The functional scenarios of the CLI boundary.
 
 Each test runs one scenario of #554, #608, #713, #744, #745, #746, #748, #755, #767, #773, #774,
-or #775 through the `workgraph` executable, one subprocess per CLI call.
+#775, or #776 through the `workgraph` executable, one subprocess per CLI call.
 """
 
 import os
@@ -44,7 +44,11 @@ from tests.util.processes import (
     sort_fan_out_lines,
     start_workgraph,
 )
-from tests.util.run_records import read_project_state, read_run_state_and_run_records_bytes
+from tests.util.run_records import (
+    read_project_journal,
+    read_project_state,
+    read_run_state_and_run_records_bytes,
+)
 from tests.util.workflow_files import write_script, write_user_configuration, write_workflow
 
 
@@ -81,6 +85,15 @@ def assert_fan_out_call(
         stdout = "\n".join(sort_fan_out_lines(stdout, first, end))
     assert stdout.splitlines() == stdout_lines
     assert mask_times_durations_and_run_ids(completed_process.stderr) == stderr
+
+
+def order_rows_by_start(project: Path, rows: dict[str, str]) -> list[str]:
+    """Return the graph rows, keyed by node run name, in the order of their start events."""
+    return [
+        rows[event["node"]]
+        for event in read_project_journal(project)
+        if event["event"] == "start" and event["node"] in rows
+    ]
 
 
 def read_stdout_through_line(started_process: subprocess.Popen[str], last_line_end: str) -> str:
@@ -1498,7 +1511,7 @@ pass → END
     )
 
 
-def test_a_run_parks_at_a_steer_node_after_a_failed_branch_and_a_resume_runs_every_branch_again(
+def test_a_run_parks_at_a_steer_node_after_a_failed_branch_and_a_resume_runs_only_the_failed_branch(
     project: Path,
 ) -> None:
     """The review of `test-review` fails until the executable that its command names exists."""
@@ -1542,18 +1555,252 @@ def test_a_run_parks_at_a_steer_node_after_a_failed_branch_and_a_resume_runs_eve
     script = project / "run-test-review"
     script.write_text("#!/bin/sh\n")
     script.chmod(0o755)
+    assert_cli_call(
+        run_workgraph(project, "resume"),
+        0,
+        "review/test-review: pass\nreview: pass\nEND · spent Ns\n",
+    )
+
+
+def test_a_resume_after_a_sigkill_in_a_fan_out_starts_no_node_run_of_the_ended_branch(
+    project: Path, home: Path, pid_files_to_kill: list[Path]
+) -> None:
+    """The command of `lint` sleeps after the branch of `smoke` has ended, and a SIGKILL ends the run."""
+    sleep_until_killed = (
+        "test -f killed && exit 0; "
+        + build_journal_wait('"end".*"report#1"')
+        + "; echo $$ > lint.part; mv lint.part lint.pid; sleep 60"
+    )
+    write_workflow(
+        project,
+        "branched_checks",
+        {"nodes.lint.command": shlex.join(["sh", "-c", sleep_until_killed])},
+    )
+    lint_pid_file = project / "lint.pid"
+    pid_files_to_kill.append(lint_pid_file)
+
+    started_run = start_workgraph(project, "run", "branched_checks", "issue #9")
+    poll_until(lint_pid_file.exists)
+    started_run.kill()
+    assert_fan_out_call(
+        finish_started_call(started_run, ""),
+        -signal.SIGKILL,
+        [(1, 3)],
+        ["prepare: pass", "checks/smoke/report: pass", "checks/smoke: pass"],
+    )
+    (project / "killed").touch()
     assert_fan_out_call(
         run_workgraph(project, "resume"),
         0,
-        [(0, 4)],
+        [(0, 2)],
+        ["checks/lint/typecheck: pass", "checks/lint: pass", "checks: pass", "END · spent Ns"],
+    )
+    assert_cli_call(run_workgraph(project, "status"), 0, "END · spent Ns\n")
+    # The branches of the first map node run start and end in no fixed order.
+    assert_fan_out_call(
+        run_workgraph(project, "show-journal"),
+        0,
+        [(4, 9)],
         [
-            "review/overengineering-review: pass",
-            "review/spec-review: pass",
-            "review/standards-review: pass",
-            "review/test-review: pass",
-            "review: pass",
-            "END · spent Ns",
+            '<time>  run: branched_checks "issue #9"',
+            "<time>  prepare#1: started",
+            "<time>  prepare#1: pass → checks  Ns",
+            "<time>  checks#1: started",
+            "<time>  checks/lint#1: started",
+            "<time>  checks/smoke#1: pass → report  Ns",
+            "<time>  checks/smoke#1: started",
+            "<time>  checks/smoke/report#1: pass → END  Ns",
+            "<time>  checks/smoke/report#1: started",
+            "<time>  resumed",
+            "<time>  checks#2: started",
+            "<time>  checks/lint#2: started",
+            "<time>  checks/lint#2: pass → typecheck  Ns",
+            "<time>  checks/lint/typecheck#1: started",
+            "<time>  checks/lint/typecheck#1: pass → END  Ns",
+            "<time>  checks#2: pass → END  Ns",
+            "<time>  END · spent Ns",
         ],
+    )
+    # The graph draws the fanned-out rows in the order of their start events.
+    first_fan_out_rows = {
+        "lint#1": "◇ lint#1",
+        "smoke#1": "✓ smoke#1  Ns  pass",
+        "report#1": "✓ report#1  Ns  pass",
+    }
+    first_row, second_row, third_row = order_rows_by_start(project, first_fan_out_rows)
+    assert_cli_call(
+        run_workgraph(project, "show-journal", "--graph"),
+        0,
+        f"""\
+✓ prepare#1    Ns
+│ pass
+◇ checks#1    ────┬ {first_row}
+                  ├ {second_row}
+                  └ {third_row}
+│ resumed
+✓ checks#2     Ns ┬ ✓ lint#2  Ns  pass
+│ pass            └ ✓ typecheck#1  Ns  pass
+END
+
+run: branched_checks "issue #9" · spent Ns · END
+""",
+    )
+    run_record = f"{home}/.workgraph/run-records/default/<run id>"
+    assert_cli_call(
+        run_workgraph(project, "show-node", "checks"),
+        0,
+        f"""\
+checks#2
+started  <time>
+ended    <time>  Ns
+cost     $0.00  spent $0.00
+
+── input ──
+issue #9
+
+Handoff from prepare:
+printf prepared
+exit 0 -> pass
+{run_record}/prepare#1.stdout
+{run_record}/prepare#1.stderr
+
+stdout:
+prepared
+
+── stdout ──
+(none: map node)
+
+── stderr ──
+(none: map node)
+
+── outcome ──
+pass → END
+  checks/lint#2  pass → typecheck  Ns
+  checks/lint/typecheck#1  pass → END  Ns
+
+── handoff ──
+lint: pass
+
+smoke: pass
+
+""",
+    )
+
+
+def test_a_resume_ends_the_map_node_run_after_the_workflow_file_dropped_the_only_cut_branch(
+    project: Path, home: Path
+) -> None:
+    """The interrupt cuts `lint`, and the file that the resume reads has no branch of `lint`."""
+    wait_for_interrupt = build_journal_wait('"end".*"report#1"') + "; touch lint-waits; sleep 60"
+    write_workflow(
+        project,
+        "branched_checks",
+        {"nodes.lint.command": shlex.join(["sh", "-c", wait_for_interrupt])},
+    )
+
+    started_run = start_workgraph(project, "run", "branched_checks", "issue #9")
+    poll_until((project / "lint-waits").exists)
+    started_run.send_signal(signal.SIGINT)
+    assert_fan_out_call(
+        finish_started_call(started_run, ""),
+        130,
+        [(1, 3)],
+        [
+            "prepare: pass",
+            "checks/smoke/report: pass",
+            "checks/smoke: pass",
+            "interrupted at checks · spent Ns",
+        ],
+    )
+    write_workflow(
+        project,
+        "branched_checks",
+        {"nodes.checks.map": ["smoke"], "nodes.lint": None, "nodes.typecheck": None},
+    )
+    assert_cli_call(run_workgraph(project, "resume"), 0, "checks: pass\nEND · spent Ns\n")
+    assert_cli_call(run_workgraph(project, "status"), 0, "END · spent Ns\n")
+    # The branches of the first map node run start and end in no fixed order.
+    assert_fan_out_call(
+        run_workgraph(project, "show-journal"),
+        0,
+        [(4, 9)],
+        [
+            '<time>  run: branched_checks "issue #9"',
+            "<time>  prepare#1: started",
+            "<time>  prepare#1: pass → checks  Ns",
+            "<time>  checks#1: started",
+            "<time>  checks/lint#1: started",
+            "<time>  checks/smoke#1: pass → report  Ns",
+            "<time>  checks/smoke#1: started",
+            "<time>  checks/smoke/report#1: pass → END  Ns",
+            "<time>  checks/smoke/report#1: started",
+            "<time>  interrupted at checks · spent Ns",
+            "<time>  resumed",
+            "<time>  checks#2: started",
+            "<time>  checks#2: pass → END  Ns",
+            "<time>  END · spent Ns",
+        ],
+    )
+    # The graph draws the fanned-out rows in the order of their start events.
+    fan_out_rows = {
+        "lint#1": "◇ lint#1  Ns",
+        "smoke#1": "✓ smoke#1  Ns  pass",
+        "report#1": "✓ report#1  Ns  pass",
+    }
+    first_row, second_row, third_row = order_rows_by_start(project, fan_out_rows)
+    assert_cli_call(
+        run_workgraph(project, "show-journal", "--graph"),
+        0,
+        f"""\
+✓ prepare#1  Ns
+│ pass
+◇ checks#1   Ns ┬ {first_row}
+                ├ {second_row}
+                └ {third_row}
+⚠ interrupted at checks
+│ resumed
+✓ checks#2   Ns
+│ pass
+END
+
+run: branched_checks "issue #9" · spent Ns · END
+""",
+    )
+    run_record = f"{home}/.workgraph/run-records/default/<run id>"
+    assert_cli_call(
+        run_workgraph(project, "show-node", "checks"),
+        0,
+        f"""\
+checks#2
+started  <time>
+ended    <time>  Ns
+cost     $0.00  spent $0.00
+
+── input ──
+issue #9
+
+Handoff from prepare:
+printf prepared
+exit 0 -> pass
+{run_record}/prepare#1.stdout
+{run_record}/prepare#1.stderr
+
+stdout:
+prepared
+
+── stdout ──
+(none: map node)
+
+── stderr ──
+(none: map node)
+
+── outcome ──
+pass → END
+
+── handoff ──
+smoke: pass
+
+""",
     )
 
 

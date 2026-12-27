@@ -104,6 +104,17 @@ def read_project_journal(directory: Path = Path()) -> list[dict[str, Any]]:
 TIME_PATTERN = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+00:00")
 
 
+def list_start_handoffs_after_the_resume(project: Path) -> dict[str, object]:
+    """Return the handoff of each start event that follows the resume event, by node run name."""
+    events = read_project_journal(project)
+    resume_index = next(index for index, event in enumerate(events) if event["event"] == "resume")
+    return {
+        event["node"]: event["handoff"]
+        for event in events[resume_index:]
+        if event["event"] == "start"
+    }
+
+
 def read_journal_events(directory: Path = Path()) -> list[dict[str, object]]:
     """Read the journal events of the directory; check and drop each time stamp."""
     events = read_project_journal(directory)

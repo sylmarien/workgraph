@@ -13,6 +13,7 @@ from typing import Any, cast
 import pytest
 
 from tests.util.harness_output import (
+    build_claude_session_event,
     build_outcome_response,
     find_flag_value,
     queue_agent_responses,
@@ -22,6 +23,7 @@ from tests.util.harness_output import (
 from tests.util.journal_events import write_previous_run
 from tests.util.paths import FIXTURES_DIR, RUN_STATE_DIR
 from tests.util.processes import (
+    build_interrupt_once_command,
     build_journal_wait,
     install_script,
     list_progress_lines,
@@ -33,6 +35,7 @@ from tests.util.run_records import (
     AtLeastSeconds,
     build_command_handoff,
     find_event,
+    list_start_handoffs_after_the_resume,
     read_journal_events,
     read_node_run_file,
     read_project_journal,
@@ -51,15 +54,29 @@ COPY_STATE_AFTER_THE_END_OF_TEST_COMMAND = shlex.join(
         + "; cp .workgraph/run-state/state.json state-copy.json",
     ]
 )
-INTERRUPT_ONCE_AFTER_THE_END_OF_REPORT_COMMAND = shlex.join(
-    [
-        "sh",
-        "-c",
-        "test -f interrupted || { "
-        + build_journal_wait('"end".*"report#1"')
-        + "; touch interrupted; kill -INT $PPID; sleep 10; }",
-    ]
-)
+
+
+INTERRUPT_ONCE_AFTER_THE_END_OF_REPORT_COMMAND = build_interrupt_once_command("report#1")
+SLEEP_ONCE_COMMAND = "sh -c 'test -f slept || { touch slept; sleep 10; }'"
+ADD_AN_HOUR_TO_THE_HARD_LIMIT = [("add", "budget.time_hard", "1h")]
+
+
+def build_acceptance_handoff() -> dict[str, str]:
+    """Return the handoff that the acceptance node of resumed_review passes on."""
+    command_handoff = build_command_handoff("echo All criteria hold", 0, "done", "acceptance#1")
+    return {"source": "acceptance", "text": f"{command_handoff}\n\nstdout:\nAll criteria hold"}
+
+
+def build_passed_review_handoff() -> dict[str, str]:
+    """Return the handoff of a review of resumed_review whose branches all gave pass."""
+    spec_handoff = build_command_handoff("true", 0, "pass", "spec-review#1")
+    return {
+        "source": "review",
+        "text": (
+            f"spec-review: pass\n{spec_handoff}\n\nstandards-review: pass\n\n"
+            "overengineering-review: pass\n\ntest-review: pass"
+        ),
+    }
 
 
 def build_prepared_handoff() -> dict[str, str]:
@@ -68,14 +85,16 @@ def build_prepared_handoff() -> dict[str, str]:
     return {"source": "prepare", "text": f"{command_handoff}\n\nstdout:\nprepared"}
 
 
-def list_start_handoffs_after_the_resume(project: Path) -> dict[str, object]:
-    """Return the handoff of each start event that follows the resume event, by node run name."""
-    events = read_project_journal(project)
-    resume_index = next(index for index, event in enumerate(events) if event["event"] == "resume")
+def build_storing_node(command: str, slot: str, targets: dict[str, str]) -> dict[str, object]:
+    """Return a command node that hands off its stdout on exit 0 and writes it to the slot."""
     return {
-        event["node"]: event["handoff"]
-        for event in events[resume_index:]
-        if event["event"] == "start"
+        "command": command,
+        "store": slot,
+        "outcomes": [
+            {"name": "pass", "exit": 0, "handoff": "stdout"},
+            {"name": "fail", "exit": "catchall"},
+        ],
+        "transitions": targets,
     }
 
 
@@ -121,13 +140,14 @@ def test_resume_sets_the_visit_count_of_a_fanned_out_node_to_zero(
 
 
 @pytest.mark.parametrize(
-    ("tester_response", "lines", "copied_values", "lint_and_test_visits"),
+    ("tester_response", "lines", "copied_values", "lint_and_test_visits", "test_entry"),
     [
         pytest.param(
             build_outcome_response("pass", cost=0.25, session="test-session"),
             ["checks/lint: pass", "checks/test: pass", "checks: pass"],
             (0.25, {"test": 1}, {"test": "test-session"}),
             {"lint": 1, "test": 1},
+            {"outcome": "pass", "block": "test: pass"},
             id="a-node-run-with-an-outcome",
         ),
         pytest.param(
@@ -135,6 +155,7 @@ def test_resume_sets_the_visit_count_of_a_fanned_out_node_to_zero(
             ["checks/lint: pass", "checks/test: failure", "checks: fail"],
             (0.25, {}, None),
             {"lint": 1},
+            {"node": "test", "handoff": None, "dropped_instruction": False},
             id="a-failed-node-run",
         ),
     ],
@@ -147,6 +168,7 @@ def test_the_run_state_holds_the_cost_and_the_visit_of_an_ended_node_run_while_a
     lines: list[str],
     copied_values: tuple[float, dict[str, int], dict[str, str] | None],
     lint_and_test_visits: dict[str, int],
+    test_entry: dict[str, object],
 ) -> None:
     workflow = write_and_load_workflow(
         project,
@@ -168,6 +190,7 @@ def test_the_run_state_holds_the_cost_and_the_visit_of_an_ended_node_run_while_a
         copied_state["visits"],
         copied_state.get("sessions"),
     ) == copied_values
+    assert copied_state["fan_out"]["checks"]["branches"]["test"] == test_entry
     final_state = read_project_state()
     assert (final_state["spent_cost"], final_state["visits"]) == (
         0.25,
@@ -757,26 +780,364 @@ def test_the_hard_limit_kills_the_second_node_run_of_a_branch_at_the_end_time_of
     assert not (project / "typechecked").exists()
 
 
-def test_a_resume_after_an_interrupt_in_a_later_node_runs_every_branch_from_its_first_node(
-    project: Path, fake_claude: None, capsys: pytest.CaptureFixture[str]
+def test_a_resume_after_an_interrupt_in_a_later_node_starts_only_that_node_with_the_handoff_that_it_had_received(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    interrupt_after_the_other_branches = build_interrupt_once_command(
+        "standards-review#1", "overengineering-review#1", "test-review#1"
+    )
+    workflow = write_and_load_workflow(
+        project,
+        "resumed_review",
+        {"nodes.validate-spec-review.command": interrupt_after_the_other_branches},
+    )
+    with pytest.raises(KeyboardInterrupt):
+        run_workflow("resumed_review", workflow, "input", project)
+    interrupted_output = capsys.readouterr()
+    assert list_progress_lines(interrupted_output.out) == [
+        "acceptance: done",
+        "review/overengineering-review: pass",
+        "review/spec-review: pass",
+        "review/standards-review: pass",
+        "review/test-review: pass",
+        "interrupted at review · spent Ns",
+    ]
+    assert interrupted_output.err == ""
+    resume_run(project)
+    captured = capsys.readouterr()
+    assert list_progress_lines(captured.out) == [
+        "review/spec-review/validate-spec-review: pass",
+        "review: pass",
+        "pr: done",
+        "END · spent Ns",
+    ]
+    assert captured.err == ""
+    spec_handoff = build_command_handoff("true", 0, "pass", "spec-review#1")
+    assert list_start_handoffs_after_the_resume(project) == {
+        "review#2": build_acceptance_handoff(),
+        "validate-spec-review#2": {"source": "spec-review", "text": spec_handoff},
+        "pr#1": build_passed_review_handoff(),
+    }
+
+
+@pytest.mark.parametrize(
+    ("overrides", "standards_line", "started_branches"),
+    [
+        pytest.param({}, "review/standards-review: pass", ["test-review"], id="killed-branch"),
+        pytest.param(
+            {"nodes.standards-review.command": "./run-standards-review"},
+            "review/standards-review: failure",
+            ["standards-review", "test-review"],
+            id="killed-and-failed-branch",
+        ),
+    ],
+)
+def test_a_resume_after_a_hard_limit_kill_starts_only_the_branches_without_an_outcome(
+    project: Path,
+    capsys: pytest.CaptureFixture[str],
+    overrides: dict[str, object],
+    standards_line: str,
+    started_branches: list[str],
+) -> None:
+    workflow = write_and_load_workflow(
+        project,
+        "resumed_review",
+        {"budget.time_hard": 2, "nodes.test-review.command": SLEEP_ONCE_COMMAND, **overrides},
+    )
+    with pytest.raises(BudgetStop) as raised_error:
+        run_workflow("resumed_review", workflow, "input", project)
+    assert str(raised_error.value) == "node 'review': budget.time_hard of 2 s reached"
+    captured = capsys.readouterr()
+    assert list_progress_lines(captured.out) == [
+        "acceptance: done",
+        "review/overengineering-review: pass",
+        "review/spec-review/validate-spec-review: pass",
+        "review/spec-review: pass",
+        standards_line,
+        "review/test-review: failure",
+        "review: failure",
+        "review: budget",
+        "budget at review · spent Ns",
+    ]
+    assert captured.err == ""
+    write_executable(project / "run-standards-review", "#!/bin/sh\n")
+    resume_run(project, value_changes=ADD_AN_HOUR_TO_THE_HARD_LIMIT)
+    captured = capsys.readouterr()
+    assert list_progress_lines(captured.out) == [
+        *(f"review/{branch}: pass" for branch in started_branches),
+        "review: pass",
+        "pr: done",
+        "END · spent Ns",
+    ]
+    assert captured.err == ""
+    acceptance_handoff = build_acceptance_handoff()
+    assert list_start_handoffs_after_the_resume(project) == {
+        "review#2": acceptance_handoff,
+        **{f"{branch}#2": acceptance_handoff for branch in started_branches},
+        "pr#1": build_passed_review_handoff(),
+    }
+
+
+def test_a_map_node_run_that_goes_on_composes_its_outcome_and_its_handoff_from_every_branch_in_map_order(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_and_load_workflow(project, "resumed_review", {"nodes.review.transitions.fail": "END"})
+    received_handoff = ["acceptance", "All criteria hold"]
+    write_previous_run(
+        project,
+        "resumed_review",
+        "review",
+        "failure",
+        handoff=received_handoff,
+        fan_out={
+            "review": {
+                "store": {},
+                "branches": {
+                    "test-review": {"outcome": "pass", "block": "test-review: pass\nKept tests."},
+                    "standards-review": {
+                        "outcome": "fail",
+                        "block": "standards-review: fail\nKept standards.",
+                    },
+                    "spec-review": {
+                        "node": "validate-spec-review",
+                        "handoff": ["spec-review", "Report."],
+                        "dropped_instruction": False,
+                    },
+                    "overengineering-review": {
+                        "outcome": "pass",
+                        "block": "overengineering-review: pass",
+                    },
+                },
+            }
+        },
+    )
+    resume_run(project)
+    captured = capsys.readouterr()
+    assert list_progress_lines(captured.out) == [
+        "review/spec-review/validate-spec-review: pass",
+        "review: fail",
+        "END · spent Ns",
+    ]
+    assert captured.err == ""
+    start_event = find_event(project, "review#1", "start")
+    assert list(start_event["kept_branches"].items()) == [
+        ("standards-review", "fail"),
+        ("overengineering-review", "pass"),
+        ("test-review", "pass"),
+    ]
+    review_end = find_event(project, "review#1", "end")
+    assert (review_end["outcome"], review_end["handoff"]) == (
+        "fail",
+        "spec-review: pass\nReport.\n\n"
+        "standards-review: fail\nKept standards.\n\n"
+        "overengineering-review: pass\n\n"
+        "test-review: pass\nKept tests.",
+    )
+
+
+def build_entry_at(node_name: str) -> dict[str, object]:
+    """Return the entry of a branch that runs the node next with the handoff of acceptance."""
+    return {
+        "node": node_name,
+        "handoff": ["acceptance", "All criteria hold"],
+        "dropped_instruction": False,
+    }
+
+
+def test_a_map_node_run_that_goes_on_without_a_kept_branch_writes_empty_kept_branches(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_and_load_workflow(project, "resumed_review")
+    entries = {
+        first_node: build_entry_at(first_node)
+        for first_node in (
+            "test-review",
+            "overengineering-review",
+            "spec-review",
+            "standards-review",
+        )
+    }
+    write_previous_run(
+        project,
+        "resumed_review",
+        "review",
+        "failure",
+        handoff=["acceptance", "All criteria hold"],
+        fan_out={"review": {"store": {}, "branches": entries}},
+    )
+    resume_run(project)
+    captured = capsys.readouterr()
+    assert list_progress_lines(captured.out) == [
+        "review/overengineering-review: pass",
+        "review/spec-review/validate-spec-review: pass",
+        "review/spec-review: pass",
+        "review/standards-review: pass",
+        "review/test-review: pass",
+        "review: pass",
+        "pr: done",
+        "END · spent Ns",
+    ]
+    assert captured.err == ""
+    assert find_event(project, "review#1", "start")["kept_branches"] == {}
+
+
+def test_a_resume_drops_the_branches_that_left_map_and_starts_a_new_branch_at_its_first_node(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_and_load_workflow(
+        project,
+        "resumed_review",
+        {
+            "nodes.review.map": ["spec-review", "test-review"],
+            "nodes.standards-review": None,
+            "nodes.overengineering-review": None,
+        },
+    )
+    write_previous_run(
+        project,
+        "resumed_review",
+        "review",
+        "failure",
+        handoff=["acceptance", "All criteria hold"],
+        fan_out={
+            "review": {
+                "store": {},
+                "branches": {
+                    "standards-review": {"outcome": "fail", "block": "standards-review: fail"},
+                    "overengineering-review": build_entry_at("overengineering-review"),
+                    "test-review": {"outcome": "pass", "block": "test-review: pass\nKept."},
+                },
+            }
+        },
+    )
+    resume_run(project)
+    captured = capsys.readouterr()
+    assert list_progress_lines(captured.out) == [
+        "review/spec-review/validate-spec-review: pass",
+        "review/spec-review: pass",
+        "review: pass",
+        "pr: done",
+        "END · spent Ns",
+    ]
+    assert captured.err == ""
+    assert find_event(project, "review#1", "start")["kept_branches"] == {"test-review": "pass"}
+    spec_handoff = build_command_handoff("true", 0, "pass", "spec-review#1")
+    assert find_event(project, "review#1", "end")["handoff"] == (
+        f"spec-review: pass\n{spec_handoff}\n\ntest-review: pass\nKept."
+    )
+    assert find_event(project, "spec-review#1", "start")["handoff"] == {
+        "source": "acceptance",
+        "text": "All criteria hold",
+    }
+
+
+@pytest.mark.parametrize(
+    "lost_node",
+    [
+        pytest.param("ghost", id="undeclared-node"),
+        pytest.param("test-review", id="node-of-another-branch"),
+    ],
+)
+def test_a_resume_starts_a_branch_that_lost_the_node_of_its_entry_at_its_first_node(
+    project: Path, capsys: pytest.CaptureFixture[str], lost_node: str
+) -> None:
+    write_and_load_workflow(project, "resumed_review")
+    write_previous_run(
+        project,
+        "resumed_review",
+        "review",
+        "failure",
+        handoff=["acceptance", "All criteria hold"],
+        instruction="Use the cache.",
+        fan_out={
+            "review": {
+                "store": {},
+                "branches": {
+                    "spec-review": {
+                        "node": lost_node,
+                        "handoff": ["spec-review", "Report."],
+                        "dropped_instruction": True,
+                    },
+                    "standards-review": {"outcome": "pass", "block": "standards-review: pass"},
+                    "overengineering-review": {
+                        "outcome": "pass",
+                        "block": "overengineering-review: pass",
+                    },
+                    "test-review": {"outcome": "pass", "block": "test-review: pass"},
+                },
+            }
+        },
+    )
+    resume_run(project)
+    captured = capsys.readouterr()
+    assert list_progress_lines(captured.out) == [
+        "review/spec-review/validate-spec-review: pass",
+        "review/spec-review: pass",
+        "review: pass",
+        "pr: done",
+        "END · spent Ns",
+    ]
+    assert captured.err == ""
+    assert find_event(project, "spec-review#1", "start")["handoff"] == {
+        "source": "acceptance",
+        "text": "All criteria hold",
+    }
+    assert not (project / RUN_STATE_DIR / "spec-review#1.instruction").exists()
+
+
+@pytest.mark.parametrize(
+    ("outcome_entries", "outcome"),
+    [
+        pytest.param(
+            [{"name": "restate", "any": "stale"}, {"name": "done"}],
+            "restate",
+            id="named-outcome",
+        ),
+        pytest.param(
+            [{"name": "restate", "all": "pass"}, {"name": "done"}],
+            "done",
+            id="outcome-that-no-condition-names",
+        ),
+    ],
+)
+def test_the_outcome_entries_of_a_changed_workflow_file_read_the_kept_outcomes(
+    project: Path,
+    capsys: pytest.CaptureFixture[str],
+    outcome_entries: list[dict[str, str]],
+    outcome: str,
+) -> None:
+    write_and_load_workflow(
+        project,
+        "resumed_review",
+        {
+            "nodes.review.outcomes": outcome_entries,
+            "nodes.review.transitions": {"restate": "END", "done": "END"},
+        },
+    )
+    first_nodes = ("spec-review", "standards-review", "overengineering-review", "test-review")
+    entries = {name: {"outcome": "pass", "block": f"{name}: pass"} for name in first_nodes}
+    entries["spec-review"] = {"outcome": "stale", "block": "spec-review: stale"}
+    write_previous_run(
+        project,
+        "resumed_review",
+        "review",
+        "failure",
+        fan_out={"review": {"store": {}, "branches": entries}},
+    )
+    resume_run(project)
+    captured = capsys.readouterr()
+    assert list_progress_lines(captured.out) == [f"review: {outcome}", "END · spent Ns"]
+    assert captured.err == ""
+    assert find_event(project, "review#1", "end")["outcome"] == outcome
+
+
+def test_the_block_of_a_branch_that_only_forwards_is_its_first_line_after_a_resume_in_its_second_node(
+    project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     workflow = write_and_load_workflow(
         project,
         "branched_checks",
-        {
-            "nodes.lint": {
-                "agent": "linter",
-                "outcomes": ["pass", "fail"],
-                "transitions": {"pass": "typecheck", "fail": "END"},
-            },
-            "nodes.typecheck.command": INTERRUPT_ONCE_AFTER_THE_END_OF_REPORT_COMMAND,
-        },
-    )
-    queue_agent_responses(
-        project,
-        "linter",
-        build_outcome_response("pass", "First lint.", session="lint-session"),
-        build_outcome_response("pass", "Second lint.", session="lint-session"),
+        {"nodes.typecheck.command": INTERRUPT_ONCE_AFTER_THE_END_OF_REPORT_COMMAND},
     )
     with pytest.raises(KeyboardInterrupt):
         run_workflow("branched_checks", workflow, "input", project)
@@ -789,30 +1150,237 @@ def test_a_resume_after_an_interrupt_in_a_later_node_runs_every_branch_from_its_
         "interrupted at checks · spent Ns",
     ]
     assert interrupted_output.err == ""
-    assert read_project_state()["visits"] == {"prepare": 1, "lint": 1, "smoke": 1, "report": 1}
     resume_run(project)
     captured = capsys.readouterr()
     assert list_progress_lines(captured.out) == [
         "checks/lint/typecheck: pass",
-        "checks/lint: pass",
-        "checks/smoke/report: pass",
-        "checks/smoke: pass",
         "checks: pass",
         "END · spent Ns",
     ]
     assert captured.err == ""
-    prepared_handoff = build_prepared_handoff()
-    assert list_start_handoffs_after_the_resume(project) == {
-        "checks#2": prepared_handoff,
-        "lint#2": prepared_handoff,
-        "typecheck#2": {"source": "lint", "text": "Second lint."},
-        "smoke#2": prepared_handoff,
-        "report#2": prepared_handoff,
+    assert find_event(project, "checks#2", "end")["handoff"] == "lint: pass\n\nsmoke: pass"
+
+
+def test_a_branch_that_is_cut_after_two_node_runs_leaves_its_loop_at_the_third_one(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    interrupt_the_third_run = shlex.join(
+        [
+            "sh",
+            "-c",
+            'printf x >> lint-runs; if [ "$(cat lint-runs)" = xxx ]; then '
+            + build_journal_wait('"end".*"report#1"')
+            + "; kill -INT $PPID; sleep 10; fi",
+        ]
+    )
+    workflow = write_and_load_workflow(
+        project,
+        "branched_checks",
+        {
+            "nodes.lint.command": interrupt_the_third_run,
+            "nodes.typecheck.command": "false",
+            "nodes.typecheck.transitions.fail": [
+                {"when": "lint.visits < 3", "to": "lint"},
+                {"to": "END"},
+            ],
+        },
+    )
+    with pytest.raises(KeyboardInterrupt):
+        run_workflow("branched_checks", workflow, "input", project)
+    interrupted_output = capsys.readouterr()
+    assert list_progress_lines(interrupted_output.out) == [
+        "prepare: pass",
+        *["checks/lint/typecheck: fail"] * 2,
+        *["checks/lint: pass"] * 2,
+        "checks/smoke/report: pass",
+        "checks/smoke: pass",
+        "interrupted at checks · spent Ns",
+    ]
+    assert interrupted_output.err == ""
+    resume_run(project)
+    captured = capsys.readouterr()
+    assert list_progress_lines(captured.out) == [
+        "checks/lint/typecheck: fail",
+        "checks/lint: pass",
+        "checks: fail",
+        "END · spent Ns",
+    ]
+    assert captured.err == ""
+    typecheck_handoff = build_command_handoff("false", 1, "fail", "typecheck#3")
+    assert find_event(project, "checks#2", "end")["handoff"] == (
+        f"lint: fail\n{typecheck_handoff}\n\nsmoke: pass"
+    )
+    state = read_project_state()
+    assert state["visits"] == {
+        "prepare": 1,
+        "checks": 1,
+        "lint": 3,
+        "typecheck": 3,
+        "smoke": 1,
+        "report": 1,
     }
-    assert find_event(project, "lint#2", "start")["session"] == "lint-session"
-    first_argv, second_argv = read_spawn_argv(project)
-    assert "--resume" not in first_argv
-    assert find_flag_value(second_argv, "--resume") == "lint-session"
+
+
+@pytest.mark.parametrize(
+    ("overrides", "first_spawn_end", "stop", "stopped_lines", "value_changes"),
+    [
+        pytest.param(
+            {},
+            "INTERRUPT",
+            pytest.raises(KeyboardInterrupt),
+            [
+                "checks/lint: pass",
+                "checks/smoke/report: pass",
+                "checks/smoke: pass",
+                "interrupted at checks · spent Ns",
+            ],
+            [],
+            id="cut",
+        ),
+        pytest.param(
+            {"budget.time_hard": 2},
+            "SLEEP10",
+            pytest.raises(BudgetStop),
+            [
+                "checks/lint/typecheck: failure",
+                "checks/lint: pass",
+                "checks/smoke/report: pass",
+                "checks/smoke: pass",
+                "checks: failure",
+                "checks: budget",
+                "budget at checks · spent Ns",
+            ],
+            ADD_AN_HOUR_TO_THE_HARD_LIMIT,
+            id="killed",
+        ),
+    ],
+)
+def test_a_later_agent_node_resumes_its_agent_session_when_the_fan_out_goes_on(
+    project: Path,
+    fake_claude: None,
+    capsys: pytest.CaptureFixture[str],
+    overrides: dict[str, object],
+    first_spawn_end: str,
+    stop: Any,
+    stopped_lines: list[str],
+    value_changes: list[tuple[str, str, str]],
+) -> None:
+    workflow = write_and_load_workflow(
+        project,
+        "branched_checks",
+        {
+            "nodes.typecheck": {
+                "agent": "checker",
+                "outcomes": ["pass"],
+                "transitions": {"pass": "END"},
+            },
+            **overrides,
+        },
+    )
+    wait_for_report = "RUN" + build_journal_wait('"end".*"report#1"')
+    queue_agent_responses(
+        project,
+        "checker",
+        "\t".join([wait_for_report, build_claude_session_event("check-1"), first_spawn_end]),
+        build_outcome_response("pass"),
+    )
+    with stop:
+        run_workflow("branched_checks", workflow, "input", project)
+    stopped_output = capsys.readouterr()
+    assert list_progress_lines(stopped_output.out) == ["prepare: pass", *stopped_lines]
+    assert stopped_output.err == ""
+    resume_run(project, value_changes=value_changes)
+    captured = capsys.readouterr()
+    assert list_progress_lines(captured.out) == [
+        "checks/lint/typecheck: pass",
+        "checks: pass",
+        "END · spent Ns",
+    ]
+    assert captured.err == ""
+    assert list(list_start_handoffs_after_the_resume(project)) == ["checks#2", "typecheck#2"]
+    assert find_event(project, "typecheck#2", "start")["session"] == "check-1"
+    [_, resumed_argv] = read_spawn_argv(project)
+    assert find_flag_value(resumed_argv, "--resume") == "check-1"
+
+
+def test_a_resume_with_no_branch_left_to_run_ends_the_map_node_run_without_a_fanned_out_node_run(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_and_load_workflow(project, "branched_checks")
+    write_previous_run(
+        project,
+        "branched_checks",
+        "checks",
+        "failure",
+        handoff=["prepare", "prepared"],
+        node_runs={"prepare": 1, "checks": 1},
+        fan_out={
+            "checks": {
+                "store": {},
+                "branches": {
+                    "lint": {"outcome": "pass", "block": "lint: pass"},
+                    "smoke": {"outcome": "fail", "block": "smoke: fail"},
+                },
+            }
+        },
+    )
+    resume_run(project, instruction="Use the cache.")
+    captured = capsys.readouterr()
+    assert list_progress_lines(captured.out) == ["checks: fail", "END · spent Ns"]
+    assert captured.err == ""
+    events = read_project_journal(project)
+    assert [event["event"] for event in events[2:]] == ["resume", "start", "end", "stop"]
+    assert find_event(project, "checks#2", "start")["kept_branches"] == {
+        "lint": "pass",
+        "smoke": "fail",
+    }
+    checks_end = find_event(project, "checks#2", "end")
+    assert (checks_end["outcome"], checks_end["handoff"], checks_end["cost"]) == (
+        "fail",
+        "lint: pass\n\nsmoke: fail",
+        0,
+    )
+    state = read_project_state()
+    assert "instruction" not in state
+    assert "fan_out" not in state
+
+
+def test_the_spent_cost_of_a_fan_out_over_two_map_node_runs_counts_each_ended_node_run_once(
+    project: Path, fake_claude: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    workflow = write_and_load_workflow(
+        project, "cost_map", {"budget": {"cost": 1.0, "time_hard": 2}}
+    )
+    queue_agent_responses(project, "tester", build_outcome_response("pass", cost=0.25))
+    queue_agent_responses(
+        project,
+        "reviewer",
+        json.dumps({"type": "result", "total_cost_usd": 0.125}) + "\tSLEEP10",
+        build_outcome_response("pass", cost=0.5),
+    )
+    with pytest.raises(BudgetStop):
+        run_workflow("cost_map", workflow, "input", project)
+    stopped_output = capsys.readouterr()
+    assert list_progress_lines(stopped_output.out) == [
+        "checks/lint: pass",
+        "checks/review: failure",
+        "checks/test: pass",
+        "checks: failure",
+        "checks: budget",
+        "budget at checks · spent Ns · $0.38",
+    ]
+    assert stopped_output.err == ""
+    resume_run(project, value_changes=ADD_AN_HOUR_TO_THE_HARD_LIMIT)
+    captured = capsys.readouterr()
+    assert list_progress_lines(captured.out) == [
+        "checks/review: pass",
+        "checks: pass",
+        "END · spent Ns · $0.88",
+    ]
+    assert captured.err == ""
+    assert find_event(project, "checks#1", "end")["cost"] == 0.375
+    assert find_event(project, "checks#2", "end")["cost"] == 0.5
+    assert read_project_state()["spent_cost"] == 0.875
 
 
 def test_a_resume_of_a_run_state_without_visit_counts_of_fanned_out_nodes_starts_every_branch_at_its_first_node(
@@ -841,6 +1409,7 @@ def test_a_resume_of_a_run_state_without_visit_counts_of_fanned_out_nodes_starts
         "END · spent Ns",
     ]
     assert captured.err == ""
+    assert "kept_branches" not in find_event(project, "checks#2", "start")
     prepared_handoff = {"source": "prepare", "text": "prepared"}
     assert list_start_handoffs_after_the_resume(project) == {
         "checks#2": prepared_handoff,
@@ -1022,7 +1591,9 @@ def test_the_hard_limit_keeps_a_branch_from_starting_its_next_node(
     )
     wait_for_report = "RUN" + build_journal_wait('"end".*"report#1"')
     queue_agent_responses(
-        project, "linter", f"{wait_for_report}\t{build_outcome_response('pass', cost=0.25)}"
+        project,
+        "linter",
+        f"{wait_for_report}\t{build_outcome_response('pass', 'Linted.', cost=0.25)}",
     )
     monkeypatch.setattr(os, "replace", sleep_at_the_save_of_the_visit_of_lint)
     with pytest.raises(BudgetStop) as raised_error:
@@ -1044,6 +1615,18 @@ def test_the_hard_limit_keeps_a_branch_from_starting_its_next_node(
     assert (checks_end["failure"], checks_end["cost"]) == (message, 0.25)
     assert "typecheck#1" not in [event.get("node") for event in read_project_journal(project)]
     assert "typecheck" not in cast(dict[str, int], read_project_state()["node_runs"])
+    resume_run(project, value_changes=ADD_AN_HOUR_TO_THE_HARD_LIMIT)
+    captured = capsys.readouterr()
+    assert list_progress_lines(captured.out) == [
+        "checks/lint/typecheck: pass",
+        "checks: pass",
+        "END · spent Ns · $0.25",
+    ]
+    assert captured.err == ""
+    assert list_start_handoffs_after_the_resume(project) == {
+        "checks#2": build_prepared_handoff(),
+        "typecheck#1": {"source": "lint", "text": "Linted."},
+    }
 
 
 def test_a_branch_starts_its_next_node_past_the_hard_limit_while_the_run_state_holds_continue(
@@ -1146,3 +1729,168 @@ def test_an_interrupt_between_two_node_runs_of_a_branch_starts_no_later_node(
         {"typecheck": "typecheck-session"},
     )
     assert cast(dict[str, int], state["node_runs"])["typecheck"] == 1
+
+
+def test_the_run_state_holds_a_new_fan_out_before_the_first_fanned_out_node_run_starts(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    copy_state = (
+        "cp .workgraph/run-state/state.json state-copy.part && mv state-copy.part state-copy.json"
+    )
+    wait_for_the_copy = "until test -f state-copy.json; do sleep 0.01; done"
+    workflow = write_and_load_workflow(
+        project,
+        "branched_checks",
+        {
+            "nodes.prepare": build_storing_node(
+                "printf prepared", "shared", {"pass": "checks", "fail": "checks"}
+            ),
+            "nodes.lint.command": shlex.join(["sh", "-c", copy_state]),
+            "nodes.smoke.command": shlex.join(["sh", "-c", wait_for_the_copy]),
+        },
+    )
+    run_workflow("branched_checks", workflow, "input", project)
+    captured = capsys.readouterr()
+    assert list_progress_lines(captured.out) == [
+        "prepare: pass",
+        "checks/lint/typecheck: pass",
+        "checks/lint: pass",
+        "checks/smoke/report: pass",
+        "checks/smoke: pass",
+        "checks: pass",
+        "END · spent Ns",
+    ]
+    assert captured.err == ""
+    prepared_text = build_prepared_handoff()["text"]
+    received_handoff = ["prepare", prepared_text]
+    assert json.loads((project / "state-copy.json").read_text())["fan_out"] == {
+        "checks": {
+            "store": {"shared": prepared_text},
+            "branches": {
+                "lint": {"node": "lint", "handoff": received_handoff, "dropped_instruction": False},
+                "smoke": {
+                    "node": "smoke",
+                    "handoff": received_handoff,
+                    "dropped_instruction": False,
+                },
+            },
+        }
+    }
+    assert "fan_out" not in read_project_state()
+
+
+def test_the_run_state_holds_the_next_node_of_a_cut_branch_and_the_result_of_an_ended_branch(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    workflow = write_and_load_workflow(
+        project,
+        "branched_checks",
+        {
+            "nodes.prepare": build_storing_node(
+                "printf prepared", "shared", {"pass": "checks", "fail": "checks"}
+            ),
+            "nodes.lint": build_storing_node(
+                "printf linted", "shared", {"pass": "typecheck", "fail": "END"}
+            ),
+            "nodes.typecheck.command": INTERRUPT_ONCE_AFTER_THE_END_OF_REPORT_COMMAND,
+        },
+    )
+    with pytest.raises(KeyboardInterrupt):
+        run_workflow("branched_checks", workflow, "input", project)
+    captured = capsys.readouterr()
+    assert list_progress_lines(captured.out) == [
+        "prepare: pass",
+        "checks/lint: pass",
+        "checks/smoke/report: pass",
+        "checks/smoke: pass",
+        "interrupted at checks · spent Ns",
+    ]
+    assert captured.err == ""
+    linted_handoff = build_command_handoff("printf linted", 0, "pass", "lint#1")
+    linted_text = f"{linted_handoff}\n\nstdout:\nlinted"
+    state = read_project_state()
+    assert state["fan_out"] == {
+        "checks": {
+            "store": {"shared": build_prepared_handoff()["text"]},
+            "branches": {
+                "lint": {
+                    "node": "typecheck",
+                    "handoff": ["lint", linted_text],
+                    "dropped_instruction": True,
+                },
+                "smoke": {"outcome": "pass", "block": "smoke: pass"},
+            },
+        }
+    }
+    assert state["store"] == {"shared": linted_text}
+
+
+def read_instruction(project: Path, node_run_name: str) -> str | None:
+    """Return the text of the instruction file of the node run, or None without a file."""
+    instruction_file = project / RUN_STATE_DIR / f"{node_run_name}.instruction"
+    return instruction_file.read_text() if instruction_file.exists() else None
+
+
+@pytest.mark.parametrize(
+    ("instruction", "lint_instruction", "report_instruction"),
+    [
+        pytest.param(None, "A", None, id="stored-instruction"),
+        pytest.param("B", "B", "B", id="new-instruction"),
+    ],
+)
+def test_a_resume_of_a_fan_out_delivers_the_instruction_by_branch(
+    project: Path,
+    capsys: pytest.CaptureFixture[str],
+    instruction: str | None,
+    lint_instruction: str,
+    report_instruction: str | None,
+) -> None:
+    interrupt_when_report_runs = (
+        "test -f interrupted || { until test -f report-runs; do sleep 0.01; done;"
+        " touch interrupted; kill -INT $PPID; sleep 10; }"
+    )
+    wait_in_report = "test -f interrupted || { touch report-runs; sleep 10; }"
+    write_and_load_workflow(
+        project,
+        "branched_checks",
+        {
+            "nodes.lint.command": shlex.join(["sh", "-c", interrupt_when_report_runs]),
+            "nodes.smoke.outcomes": [
+                {"name": "pass", "exit": 0, "handoff": "none"},
+                {"name": "fail", "exit": "catchall"},
+            ],
+            "nodes.report.command": shlex.join(["sh", "-c", wait_in_report]),
+        },
+    )
+    write_previous_run(
+        project,
+        "branched_checks",
+        "checks",
+        stop_reason="failure",
+        handoff=["prepare", "prepared"],
+        node_runs={"prepare": 1, "checks": 1},
+    )
+    with pytest.raises(KeyboardInterrupt):
+        resume_run(project, instruction="A")
+    capsys.readouterr()
+    assert (read_instruction(project, "smoke#1"), read_instruction(project, "lint#1")) == (
+        "A",
+        "A",
+    )
+    assert read_instruction(project, "report#1") is None
+    resume_run(project, instruction=instruction)
+    captured = capsys.readouterr()
+    assert list_progress_lines(captured.out) == [
+        "checks/lint/typecheck: pass",
+        "checks/lint: pass",
+        "checks/smoke/report: pass",
+        "checks: pass",
+        "END · spent Ns",
+    ]
+    assert captured.err == ""
+    assert read_instruction(project, "lint#2") == lint_instruction
+    assert read_instruction(project, "typecheck#1") == lint_instruction
+    assert read_instruction(project, "report#2") == report_instruction
+    state = read_project_state()
+    assert "instruction" not in state
+    assert "fan_out" not in state

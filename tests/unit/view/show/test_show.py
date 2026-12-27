@@ -3535,3 +3535,53 @@ def test_show_node_names_a_later_node_run_with_its_branch(
     stdout_text, stderr_text = render_view_lines(show_node(project, node_run_identifier, False))
     assert stdout_text == expected_output
     assert stderr_text == ""
+
+
+def test_a_map_node_run_without_a_fanned_out_node_run_shows_its_outcome_alone(
+    dev_project: Path,
+) -> None:
+    events = [
+        build_event("run", 0, workflow="observed", input="issue #5", start="checks"),
+        build_start_event(
+            "checks#2", 1, kind="map", kept_branches={"lint": "pass", "test": "pass"}
+        ),
+        build_end_event(
+            "checks#2",
+            1,
+            outcome="pass",
+            tone="success",
+            handoff="lint: pass\n\ntest: pass",
+            target="END",
+            cost=0.0,
+            spent_time=0,
+            spent_cost=0,
+        ),
+        build_event("stop", 1, reason="end", node="checks", spent_time=0, spent_cost=0),
+    ]
+    write_record(dev_project, events, {"checks"})
+    assert render_view_lines(show_node(dev_project, "checks", False)) == (
+        """checks#2
+started  2026-08-31T12:00:01+02:00
+ended    2026-08-31T12:00:01+02:00  0s
+cost     $0.00  spent $0.00
+
+── input ──
+issue #5
+
+── stdout ──
+(none: map node)
+
+── stderr ──
+(none: map node)
+
+── outcome ──
+pass → END
+
+── handoff ──
+lint: pass
+
+test: pass
+
+""",
+        "",
+    )

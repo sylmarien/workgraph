@@ -586,6 +586,11 @@ be resumed. What the resume does depends on the stop:
 - After a failure, a budget stop, or an interrupt, the run enters the node of
   the run state. With [`--outcome`](#outcome-of-an-agent-node), the run follows
   the transition of that outcome of the node instead.
+- After an interrupt, a SIGKILL of workgraph, or a hard limit kill during a map
+  node run, the map node goes on with its
+  [fan-out](workflow-files.md#a-fan-out-over-several-map-node-runs). Each branch
+  that gave an outcome keeps it, and every other branch starts at the node where
+  it stopped.
 - After a park at a gate node, `--decision <name>` prints
   `<gate>: <decision>` and follows the matching transition without re-running
   the gate. [Refusals of a decision](#refusals-of-a-decision) lists the
@@ -604,8 +609,11 @@ be resumed. What the resume does depends on the stop:
     instruction.
   - A command node finds that handoff in the file that `WORKGRAPH_HANDOFF`
     names, and the instruction in the file that `WORKGRAPH_INSTRUCTION` names.
-  - A map node fans out again, and each fanned-out agent node resumes its
-    agent session.
+  - A map node runs only its failed branches after a park through an outcome
+    entry whose condition is `any = "FAILURE"` or `any = ["FAILURE"]`, and each
+    of them starts at the node that failed. After a park through any other
+    outcome entry, it runs every branch from its first node. Each fanned-out
+    agent node that runs resumes its agent session.
   - A gate node parks again with that handoff as its review material.
 
   With [`--outcome`](#outcome-of-an-agent-node), the resume gives the outcome of
@@ -635,6 +643,17 @@ instruction of the run state and drops it on its own. A command node run with
 `handoff = "forward"` whose chosen target is not `END` keeps it for the next node
 of the branch, and any other node run with an outcome drops it for the branch.
 The run state keeps the instruction until the map node run ends with an outcome.
+
+When a resume enters a map node that
+[goes on with its fan-out](workflow-files.md#a-fan-out-over-several-map-node-runs):
+
+- A new `--instruction` goes to the first node run that starts in each branch
+  that runs, also in a branch that dropped an earlier instruction. This also
+  applies when the target of a budget transition forwards the new instruction to
+  the map node.
+- An instruction that the run state already held goes only to the branches that
+  have not dropped it.
+- A branch that already gave an outcome receives none.
 
 A resume into an agent node resumes the node's latest agent session. A run at
 or past a limit of a budget resumes only when `--add` or `--set` raises the
