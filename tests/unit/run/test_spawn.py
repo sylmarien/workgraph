@@ -1038,17 +1038,25 @@ def test_fanned_out_ends_carry_map_and_no_spent_amounts_and_a_gate_parks(
         },
         {"event": "start", "node": "checks#1", "kind": "map", "handoff": None},
     ]
-    fanned_out_fields = {"handoff": None, "target": None, "map": "checks"}
+    fanned_out_fields = {"handoff": None, "target": "END", "map": "checks"}
     assert sorted(
         events[2:8], key=lambda event: (str(event["node"]), event["event"] != "start")
     ) == [
-        {"event": "start", "node": "lint#1", "kind": "command", "handoff": None, "map": "checks"},
+        {
+            "event": "start",
+            "node": "lint#1",
+            "kind": "command",
+            "handoff": None,
+            "map": "checks",
+            "branch": "lint",
+        },
         {
             "event": "end",
             "node": "lint#1",
             "outcome": "pass",
             "tone": "success",
             "cost": 0,
+            "branch": "lint",
             **fanned_out_fields,
         },
         {
@@ -1056,6 +1064,7 @@ def test_fanned_out_ends_carry_map_and_no_spent_amounts_and_a_gate_parks(
             "node": "review#1",
             "handoff": None,
             "map": "checks",
+            "branch": "review",
             **AGENT_START_FIELDS,
         },
         {
@@ -1063,13 +1072,15 @@ def test_fanned_out_ends_carry_map_and_no_spent_amounts_and_a_gate_parks(
             "node": "review#1",
             "failure": "node 'review': agent exited with code 1",
             "cost": 0.5,
-            **fanned_out_fields,
+            "branch": "review",
+            **{**fanned_out_fields, "target": None},
         },
         {
             "event": "start",
             "node": "test#1",
             "handoff": None,
             "map": "checks",
+            "branch": "test",
             **AGENT_START_FIELDS,
         },
         {
@@ -1078,6 +1089,7 @@ def test_fanned_out_ends_carry_map_and_no_spent_amounts_and_a_gate_parks(
             "outcome": "pass",
             "tone": "neutral",
             "cost": 0.75,
+            "branch": "test",
             **{**fanned_out_fields, "handoff": "Tests green."},
         },
     ]

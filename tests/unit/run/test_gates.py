@@ -1493,6 +1493,21 @@ def test_directory_resume_reads_target_state_and_invocation_workflow(
         ),
         pytest.param(
             [
+                {"event": "start", "ago": 60, "node": "verify#1", "kind": "map"},
+                {
+                    "event": "start",
+                    "ago": 7,
+                    "node": "validate#1",
+                    "kind": "command",
+                    "map": "verify",
+                    "branch": "review",
+                },
+            ],
+            "running verify/review/validate#1 7s… · spent 1m05s",
+            id="starts-a-later-node-of-a-branch",
+        ),
+        pytest.param(
+            [
                 {"event": "start", "ago": 20, "node": "verify#1", "kind": "map"},
                 {"event": "end", "ago": 10, "node": "verify#1"},
                 {

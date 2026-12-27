@@ -1,0 +1,86 @@
+start = "risk-tier"
+
+[defaults]
+harness = "claude"
+
+[defaults.claude]
+model = "opus"
+effort = "high"
+
+[nodes.risk-tier]
+command = "echo Risk tier of the run: standard"
+outcomes = [
+  { name = "done", exit = 0, handoff = "stdout" },
+  { name = "error", exit = "catchall", tone = "failure" },
+]
+transitions = { done = "review", error = "ask-human" }
+
+[nodes.review]
+map = ["spec-review", "security-review", "architecture-review"]
+outcomes = [
+  { name = "error", any = "error", tone = "attention" },
+  { name = "broken", any = "FAILURE", tone = "attention" },
+  { name = "pass", all = ["pass", "skipped"], tone = "success" },
+  { name = "fail", tone = "failure" },
+]
+transitions = { error = "ask-human", broken = "ask-human", pass = "pr", fail = "implement" }
+
+[shared.check-tier]
+access = ["system", "tree-ro"]
+outcomes = [
+  { name = "needed", exit = 0, handoff = "forward" },
+  { name = "skipped", exit = 10, handoff = "none" },
+  { name = "error", exit = "catchall", tone = "failure" },
+]
+
+[shared.review]
+read = ["reply"]
+outcomes = ["pass", "fail"]
+access = ["system", "claude-guarded", "tree-ro", "git-ro", "github-read"]
+
+[nodes.spec-review]
+use = "review"
+agent = "spec-review"
+store = "spec-review"
+
+[nodes.security-review]
+use = "check-tier"
+command = "sh .workgraph/scripts/needs-tier.sh standard"
+transitions = { needed = "security-review-agent", skipped = "END", error = "END" }
+
+[nodes.security-review-agent]
+use = "review"
+agent = "security-review"
+store = "security-review"
+transitions = { pass = "END", fail = "END" }
+
+[nodes.architecture-review]
+use = "check-tier"
+command = "sh .workgraph/scripts/needs-tier.sh high"
+transitions = { needed = "architecture-review-agent", skipped = "END", error = "END" }
+
+[nodes.architecture-review-agent]
+use = "review"
+agent = "architecture-review"
+store = "architecture-review"
+transitions = { pass = "END", fail = "END" }
+
+[nodes.ask-human]
+steer = "A Review could not run. Remove the cause that the handoff names, then resume."
+
+[nodes.implement]
+command = "true"
+store = "reply"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
+transitions = { pass = "END", fail = "END" }
+
+[nodes.pr]
+command = "true"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
+transitions = { pass = "END", fail = "END" }

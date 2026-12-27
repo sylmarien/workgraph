@@ -346,6 +346,15 @@ def find_flag_value(argv: list[str], flag: str) -> str:
     return argv[argv.index(flag) + 1]
 
 
+def read_agent_prompts(project: Path, agent_name: str) -> list[str]:
+    """Return the prompts of the spawns of the agent, in order."""
+    return [
+        prompt
+        for argv, prompt in zip(read_spawn_argv(project), read_spawn_prompts(project), strict=True)
+        if find_flag_value(argv, "--agent") == agent_name
+    ]
+
+
 def find_config_overrides(argv: list[str]) -> list[str]:
     """Return the value following every -c flag in the argv."""
     return [argv[index + 1] for index, argument in enumerate(argv) if argument == "-c"]

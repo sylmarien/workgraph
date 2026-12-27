@@ -148,7 +148,7 @@ _PATH_PLACEHOLDER_PATTERN = re.compile("|".join(map(re.escape, _PATH_PLACEHOLDER
 GREY = "grey66"
 
 _JOURNAL_LOCK = threading.Lock()
-_STATE_LOCK = threading.Lock()
+_STATE_LOCK = threading.RLock()
 
 
 class _SpawnContainer(NamedTuple):
@@ -177,11 +177,35 @@ class _NodeRunResult:
 
 
 @dataclass(frozen=True)
-class _FannedOutRunSummary:
-    """What a map node reads of a fanned-out node run: its outcome, its USD cost, and its handoff block.
+class _Branch:
+    """A branch of a map node in one map node run.
 
-    The outcome name of a failed fanned-out node run is FAILURE. was_killed is true when the hard
-    limit killed the node run.
+    handoff is the one that the map node received. instruction is the one of the run state at the
+    start of the map node run. spent_time_at_start is the spent time at that moment, and
+    started_monotonic is the monotonic clock at that moment. store_at_start is the store at that
+    moment, and other_branch_slots holds the slots that the nodes of the other branches write.
+    """
+
+    map_name: str
+    first_node: str
+    handoff: tuple[str, str] | None
+    instruction: str | None
+    spent_time_at_start: float
+    started_monotonic: float
+    store_at_start: dict[str, str]
+    other_branch_slots: frozenset[str]
+
+    def compute_spent_time(self) -> float:
+        """Return the spent time at this moment."""
+        return self.spent_time_at_start + time.monotonic() - self.started_monotonic
+
+
+@dataclass(frozen=True)
+class _BranchSummary:
+    """What a map node reads of a branch: its outcome, its USD cost, and its handoff block.
+
+    The outcome name of a branch that a failed node run ended is FAILURE. was_killed is true when
+    the hard limit killed a node run of the branch.
     """
 
     outcome_name: str
@@ -642,20 +666,35 @@ def format_stopped_run_line(
     return format_stop_line(state, stop_reason, park_text, state.get("steer", {}).get("sender"))
 
 
+def format_display_name(event: Mapping[str, Any]) -> str:
+    """Return the name of the node run of a start or an end event as the views print it.
+
+    The first node of a branch reads `<map>/<node run>`, and every other node of a branch reads
+    `<map>/<first node>/<node run>`. An event without `branch` reads as the first node.
+    """
+    map_name = event.get("map")
+    if not map_name:
+        return str(event["node"])
+    first_node = event.get("branch")
+    if first_node is None or first_node == parse_node_name(event["node"]):
+        return f"{map_name}/{event['node']}"
+    return f"{map_name}/{first_node}/{event['node']}"
+
+
 def format_running_line(state: dict[str, Any], journal: list[dict[str, Any]]) -> Text:
     """Format the running line of a run in progress from the last start, run, or resume event.
 
-    `running <node run> <elapsed>… · spent <t>`; a fanned-out node run reads `<map>/<node run>`.
+    `running <node run> <elapsed>… · spent <t>`, with the name of format_display_name.
     After a run or a resume event, the line names the node of the run state, timed from that event.
     """
     last_started_event = next(
         event for event in reversed(journal) if event["event"] in ("start", "run", "resume")
     )
     running_name = (
-        last_started_event["node"] if last_started_event["event"] == "start" else state["node"]
+        format_display_name(last_started_event)
+        if last_started_event["event"] == "start"
+        else state["node"]
     )
-    if last_started_event.get("map"):
-        running_name = f"{last_started_event['map']}/{running_name}"
     elapsed = datetime.now(UTC) - datetime.fromisoformat(last_started_event["time"])
     text = Text(f"running {running_name} {format_duration(elapsed.total_seconds())}…", "bold")
     return text.append(_format_spent_text(state), GREY)
@@ -790,10 +829,10 @@ def resume_run(
         # A resume without a followed outcome enters the resumed node.
         chosen_target = resumed_node
         if followed_entry is not None:
-            chosen_entry = _choose_transition_entry(
+            chosen_entry, entry_changed_values = _choose_entry_and_apply_value_changes(
                 state, workflow["nodes"][resumed_node]["transitions"][followed_entry.name]
             )
-            changed_values.update(_apply_value_changes(state, chosen_entry.value_changes))
+            changed_values.update(entry_changed_values)
             chosen_target = chosen_entry.target
             _check_instruction(node_label, followed_entry.name, instruction, chosen_target)
         if chosen_target != END:
@@ -1211,6 +1250,22 @@ def _choose_transition_entry(
     return next(entry for entry in transition if _holds_condition(state, entry.comparisons))
 
 
+def _choose_entry_and_apply_value_changes(
+    state: dict[str, Any],
+    transition: str | list[TransitionEntry],
+    condition_spent_time: float | None = None,
+) -> tuple[TransitionEntry, dict[str, float]]:
+    """Choose the transition entry, apply its value changes, and return it with the changed values.
+
+    The conditions read condition_spent_time, when it is given, as the spent time.
+    """
+    condition_state = (
+        state if condition_spent_time is None else {**state, "spent_time": condition_spent_time}
+    )
+    chosen_entry = _choose_transition_entry(condition_state, transition)
+    return chosen_entry, _apply_value_changes(state, chosen_entry.value_changes)
+
+
 def _check_budgets_at_resume(state: dict[str, Any]) -> None:
     """Refuse a resume at a reached limit or at the reached visit budget of its budget stop.
 
@@ -1420,8 +1475,7 @@ def _run_nodes(run_context: _RunContext, stop_node: str) -> None:
             target, handoff = _end_node_run_and_find_target(
                 run_context, current_node, node_run_name, node_definition, handoff, result
             )
-            forwards_instruction = result.outcome.handoff == "forward" and target != END
-            if not forwards_instruction:
+            if not _keeps_instruction(result.outcome, target):
                 state.pop("instruction", None)
             target = _follow_transition(
                 run_context, current_node, received_handoff, target, handoff
@@ -1592,8 +1646,7 @@ def _take_budget_transition(
     transition = cast(
         str | list[TransitionEntry], _find_budget_transition(run_context.workflow, budget_name)
     )
-    chosen_entry = _choose_transition_entry(state, transition)
-    changed_values = _apply_value_changes(state, chosen_entry.value_changes)
+    chosen_entry, changed_values = _choose_entry_and_apply_value_changes(state, transition)
     if chosen_entry.target != END:
         state["continue"] = {"node": continue_node, "handoff": continue_handoff}
     _append_journal_event(
@@ -1605,6 +1658,11 @@ def _take_budget_transition(
         **({"changed_values": changed_values} if changed_values else {}),
     )
     return chosen_entry.target
+
+
+def _keeps_instruction(outcome_entry: OutcomeEntry, target: str) -> bool:
+    """Return whether the next node run receives the instruction after the outcome and the target."""
+    return outcome_entry.handoff == "forward" and target != END
 
 
 def _run_node_and_add_spent_amounts(
@@ -1619,19 +1677,8 @@ def _run_node_and_add_spent_amounts(
     time_hard budget transition, and gives the budget stop otherwise.
     """
     spent_time = run_context.state["spent_time"]
-    # _take_session runs before _name_next_node_run saves the state, so the saved state holds
-    # no session while the node run is in progress. An interruption stores the session
-    # of the node run.
-    resumed_session = _take_session(run_context, node_name, node_definition)
-    node_run_name = _name_next_node_run(run_context, node_name)
-    delivered_slots = _collect_delivered_slots(run_context.state.get("store", {}), node_definition)
-    _start_node_run(
-        run_context,
-        node_run_name,
-        node_definition,
-        handoff,
-        delivered_slots,
-        session=resumed_session,
+    node_run_name, resumed_session, delivered_slots = _take_session_and_start_node_run(
+        run_context, node_name, node_definition, handoff
     )
     started_monotonic = time.monotonic()
     try:
@@ -1640,6 +1687,7 @@ def _run_node_and_add_spent_amounts(
             node_run_name,
             node_definition,
             handoff,
+            run_context.state.get("instruction"),
             delivered_slots,
             resumed_session,
             spent_time,
@@ -1653,7 +1701,9 @@ def _run_node_and_add_spent_amounts(
         raise
     except NodeFailure as error:
         run_context.state["spent_time"] += time.monotonic() - started_monotonic
-        run_context.state["spent_cost"] += error.cost
+        # The fanned-out node runs add the cost of a map node run.
+        if "map" not in node_definition:
+            run_context.state["spent_cost"] += error.cost
         _end_node_run(
             run_context,
             node_run_name,
@@ -1670,7 +1720,8 @@ def _run_node_and_add_spent_amounts(
         _stop_run(run_context, node_name, handoff, "failure", error)
         raise error from None
     run_context.state["spent_time"] += time.monotonic() - started_monotonic
-    run_context.state["spent_cost"] += result.cost
+    if "map" not in node_definition:
+        run_context.state["spent_cost"] += result.cost
     return node_run_name, result
 
 
@@ -1688,10 +1739,9 @@ def _end_node_run_and_find_target(
     handoff, and a chosen target CONTINUE gives the node and the handoff of continue.
     """
     _count_visit(run_context.state, node_name)
-    chosen_entry = _choose_transition_entry(
+    chosen_entry, changed_values = _choose_entry_and_apply_value_changes(
         run_context.state, node_definition["transitions"][result.outcome.name]
     )
-    changed_values = _apply_value_changes(run_context.state, chosen_entry.value_changes)
     passed_handoff = _choose_passed_handoff(node_name, handoff, result)
     target, next_handoff = _resolve_target(run_context.state, chosen_entry.target, passed_handoff)
     _end_node_run(
@@ -1932,6 +1982,39 @@ def _store_interrupted_session(
     _save_state(run_context.state, run_context.directory)
 
 
+def _take_session_and_start_node_run(
+    run_context: _RunContext,
+    node_name: str,
+    node_definition: NodeDefinition,
+    handoff: tuple[str, str] | None,
+    branch: _Branch | None = None,
+) -> tuple[str, str | None, dict[str, str]]:
+    """Take the node's agent session, name the node run, and journal its start.
+
+    It returns the node run name, the agent session that the node run resumes, and the delivered
+    slots.
+    """
+    # _take_session runs before _name_next_node_run saves the state, so the saved state holds
+    # no session while the node run is in progress. An interruption stores the session
+    # of the node run.
+    resumed_session = _take_session(run_context, node_name, node_definition)
+    node_run_name = _name_next_node_run(run_context, node_name)
+    store = run_context.state.get("store", {})
+    delivered_slots = _collect_delivered_slots(
+        store if branch is None else _build_branch_store(branch, store), node_definition
+    )
+    _start_node_run(
+        run_context,
+        node_run_name,
+        node_definition,
+        handoff,
+        delivered_slots,
+        branch=branch,
+        session=resumed_session,
+    )
+    return node_run_name, resumed_session, delivered_slots
+
+
 def _collect_delivered_slots(
     store: dict[str, str], node_definition: NodeDefinition
 ) -> dict[str, str]:
@@ -1945,7 +2028,7 @@ def _start_node_run(
     node_definition: NodeDefinition,
     handoff: tuple[str, str] | None,
     delivered_slots: dict[str, str],
-    map_name: str | None = None,
+    branch: _Branch | None = None,
     session: str | None = None,
 ) -> None:
     """Create the output files of a command or agent node run, then journal its start.
@@ -1953,7 +2036,8 @@ def _start_node_run(
     The start event carries kind, the node's kind, and harness, the harness the node run
     resolves, only for an agent node run. It carries script, the absolute path of the resolved
     script, only for a script node run.
-    A fanned-out node run names its map node; the start event carries map only then.
+    The start event of a fanned-out node run carries map, the map node, and branch, the first node
+    of the branch.
     It carries store, the delivered slots, only when there are any, session only when the node
     run resumes one, and head, the SHA of HEAD, only for a command or agent node run in a work
     tree with a commit.
@@ -1975,10 +2059,15 @@ def _start_node_run(
         handoff={"source": handoff[0], "text": handoff[1]} if handoff else None,
         **({"script": node_definition["script_path"]} if "script_path" in node_definition else {}),
         **({"store": delivered_slots} if delivered_slots else {}),
-        **({} if map_name is None else {"map": map_name}),
+        **_build_branch_fields(branch),
         **({} if session is None else {"session": session}),
         **_build_head_field(run_context.directory, node_definition),
     )
+
+
+def _build_branch_fields(branch: _Branch | None) -> dict[str, str]:
+    """Return the map and branch fields of the event of a fanned-out node run, else none."""
+    return {} if branch is None else {"map": branch.map_name, "branch": branch.first_node}
 
 
 def _build_head_field(directory: Path, node_definition: NodeDefinition) -> dict[str, str]:
@@ -1996,7 +2085,7 @@ def _end_node_run(
     cost: float,
     session: str | None,
     target: str | None = None,
-    map_name: str | None = None,
+    branch: _Branch | None = None,
     changed_values: dict[str, float] | None = None,
 ) -> None:
     """Store the session and the slot handoff of the node run, then record its end with its progress line.
@@ -2005,8 +2094,10 @@ def _end_node_run(
     no handoff, or whose outcome routes to a steer node, leaves the slot.
     The progress word is the name of the outcome entry, or `failure`. The event carries outcome and
     tone of the outcome entry, or failure with the failure text. It carries the text of the passed
-    handoff as handoff, and null for an outcome entry that forwards. A fanned-out end
-    carries no spent amounts. The event carries session only when the node run has one,
+    handoff as handoff, and null for an outcome entry that forwards. The event carries map, null
+    for a node run that is not fanned out. The end of a fanned-out node run also carries branch,
+    carries no spent amounts, and saves the run state. The event carries session only when the
+    node run has one,
     changed_values only when the chosen transition entry changed a value, and head, the SHA of
     HEAD, unless the node is a map node or the directory has no HEAD.
     """
@@ -2025,21 +2116,22 @@ def _end_node_run(
         if session is not None:
             run_context.state.setdefault("sessions", {})[node_name] = session
         wrote_slot = _write_slot(run_context, node_definition, handoff_text, target)
-        if session is not None or wrote_slot:
+        if branch is not None or session is not None or wrote_slot:
             _save_state(run_context.state, run_context.directory)
     spent_amounts = (
-        {} if map_name is not None else {key: run_context.state[key] for key in SPENT_AMOUNT_NAMES}
+        {} if branch is not None else {key: run_context.state[key] for key in SPENT_AMOUNT_NAMES}
     )
+    branch_fields = _build_branch_fields(branch)
     _record_event(
         run_context.run_record,
-        node_name if map_name is None else f"{map_name}/{node_name}",
+        parse_node_name(format_display_name({"node": node_run_name, **branch_fields})),
         progress_word,
         "end",
         node=node_run_name,
         **end_fields,
         handoff=event_handoff,
         target=target,
-        map=map_name,
+        **{"map": None, **branch_fields},
         cost=cost,
         **({} if session is None else {"session": session}),
         **({"changed_values": changed_values} if changed_values else {}),
@@ -2243,6 +2335,17 @@ def _start_spawn(
     return process
 
 
+def _compute_remaining_time(state: dict[str, Any], spent_time: float) -> float | None:
+    """Return the time left to the hard limit, or None when the hard limit stops no node run.
+
+    It stops none without a hard limit, and while the run state holds continue.
+    """
+    hard_time_limit: float | None = state["budget"].get("time_hard")
+    if hard_time_limit is None or "continue" in state:
+        return None
+    return hard_time_limit - spent_time
+
+
 def _start_and_wait_for_spawn(
     run_context: _RunContext,
     node_run_name: str,
@@ -2259,13 +2362,8 @@ def _start_and_wait_for_spawn(
     This function runs in a thread other than the main thread, and it has no interrupt handler.
     The spawn stays in _SPAWNS_IN_PROGRESS: the caller removes it.
     """
-    hard_time_limit = run_context.state["budget"].get("time_hard")
-    # The hard limit kills no spawn of the node run of the target of a budget transition.
-    timeout = (
-        None
-        if hard_time_limit is None or "continue" in run_context.state
-        else hard_time_limit - spent_time
-    )
+    with _STATE_LOCK:
+        timeout = _compute_remaining_time(run_context.state, spent_time)
     process = _start_spawn(
         run_context, node_run_name, command, env, prompt, container_name, pass_fds
     )
@@ -2276,11 +2374,11 @@ def _start_and_wait_for_spawn(
         _cancel_spawn_at_hard_limit(process)
         if _SPAWNS_REFUSED.is_set():
             raise KeyboardInterrupt from None
-        raise _HardLimitFailure(
-            _describe_reached_budget(
+        with _STATE_LOCK:
+            message = _describe_reached_budget(
                 run_context.state, parse_node_name(node_run_name), "budget.time_hard"
             )
-        ) from None
+        raise _HardLimitFailure(message) from None
     if _SPAWNS_REFUSED.is_set():
         raise KeyboardInterrupt
     return process
@@ -2590,6 +2688,7 @@ def _run_command(
     node_run_name: str,
     node_definition: NodeDefinition,
     handoff: tuple[str, str] | None,
+    instruction: str | None,
     delivered_slots: dict[str, str],
     spent_time: float,
 ) -> _NodeRunResult:
@@ -2605,9 +2704,8 @@ def _run_command(
     to 127 and whose stderr file starts with `Error: ` raises it with the text after `Error: `.
 
     A node that reads slots finds them in the files of WORKGRAPH_STORE, and a node with an incoming
-    handoff finds it in the file WORKGRAPH_HANDOFF names. A node run that starts while the run state
-    holds an instruction finds it in the file WORKGRAPH_INSTRUCTION names. These variables are unset
-    otherwise.
+    handoff finds it in the file WORKGRAPH_HANDOFF names. A node run that receives an instruction
+    finds it in the file WORKGRAPH_INSTRUCTION names. These variables are unset otherwise.
     """
     env = _read_environment_without_node_run_file_variables()
     if "read" in node_definition:
@@ -2622,7 +2720,6 @@ def _run_command(
         env["WORKGRAPH_HANDOFF"] = _write_node_run_text_file(
             run_context.directory, node_run_name, "handoff", handoff[1]
         )
-    instruction = run_context.state.get("instruction")
     if instruction is not None:
         env["WORKGRAPH_INSTRUCTION"] = _write_node_run_text_file(
             run_context.directory, node_run_name, "instruction", instruction
@@ -2663,6 +2760,7 @@ def _run_node_by_kind(
     node_run_name: str,
     node_definition: NodeDefinition,
     handoff: tuple[str, str] | None,
+    instruction: str | None,
     delivered_slots: dict[str, str],
     resumed_session: str | None,
     spent_time: float,
@@ -2675,6 +2773,7 @@ def _run_node_by_kind(
             node_definition,
             delivered_slots,
             handoff,
+            instruction,
             spent_time,
             resumed_session,
         )
@@ -2685,109 +2784,154 @@ def _run_node_by_kind(
         node_run_name,
         node_definition,
         handoff,
+        instruction,
         delivered_slots,
         spent_time,
     )
 
 
-def _run_fanned_out_node(
-    run_context: _RunContext,
-    fanned_out_node: str,
-    fanned_out_run_name: str,
-    resumed_session: str | None,
-    delivered_slots: dict[str, str],
-    map_name: str,
-    handoff: tuple[str, str] | None,
-    spent_time: float,
-) -> _FannedOutRunSummary:
-    """Run one fanned-out node and return its summary.
+def _build_branch_store(branch: _Branch, store: dict[str, str]) -> dict[str, str]:
+    """Return the store that a node of the branch reads.
 
-    A fanned-out node run that fails ends its branch with no outcome entry, and the other branches
-    go on.
+    A slot that another branch writes holds its value at the start of the map node run.
     """
-    fanned_out_definition = run_context.workflow["nodes"][fanned_out_node]
-    _start_node_run(
-        run_context,
-        fanned_out_run_name,
-        fanned_out_definition,
-        handoff,
-        delivered_slots,
-        map_name=map_name,
-        session=resumed_session,
-    )
-    try:
-        result = _run_node_by_kind(
-            run_context,
-            fanned_out_run_name,
-            fanned_out_definition,
-            handoff,
-            delivered_slots,
-            resumed_session,
-            spent_time,
+    return {
+        **branch.store_at_start,
+        **{slot: text for slot, text in store.items() if slot not in branch.other_branch_slots},
+    }
+
+
+def _start_fanned_out_node_run(
+    run_context: _RunContext,
+    branch: _Branch,
+    node_name: str,
+    handoff: tuple[str, str] | None,
+) -> tuple[str, str | None, dict[str, str]] | None:
+    """Start a node run of the branch and return what _take_session_and_start_node_run returns.
+
+    It returns None when no time is left, and raises KeyboardInterrupt while _SPAWNS_REFUSED is set.
+    Each of these starts no node run.
+    """
+    node_definition = run_context.workflow["nodes"][node_name]
+    # The two locks make the checks and the start event one step for _cancel_spawns_in_progress.
+    with _STATE_LOCK, _SPAWNS_IN_PROGRESS_LOCK:
+        if _SPAWNS_REFUSED.is_set():
+            raise KeyboardInterrupt
+        remaining_time = _compute_remaining_time(run_context.state, branch.compute_spent_time())
+        if remaining_time is not None and remaining_time <= 0:
+            return None
+        return _take_session_and_start_node_run(
+            run_context, node_name, node_definition, handoff, branch
         )
-    except NodeFailure as error:
+
+
+def _end_fanned_out_node_run(
+    run_context: _RunContext,
+    branch: _Branch,
+    node_run_name: str,
+    handoff: tuple[str, str] | None,
+    result: _NodeRunResult,
+) -> tuple[str, tuple[str, str] | None]:
+    """End a node run of a branch with an outcome and return its target and its passed handoff.
+
+    A node without transitions targets END.
+    """
+    node_name = parse_node_name(node_run_name)
+    node_definition = run_context.workflow["nodes"][node_name]
+    passed_handoff = _choose_passed_handoff(node_name, handoff, result)
+    target = END
+    changed_values: dict[str, float] = {}
+    # The state lock makes the changes of the run state and the end event one step.
+    with _STATE_LOCK:
+        run_context.state["spent_cost"] += result.cost
+        _count_visit(run_context.state, node_name)
+        if node_definition["transitions"]:
+            chosen_entry, changed_values = _choose_entry_and_apply_value_changes(
+                run_context.state,
+                node_definition["transitions"][result.outcome.name],
+                branch.compute_spent_time(),
+            )
+            target = chosen_entry.target
         _end_node_run(
             run_context,
-            fanned_out_run_name,
-            fanned_out_definition,
-            str(error),
-            None,
-            error.cost,
-            error.session,
-            map_name=map_name,
+            node_run_name,
+            node_definition,
+            result.outcome,
+            passed_handoff,
+            result.cost,
+            result.session,
+            target,
+            branch=branch,
+            changed_values=changed_values,
         )
-        return _FannedOutRunSummary(
-            FAILURE,
-            isinstance(error, _HardLimitFailure),
-            error.cost,
-            f"{fanned_out_node}: {FAILURE}\n{error}",
-        )
-    _end_node_run(
-        run_context,
-        fanned_out_run_name,
-        fanned_out_definition,
-        result.outcome,
-        _choose_passed_handoff(fanned_out_node, handoff, result),
-        result.cost,
-        result.session,
-        map_name=map_name,
-    )
-    block_header = f"{fanned_out_node}: {result.outcome.name}"
-    handoff_block = block_header if result.handoff is None else f"{block_header}\n{result.handoff}"
-    return _FannedOutRunSummary(result.outcome.name, False, result.cost, handoff_block)
+    return target, passed_handoff
 
 
-def _run_fan_out(
-    run_context: _RunContext,
-    map_name: str,
-    handoff: tuple[str, str] | None,
-    spent_time: float,
-    fanned_out_nodes: list[str],
-    fanned_out_runs: list[str],
-    fanned_out_sessions: list[str | None],
-    fanned_out_delivered_slots: list[dict[str, str]],
-) -> tuple[_FannedOutRunSummary, ...]:
-    """Run the fanned-out nodes in parallel and return the summary of each fanned-out node run, in map order."""
-    with _open_spawn_thread_pool(len(fanned_out_nodes)) as pool:
-        fanned_out_futures = [
-            pool.submit(
-                _run_fanned_out_node,
+def _run_branch(run_context: _RunContext, branch: _Branch) -> _BranchSummary:
+    """Run the nodes of the branch one after the other and return its summary.
+
+    A node run that fails ends its branch, and the other branches go on.
+    """
+    node_name, handoff = branch.first_node, branch.handoff
+    instruction = branch.instruction
+    branch_cost = 0.0
+    while True:
+        node_definition = run_context.workflow["nodes"][node_name]
+        started_node_run = _start_fanned_out_node_run(run_context, branch, node_name, handoff)
+        if started_node_run is None:
+            # A branch without time for its next node counts as killed.
+            return _BranchSummary(FAILURE, True, branch_cost, "")
+        node_run_name, resumed_session, delivered_slots = started_node_run
+        try:
+            result = _run_node_by_kind(
                 run_context,
-                *fanned_out_node_arguments,
-                map_name,
+                node_run_name,
+                node_definition,
                 handoff,
-                spent_time,
+                instruction,
+                delivered_slots,
+                resumed_session,
+                branch.compute_spent_time(),
             )
-            for fanned_out_node_arguments in zip(
-                fanned_out_nodes,
-                fanned_out_runs,
-                fanned_out_sessions,
-                fanned_out_delivered_slots,
-                strict=True,
+        except NodeFailure as error:
+            with _STATE_LOCK:
+                run_context.state["spent_cost"] += error.cost
+                _end_node_run(
+                    run_context,
+                    node_run_name,
+                    node_definition,
+                    str(error),
+                    None,
+                    error.cost,
+                    error.session,
+                    branch=branch,
+                )
+            return _BranchSummary(
+                FAILURE,
+                isinstance(error, _HardLimitFailure),
+                branch_cost + error.cost,
+                f"{branch.first_node}: {FAILURE}\n{error}",
             )
-        ]
-        _wait_for_futures(fanned_out_futures)
-        return tuple(future.result() for future in fanned_out_futures)
+        branch_cost += result.cost
+        node_name, handoff = _end_fanned_out_node_run(
+            run_context, branch, node_run_name, handoff, result
+        )
+        if not _keeps_instruction(result.outcome, node_name):
+            instruction = None
+        if node_name == END:
+            block = f"{branch.first_node}: {result.outcome.name}"
+            # A block never holds the handoff that the map node received.
+            if handoff is not None and handoff is not branch.handoff:
+                block += f"\n{handoff[1]}"
+            return _BranchSummary(result.outcome.name, False, branch_cost, block)
+
+
+def _run_fan_out(run_context: _RunContext, branches: list[_Branch]) -> tuple[_BranchSummary, ...]:
+    """Run the branches in parallel and return the summary of each branch, in map order."""
+    with _open_spawn_thread_pool(len(branches)) as pool:
+        branch_futures = [pool.submit(_run_branch, run_context, branch) for branch in branches]
+        _wait_for_futures(branch_futures)
+        return tuple(future.result() for future in branch_futures)
 
 
 def _holds_outcome_condition(condition: OutcomeCondition, branch_outcomes: list[str]) -> bool:
@@ -2815,31 +2959,33 @@ def _run_map(
     spent_time: float,
 ) -> _NodeRunResult:
     map_name = parse_node_name(node_run_name)
+    started_monotonic = time.monotonic()
     nodes = run_context.workflow["nodes"]
-    fanned_out_nodes = node_definition["map"]
-    fanned_out_sessions = [
-        _take_session(run_context, fanned_out_node, nodes[fanned_out_node])
-        for fanned_out_node in fanned_out_nodes
-    ]
-    fanned_out_delivered_slots = [
-        _collect_delivered_slots(run_context.state.get("store", {}), nodes[fanned_out_node])
-        for fanned_out_node in fanned_out_nodes
-    ]
-    fanned_out_runs = [
-        _name_next_node_run(run_context, fanned_out_node) for fanned_out_node in fanned_out_nodes
-    ]
-    fanned_out_summaries = _run_fan_out(
+    store_at_start = dict(run_context.state.get("store", {}))
+    branch_summaries = _run_fan_out(
         run_context,
-        map_name,
-        handoff,
-        spent_time,
-        fanned_out_nodes,
-        fanned_out_runs,
-        fanned_out_sessions,
-        fanned_out_delivered_slots,
+        [
+            _Branch(
+                map_name,
+                first_node,
+                handoff,
+                run_context.state.get("instruction"),
+                spent_time,
+                started_monotonic,
+                store_at_start,
+                frozenset(
+                    nodes[node_name]["store"]
+                    for other_first_node, node_names in node_definition["branches"].items()
+                    if other_first_node != first_node
+                    for node_name in node_names
+                    if "store" in nodes[node_name]
+                ),
+            )
+            for first_node in node_definition["map"]
+        ],
     )
-    fanned_out_cost = sum(summary.cost for summary in fanned_out_summaries)
-    if any(summary.was_killed for summary in fanned_out_summaries):
+    fanned_out_cost = sum(summary.cost for summary in branch_summaries)
+    if any(summary.was_killed for summary in branch_summaries):
         raise _HardLimitFailure(
             _describe_reached_budget(run_context.state, map_name, "budget.time_hard"),
             fanned_out_cost,
@@ -2847,9 +2993,9 @@ def _run_map(
     return _NodeRunResult(
         _choose_map_outcome_entry(
             node_definition["outcomes"],
-            [summary.outcome_name for summary in fanned_out_summaries],
+            [summary.outcome_name for summary in branch_summaries],
         ),
-        "\n\n".join(summary.handoff_block for summary in fanned_out_summaries),
+        "\n\n".join(summary.handoff_block for summary in branch_summaries),
         fanned_out_cost,
     )
 
@@ -3055,6 +3201,7 @@ def _build_agent_invocation(
     settings: dict[str, Any],
     delivered_slots: dict[str, str],
     handoff: tuple[str, str] | None,
+    instruction: str | None,
     state: dict[str, Any],
     resumed_session: str | None,
     outcome_schema_path: Path,
@@ -3073,7 +3220,7 @@ def _build_agent_invocation(
             delivered_slots,
             handoff,
             resumed_session,
-            state.get("instruction"),
+            instruction,
         ),
         model=settings["model"],
         effort=settings["effort"],
@@ -3209,6 +3356,7 @@ def _build_fallback_invocation(
     invocation: AgentInvocation,
     delivered_slots: dict[str, str],
     handoff: tuple[str, str] | None,
+    instruction: str | None,
     state: dict[str, Any],
 ) -> AgentInvocation:
     """Build the invocation of the fallback: no session, no previous cost, and the prompt of a fresh session."""
@@ -3222,7 +3370,7 @@ def _build_fallback_invocation(
             delivered_slots,
             handoff,
             None,
-            state.get("instruction"),
+            instruction,
         ),
     )
 
@@ -3301,6 +3449,7 @@ def _run_agent(
     node_definition: NodeDefinition,
     delivered_slots: dict[str, str],
     handoff: tuple[str, str] | None,
+    instruction: str | None,
     spent_time: float,
     resumed_session: str | None,
 ) -> _NodeRunResult:
@@ -3318,26 +3467,34 @@ def _run_agent(
     )
     settings = resolve_agent_settings(node_definition, run_context.workflow["defaults"])
     harness = find_harness(settings["harness"])
-    invocation = _build_agent_invocation(
-        agent_node_name,
-        agent_definition,
-        node_definition,
-        settings,
-        delivered_slots,
-        handoff,
-        run_context.state,
-        resumed_session,
-        _build_run_state_file_path(run_context.directory, node_run_name, "schema.json").absolute(),
-        _build_run_state_file_path(run_context.directory, node_run_name, "agent").absolute(),
-        _read_path_placeholder_values(run_context.directory),
+    path_placeholder_values = _read_path_placeholder_values(run_context.directory)
+    home_mount_source = (
         find_home_mount_source(
             run_context.user_configuration,
             resolve_access(node_definition, run_context.workflow["defaults"]),
             settings["harness"],
         )
         if run_context.user_configuration.sandboxing == "podman"
-        else None,
+        else None
     )
+    with _STATE_LOCK:
+        invocation = _build_agent_invocation(
+            agent_node_name,
+            agent_definition,
+            node_definition,
+            settings,
+            delivered_slots,
+            handoff,
+            instruction,
+            run_context.state,
+            resumed_session,
+            _build_run_state_file_path(
+                run_context.directory, node_run_name, "schema.json"
+            ).absolute(),
+            _build_run_state_file_path(run_context.directory, node_run_name, "agent").absolute(),
+            path_placeholder_values,
+            home_mount_source,
+        )
     earlier_spawns_cost = 0.0
     harness_command = run_context.user_configuration.harness_commands[settings["harness"]]
     started_monotonic = time.monotonic()
@@ -3377,9 +3534,10 @@ def _run_agent(
                 node_run_name,
                 f"node '{invocation.agent_node_name}': agent exited with code {exit_code}",
             )
-            invocation = _build_fallback_invocation(
-                invocation, delivered_slots, handoff, run_context.state
-            )
+            with _STATE_LOCK:
+                invocation = _build_fallback_invocation(
+                    invocation, delivered_slots, handoff, instruction, run_context.state
+                )
             exit_code, spawn_usage_cost = spawn_and_read_usage_cost(invocation)
         try:
             return _read_outcome_and_handoff(
@@ -3402,9 +3560,10 @@ def _run_agent(
                 str(no_outcome_failure),
                 no_outcome_failure.session,
             )
-            invocation = _build_outcome_request_invocation(
-                invocation, no_outcome_failure.session, run_context.state
-            )
+            with _STATE_LOCK:
+                invocation = _build_outcome_request_invocation(
+                    invocation, no_outcome_failure.session, run_context.state
+                )
             exit_code, spawn_usage_cost = spawn_and_read_usage_cost(invocation)
             return _read_outcome_and_handoff(
                 run_context,

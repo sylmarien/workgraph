@@ -9,7 +9,7 @@ A named directed graph of nodes with one start node. Loops are allowed.
 _Avoid_: Pipeline, flow, DAG
 
 **Node**:
-A workflow-local binding of one agent definition, command, or fan-out to outcomes, transitions, and a budget.
+A workflow-local binding of one agent definition, command, or list of branches to outcomes, transitions, and a budget.
 _Avoid_: Step, stage, state
 
 **Agent node**:
@@ -31,11 +31,11 @@ A node that runs its branches in parallel. It waits for all of them, then takes 
 _Avoid_: MapReduce node, parallel node
 
 **Branch**:
-One of the parallel parts of a map node: one agent node or command node that `map` lists. A branch gives the map node the outcome of its node run. A failure of the node run ends the branch without an outcome.
+One of the parallel parts of a map node. It holds the first node, which `map` lists, and every node that transitions and budget transitions reach from there. Its nodes are agent nodes and command nodes, and they run one at a time. A branch gives the map node the outcome of its last node run. A failure of a node run ends the branch without an outcome. A node belongs to at most one branch.
 _Avoid_: Lane, path, track
 
 **Fanned-out node**:
-The node of a branch.
+A node of a branch.
 _Avoid_: Child node, mapped node
 
 **Gate node**:
@@ -66,7 +66,7 @@ Free text a human attaches to a decision that requires it. The gate node deliver
 _Avoid_: Comment, note
 
 **Instruction**:
-Free text a human attaches to a resume. Every node run that starts while the run state holds an instruction receives it: an agent node run as the last part of its prompt, in the block that starts with the line `Instruction from the human:`, and a command node run in the file that `WORKGRAPH_INSTRUCTION` names. The handoff and the feedback stay unchanged. The run drops the instruction when it follows the transition of a node run's outcome. A resume that gives the outcome of a node drops the stored instruction, and the instruction of that resume goes to the next node run that starts. A command node run whose chosen outcome entry has `handoff = "forward"` keeps it for the next node run, unless its chosen target is `END`.
+Free text a human attaches to a resume. Every node run that starts while the run state holds an instruction receives it: an agent node run as the last part of its prompt, in the block that starts with the line `Instruction from the human:`, and a command node run in the file that `WORKGRAPH_INSTRUCTION` names. The handoff and the feedback stay unchanged. The run drops the instruction when it follows the transition of a node run's outcome. A resume that gives the outcome of a node drops the stored instruction, and the instruction of that resume goes to the next node run that starts. A command node run whose chosen outcome entry has `handoff = "forward"` keeps it for the next node run, unless its chosen target is `END`. In a fan-out, each branch that runs receives the instruction, and each branch drops it on its own.
 _Avoid_: Note, comment, message
 
 **Defect**:
@@ -364,13 +364,13 @@ Optional free text a node run reports alongside its outcome. workgraph delivers 
 _Avoid_: Payload, message, artifact
 
 **Store**:
-The named values a run keeps in its state across node runs and resumes. A node with a slot, an agent node or a command node, writes the text of the handoff that its node run passes on there: the handoff that the node run built, or the handoff that it received for a command node run with `handoff = "forward"`. The slot stays unchanged when the node run passes no handoff, after a failure, and when the chosen target is a steer node. A resume that gives the outcome of a node with a slot writes the handoff of that outcome there, unless it gives no handoff or the chosen target is a steer node. A node that reads a slot receives its value on entry: an agent node in its prompt, a command node in a file.
+The named values a run keeps in its state across node runs and resumes. A node with a slot, an agent node or a command node, writes the text of the handoff that its node run passes on there: the handoff that the node run built, or the handoff that it received for a command node run with `handoff = "forward"`. The slot stays unchanged when the node run passes no handoff, after a failure, and when the chosen target is a steer node. A resume that gives the outcome of a node with a slot writes the handoff of that outcome there, unless it gives no handoff or the chosen target is a steer node. A node that reads a slot receives its value on entry: an agent node in its prompt, a command node in a file. When a node of another branch of the same map node writes the slot, a fanned-out node receives the value that the slot held at the start of the fan-out.
 
 **Slot**:
-One named value of the store. Several nodes may write it, except two nodes that one map node fans out.
+One named value of the store. Several nodes may write it, except nodes in different branches of one map node.
 
 **Transition**:
-The routing from an outcome of a node run to a target node, `END`, or `CONTINUE`. A transition is a target or a list of transition entries. The transitions of a node that no map node fans out are total: every outcome has one. A fanned-out node declares no transitions. A reached budget can route the run through a budget transition before it enters the target.
+The routing from an outcome of a node run to a target node, `END`, or `CONTINUE`. A transition is a target or a list of transition entries. The transitions of a node are total: every outcome has one. The only node of a branch may declare no transitions, and each of its outcomes then ends the branch. No transition enters or leaves a branch. A reached budget can route the run through a budget transition before it enters the target.
 _Avoid_: Edge (in prose; fine in graph rendering), route
 
 **Budget transition**:
@@ -386,10 +386,10 @@ The test that selects a transition entry or an outcome entry of a map node. In a
 _Avoid_: Guard, predicate, expression
 
 **Reserved name**:
-`END`, `CONTINUE`, and `FAILURE`. A reserved name cannot name a node or an outcome. A transition target of `END` marks workflow completion. `FAILURE` is valid only in the condition of an outcome entry. A transition target of `CONTINUE` names the node that a budget transition routed the run away from, and only the target of a budget transition may name it.
+`END`, `CONTINUE`, and `FAILURE`. A reserved name cannot name a node or an outcome. A transition target of `END` marks workflow completion, or the end of the branch in a branch. `FAILURE` is valid only in the condition of an outcome entry. A transition target of `CONTINUE` names the node that a budget transition routed the run away from, and only the target of a budget transition may name it.
 
 **Visit count**:
-The number of node runs of a node that ended since the start of the run. A node run that fails or that is cut counts no visit, and a fanned-out node run counts none. A gate counts one visit for each decision, and a steer node counts one visit for each resume. A resume that gives the outcome of a node counts one visit of that node. A transition entry and a resume can change a visit count.
+The number of node runs of a node that ended since the start of the run. A node run that ends without an outcome or that is cut counts no visit. A gate counts one visit for each decision, and a steer node counts one visit for each resume. A resume that gives the outcome of a node counts one visit of that node. A transition entry and a resume can change a visit count.
 _Avoid_: Entry count
 
 **Budget**:
@@ -417,7 +417,7 @@ The spent time at which workgraph kills every node run in progress: the current 
 _Avoid_: Timeout, kill limit
 
 **Spent time**:
-The sum of the wall-clock durations of a run's node runs, carried across resumes. A map node's run counts once, as the wall-clock of the fan-out. Time while the run is stopped does not count.
+The sum of the wall-clock durations of a run's node runs, carried across resumes. A map node run counts once, as its own wall-clock duration, and its fanned-out node runs add nothing. Time while the run is stopped does not count.
 _Avoid_: Elapsed time, runtime, duration
 
 **Cost budget**:
