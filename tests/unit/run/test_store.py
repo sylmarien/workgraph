@@ -48,6 +48,12 @@ REWORKED_BUILD_OUTPUT = (
 )
 FAILED_BUILD_OUTPUT = "design: done\nplan: done\nbuild: failure\nfailure at build · spent Ns\n"
 SPLIT_HANDOFF_PROMPT = "issue #9\n\nHandoff from plan:\nSplit the work in two."
+STALE_COMMAND = "sh -c 'exit 10'"
+MISSING_COMMAND = "workgraph-no-such-cmd"
+WAIT_FOR_A_FAILURE_EVENT_COMMAND = (
+    'sh -c \'until grep -qs failure "$HOME"/.workgraph/run-records/*/*/journal.jsonl; '
+    "do sleep 0.01; done'"
+)
 
 
 def start_run(
@@ -800,41 +806,151 @@ def test_a_map_node_composes_the_block_of_a_fanned_out_command_node_run_from_its
     assert find_event(project, "checks#1", "end")["handoff"] == f"{lint_block}\n\ntypecheck: pass"
 
 
-def test_map_any_passes_when_one_fanned_out_node_passes(
-    project: Path, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize(
+    ("commands", "reviewer_words", "chosen_entry", "target_lines"),
+    [
+        pytest.param(
+            {"spec-review": STALE_COMMAND, "standards-review": "false"},
+            ("pass", "stale", "fail", "pass"),
+            ("stale", "attention", "restate"),
+            ["restate: done"],
+            id="one-stale-and-one-fail",
+        ),
+        pytest.param(
+            {"spec-review": MISSING_COMMAND, "standards-review": "false"},
+            ("pass", "failure", "fail", "pass"),
+            ("broken", "attention", "repair"),
+            ["repair: done"],
+            id="one-failure-and-one-fail",
+        ),
+        pytest.param(
+            {"spec-review": STALE_COMMAND, "standards-review": MISSING_COMMAND},
+            ("pass", "stale", "failure", "pass"),
+            ("stale", "attention", "restate"),
+            ["restate: done"],
+            id="one-stale-and-one-failure",
+        ),
+        pytest.param(
+            {},
+            ("pass", "pass", "pass", "pass"),
+            ("pass", "success", "END"),
+            [],
+            id="four-pass",
+        ),
+        pytest.param(
+            {"spec-review": "false"},
+            ("pass", "fail", "pass", "pass"),
+            ("fail", "failure", "rework"),
+            ["rework: done"],
+            id="one-fail-among-pass",
+        ),
+    ],
+)
+def test_a_map_node_takes_the_first_outcome_entry_whose_condition_holds(
+    project: Path,
+    capsys: pytest.CaptureFixture[str],
+    commands: dict[str, str],
+    reviewer_words: tuple[str, str, str, str],
+    chosen_entry: tuple[str, str, str],
+    target_lines: list[str],
 ) -> None:
     write_workflow(
-        project, "fan", {"nodes.checks.resolve": "any", "nodes.typecheck.command": "false"}
+        project,
+        "review_outcomes",
+        {f"nodes.{reviewer}.command": command for reviewer, command in commands.items()},
     )
-    start_run("fan", "input", project)
+    start_run("review_outcomes", "input", project)
     captured = capsys.readouterr()
+    reviewers = ("overengineering-review", "spec-review", "standards-review", "test-review")
+    outcome_name = chosen_entry[0]
     assert list_progress_lines(captured.out) == [
-        "checks/lint: pass",
-        "checks/typecheck: fail",
-        "checks: pass",
+        *(f"review/{name}: {word}" for name, word in zip(reviewers, reviewer_words, strict=True)),
+        f"review: {outcome_name}",
+        *target_lines,
         "END · spent Ns",
     ]
     assert captured.err == ""
+    review_end = find_event(project, "review#1", "end")
+    assert (review_end["outcome"], review_end["tone"], review_end["target"]) == chosen_entry
 
 
-def test_map_any_fails_when_no_fanned_out_node_passes(
-    project: Path, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize(
+    ("outcome_entries", "commands", "lint_word", "typecheck_word", "chosen_outcome"),
+    [
+        pytest.param(
+            [{"name": "holds", "any": "pass"}, {"name": "else"}],
+            {"typecheck": "false"},
+            "pass",
+            "fail",
+            "holds",
+            id="any-with-one-branch",
+        ),
+        pytest.param(
+            [{"name": "holds", "any": "pass"}, {"name": "else"}],
+            {"lint": "false", "typecheck": "false"},
+            "fail",
+            "fail",
+            "else",
+            id="any-with-no-branch",
+        ),
+        pytest.param(
+            [{"name": "holds", "any": ["fail", "FAILURE"]}, {"name": "else"}],
+            {"typecheck": MISSING_COMMAND},
+            "pass",
+            "failure",
+            "holds",
+            id="any-of-a-list-with-a-failed-branch",
+        ),
+        pytest.param(
+            [{"name": "holds", "all": ["pass", "FAILURE"]}, {"name": "else"}],
+            {"typecheck": MISSING_COMMAND},
+            "pass",
+            "failure",
+            "holds",
+            id="all-of-a-list-with-a-failed-branch",
+        ),
+        pytest.param(
+            [{"name": "holds", "all": ["pass", "FAILURE"]}, {"name": "else"}],
+            {"typecheck": "false"},
+            "pass",
+            "fail",
+            "else",
+            id="all-of-a-list-with-a-branch-outside-it",
+        ),
+        pytest.param(
+            [{"name": "done"}],
+            {"lint": "false", "typecheck": MISSING_COMMAND},
+            "fail",
+            "failure",
+            "done",
+            id="single-outcome-entry",
+        ),
+    ],
+)
+def test_a_condition_holds_by_the_outcomes_that_the_branches_give(
+    project: Path,
+    capsys: pytest.CaptureFixture[str],
+    outcome_entries: list[dict[str, object]],
+    commands: dict[str, str],
+    lint_word: str,
+    typecheck_word: str,
+    chosen_outcome: str,
 ) -> None:
     write_workflow(
         project,
         "fan",
         {
-            "nodes.checks.resolve": "any",
-            "nodes.lint.command": "false",
-            "nodes.typecheck.command": "false",
+            "nodes.checks.outcomes": outcome_entries,
+            "nodes.checks.transitions": {entry["name"]: "END" for entry in outcome_entries},
+            **{f"nodes.{node_name}.command": command for node_name, command in commands.items()},
         },
     )
     start_run("fan", "input", project)
     captured = capsys.readouterr()
     assert list_progress_lines(captured.out) == [
-        "checks/lint: fail",
-        "checks/typecheck: fail",
-        "checks: fail",
+        f"checks/lint: {lint_word}",
+        f"checks/typecheck: {typecheck_word}",
+        f"checks: {chosen_outcome}",
         "END · spent Ns",
     ]
     assert captured.err == ""
@@ -857,53 +973,68 @@ def test_map_fanned_out_nodes_run_in_parallel(
     assert captured.err == ""
 
 
-def test_map_all_fails_when_a_fanned_out_agent_node_reports_an_outcome_other_than_pass(
+def test_a_map_node_takes_its_last_outcome_entry_when_a_branch_gives_an_outcome_that_no_condition_names(
     project: Path, fake_claude: None, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    write_workflow(project, "review_fan")
-    queue_agent_responses(project, "reviewer", build_outcome_response("stale", "Spec changed."))
+    write_workflow(
+        project,
+        "review_fan",
+        {
+            "nodes.review.outcomes": ["done", "skip"],
+            "nodes.checks.outcomes": [{"name": "reviewed", "any": "done"}, {"name": "skipped"}],
+            "nodes.checks.transitions": {"reviewed": "END", "skipped": "END"},
+        },
+    )
+    queue_agent_responses(project, "reviewer", build_outcome_response("skip", "Nothing to review."))
     start_run("review_fan", "input", project)
     captured = capsys.readouterr()
     assert list_progress_lines(captured.out) == [
         "checks/lint: pass",
-        "checks/review: stale",
-        "checks: fail",
+        "checks/review: skip",
+        "checks: skipped",
         "END · spent Ns",
     ]
     assert captured.err == ""
     checks_end = find_event(project, "checks#1", "end")
     assert (checks_end["outcome"], checks_end["handoff"]) == (
-        "fail",
-        "review: stale\nSpec changed.\n\nlint: pass",
+        "skipped",
+        "review: skip\nNothing to review.\n\nlint: pass",
     )
     review_end = find_event(project, "review#1", "end")
-    assert (review_end["outcome"], review_end["target"]) == ("stale", None)
+    assert (review_end["outcome"], review_end["target"]) == ("skip", None)
 
 
-def test_map_fanned_out_failure_counts_as_fail_and_never_stops_the_run(
+def test_a_failed_fanned_out_node_run_ends_its_branch_and_the_other_branch_goes_on(
     project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     write_workflow(
         project,
         "fan",
-        {"nodes.checks.resolve": "any", "nodes.typecheck.command": "workgraph-no-such-cmd"},
+        {
+            "nodes.lint.command": WAIT_FOR_A_FAILURE_EVENT_COMMAND,
+            "nodes.typecheck.command": MISSING_COMMAND,
+        },
     )
     start_run("fan", "input", project)
     captured = capsys.readouterr()
     assert list_progress_lines(captured.out) == [
         "checks/lint: pass",
         "checks/typecheck: failure",
-        "checks: pass",
+        "checks: fail",
         "END · spent Ns",
     ]
     assert captured.err == ""
     assert read_project_state()["node"] == "END"
+    failure_message = (
+        "node 'typecheck': spawn failure: [Errno 2] No such file or directory: "
+        "'workgraph-no-such-cmd'"
+    )
     typecheck_end = find_event(project, "typecheck#1", "end")
     assert "outcome" not in typecheck_end
     assert typecheck_end["target"] is None
-    assert typecheck_end["failure"] == (
-        "node 'typecheck': spawn failure: [Errno 2] No such file or directory: "
-        "'workgraph-no-such-cmd'"
+    assert typecheck_end["failure"] == failure_message
+    assert find_event(project, "checks#1", "end")["handoff"] == (
+        f"lint: pass\n\ntypecheck: FAILURE\n{failure_message}"
     )
 
 
@@ -1059,7 +1190,7 @@ def test_map_reports_every_fanned_out_node_outcome_and_failure(
     ]
     assert captured.err == ""
     expected_handoff = (
-        "lint: pass\nLint clean.\n\nreview: fail\n\nsmoke: failure\n"
+        "lint: pass\nLint clean.\n\nreview: fail\n\nsmoke: FAILURE\n"
         "node 'smoke': spawn failure: [Errno 2] No such file or directory: 'workgraph-no-such-cmd'"
     )
     assert find_event(project, "checks#1", "end")["handoff"] == expected_handoff

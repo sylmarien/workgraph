@@ -1,0 +1,60 @@
+start = "review"
+
+[shared.review]
+outcomes = [
+  { name = "pass", exit = 0, handoff = "none" },
+  { name = "stale", exit = 10, handoff = "none" },
+  { name = "fail", exit = "catchall", handoff = "none" },
+]
+
+[nodes.review]
+map = ["spec-review", "standards-review", "overengineering-review", "test-review"]
+outcomes = [
+  { name = "stale", any = "stale", tone = "attention" },
+  { name = "broken", any = "FAILURE", tone = "attention" },
+  { name = "pass", all = "pass", tone = "success" },
+  { name = "fail", tone = "failure" },
+]
+
+[nodes.review.transitions]
+stale = "restate"
+broken = "repair"
+pass = "END"
+fail = "rework"
+
+[nodes.spec-review]
+use = "review"
+command = "true"
+
+[nodes.standards-review]
+use = "review"
+command = "true"
+
+[nodes.overengineering-review]
+use = "review"
+command = "true"
+
+[nodes.test-review]
+use = "review"
+command = "true"
+
+[nodes.restate]
+command = "true"
+outcomes = [{ name = "done", exit = "catchall" }]
+
+[nodes.restate.transitions]
+done = "END"
+
+[nodes.repair]
+command = "true"
+outcomes = [{ name = "done", exit = "catchall" }]
+
+[nodes.repair.transitions]
+done = "END"
+
+[nodes.rework]
+command = "true"
+outcomes = [{ name = "done", exit = "catchall" }]
+
+[nodes.rework.transitions]
+done = "END"

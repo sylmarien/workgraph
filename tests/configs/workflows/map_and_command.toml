@@ -2,7 +2,6 @@ start = "checks"
 
 [nodes.checks]
 map = ["lint", "typecheck"]
-resolve = "all"
 command = "true"
 outcomes = [
   { name = "pass", exit = 0, tone = "success", handoff = "forward" },

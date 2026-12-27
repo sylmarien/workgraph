@@ -1,0 +1,55 @@
+start = "first"
+
+[budget]
+time_hard = 2.5
+
+[budget.transitions]
+time_hard = "wait"
+
+[defaults]
+harness = "claude"
+
+[defaults.claude]
+model = "opus"
+effort = "high"
+
+[nodes.first]
+command = "false"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
+
+[nodes.first.transitions]
+pass = "END"
+fail = "checks"
+
+[nodes.checks]
+map = ["review", "test"]
+outcomes = [
+  { name = "pass", all = "pass", tone = "success" },
+  { name = "fail", tone = "failure" },
+]
+
+[nodes.checks.transitions]
+pass = "END"
+fail = "END"
+
+[nodes.review]
+agent = "reviewer"
+outcomes = ["pass"]
+
+[nodes.test]
+agent = "tester"
+outcomes = ["pass"]
+
+[nodes.wait]
+command = "true"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
+
+[nodes.wait.transitions]
+pass = [{ to = "CONTINUE", add = { budget.time_hard = 3600 } }]
+fail = "END"

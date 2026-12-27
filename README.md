@@ -47,6 +47,8 @@ flowchart TD
     review --> standards-review
     review --> overengineering-review
     review --> test-review
+    review -->|stale| ask-human
+    review -->|broken| ask-human
     review -->|pass| pr
     review -->|fail| review-loop
     review-loop -->|pass| implement

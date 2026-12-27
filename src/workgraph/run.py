@@ -83,11 +83,11 @@ from workgraph.workflow import (
     COMPARISON_OPERATORS,
     CONTINUE,
     END,
-    MAP_FAIL_ENTRY,
-    MAP_PASS_ENTRY,
+    FAILURE,
     SPENT_AMOUNT_NAMES,
     Comparison,
     NodeDefinition,
+    OutcomeCondition,
     OutcomeEntry,
     TransitionEntry,
     ValueChange,
@@ -178,9 +178,14 @@ class _NodeRunResult:
 
 @dataclass(frozen=True)
 class _FannedOutRunSummary:
-    """What a map node reads of a fanned-out node run: whether it passed, its USD cost, and its handoff block."""
+    """What a map node reads of a fanned-out node run: its outcome, its USD cost, and its handoff block.
 
-    passed: bool
+    The outcome name of a failed fanned-out node run is FAILURE. was_killed is true when the hard
+    limit killed the node run.
+    """
+
+    outcome_name: str
+    was_killed: bool
     cost: float
     handoff_block: str
 
@@ -255,7 +260,7 @@ class _NoOutcomeFailure(NodeFailure):
 
 
 class _HardLimitFailure(NodeFailure):
-    """The hard limit killed the node run."""
+    """The hard limit killed the node run, or a fanned-out node run of the map node run."""
 
 
 def run_workflow(
@@ -2570,7 +2575,7 @@ def _write_node_run_text_file(directory: Path, node_run_name: str, suffix: str, 
     return str(file_path)
 
 
-def _choose_outcome_entry(
+def _choose_command_outcome_entry(
     outcome_entries: tuple[OutcomeEntry, ...], exit_code: int
 ) -> OutcomeEntry:
     """Return the outcome entry that lists the exit code, else the catch-all entry."""
@@ -2641,7 +2646,7 @@ def _run_command(
         )
         if reason is not None:
             raise _build_spawn_failure(node_run_name, reason)
-    outcome_entry = _choose_outcome_entry(node_definition["outcomes"], process.returncode)
+    outcome_entry = _choose_command_outcome_entry(node_definition["outcomes"], process.returncode)
     if outcome_entry.handoff in ("forward", "none"):
         return _NodeRunResult(outcome_entry, None, 0.0)
     return _NodeRunResult(
@@ -2697,7 +2702,8 @@ def _run_fanned_out_node(
 ) -> _FannedOutRunSummary:
     """Run one fanned-out node and return its summary.
 
-    A fanned-out node run that fails did not pass and ends with no outcome entry; the run continues.
+    A fanned-out node run that fails ends its branch with no outcome entry, and the other branches
+    go on.
     """
     fanned_out_definition = run_context.workflow["nodes"][fanned_out_node]
     _start_node_run(
@@ -2730,7 +2736,12 @@ def _run_fanned_out_node(
             error.session,
             map_name=map_name,
         )
-        return _FannedOutRunSummary(False, error.cost, f"{fanned_out_node}: failure\n{error}")
+        return _FannedOutRunSummary(
+            FAILURE,
+            isinstance(error, _HardLimitFailure),
+            error.cost,
+            f"{fanned_out_node}: {FAILURE}\n{error}",
+        )
     _end_node_run(
         run_context,
         fanned_out_run_name,
@@ -2743,7 +2754,7 @@ def _run_fanned_out_node(
     )
     block_header = f"{fanned_out_node}: {result.outcome.name}"
     handoff_block = block_header if result.handoff is None else f"{block_header}\n{result.handoff}"
-    return _FannedOutRunSummary(result.outcome.name == "pass", result.cost, handoff_block)
+    return _FannedOutRunSummary(result.outcome.name, False, result.cost, handoff_block)
 
 
 def _run_fan_out(
@@ -2779,6 +2790,23 @@ def _run_fan_out(
         return tuple(future.result() for future in fanned_out_futures)
 
 
+def _holds_outcome_condition(condition: OutcomeCondition, branch_outcomes: list[str]) -> bool:
+    """Return whether one branch, for any, or every branch, for all, gave a name of the condition."""
+    quantify = any if condition.quantifier == "any" else all
+    return quantify(outcome in condition.outcome_names for outcome in branch_outcomes)
+
+
+def _choose_map_outcome_entry(
+    outcome_entries: tuple[OutcomeEntry, ...], branch_outcomes: list[str]
+) -> OutcomeEntry:
+    """Return the first outcome entry whose condition holds or that has no condition."""
+    return next(
+        entry
+        for entry in outcome_entries
+        if entry.condition is None or _holds_outcome_condition(entry.condition, branch_outcomes)
+    )
+
+
 def _run_map(
     run_context: _RunContext,
     node_run_name: str,
@@ -2810,13 +2838,19 @@ def _run_map(
         fanned_out_sessions,
         fanned_out_delivered_slots,
     )
-    resolve = all if node_definition["resolve"] == "all" else any
+    fanned_out_cost = sum(summary.cost for summary in fanned_out_summaries)
+    if any(summary.was_killed for summary in fanned_out_summaries):
+        raise _HardLimitFailure(
+            _describe_reached_budget(run_context.state, map_name, "budget.time_hard"),
+            fanned_out_cost,
+        )
     return _NodeRunResult(
-        MAP_PASS_ENTRY
-        if resolve(summary.passed for summary in fanned_out_summaries)
-        else MAP_FAIL_ENTRY,
+        _choose_map_outcome_entry(
+            node_definition["outcomes"],
+            [summary.outcome_name for summary in fanned_out_summaries],
+        ),
         "\n\n".join(summary.handoff_block for summary in fanned_out_summaries),
-        sum(summary.cost for summary in fanned_out_summaries),
+        fanned_out_cost,
     )
 
 

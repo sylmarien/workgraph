@@ -521,8 +521,9 @@ A run prints one line per node run: `<node>: <outcome>` or `<node>: failure`.
 A park at a steer node prints `<steer node>: parked`.
 [`resume --outcome`](#outcome-of-an-agent-node) prints `<node>: <outcome>` for
 the outcome.
-A fanned-out node prints as `<map>/<node>: <outcome>`, in completion order. A fanned-out node run
-that fails prints `<map>/<node>: failure`, and its map node counts it as not passing.
+A fanned-out node prints as `<map>/<node>: <outcome>`, in completion order. A
+fanned-out node run that fails prints `<map>/<node>: failure`, and its branch
+gives `FAILURE` to the conditions of the map node.
 The output ends on the stop line:
 
 - `END`, `parked at <gate>: <question>`,

@@ -19,6 +19,7 @@ from workgraph.validation import (
     NAME_LIST_SHAPE,
     OUTCOME_LIST_SHAPE,
     SLOT_LIST_SHAPE,
+    STRING_OR_STRING_LIST_SHAPE,
     TONE_SHAPE,
     TRANSITION_SHAPE,
     VARIABLE_NAME_SHAPE,
@@ -28,7 +29,11 @@ from workgraph.validation import (
 
 END = "END"
 CONTINUE = "CONTINUE"
-_RESERVED_NAMES = frozenset({END, CONTINUE})
+# The name in a condition that stands for a branch that a failure ended.
+FAILURE = "FAILURE"
+_RESERVED_NAMES = frozenset({END, CONTINUE, FAILURE})
+# The keys of the condition of an outcome entry.
+_QUANTIFIERS: tuple[Literal["any", "all"], ...] = ("any", "all")
 COMPARISON_OPERATORS = {"<": operator.lt, "<=": operator.le, ">": operator.gt, ">=": operator.ge}
 _AGENT_SETTINGS = ("harness", "model", "effort", "arguments", "resume_arguments")
 _NODE_KINDS = ("agent", "command", "script", "map", "gate", "steer")
@@ -80,7 +85,6 @@ _NODE_SHAPES = {
     "map": NAME_LIST_SHAPE,
     "transitions": "a table",
     "budget": "a table",
-    "resolve": "a string",
 }
 _OUTCOME_ENTRY_SHAPES = {
     "name": "a non-empty string",
@@ -88,12 +92,15 @@ _OUTCOME_ENTRY_SHAPES = {
     "exit": EXIT_SHAPE,
     "handoff": HANDOFF_MODE_SHAPE,
     "feedback": "a boolean",
+    "any": STRING_OR_STRING_LIST_SHAPE,
+    "all": STRING_OR_STRING_LIST_SHAPE,
 }
 # The outcome entry keys that the node kind of an outcome rule refuses.
 _REFUSED_OUTCOME_ENTRY_KEYS: dict[str, tuple[str, ...]] = {
-    "agent": ("exit", "handoff", "feedback"),
-    "command": ("feedback",),
-    "gate": ("exit", "handoff"),
+    "agent": ("exit", "handoff", "feedback", *_QUANTIFIERS),
+    "command": ("feedback", *_QUANTIFIERS),
+    "map": ("exit", "handoff", "feedback"),
+    "gate": ("exit", "handoff", *_QUANTIFIERS),
     "other": (),
 }
 _NODE_BUDGET_SHAPES = {"visits": "an integer of at least 1", "transitions": "a table"}
@@ -167,9 +174,16 @@ class NodeDefinition(_AgentSettings, total=False):
     outcomes: Required[tuple["OutcomeEntry", ...]]
     store: str
     read: list[str]
-    resolve: str
     transitions: Required[dict[str, "str | list[TransitionEntry]"]]
     budget: Required[_NodeBudget]
+
+
+@dataclass(frozen=True)
+class OutcomeCondition:
+    """The condition of an outcome entry of a map node: any or all, and the outcome names."""
+
+    quantifier: Literal["any", "all"]
+    outcome_names: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -178,7 +192,8 @@ class OutcomeEntry:
 
     exit_codes holds the exit codes of a command node entry in declaration order, or "catchall" on
     its catch-all entry. handoff is the handoff value of a command node entry, else None.
-    requires_feedback is true for a decision that requires `--feedback`.
+    requires_feedback is true for a decision that requires `--feedback`. Only an outcome entry of a
+    map node holds a condition.
     """
 
     name: str
@@ -186,13 +201,11 @@ class OutcomeEntry:
     exit_codes: tuple[int, ...] | Literal["catchall"] = ()
     handoff: str | None = None
     requires_feedback: bool = False
+    condition: OutcomeCondition | None = None
 
 
-MAP_PASS_ENTRY = OutcomeEntry("pass", "success")
-MAP_FAIL_ENTRY = OutcomeEntry("fail", "failure")
-# The outcome entries that a map, gate, or steer node without `outcomes` gets.
+# The outcome entries that a gate or steer node without `outcomes` gets.
 _DEFAULT_OUTCOME_ENTRIES: dict[str, tuple[OutcomeEntry, ...]] = {
-    "map": (MAP_PASS_ENTRY, MAP_FAIL_ENTRY),
     "gate": (
         OutcomeEntry("accept", "success"),
         OutcomeEntry("reject", "attention", requires_feedback=True),
@@ -755,6 +768,10 @@ def _validate_shapes(workflow_name: str, workflow: dict[str, Any]) -> None:
     _validate_shared_tables(prefix, shared_tables)
     for node_name, node_definition in nodes.items():
         node_prefix = f"{prefix}node '{node_name}': "
+        if "resolve" in node_definition:
+            raise WorkflowError(
+                f"{node_prefix}'resolve': declare 'outcomes' with the conditions 'any' and 'all'"
+            )
         if "limits" in node_definition:
             raise WorkflowError(
                 f"{node_prefix}'limits': declare [nodes.{node_name}.budget] visits, and"
@@ -832,7 +849,7 @@ def _validate_outcome_names(message_prefix: str, outcomes: list[str]) -> None:
 
 
 def _find_outcome_rule_kind(node_definition: dict[str, Any]) -> str:
-    """Return the first of agent, command, and gate that the node declares, else other.
+    """Return the first of agent, command, map, and gate that the node declares, else other.
 
     A node with `script` counts as command.
     """
@@ -840,6 +857,8 @@ def _find_outcome_rule_kind(node_definition: dict[str, Any]) -> str:
         return "agent"
     if "command" in node_definition or "script" in node_definition:
         return "command"
+    if "map" in node_definition:
+        return "map"
     if "gate" in node_definition:
         return "gate"
     return "other"
@@ -851,16 +870,16 @@ def _build_outcome_entries(
     """Check each outcome value and return the outcome entries, in entry order.
 
     The rules of an agent node apply for node_kind agent, the rules of a command node for
-    command, and the rules of a gate node for gate. For any other kind, only the rules that these
-    kinds share apply.
+    command, the rules of a map node for map, and the rules of a gate node for gate. For any other
+    kind, only the rules that these kinds share apply.
     """
     outcome_entries: dict[str, OutcomeEntry] = {}
     declared_exits: set[int | str] = set()
     for entry_number, outcome_value in enumerate(outcome_values, start=1):
         entry_prefix = f"{message_prefix}'outcomes': outcome entry {entry_number}: "
-        if node_kind == "command" and isinstance(outcome_value, str):
+        if node_kind in ("command", "map") and isinstance(outcome_value, str):
             raise WorkflowError(
-                f"{entry_prefix}a command node declares each outcome entry as a table"
+                f"{entry_prefix}a {node_kind} node declares each outcome entry as a table"
             )
         entry_table: dict[str, Any] = (
             {"name": outcome_value} if isinstance(outcome_value, str) else outcome_value
@@ -879,8 +898,18 @@ def _build_outcome_entries(
                 )
         tone = entry_table.get("tone", "neutral")
         if node_kind != "command":
+            condition = (
+                _build_outcome_condition(
+                    entry_prefix, entry_table, entry_number == len(outcome_values)
+                )
+                if node_kind == "map"
+                else None
+            )
             outcome_entries[outcome_name] = OutcomeEntry(
-                outcome_name, tone, requires_feedback=entry_table.get("feedback", False)
+                outcome_name,
+                tone,
+                requires_feedback=entry_table.get("feedback", False),
+                condition=condition,
             )
             continue
         if "exit" not in entry_table:
@@ -893,6 +922,24 @@ def _build_outcome_entries(
             f"{message_prefix}'outcomes': no outcome entry declares exit = \"catchall\""
         )
     return tuple(outcome_entries.values())
+
+
+def _build_outcome_condition(
+    entry_prefix: str, entry_table: dict[str, Any], is_last_entry: bool
+) -> OutcomeCondition | None:
+    """Return the condition of an outcome entry of a map node, and None for the last one."""
+    quantifiers = [quantifier for quantifier in _QUANTIFIERS if quantifier in entry_table]
+    if len(quantifiers) > 1:
+        raise WorkflowError(f"{entry_prefix}declare only one of 'any' and 'all'")
+    if is_last_entry:
+        if quantifiers:
+            raise WorkflowError(f"{entry_prefix}the last outcome entry holds no 'any' and no 'all'")
+        return None
+    if not quantifiers:
+        raise WorkflowError(f"{entry_prefix}every outcome entry but the last holds 'any' or 'all'")
+    [quantifier] = quantifiers
+    names = entry_table[quantifier]
+    return OutcomeCondition(quantifier, (names,) if isinstance(names, str) else tuple(names))
 
 
 def _build_exit_codes(
@@ -1012,9 +1059,42 @@ def _validate_workflow(workflow_name: str, workflow: dict[str, Any]) -> None:
     defaults = workflow.get("defaults", {})
     for node_name, node_definition in nodes.items():
         _validate_node(workflow_name, nodes, defaults, fanned_out_by, node_name, node_definition)
+    _validate_outcome_conditions(workflow_name, nodes)
     _validate_budget_transitions(workflow_name, workflow, fanned_out_by)
     _validate_continue_targets(workflow_name, workflow)
     _validate_slots(workflow_name, nodes, fanned_out_by)
+
+
+def _validate_outcome_conditions(workflow_name: str, nodes: dict[str, NodeDefinition]) -> None:
+    """Refuse a condition of a map node that the outcomes of its branches cannot meet."""
+    for node_name, node_definition in nodes.items():
+        if "map" not in node_definition:
+            continue
+        branch_outcomes = {
+            fanned_out_node: {entry.name for entry in nodes[fanned_out_node]["outcomes"]}
+            | {FAILURE}
+            for fanned_out_node in node_definition["map"]
+        }
+        for entry_number, outcome_entry in enumerate(node_definition["outcomes"], start=1):
+            condition = outcome_entry.condition
+            if condition is None:
+                continue
+            message_prefix = (
+                f"{workflow_name}: node '{node_name}': 'outcomes': outcome entry {entry_number}:"
+                f" '{condition.quantifier}': "
+            )
+            for outcome_name in condition.outcome_names:
+                if not any(outcome_name in outcomes for outcomes in branch_outcomes.values()):
+                    raise WorkflowError(
+                        f"{message_prefix}no branch gives the outcome '{outcome_name}'"
+                    )
+            if condition.quantifier != "all":
+                continue
+            for fanned_out_node, outcomes in branch_outcomes.items():
+                if outcomes.isdisjoint(condition.outcome_names):
+                    raise WorkflowError(
+                        f"{message_prefix}the branch '{fanned_out_node}' gives none of the names"
+                    )
 
 
 def _validate_budget_transitions(
@@ -1235,10 +1315,10 @@ def _validate_non_agent_node(
 ) -> list[str]:
     """Check a command, script, map, gate, or steer node and return its outcomes."""
     kind = find_node_kind(node_definition)
-    if kind == "command" and "outcomes" not in node_definition:
-        fail("a command node must declare a non-empty 'outcomes' list")
-    if kind in ("map", "steer") and "outcomes" in node_definition:
-        fail(f"a {kind} node cannot declare 'outcomes'")
+    if kind in ("command", "map") and "outcomes" not in node_definition:
+        fail(f"a {kind} node must declare a non-empty 'outcomes' list")
+    if kind == "steer" and "outcomes" in node_definition:
+        fail("a steer node cannot declare 'outcomes'")
     if kind != "command" and "store" in node_definition:
         fail(f"a {kind} node cannot declare 'store'")
     if kind in _NODE_KINDS_WITHOUT_PROCESS and "read" in node_definition:
@@ -1248,8 +1328,6 @@ def _validate_non_agent_node(
     for setting in _AGENT_SETTINGS:
         if setting in node_definition:
             fail(f"a {kind} node cannot declare '{setting}'")
-    if kind == "map" and node_definition.get("resolve") not in ("any", "all"):
-        fail("'resolve' must be 'any' or 'all'")
     if kind in ("gate", "steer") and "budget" in node_definition:
         fail(f"a {kind} node cannot declare 'budget'")
     if kind == "steer" and "transitions" in node_definition:
@@ -1281,15 +1359,11 @@ def _validate_agent_node(
 
 
 def _validate_fanned_out_node(
-    node_definition: NodeDefinition,
-    outcomes: list[str],
-    fail: Callable[[str], NoReturn],
+    node_definition: NodeDefinition, fail: Callable[[str], NoReturn]
 ) -> None:
-    """Check the budget, the pass outcome, and the transitions of a fanned-out node."""
+    """Check that a fanned-out node declares no budget and no transitions."""
     if "budget" in node_definition:
         fail("a fanned-out node cannot declare 'budget'")
-    if "pass" not in outcomes:
-        fail("a fanned-out node must have 'pass' in its outcomes")
     if "transitions" in node_definition:
         fail("a fanned-out node cannot declare 'transitions'")
 
@@ -1397,6 +1471,6 @@ def _validate_node(
     if "LIMIT" in node_definition.get("transitions", {}) and "LIMIT" not in outcomes:
         fail(f"'transitions.LIMIT': declare [nodes.{node_name}.budget.transitions] visits")
     if node_name in fanned_out_by:
-        _validate_fanned_out_node(node_definition, outcomes, fail)
+        _validate_fanned_out_node(node_definition, fail)
         return
     _validate_transitions(node_definition, outcomes, nodes, fanned_out_by, fail)

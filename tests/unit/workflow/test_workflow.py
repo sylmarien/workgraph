@@ -10,6 +10,7 @@ import tomlkit
 
 from tests.util.paths import WORKFLOW_CONFIGS_DIR
 from tests.util.workflow_files import (
+    MAP_PASS_AND_FAIL_OUTCOME_ENTRIES,
     PASS_AND_FAIL_OUTCOME_ENTRIES,
     PLANNER_DEFINITION,
     build_missing_agent_definition_message,
@@ -231,30 +232,77 @@ def test_an_agent_node_loads_the_name_and_the_tone_of_each_outcome_entry(
 
 
 @pytest.mark.parametrize(
-    ("name", "node_name", "expected_outcomes"),
+    ("overrides", "expected_entries"),
     [
         pytest.param(
-            "fan",
-            "checks",
-            (OutcomeEntry("pass", "success"), OutcomeEntry("fail", "failure")),
-            id="map-node",
+            {
+                "nodes.checks.outcomes": [
+                    {"name": "broken", "any": ["FAILURE", "fail"], "tone": "attention"},
+                    {"name": "pass", "all": "pass"},
+                    {"name": "fail"},
+                ],
+                "nodes.checks.transitions": {"broken": "END", "pass": "END", "fail": "END"},
+            },
+            [
+                ("broken", "attention", (), None, False, ("any", ("FAILURE", "fail"))),
+                ("pass", "neutral", (), None, False, ("all", ("pass",))),
+                ("fail", "neutral", (), None, False, None),
+            ],
+            id="conditions-in-declaration-order",
         ),
         pytest.param(
-            "gated",
-            "approve",
-            (
-                OutcomeEntry("accept", "success"),
-                OutcomeEntry("reject", "attention", requires_feedback=True),
-            ),
-            id="gate-node",
+            {
+                "nodes.checks.outcomes": [{"name": "done"}],
+                "nodes.checks.transitions": {"done": "END"},
+            },
+            [("done", "neutral", (), None, False, None)],
+            id="single-outcome-entry",
         ),
     ],
 )
-def test_a_map_node_and_a_gate_node_without_declared_outcomes_load_the_outcome_entries_of_their_kind(
-    project: Path, name: str, node_name: str, expected_outcomes: tuple[OutcomeEntry, ...]
+def test_a_map_node_loads_its_declared_outcome_entries(
+    project: Path, overrides: dict[str, object], expected_entries: list[tuple[object, ...]]
 ) -> None:
-    write_workflow(project, name)
-    assert load_workflow(name, Path())["nodes"][node_name]["outcomes"] == expected_outcomes
+    write_workflow(project, "fan", overrides)
+    outcome_entries = load_workflow("fan", Path())["nodes"]["checks"]["outcomes"]
+    assert [astuple(entry) for entry in outcome_entries] == expected_entries
+
+
+def test_a_gate_node_without_declared_outcomes_loads_the_default_outcome_entries(
+    project: Path,
+) -> None:
+    write_workflow(project, "gated")
+    outcome_entries = load_workflow("gated", Path())["nodes"]["approve"]["outcomes"]
+    assert [astuple(entry) for entry in outcome_entries] == [
+        ("accept", "success", (), None, False, None),
+        ("reject", "attention", (), None, True, None),
+    ]
+
+
+def test_a_fanned_out_node_without_the_outcome_pass_loads(project: Path) -> None:
+    write_workflow(
+        project,
+        "handoff_into_fan",
+        {
+            "nodes.lint.outcomes": ["done", "skip"],
+            "nodes.checks.outcomes": [{"name": "pass", "any": "done"}, {"name": "fail"}],
+        },
+    )
+    nodes = load_workflow("handoff_into_fan", Path())["nodes"]
+    assert [entry.name for entry in nodes["lint"]["outcomes"]] == ["done", "skip"]
+
+
+def test_an_outcome_named_failure_loads(project: Path) -> None:
+    write_workflow(
+        project,
+        "agents",
+        {
+            "nodes.plan.outcomes": ["done", "failure"],
+            "nodes.plan.transitions": {"done": "END", "failure": "END"},
+        },
+    )
+    outcome_entries = load_workflow("agents", Path())["nodes"]["plan"]["outcomes"]
+    assert [entry.name for entry in outcome_entries] == ["done", "failure"]
 
 
 @pytest.mark.parametrize(
@@ -733,7 +781,7 @@ STEER_REFUSED_KEYS = (*AGENT_KEYS, "budget", "transitions", "store", "read", "ac
             for key in COMMAND_REFUSED_KEYS
         ),
         *(("script_node_with_agent_keys", "check", "command", key) for key in COMMAND_REFUSED_KEYS),
-        *(("map_node_with_agent_keys", "checks", "map", key) for key in AGENT_KEYS),
+        *(("map_node_with_agent_keys", "checks", "map", key) for key in COMMAND_REFUSED_KEYS),
         *(("gate_node_with_agent_keys", "approve", "gate", key) for key in GATE_REFUSED_KEYS),
         *(
             ("steer_node_with_refused_keys", "ask-human", "steer", key)
@@ -746,9 +794,10 @@ def test_non_agent_node_rejects_agent_keys(
 ) -> None:
     node_keys = {
         "command": COMMAND_REFUSED_KEYS,
+        "map": COMMAND_REFUSED_KEYS,
         "gate": GATE_REFUSED_KEYS,
         "steer": STEER_REFUSED_KEYS,
-    }.get(kind, AGENT_KEYS)
+    }[kind]
     write_workflow(
         project, name, {f"nodes.{node_name}.{other}": None for other in node_keys if other != key}
     )
@@ -794,7 +843,7 @@ def test_store_and_read_load_on_agent_and_command_nodes(
                 "nodes.review.map": ["critique", "probe"],
                 "nodes.summarize": {
                     "map": ["audit"],
-                    "resolve": "all",
+                    "outcomes": MAP_PASS_AND_FAIL_OUTCOME_ENTRIES,
                     "transitions": {"pass": "END", "fail": "END"},
                 },
                 "nodes.audit": {
@@ -2001,6 +2050,8 @@ EXACTLY_ONE_KIND_MESSAGE = (
     "declare exactly one of 'agent', 'command', 'script', 'map', 'gate', or 'steer'"
 )
 PASS_AND_FAIL_TO_END = {"pass": "END", "fail": "END"}
+RESOLVE_MESSAGE = "'resolve': declare 'outcomes' with the conditions 'any' and 'all'"
+CONDITION_VALUE_SHAPE = "a non-empty string or a non-empty list of non-empty strings"
 MISSING_SCRIPT_MESSAGE = (
     f"'script': script 'ghost' not found in .workgraph/scripts {LEVELS_MESSAGE}"
 )
@@ -2035,7 +2086,7 @@ INVALID_WORKFLOWS = [
         {
             "nodes.first": {
                 "map": ["ask-human"],
-                "resolve": "all",
+                "outcomes": MAP_PASS_AND_FAIL_OUTCOME_ENTRIES,
                 "transitions": {"pass": "END", "fail": "check"},
             }
         },
@@ -2330,18 +2381,6 @@ INVALID_WORKFLOWS = [
     ),
     pytest.param(
         "fan",
-        {"nodes.checks.resolve": "some"},
-        "node 'checks': 'resolve' must be 'any' or 'all'",
-        id="invalid-resolve",
-    ),
-    pytest.param(
-        "fan",
-        {"nodes.checks.resolve": None},
-        "node 'checks': 'resolve' must be 'any' or 'all'",
-        id="missing-resolve",
-    ),
-    pytest.param(
-        "fan",
         {"nodes.checks.map": ["lint", "ghost"]},
         "node 'checks': fanned-out node 'ghost' does not exist",
         id="fanned-out-node-missing",
@@ -2370,12 +2409,6 @@ INVALID_WORKFLOWS = [
         "node 'check': transition target 'ESCALATE' does not exist;"
         " declare a steer node and target it",
         id="escalate-target",
-    ),
-    pytest.param(
-        "handoff_into_fan",
-        {"nodes.lint.outcomes": ["done"]},
-        "node 'lint': a fanned-out node must have 'pass' in its outcomes",
-        id="fanned-out-node-without-pass",
     ),
     pytest.param(
         "fan",
@@ -2727,17 +2760,6 @@ INVALID_WORKFLOWS = [
         id="script-node-without-outcomes",
     ),
     pytest.param(
-        "fan",
-        {
-            "nodes.lint.outcomes": [
-                {"name": "done", "exit": 0},
-                {"name": "fail", "exit": "catchall"},
-            ]
-        },
-        "node 'lint': a fanned-out node must have 'pass' in its outcomes",
-        id="fanned-out-command-node-without-pass",
-    ),
-    pytest.param(
         "agents",
         {"nodes.plan.outcomes": [{"name": "END"}]},
         "node 'plan': 'END' is reserved and cannot name an outcome",
@@ -2757,12 +2779,6 @@ INVALID_WORKFLOWS = [
             id=f"map-{fanned_out!r}",
         )
         for fanned_out in ("lint", ["lint", 1], ["lint", ""], ["lint", "lint"])
-    ),
-    pytest.param(
-        "fan",
-        {"nodes.checks.resolve": 1},
-        "node 'checks': 'resolve' must be a string",
-        id="non-string-resolve",
     ),
     pytest.param(
         "minimal",
@@ -2795,7 +2811,6 @@ INVALID_WORKFLOWS = [
             "nodes.checks": {
                 "map": ["lint", "typecheck"],
                 "script": "probe.sh",
-                "resolve": "all",
                 "transitions": PASS_AND_FAIL_TO_END,
             }
         },
@@ -3350,7 +3365,13 @@ INVALID_WORKFLOWS = [
     *(
         pytest.param(
             "store_fan",
-            {"nodes.review": {"map": ["critique", "audit", "probe"], "resolve": "all", key: value}},
+            {
+                "nodes.review": {
+                    "map": ["critique", "audit", "probe"],
+                    "outcomes": MAP_PASS_AND_FAIL_OUTCOME_ENTRIES,
+                    key: value,
+                }
+            },
             f"node 'review': a map node cannot declare '{key}'",
             id=f"{key}-on-map-node",
         )
@@ -3512,7 +3533,7 @@ INVALID_WORKFLOWS = [
             "nodes.test.budget.transitions.visits": "END",
             "nodes.acceptance": {
                 "map": ["summary"],
-                "resolve": "all",
+                "outcomes": MAP_PASS_AND_FAIL_OUTCOME_ENTRIES,
                 "transitions": {"pass": "END", "fail": "END"},
             },
             "nodes.summary": {"command": "true", "outcomes": PASS_AND_FAIL_OUTCOME_ENTRIES},
@@ -3660,6 +3681,16 @@ INVALID_WORKFLOWS = [
                 {"outcomes": ["pass", "pass"]},
                 "'outcomes': outcome entry 2: outcome 'pass' is already declared",
             ),
+            (
+                "any-in-shared-settings-with-agent",
+                {"agent": "planner", "outcomes": [{"name": "done", "any": "pass"}]},
+                "'outcomes': outcome entry 1: an agent node cannot declare 'any'",
+            ),
+            (
+                "all-in-shared-settings-with-command",
+                {"command": "true", "outcomes": [{"name": "done", "exit": 0, "all": "pass"}]},
+                "'outcomes': outcome entry 1: a command node cannot declare 'all'",
+            ),
         )
     ),
     pytest.param(
@@ -3695,7 +3726,7 @@ INVALID_WORKFLOWS = [
             id=f"use-on-{kind}-node",
         )
         for kind, node in (
-            ("map", {"map": ["lint"], "resolve": "all"}),
+            ("map", {"map": ["lint"]}),
             ("gate", {"gate": "Ship it?"}),
             ("steer", {"steer": "Fix it, then resume."}),
         )
@@ -3755,7 +3786,7 @@ INVALID_WORKFLOWS = [
             "nodes": {
                 "checks": {
                     "map": ["lint", "typecheck"],
-                    "resolve": "all",
+                    "outcomes": MAP_PASS_AND_FAIL_OUTCOME_ENTRIES,
                     "transitions": {"pass": "END", "fail": "END"},
                 },
                 "lint": {
@@ -3788,7 +3819,272 @@ INVALID_WORKFLOWS = [
         "node 'check': 'read': slot 'result' is declared by no node's 'store'",
         id="read-of-the-slot-of-unused-shared-settings",
     ),
+    *(
+        pytest.param(
+            "fan",
+            {
+                "nodes.checks": {
+                    "map": ["lint", "typecheck"],
+                    "resolve": "all",
+                    "transitions": PASS_AND_FAIL_TO_END,
+                    **outcomes,
+                }
+            },
+            f"node 'checks': {RESOLVE_MESSAGE}",
+            id=case_id,
+        )
+        for case_id, outcomes in (
+            (
+                "resolve-on-map-node-with-outcomes",
+                {"outcomes": MAP_PASS_AND_FAIL_OUTCOME_ENTRIES},
+            ),
+            ("resolve-on-map-node-without-outcomes", {}),
+        )
+    ),
+    pytest.param(
+        "minimal",
+        {
+            "nodes.check": {
+                "command": "true",
+                "resolve": 1,
+                "outcomes": PASS_AND_FAIL_OUTCOME_ENTRIES,
+                "transitions": PASS_AND_FAIL_TO_END,
+            }
+        },
+        f"node 'check': {RESOLVE_MESSAGE}",
+        id="resolve-on-command-node",
+    ),
+    pytest.param(
+        "fan",
+        {"nodes.checks.outcomes": None},
+        "node 'checks': a map node must declare a non-empty 'outcomes' list",
+        id="map-node-without-outcomes",
+    ),
+    pytest.param(
+        "fan",
+        {"nodes.checks.outcomes": ["pass", "fail"]},
+        "node 'checks': 'outcomes': outcome entry 1: a map node declares each outcome entry as a"
+        " table",
+        id="map-node-with-string-outcome-entries",
+    ),
+    *(
+        pytest.param(
+            "fan",
+            {
+                "nodes.checks.outcomes": [
+                    {"name": "pass", "all": "pass", key: value},
+                    {"name": "fail"},
+                ]
+            },
+            f"node 'checks': 'outcomes': outcome entry 1: a map node cannot declare '{key}'",
+            id=f"{key}-on-map-node-outcome-entry",
+        )
+        for key, value in (("exit", 0), ("handoff", "none"), ("feedback", True))
+    ),
+    *(
+        pytest.param(
+            name,
+            {node_path: {**node, "outcomes": [{**outcome_entry, key: "pass"}]}},
+            f"node '{node_path.removeprefix('nodes.')}': 'outcomes': outcome entry 1:"
+            f" {node_text} cannot declare '{key}'",
+            id=f"{key}-on-{kind}-node-outcome-entry",
+        )
+        for key in ("any", "all")
+        for kind, node_text, name, node_path, node, outcome_entry in (
+            (
+                "agent",
+                "an agent node",
+                "agents",
+                "nodes.plan",
+                {"agent": "planner"},
+                {"name": "done"},
+            ),
+            (
+                "command",
+                "a command node",
+                "minimal",
+                "nodes.check",
+                {"command": "true"},
+                {"name": "pass", "exit": "catchall"},
+            ),
+            (
+                "script",
+                "a command node",
+                "minimal",
+                "nodes.check",
+                {"script": "ghost"},
+                {"name": "pass", "exit": "catchall"},
+            ),
+            ("gate", "a gate node", "gated", "nodes.approve", {"gate": "Ok?"}, {"name": "accept"}),
+        )
+    ),
+    *(
+        pytest.param(
+            "fan",
+            {"nodes.checks.outcomes": outcome_entries},
+            f"node 'checks': 'outcomes': outcome entry {rule}",
+            id=case_id,
+        )
+        for case_id, outcome_entries, rule in (
+            (
+                "any-and-all",
+                [{"name": "pass", "any": "pass", "all": "pass"}, {"name": "fail"}],
+                "1: declare only one of 'any' and 'all'",
+            ),
+            (
+                "no-condition-before-the-last-outcome-entry",
+                [{"name": "pass"}, {"name": "fail"}],
+                "1: every outcome entry but the last holds 'any' or 'all'",
+            ),
+            (
+                "condition-on-the-last-outcome-entry",
+                [{"name": "pass", "all": "pass"}, {"name": "fail", "any": "fail"}],
+                "2: the last outcome entry holds no 'any' and no 'all'",
+            ),
+            (
+                "empty-list-of-any",
+                [{"name": "pass", "any": []}, {"name": "fail"}],
+                f"1: 'any' must be {CONDITION_VALUE_SHAPE}",
+            ),
+            (
+                "number-of-all",
+                [{"name": "pass", "all": 1}, {"name": "fail"}],
+                f"1: 'all' must be {CONDITION_VALUE_SHAPE}",
+            ),
+        )
+    ),
+    pytest.param(
+        "minimal_shared_settings",
+        {
+            "shared.verdict": {"outcomes": [{"name": "done", "any": "pass"}]},
+            "nodes.check": {"use": "verdict", "agent": "planner"},
+        },
+        "node 'check': 'outcomes': outcome entry 1: an agent node cannot declare 'any'",
+        id="any-of-shared-settings-without-a-kind-on-agent-node",
+    ),
+    pytest.param(
+        "minimal",
+        {"start": "FAILURE", "nodes": {"FAILURE": {"command": "true"}}},
+        "node 'FAILURE': 'FAILURE' is reserved and cannot name a node",
+        id="failure-as-node-name",
+    ),
+    *(
+        pytest.param(
+            name,
+            overrides,
+            f"node '{node_name}': 'FAILURE' is reserved and cannot name an outcome",
+            id=f"failure-as-outcome-name-of-{kind}-node",
+        )
+        for kind, name, node_name, overrides in (
+            ("agent", "agents", "plan", {"nodes.plan.outcomes": ["FAILURE"]}),
+            (
+                "command",
+                "minimal",
+                "check",
+                {"nodes.check.outcomes": [{"name": "FAILURE", "exit": "catchall"}]},
+            ),
+            ("map", "fan", "checks", {"nodes.checks.outcomes": [{"name": "FAILURE"}]}),
+            (
+                "gate",
+                "gated",
+                "approve",
+                {"nodes.approve": {"gate": "Ok?", "outcomes": ["FAILURE"]}},
+            ),
+        )
+    ),
+    pytest.param(
+        "fan",
+        {"nodes.checks.transitions": {"pass": "END"}},
+        "node 'checks': missing a transition for outcome 'fail'",
+        id="map-node-without-a-transition-for-an-outcome",
+    ),
+    *(
+        pytest.param(
+            name,
+            {
+                "nodes.checks.outcomes": outcome_entries,
+                "nodes.checks.transitions": {
+                    entry["name"]: "END" for entry in cast(list[dict[str, object]], outcome_entries)
+                },
+                **overrides,
+            },
+            f"node 'checks': 'outcomes': outcome entry {rule}",
+            id=case_id,
+        )
+        for case_id, name, overrides, outcome_entries, rule in (
+            (
+                "any-of-a-name-that-no-branch-gives",
+                "fan",
+                {},
+                [
+                    {"name": "holds", "all": "pass"},
+                    {"name": "other", "any": "stale"},
+                    {"name": "else"},
+                ],
+                "2: 'any': no branch gives the outcome 'stale'",
+            ),
+            (
+                "all-of-a-list-with-a-name-that-no-branch-gives",
+                "fan",
+                {},
+                [{"name": "holds", "all": ["pass", "ghost", "stale"]}, {"name": "else"}],
+                "1: 'all': no branch gives the outcome 'ghost'",
+            ),
+            (
+                "all-of-a-name-that-no-branch-gives",
+                "fan",
+                {},
+                [{"name": "holds", "all": "stale"}, {"name": "else"}],
+                "1: 'all': no branch gives the outcome 'stale'",
+            ),
+            (
+                "all-that-one-branch-cannot-meet",
+                "review_fan",
+                {},
+                [{"name": "holds", "all": "stale"}, {"name": "else"}],
+                "1: 'all': the branch 'lint' gives none of the names",
+            ),
+            (
+                "all-that-two-branches-cannot-meet",
+                "fan_agents",
+                {
+                    "nodes.checks.map": ["lint", "smoke", "review"],
+                    "nodes.lint.outcomes": ["pass", "stale"],
+                },
+                [{"name": "holds", "all": "stale"}, {"name": "else"}],
+                "1: 'all': the branch 'smoke' gives none of the names",
+            ),
+        )
+    ),
+    pytest.param(
+        "fan",
+        {"nodes.lint.outcomes": None},
+        "node 'lint': a command node must declare a non-empty 'outcomes' list",
+        id="fanned-out-node-without-outcomes",
+    ),
 ]
+
+
+@pytest.mark.parametrize(
+    "condition",
+    [
+        pytest.param({"any": "stale"}, id="any-of-a-name-that-one-branch-gives"),
+        pytest.param({"all": ["stale", "FAILURE"]}, id="all-with-failure"),
+    ],
+)
+def test_a_condition_that_the_branches_can_meet_loads(
+    project: Path, condition: dict[str, object]
+) -> None:
+    write_workflow(
+        project,
+        "review_fan",
+        {
+            "nodes.checks.outcomes": [{"name": "holds", **condition}, {"name": "else"}],
+            "nodes.checks.transitions": {"holds": "END", "else": "END"},
+        },
+    )
+    outcome_entries = load_workflow("review_fan", Path())["nodes"]["checks"]["outcomes"]
+    assert [entry.name for entry in outcome_entries] == ["holds", "else"]
 
 
 def test_a_node_and_an_outcome_named_escalate_load(project: Path) -> None:

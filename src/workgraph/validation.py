@@ -11,7 +11,7 @@ OUTCOME_LIST_SHAPE = "a non-empty list of non-empty strings and tables"
 TONE_SHAPE = '"success", "attention", "failure", or "neutral"'
 EXIT_SHAPE = 'an integer from 0 to 255, a non-empty list of integers from 0 to 255, or "catchall"'
 HANDOFF_MODE_SHAPE = '"output", "stdout", "stderr", "forward", or "none"'
-HARNESS_COMMAND_SHAPE = "a non-empty string or a non-empty list of non-empty strings"
+STRING_OR_STRING_LIST_SHAPE = "a non-empty string or a non-empty list of non-empty strings"
 _ASCII_NAME_PATTERN = re.compile(r"[A-Za-z0-9_-]+")
 _ASCII_NAME_CHARACTERS = "ASCII letters, digits, '_', and '-'"
 ASCII_NAME_SHAPE = f"a non-empty string of {_ASCII_NAME_CHARACTERS}"
@@ -82,7 +82,7 @@ def _is_exit(value: object) -> bool:
     return value == "catchall" or _is_exit_code(value)
 
 
-def _is_harness_command(value: object) -> bool:
+def _is_string_or_string_list(value: object) -> bool:
     return _is_non_empty_string(value) or _is_non_empty_string_list(value)
 
 
@@ -203,7 +203,7 @@ _SHAPE_CHECKS: dict[str, Callable[[object], bool]] = {
     TONE_SHAPE: lambda value: value in ("success", "attention", "failure", "neutral"),
     EXIT_SHAPE: _is_exit,
     HANDOFF_MODE_SHAPE: lambda value: value in ("output", "stdout", "stderr", "forward", "none"),
-    HARNESS_COMMAND_SHAPE: _is_harness_command,
+    STRING_OR_STRING_LIST_SHAPE: _is_string_or_string_list,
     ASCII_NAME_SHAPE: is_ascii_name,
     SLOT_LIST_SHAPE: _is_slot_list,
     ACCESS_SHAPE: _is_access_list,

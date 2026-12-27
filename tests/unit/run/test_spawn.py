@@ -1023,7 +1023,7 @@ def test_fanned_out_ends_carry_map_and_no_spent_amounts_and_a_gate_parks(
         "test: pass",
         "Tests green.",
         "",
-        "review: failure",
+        "review: FAILURE",
         "node 'review': agent exited with code 1",
     ]
     assert captured.err == ""
@@ -1089,7 +1089,7 @@ def test_fanned_out_ends_carry_map_and_no_spent_amounts_and_a_gate_parks(
             "tone": "failure",
             "handoff": (
                 "lint: pass\n\ntest: pass\nTests green.\n\n"
-                "review: failure\nnode 'review': agent exited with code 1"
+                "review: FAILURE\nnode 'review': agent exited with code 1"
             ),
             "target": "approve",
             "map": None,

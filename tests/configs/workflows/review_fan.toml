@@ -9,7 +9,10 @@ effort = "high"
 
 [nodes.checks]
 map = ["review", "lint"]
-resolve = "all"
+outcomes = [
+  { name = "pass", all = "pass", tone = "success" },
+  { name = "fail", tone = "failure" },
+]
 
 [nodes.checks.transitions]
 pass = "END"

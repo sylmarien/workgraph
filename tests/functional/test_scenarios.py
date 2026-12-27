@@ -1,7 +1,7 @@
 """The functional scenarios of the CLI boundary.
 
-Each test runs one scenario of #554, #608, #713, #744, #745, #746, #748, #755, #767, or #773
-through the `workgraph` executable, one subprocess per CLI call.
+Each test runs one scenario of #554, #608, #713, #744, #745, #746, #748, #755, #767, #773, or
+#774 through the `workgraph` executable, one subprocess per CLI call.
 """
 
 import os
@@ -1493,6 +1493,65 @@ pass → END
 <time>  report#1: pass → END  Ns
 <time>  END · spent Ns
 """,
+    )
+
+
+def test_a_run_parks_at_a_steer_node_after_a_failed_branch_and_a_resume_runs_every_branch_again(
+    project: Path,
+) -> None:
+    """The review of `test-review` fails until the executable that its command names exists."""
+    write_workflow(
+        project,
+        "review_outcomes",
+        {
+            "nodes.repair": {"steer": "Repair the test review, then resume."},
+            "nodes.test-review.command": "./run-test-review",
+        },
+    )
+    parked_line = "parked at repair from review: Repair the test review, then resume. · spent Ns"
+    review_material = [
+        "Review material from review:",
+        "spec-review: pass",
+        "",
+        "standards-review: pass",
+        "",
+        "overengineering-review: pass",
+        "",
+        "test-review: FAILURE",
+        "node 'test-review': spawn failure: [Errno 2] No such file or directory:"
+        " './run-test-review'",
+    ]
+
+    assert_fan_out_call(
+        run_workgraph(project, "run", "review_outcomes", "issue #9"),
+        4,
+        [(0, 4)],
+        [
+            "review/overengineering-review: pass",
+            "review/spec-review: pass",
+            "review/standards-review: pass",
+            "review/test-review: failure",
+            "review: broken",
+            "repair: parked",
+            parked_line,
+            *review_material,
+        ],
+    )
+    script = project / "run-test-review"
+    script.write_text("#!/bin/sh\n")
+    script.chmod(0o755)
+    assert_fan_out_call(
+        run_workgraph(project, "resume"),
+        0,
+        [(0, 4)],
+        [
+            "review/overengineering-review: pass",
+            "review/spec-review: pass",
+            "review/standards-review: pass",
+            "review/test-review: pass",
+            "review: pass",
+            "END · spent Ns",
+        ],
     )
 
 
