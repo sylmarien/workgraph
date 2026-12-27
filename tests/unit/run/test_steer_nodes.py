@@ -12,11 +12,13 @@ from tests.util.harness_output import (
     queue_agent_responses,
     read_spawn_argv,
 )
-from tests.util.processes import mask_durations
+from tests.util.journal_events import write_previous_run
+from tests.util.processes import list_progress_lines, mask_durations, write_executable
 from tests.util.run_records import (
     build_command_handoff,
     build_stop_event,
     find_event,
+    list_start_handoffs_after_the_resume,
     read_journal_events,
     read_node_run_file,
     read_project_journal_events,
@@ -29,6 +31,22 @@ from workgraph.workflow import load_workflow
 
 CHECK_COMMAND = "sh -c 'cat \"$WORKGRAPH_INSTRUCTION\" 2>/dev/null; test -f fixed'"
 FIRST_SLEEP_COMMAND = "sh -c 'sleep 0.2; exit 1'"
+# A branch of resumed_review with this command gives FAILURE until the test writes ./run-review.
+MISSING_REVIEW_COMMAND = "./run-review"
+STALE_UNTIL_FIXED_COMMAND = "sh -c 'test -f fixed || exit 10'"
+REVIEW_PASS_ENTRY: dict[str, object] = {"name": "pass", "all": "pass", "tone": "success"}
+REVIEW_FAIL_ENTRY: dict[str, object] = {"name": "fail", "tone": "failure"}
+# The progress lines of a resume in which every branch of resumed_review runs and passes.
+ALL_REVIEWS_PASS_LINES = [
+    "review/overengineering-review: pass",
+    "review/spec-review/validate-spec-review: pass",
+    "review/spec-review: pass",
+    "review/standards-review: pass",
+    "review/test-review: pass",
+    "review: pass",
+    "pr: done",
+    "END · spent Ns",
+]
 
 
 def park_run(workflow_name: str, directory: Path) -> None:
@@ -350,3 +368,229 @@ def test_a_decision_whose_chosen_target_is_a_steer_node_keeps_continue_for_the_n
         "source": "first",
         "text": first_handoff,
     }
+
+
+def build_review_outcomes(broken_condition: dict[str, object]) -> list[dict[str, object]]:
+    """Return the outcome entries of resumed_review with the condition of the broken entry."""
+    return [
+        {"name": "stale", "any": "stale", "tone": "attention"},
+        {"name": "broken", **broken_condition, "tone": "attention"},
+        REVIEW_PASS_ENTRY,
+        REVIEW_FAIL_ENTRY,
+    ]
+
+
+def remove_the_causes_of_the_park(project: Path) -> None:
+    """Write the file and the executable that the failing commands of the reviews wait for."""
+    (project / "fixed").touch()
+    write_executable(project / "run-review", "#!/bin/sh\n")
+
+
+def park_and_resume_resumed_review(
+    project: Path, capsys: pytest.CaptureFixture[str], overrides: dict[str, object]
+) -> list[str]:
+    """Park resumed_review, remove the cause, resume, and return the lines of the resume."""
+    write_workflow(project, "resumed_review", overrides)
+    park_run("resumed_review", project)
+    remove_the_causes_of_the_park(project)
+    capsys.readouterr()
+    resume_run(project)
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    return list_progress_lines(captured.out)
+
+
+@pytest.mark.parametrize(
+    "failure_names",
+    [pytest.param("FAILURE", id="name"), pytest.param(["FAILURE"], id="list-of-one-name")],
+)
+def test_a_resume_after_a_park_through_a_condition_on_failure_alone_starts_only_the_failed_branch(
+    project: Path, capsys: pytest.CaptureFixture[str], failure_names: str | list[str]
+) -> None:
+    lines = park_and_resume_resumed_review(
+        project,
+        capsys,
+        {
+            "nodes.review.outcomes": build_review_outcomes({"any": failure_names}),
+            "nodes.test-review.command": MISSING_REVIEW_COMMAND,
+        },
+    )
+    assert lines == ["review/test-review: pass", "review: pass", "pr: done", "END · spent Ns"]
+    assert list(list_start_handoffs_after_the_resume(project)) == [
+        "review#2",
+        "test-review#2",
+        "pr#1",
+    ]
+    assert find_event(project, "review#2", "start")["kept_branches"] == {
+        "spec-review": "pass",
+        "standards-review": "pass",
+        "overengineering-review": "pass",
+    }
+    state = read_project_state(project)
+    assert state["node"] == "END"
+    assert "fan_out" not in state
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        pytest.param({"nodes.spec-review.command": STALE_UNTIL_FIXED_COMMAND}, id="any-stale"),
+        pytest.param(
+            {
+                "nodes.review.outcomes": [
+                    {"name": "broken", "any": ["FAILURE", "stale"], "tone": "attention"},
+                    REVIEW_PASS_ENTRY,
+                    REVIEW_FAIL_ENTRY,
+                ],
+                "nodes.review.transitions": {
+                    "broken": "ask-human",
+                    "pass": "pr",
+                    "fail": "review-loop",
+                },
+                "nodes.test-review.command": MISSING_REVIEW_COMMAND,
+            },
+            id="any-failure-or-stale",
+        ),
+        pytest.param(
+            {
+                "nodes.review.outcomes": build_review_outcomes({"all": "FAILURE"}),
+                "nodes.spec-review.command": MISSING_REVIEW_COMMAND,
+                "nodes.standards-review.command": MISSING_REVIEW_COMMAND,
+                "nodes.overengineering-review.command": MISSING_REVIEW_COMMAND,
+                "nodes.test-review.command": MISSING_REVIEW_COMMAND,
+            },
+            id="all-failure",
+        ),
+        pytest.param(
+            {
+                "nodes.review.transitions.fail": "ask-human",
+                "nodes.test-review.command": "test -f fixed",
+            },
+            id="no-condition",
+        ),
+    ],
+)
+def test_a_resume_after_a_park_through_another_outcome_entry_starts_every_branch_at_its_first_node(
+    project: Path, capsys: pytest.CaptureFixture[str], overrides: dict[str, object]
+) -> None:
+    lines = park_and_resume_resumed_review(project, capsys, overrides)
+    assert lines == ALL_REVIEWS_PASS_LINES
+    assert "kept_branches" not in find_event(project, "review#2", "start")
+    state = read_project_state(project)
+    assert state["node"] == "END"
+    assert "fan_out" not in state
+
+
+def test_a_change_of_the_condition_during_the_park_keeps_the_fan_out(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "resumed_review", {"nodes.test-review.command": MISSING_REVIEW_COMMAND})
+    park_run("resumed_review", project)
+    write_workflow(
+        project,
+        "resumed_review",
+        {
+            "nodes.review.outcomes": build_review_outcomes({"any": ["FAILURE", "stale"]}),
+            "nodes.test-review.command": MISSING_REVIEW_COMMAND,
+        },
+    )
+    remove_the_causes_of_the_park(project)
+    capsys.readouterr()
+    resume_run(project)
+    captured = capsys.readouterr()
+    assert list_progress_lines(captured.out) == [
+        "review/test-review: pass",
+        "review: pass",
+        "pr: done",
+        "END · spent Ns",
+    ]
+    assert captured.err == ""
+    assert list(list_start_handoffs_after_the_resume(project)) == [
+        "review#2",
+        "test-review#2",
+        "pr#1",
+    ]
+
+
+def test_a_condition_on_failure_alone_whose_target_is_no_steer_node_starts_a_new_fan_out_at_the_next_entry(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(
+        project,
+        "resumed_review",
+        {
+            "nodes.test-review.command": MISSING_REVIEW_COMMAND,
+            "nodes.review.transitions.broken": "review-loop",
+            "nodes.review-loop.command": "cp /bin/true run-review",
+            "nodes.review-loop.transitions.done": "review",
+        },
+    )
+    run_workflow("resumed_review", load_workflow("resumed_review", project), "input", project)
+    captured = capsys.readouterr()
+    assert list_progress_lines(captured.out) == [
+        "acceptance: done",
+        "review/overengineering-review: pass",
+        "review/spec-review/validate-spec-review: pass",
+        "review/spec-review: pass",
+        "review/standards-review: pass",
+        "review/test-review: failure",
+        "review: broken",
+        "review-loop: done",
+        *ALL_REVIEWS_PASS_LINES,
+    ]
+    assert captured.err == ""
+    assert "kept_branches" not in find_event(project, "review#2", "start")
+    assert "fan_out" not in read_project_state(project)
+
+
+def test_a_map_node_that_its_own_budget_transition_targets_starts_a_new_fan_out_after_a_park_through_stale(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(
+        project,
+        "resumed_review",
+        {
+            "budget": {"time_hard": 3600, "transitions": {"time_hard": "review"}},
+            "nodes.spec-review.command": STALE_UNTIL_FIXED_COMMAND,
+        },
+    )
+    handoff = ["acceptance", "All criteria hold"]
+    fan_out = {
+        "store": {},
+        "branches": {
+            "spec-review": {
+                "node": "spec-review",
+                "handoff": handoff,
+                "dropped_instruction": False,
+            },
+            "standards-review": {"outcome": "pass", "block": "standards-review: pass"},
+            "overengineering-review": {"outcome": "pass", "block": "overengineering-review: pass"},
+            "test-review": {"outcome": "pass", "block": "test-review: pass"},
+        },
+    }
+    continued: dict[str, Any] = {"continue": {"node": "review", "handoff": handoff}}
+    write_previous_run(
+        project,
+        "resumed_review",
+        "review",
+        "failure",
+        handoff=handoff,
+        fan_out={"review": fan_out},
+        **continued,
+    )
+    with pytest.raises(Park):
+        resume_run(project)
+    parked_state = read_project_state(project)
+    assert (parked_state["node"], parked_state["stopped"]) == ("ask-human", "steer")
+    assert parked_state["continue"] == {"node": "review", "handoff": handoff}
+    assert "fan_out" not in parked_state
+    remove_the_causes_of_the_park(project)
+    capsys.readouterr()
+    resume_run(project)
+    captured = capsys.readouterr()
+    assert list_progress_lines(captured.out) == ALL_REVIEWS_PASS_LINES
+    assert captured.err == ""
+    assert "kept_branches" not in find_event(project, "review#2", "start")
+    state = read_project_state(project)
+    assert "continue" not in state
+    assert "fan_out" not in state

@@ -1,0 +1,71 @@
+start = "acceptance"
+
+[budget]
+time_hard = 3600
+
+[shared.review]
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "none" },
+  { name = "stale", exit = 10, tone = "attention", handoff = "none" },
+  { name = "fail", exit = "catchall", tone = "failure", handoff = "none" },
+]
+
+[nodes.acceptance]
+command = "echo All criteria hold"
+outcomes = [
+  { name = "done", exit = 0, tone = "success", handoff = "stdout" },
+  { name = "error", exit = "catchall", tone = "failure" },
+]
+transitions = { done = "review", error = "END" }
+
+[nodes.review]
+map = ["spec-review", "standards-review", "overengineering-review", "test-review"]
+outcomes = [
+  { name = "stale", any = "stale", tone = "attention" },
+  { name = "broken", any = "FAILURE", tone = "attention" },
+  { name = "pass", all = "pass", tone = "success" },
+  { name = "fail", tone = "failure" },
+]
+transitions = { stale = "ask-human", broken = "ask-human", pass = "pr", fail = "review-loop" }
+
+[nodes.spec-review]
+command = "true"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "stdout" },
+  { name = "stale", exit = 10, tone = "attention", handoff = "none" },
+  { name = "fail", exit = "catchall", tone = "failure", handoff = "none" },
+]
+transitions = { pass = "validate-spec-review", stale = "END", fail = "END" }
+
+[nodes.validate-spec-review]
+command = "true"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
+transitions = { pass = "END", fail = "spec-review" }
+
+[nodes.standards-review]
+use = "review"
+command = "true"
+
+[nodes.overengineering-review]
+use = "review"
+command = "true"
+
+[nodes.test-review]
+use = "review"
+command = "true"
+
+[nodes.ask-human]
+steer = "Remove the cause that the handoff names, then resume."
+
+[nodes.pr]
+command = "true"
+outcomes = [{ name = "done", exit = "catchall" }]
+transitions = { done = "END" }
+
+[nodes.review-loop]
+command = "true"
+outcomes = [{ name = "done", exit = "catchall" }]
+transitions = { done = "END" }

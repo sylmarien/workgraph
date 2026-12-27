@@ -1048,7 +1048,7 @@ def test_a_map_node_run_that_reaches_its_visit_budget_takes_its_budget_transitio
     )
 
 
-def test_resume_reruns_the_entire_fan_out(
+def test_a_resume_after_the_budget_stop_of_a_map_node_run_with_an_outcome_starts_every_branch_at_its_first_node(
     project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     write_workflow(project, "fan_loop", {"nodes.checks.budget.transitions": None})
@@ -1080,6 +1080,7 @@ def test_resume_reruns_the_entire_fan_out(
     ]
     assert captured.err == ""
     assert read_project_state()["visits"] == {"checks": 3, "lint": 3, "typecheck": 3}
+    assert "kept_branches" not in find_event(Path(), "checks#3", "start")
 
 
 def test_map_delivers_its_incoming_handoff_to_fanned_out_nodes(

@@ -119,7 +119,8 @@ The `review` node takes the first of these outcomes whose condition holds:
 - `fail`, in every other case. The run goes to `review-loop`.
 
 `stale` and `broken` park the run at `ask-human`. A `resume` enters `review`
-again and runs the four reviews.
+again. After `broken`, it runs only the failed reviews. After `stale`, it runs
+the four reviews.
 
 The `review-loop` node runs after a `review` that ends with `fail`. It writes
 the output of `git rev-parse HEAD` to the file
@@ -570,8 +571,9 @@ The loader refuses the workflow with one of these messages, each after
 - At the end of each node run with an outcome, workgraph adds its cost to the
   spent cost, runs steps 1 to 4 of the
   [order at the end of a node run](#order-at-the-end-of-a-node-run), stores the
-  agent session, writes the slot, and saves the run state. It checks the budgets
-  after the map node run.
+  agent session, writes the slot, changes the entry of its branch in
+  [`fan_out`](#journal-events), and saves all of them in the run state together.
+  It checks the budgets after the map node run.
 - A `when` in a branch reads `spent_cost` with the cost of every ended node run
   of every branch. It reads `spent_time` as the spent time at the start of the
   map node run plus the time since then.
@@ -580,6 +582,62 @@ The loader refuses the workflow with one of these messages, each after
 - Each branch receives the instruction of the run state and drops it on its
   own, by the rules of [`resume --instruction`](commands.md). The run state
   keeps it until the map node run ends with an outcome.
+
+### A fan-out over several map node runs
+
+A map node run goes on with the fan-out that the run state holds for its map
+node under [`fan_out`](#journal-events). Without one, it starts a new fan-out.
+An interrupt, a SIGKILL of workgraph, or a hard limit kill ends a map node run
+and leaves the fan-out unfinished.
+
+A map node run that ends with an outcome finishes its fan-out, with one
+exception. When the condition of its outcome entry is `any = "FAILURE"` or
+`any = ["FAILURE"]` and its chosen target is a steer node, the run state keeps
+the fan-out. A resume at that park therefore runs only the failed branches.
+After a park through any other outcome entry, the resume runs every branch from
+its first node. The workflow file that the map node run read decides this, so a
+change of the file during the park does not change it.
+
+When a map node run goes on with a fan-out:
+
+- A branch that gave an outcome keeps the outcome and its block. It starts no
+  node run, so it adds no cost and no visit.
+- Every other branch starts at the node where it stopped, with the handoff that
+  this node had received or was about to receive. This applies to a branch that
+  failed, that the interrupt or the kill cut, or that had no time left for its
+  next node. An agent node resumes its [agent session](#agent-sessions).
+- The visit counts keep their values.
+- A slot that a node of another branch writes has the value that it held at the
+  start of the fan-out. Every other slot has its current value.
+- The block of a branch whose node runs only forwarded the handoff of the map
+  node, before and after the stop, is its first line alone.
+- The outcome entries of the map node read the outcomes of all branches, and the
+  handoff of the map node holds the blocks of all branches in `map` order.
+- The `cost` of the map node run is the sum of the costs of the fanned-out node
+  runs that it started.
+- When no branch is left to run, the map node run starts no node run and takes
+  its outcome at once. No node run receives the instruction, and the run drops
+  it when the map node run ends.
+- A new [`resume --instruction`](commands.md) goes to the first node run that
+  starts in each branch that runs, also in a branch that dropped an earlier
+  instruction. This also applies when the target of a budget transition forwards
+  the new instruction to the map node. An instruction that the run state already
+  held goes only to the branches that have not dropped it. A branch that gave an
+  outcome receives none.
+
+The map node run applies the workflow file that it reads to each branch:
+
+| Branch | What the map node run does |
+| --- | --- |
+| It gave an outcome, and its first node is still in `map` | It keeps the outcome and the block |
+| Its first node is no longer in `map` | It drops the entry, and the branch does not run |
+| It gave no outcome, and its first node is still in `map` | It starts the branch at the node of its entry. When the branch no longer holds that node, it starts the branch at its first node with the handoff of the map node |
+| Its first node is new in `map` | It starts the branch at its first node with the handoff of the map node |
+
+The outcome entries of that file read the kept outcomes, and the last entry
+covers an outcome that no condition names. The branches of that file decide
+which slots belong to another branch. `resume` and `status` do not check the
+nodes that `fan_out` names.
 
 ### Loops in a branch
 
@@ -1277,7 +1335,7 @@ so may a fanned-out node and a node that is not fanned out.
   `read` order. workgraph reads them when the node run starts. A slot that no
   node run and no `resume --outcome` has written is omitted.
 - A slot that a node of another branch of the same map node writes has, for a
-  fanned-out node run, the value that it held when the map node run started.
+  fanned-out node run, the value that it held when the fan-out started.
   workgraph omits the slot when it held none. Every other slot has its current
   value, so a node run reads what an earlier node of its own branch wrote.
 - A slot block is the line `Store <slot>:` followed by the slot text on the
@@ -1533,7 +1591,11 @@ The journal `journal.jsonl` of the run record holds the facts that
   node run of an agent node, it also carries `harness`, the harness that node
   run resolves. A fanned-out node run carries both as any other node run does.
   On a node run of a script node, `kind` is `command` and `start` also carries
-  `script`, the absolute path of the resolved script.
+  `script`, the absolute path of the resolved script. The `start` event of a
+  map node run that [goes on with a fan-out](#a-fan-out-over-several-map-node-runs)
+  carries `kept_branches`, an object from the first node of each branch that keeps
+  its outcome to that outcome, in `map` order. It is `{}` when no branch keeps an
+  outcome. The `start` event of a new fan-out carries no `kept_branches`.
 - `stop` carries `spent_time` and `spent_cost`, the spent amounts of the run
   at the stop, on every stop.
 - `stop` carries `message` for the reasons `failure`, `budget`, and
@@ -1585,6 +1647,26 @@ the current value of each variable, `visit_budgets`, the current value of each
 visit budget, and `visits`, the visit count of each node. It holds
 [`continue`](#budget-transitions) while the run follows a budget transition,
 and `reached_budget` after a budget stop until the resume.
+
+The run state holds `fan_out` while a [fan-out](#branches) is unfinished. It is
+an object from the name of a map node to its fan-out:
+
+- `store` is the store at the start of the fan-out.
+- `branches` is an object from the first node of each branch to the entry of the
+  branch.
+- A branch that reached `END` holds `outcome` and `block`, its block of the
+  handoff of the map node.
+- Every other branch holds `node`, the node that it runs next, `handoff`,
+  `[<source>, <text>]` or `null` for the handoff that this node receives, and
+  `dropped_instruction`, whether the branch dropped the instruction of the run
+  state.
+
+The state file holds a new fan-out before its first node run starts. A node run
+that fails or that is cut does not change the entry of its branch. When the run
+follows the transition of an outcome, the run state drops each fan-out that
+neither [`continue`](#budget-transitions) nor
+[a park through `FAILURE`](#a-fan-out-over-several-map-node-runs) keeps. The
+run state drops `fan_out` when no fan-out is left.
 
 When the run state names a steer node, `handoff` holds the handoff of the
 sender, which the run shows as the review material, and `steer` holds
@@ -1664,6 +1746,17 @@ handoff. `node` is the `CONTINUE` node.
   budget stop.
 - The hard limit kills no spawn of that node run.
 - A budget transition keeps the instruction that the run state holds.
+- When the `CONTINUE` node is a map node, the run state keeps its
+  [fan-out](#a-fan-out-over-several-map-node-runs) as long as it keeps
+  `continue`, with the exception of the next item. A transition to `CONTINUE`
+  goes on with this fan-out. Every other transition that drops `continue` also
+  drops the fan-out, including a transition that names the map node.
+- When the budget transition targets the `CONTINUE` node itself, a map node run
+  of that node that ends with an outcome drops the fan-out, also when a park at
+  a steer node keeps `continue`. The one exception is a park through an outcome
+  entry whose condition is `any = "FAILURE"` alone.
+- The `CONTINUE` node and a map node that the budget transition targets can each
+  have an unfinished fan-out. Each one goes on with its own fan-out.
 
 `CONTINUE` is a reserved name. As a target string or as `to` of a transition
 entry, it names the `CONTINUE` node of the run state. The `CONTINUE` node
@@ -1796,15 +1889,18 @@ time_hard = 2700             # hard limit: kill the node run in progress
   outcome, once every branch has ended. The `end` event of the map node run
   carries `failure` with the message of the map node. No condition reads a kill,
   and a kill decides over a failure of another branch. The run takes the
-  `time_hard` budget transition, or gets the budget stop at the map node. Every
-  branch runs again when the run enters the map node.
+  `time_hard` budget transition, or gets the budget stop at the map node. When
+  the [fan-out goes on](#a-fan-out-over-several-map-node-runs), the branches
+  that gave an outcome keep it, and every other branch starts at the node where
+  it stopped.
 - When no time is left, a branch does not start its next node. The journal gets
   no event for that node, the node keeps its agent session and its node run
   count, and the branch counts as killed. While the run state holds `continue`,
   the hard limit kills no node run of a branch and keeps no node from starting.
 - After an interrupt, no branch starts its next node. That node keeps its agent
-  session and its node run count, and `resume` runs every branch again from its
-  first node.
+  session and its node run count, and `resume` goes on with the
+  [fan-out](#a-fan-out-over-several-map-node-runs): the branches that gave an
+  outcome keep it, and every other branch starts at the node where it stopped.
 - Budget stop: the run stops with exit 5 and `stopped = "budget"`, and the run
   state holds `reached_budget`, the name of the reached budget. The run state
   names the node that the resume enters, with the handoff that this node was
@@ -1848,9 +1944,9 @@ cost = 5.0                   # stop at the end of the node run that reaches 5 US
   stores it as `spent_cost`.
 - A fanned-out node run adds its cost to the spent cost when it ends, and the
   end of the map node run adds none. The cost of a map node run is the sum of
-  the costs of its fanned-out node runs. The spent cost keeps the ended node
-  runs after an interrupt, so `resume` then refuses a run whose spent cost is at
-  or past the limit.
+  the costs of the fanned-out node runs that it started. The spent cost keeps
+  the ended node runs after an interrupt, so `resume` then refuses a run whose
+  spent cost is at or past the limit.
 - A Claude node run reports `total_cost_usd`, computed at list API prices.
   API-key users pay that amount; subscription users see an accounting figure.
 - A Codex node run reports an estimate computed from its token usage at
@@ -2018,8 +2114,8 @@ Rules, all validated at load time:
   `feedback`, `any`, or `all`. It declares no agent settings.
 - A map node declares a non-empty `outcomes` list of
   [outcome entries](#outcome-entries-and-tones) with conditions. It declares no
-  `use`, no `store`, no `read`, no `access`, and no agent settings. One fan-out
-  counts as one visit to the map node.
+  `use`, no `store`, no `read`, no `access`, and no agent settings. Each map
+  node run that ends with an outcome counts one visit of the map node.
 - A fanned-out node may declare any outcomes, and the loader accepts an outcome
   that no condition names. It declares no `budget`, and its `transitions`
   follow the rules of [Branches](#branches). It cannot be the start node, a map

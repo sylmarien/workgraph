@@ -1093,6 +1093,19 @@ def test_an_interrupt_during_the_sigint_wait_at_the_hard_limit_cuts_every_fanned
             "spent_time": AtLeastSeconds(0.5),
             "spent_cost": 0,
             "stopped": "interrupted",
+            "fan_out": {
+                "checks": {
+                    "store": {},
+                    "branches": {
+                        node_name: {
+                            "node": node_name,
+                            "handoff": None,
+                            "dropped_instruction": False,
+                        }
+                        for node_name in ("slow", "slower")
+                    },
+                }
+            },
         }
         assert not is_run_lock_held(project)
         for pid_file in pid_files:

@@ -203,6 +203,14 @@ def test_check_nodes_of_run_state_accepts_declared_nodes_and_changes_neither_arg
         "node": "ask-human",
         "steer": {"sender": "note", "handoff": None},
         "continue": {"node": "next", "handoff": None},
+        "fan_out": {
+            "ghost": {
+                "store": {},
+                "branches": {
+                    "ghost": {"node": "ghost", "handoff": None, "dropped_instruction": False}
+                },
+            }
+        },
         "visits": {"ghost": 1},
         "visit_budgets": {"ghost": 2},
         "sessions": {"ghost": "ghost-1"},

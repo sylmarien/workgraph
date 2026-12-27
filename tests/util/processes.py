@@ -41,6 +41,15 @@ def build_journal_wait(pattern: str) -> str:
     )
 
 
+def build_interrupt_once_command(*node_run_names: str) -> str:
+    """Return the command that waits for the end of the node runs, then sends one SIGINT."""
+    waits = "".join(
+        build_journal_wait(f'"end".*"{node_run_name}"') + "; " for node_run_name in node_run_names
+    )
+    script = f"test -f interrupted || {{ {waits}touch interrupted; kill -INT $PPID; sleep 10; }}"
+    return shlex.join(["sh", "-c", script])
+
+
 def write_executable(path: Path, text: str) -> None:
     """Write the text to the path as an executable file."""
     path.write_text(text)
