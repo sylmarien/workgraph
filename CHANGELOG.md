@@ -2,6 +2,51 @@
 
 <!-- version list -->
 
+## v10.0.0 (2026-12-27)
+
+### Bug Fixes
+
+- Delete the wg-eco-opus workflow
+  ([`831d35c`](https://github.com/sylmarien/workgraph/commit/831d35cf98dd87a1e56f37ebc4a10fbb1b01eca7))
+
+- End a run when an interrupt arrives as its spawn threads start
+  ([`333e3ec`](https://github.com/sylmarien/workgraph/commit/333e3ec5d72c0a6c09b6c5838652dcb2b6c2ccdd))
+
+- Ignore each signal after the first interrupt
+  ([`9bc8e80`](https://github.com/sylmarien/workgraph/commit/9bc8e804fce79dc4cc63f075800d5ba2f8d66c4f))
+
+- Pass the effort of a Codex node with --effort
+  ([`cddbe0a`](https://github.com/sylmarien/workgraph/commit/cddbe0a21d00e69efcb902abdde1dc4876eecfd4))
+
+- Refuse a resume when the workflow file lacks a node of the stopped run
+  ([`bfdcf47`](https://github.com/sylmarien/workgraph/commit/bfdcf47f72b4ffaf6bd3f5036fec25ae3d7ac470))
+
+### Features
+
+- Choose the outcome of a map node by its outcome entries
+  ([`1e01a97`](https://github.com/sylmarien/workgraph/commit/1e01a97767509056b2bd60be0d0e1383a3bf167c))
+
+- Give the outcome of an agent node with resume --outcome
+  ([`e2ef47b`](https://github.com/sylmarien/workgraph/commit/e2ef47ba922ed3c5868ee24ca5ff4c92d031f809))
+
+- Let a gate node declare its decisions
+  ([`1d31838`](https://github.com/sylmarien/workgraph/commit/1d31838a86db0658a1062348c81a6c3211b07723))
+
+- Let workflow nodes share settings and slots
+  ([`92f9cbb`](https://github.com/sylmarien/workgraph/commit/92f9cbbc96630dbaac0d260e6401c83469f65488))
+
+- Print the take-over line of a stopped run
+  ([`ddb17ed`](https://github.com/sylmarien/workgraph/commit/ddb17edb067bb33576ce3898a4f4b8ae38ea0de5))
+
+- Start a take-over with resume --interactive
+  ([`d2b5246`](https://github.com/sylmarien/workgraph/commit/d2b5246f3ae0198ccd30431a7cf6cb0a79be9f76))
+
+### Breaking Changes
+
+- Every map node must declare `outcomes`. The loader refuses the key `resolve`. An older build
+  refuses the new workflow files.
+
+
 ## v9.2.0 (2026-12-25)
 
 ### Bug Fixes
