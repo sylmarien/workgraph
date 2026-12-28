@@ -207,9 +207,16 @@
     line then ends on `<name>=<value>` for each value that its transition entry
     changed. The text `<outcome> → <target>` takes the color of the tone of the
     outcome on every node kind. The `<target>` of a fanned-out node run is the
-    next node of its branch, or `END`.
+    next node of its branch, or `END`. The `<message>` of a map node run holds
+    its lines joined with `; `.
   - `<node>: <budget> → <target>` for a `budget` event, then `<name>=<value>`
-    for each value that the event carries
+    for each value that the event carries. For a budget transition in a
+    [branch](workflow-files.md#node-runs-of-a-branch), `<node>` is the name of
+    the node run without `#<n>`, such as `review/spec-review` or
+    `review/spec-review/validate-spec-review`.
+  - `<node>: <budget> reached, <next node> not started` for the `budget` event
+    of a branch that stops, with `<node>` as for a budget transition in a branch.
+    `<next node>` is the node that the branch was about to enter.
   - `<node run>: FALLBACK → fresh spawn  <error>` when a resumed spawn exits
     non-zero
   - `<node run>: OUTCOME REQUEST → same session  <error>` when a node run makes
@@ -566,12 +573,14 @@ The line is colored on a terminal and plain when piped. Exit codes:
   ` (--feedback)` follows each decision with `feedback = true`.
 - `5` — budget stop: a node run ended with the spent time or the spent cost at
   or past a limit, or with the visit count of its node at or past the visit
-  budget, or the hard limit killed it, or
-  [`resume --outcome`](#outcome-of-an-agent-node) found the visit count of the
+  budget, or the hard limit killed it, or a reached budget kept a
+  [branch](workflow-files.md#node-runs-of-a-branch) from starting its next node,
+  or [`resume --outcome`](#outcome-of-an-agent-node) found the visit count of the
   node at or past its visit budget. The output is the progress line
   `<node>: budget` and the stop line, which name the node that the resume
   enters. The error names the node that reached the budget, and the budget, such
-  as `node '<node>': budget.time_soft of <n> s reached`.
+  as `node '<node>': budget.time_soft of <n> s reached`. It has one such line per
+  branch that waits for a visit budget.
 - `130` — interrupted: Ctrl+C, SIGTERM, or SIGHUP during a node run, or
   SIGTERM or SIGHUP during a [take-over](#signals). A run started under
   `nohup` ignores SIGHUP. During a node run, the run kills the process group
@@ -586,8 +595,8 @@ be resumed. What the resume does depends on the stop:
 - After a failure, a budget stop, or an interrupt, the run enters the node of
   the run state. With [`--outcome`](#outcome-of-an-agent-node), the run follows
   the transition of that outcome of the node instead.
-- After an interrupt, a SIGKILL of workgraph, or a hard limit kill during a map
-  node run, the map node goes on with its
+- After an interrupt, a SIGKILL of workgraph, a hard limit kill, or a budget
+  stop during a map node run, the map node goes on with its
   [fan-out](workflow-files.md#a-fan-out-over-several-map-node-runs). Each branch
   that gave an outcome keeps it, and every other branch starts at the node where
   it stopped.
@@ -661,7 +670,11 @@ limit above the spent amount; otherwise `resume` refuses (exit 1) and changes
 nothing. A decision or an outcome whose chosen target is `END` checks no limit.
 After the budget stop of a [visit budget](workflow-files.md#visit-budget), the
 run resumes only when the visit count is below the visit budget, or with an
-outcome whose chosen target is `END`.
+outcome whose chosen target is `END`. `resume` refuses to go on with a
+[fan-out](workflow-files.md#a-fan-out-over-several-map-node-runs) while a
+[branch waits](workflow-files.md#node-runs-of-a-branch) for a visit budget:
+after a budget stop, an interrupt, a kill, or a SIGKILL, and at a decision or an
+outcome whose chosen target is `CONTINUE`.
 
 ## Refusals of a decision
 
@@ -680,8 +693,8 @@ nor the journal.
 
 - `<decisions>` lists the names of the decisions in the order of the outcome
   entries, separated by `, `.
-- The refusals of `--add`, `--sub`, `--set`, `--instruction`, and a reached
-  limit follow these cases.
+- The refusals of `--add`, `--sub`, `--set`, `--instruction`, a reached limit,
+  and a branch that waits follow these cases.
 - At another stop, `resume --decision <name>` prints one line for every name:
   `the run stopped at node '<node>', not at a gate; drop --decision`, or
   `the run is parked at steer node '<node>'; drop --decision`.
@@ -699,7 +712,7 @@ order. One command names a name once.
 | `budget.time_soft`, `budget.time_hard` | a time limit that the workflow declares | a number of seconds or a duration string |
 | `budget.cost` | the cost limit that the workflow declares | a number of USD |
 | `<node>.visits` | the visit count of a node | a whole number |
-| `<node>.budget.visits` | the visit budget of a node that declares one | a whole number |
+| `<node>.budget.visits` | the visit budget of a node that declares one, a fanned-out node included | a whole number |
 | `<name>` | a variable of the workflow | a number or a duration string |
 
 Each amount is finite and at least 0. A `sub` on a visit count stops at 0. A
@@ -724,6 +737,9 @@ declared value, and it drops one that the workflow file does not declare.
 - `the visit count of node '<node>' is at or past its visit budget of <n>; pass --add <node>.budget.visits=<count> or --set <node>.visits=<count> to resume`,
   after the budget stop of that visit budget, except with an outcome whose
   chosen target is `END`
+- The same line for each [branch that waits](workflow-files.md#node-runs-of-a-branch)
+  in the fan-out that the resume goes on with, in `map` order, after the lines of
+  the limits
 - `the run state at <path> predates the current format; start a new run with workgraph run --discard`,
   when the run state holds no `budget`, no `variables`, or no `visit_budgets`,
   or holds `stopped = "escalation"`
@@ -765,6 +781,10 @@ cost. The resume runs these steps:
    - the stop is the budget stop of a
      [visit budget](workflow-files.md#visit-budget), and the visit count of the
      node of that budget is at or past the visit budget after these steps.
+
+   When the chosen target is `CONTINUE` and the `CONTINUE` node is a map node,
+   workgraph also refuses the resume while a
+   [branch of its fan-out waits](workflow-files.md#node-runs-of-a-branch).
 6. workgraph prints `<node>: <outcome>` and writes the `resume`
    [event](workflow-files.md#journal-events).
 7. workgraph writes the handoff to the [slot](workflow-files.md#store) of the
@@ -831,7 +851,7 @@ this order:
 | `resume` would enter a command, map, gate, or steer node | `node '<node>' is a <kind> node; drop --outcome` |
 | The node does not declare the outcome | `node '<node>' declares no outcome '<outcome>'; pass one of <outcomes>` |
 | A refused `--add`, `--sub`, or `--set` | the line of `resume` |
-| A budget of step 5 is reached | one line of `resume` per reached budget |
+| A budget of step 5 is reached, or a branch waits | one line of `resume` per reached budget and per branch that waits |
 | `--instruction`, when the chosen target is `END` | `the <outcome> transition of node '<node>' targets END; drop --instruction` |
 
 - After a park at a steer node, the node of the table is the sender.

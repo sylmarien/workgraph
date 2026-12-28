@@ -206,13 +206,15 @@ class _BranchSummary:
     """What a map node reads of a branch: its outcome, its USD cost, and its handoff block.
 
     The outcome name of a branch that a failed node run ended is FAILURE. was_killed is true when
-    the hard limit killed a node run of the branch.
+    the hard limit killed a node run of the branch, and was_stopped is true when a budget keeps the
+    branch from starting its next node.
     """
 
     outcome_name: str
     was_killed: bool
     cost: float
     handoff_block: str
+    was_stopped: bool = False
 
 
 @dataclass(frozen=True)
@@ -266,10 +268,7 @@ class Park(Exception):
 
 
 class BudgetStop(Exception):
-    """A node run ended at or past a limit, or the hard limit killed it, and no budget transition applies.
-
-    The run stops.
-    """
+    """A reached budget stops the run, and no budget transition applies."""
 
 
 class DecisionError(Exception):
@@ -284,8 +283,19 @@ class _NoOutcomeFailure(NodeFailure):
     """A spawn exited with code 0 and reported no outcome of the node."""
 
 
-class _HardLimitFailure(NodeFailure):
+class _BudgetFailure(NodeFailure):
+    """A reached budget ended the node run without an outcome."""
+
+    def __init__(self, message: str, reached_budget: str, cost: float) -> None:
+        super().__init__(message, cost)
+        self.reached_budget = reached_budget
+
+
+class _HardLimitFailure(_BudgetFailure):
     """The hard limit killed the node run, or a fanned-out node run of the map node run."""
+
+    def __init__(self, message: str, cost: float = 0.0) -> None:
+        super().__init__(message, "budget.time_hard", cost)
 
 
 def run_workflow(
@@ -770,8 +780,9 @@ def resume_run(
     undeclared name, holds an amount that does not fit it, or names a name twice,
     when instruction goes with a decision or an outcome whose transition targets END, or
     when the resume is not a decision or an outcome whose transition targets END and, after
-    the value changes, a spent amount is at or past a current limit or the visit count is at
-    or past the visit budget of the budget stop. resume_run raises
+    the value changes, a spent amount is at or past a current limit, the visit count is at
+    or past the visit budget of the budget stop, or a branch waits in the fan-out that the resume
+    goes on with. resume_run raises
     RecordError for a run state that predates the current format, and
     UserConfigurationError for an invalid configuration file before the lock.
     With sandboxing "podman", a missing podman on PATH raises SandboxingError before the
@@ -838,7 +849,13 @@ def resume_run(
             chosen_target = chosen_entry.target
             _check_instruction(node_label, followed_entry.name, instruction, chosen_target)
         if chosen_target != END:
-            _check_budgets_at_resume(state)
+            # The map node whose fan-out the resume goes on with.
+            continued_map_name = None
+            if followed_entry is None:
+                continued_map_name = resumed_node
+            elif chosen_target == CONTINUE:
+                continued_map_name = state["continue"]["node"]
+            _check_budgets_at_resume(state, workflow["nodes"], continued_map_name)
         user_configuration, skipped_mounts, skipped_variables = _check_start_when_sandboxed(
             state["workflow"], workflow, user_configuration, directory
         )
@@ -1270,10 +1287,13 @@ def _choose_entry_and_apply_value_changes(
     return chosen_entry, _apply_value_changes(state, chosen_entry.value_changes)
 
 
-def _check_budgets_at_resume(state: dict[str, Any]) -> None:
-    """Refuse a resume at a reached limit or at the reached visit budget of its budget stop.
+def _check_budgets_at_resume(
+    state: dict[str, Any], nodes: dict[str, NodeDefinition], continued_map_name: str | None
+) -> None:
+    """Refuse a resume at a reached limit or at a reached visit budget, with one line per budget.
 
-    The refusal holds one line per reached budget.
+    The visit budgets are the one of the budget stop and those that the branches of
+    continued_map_name wait for.
     """
     reached_limits = _list_reached_limits(state)
     refusals = [
@@ -1288,13 +1308,31 @@ def _check_budgets_at_resume(state: dict[str, Any]) -> None:
             f"the run is at or past its cost limit of {state['budget']['cost']:g} USD;"
             " pass --add budget.cost=<usd> to resume"
         )
+    awaited_visit_budgets = {
+        entry.get("awaited_visit_budget")
+        for fan_out in state.get("fan_out", {}).values()
+        for entry in fan_out["branches"].values()
+    }
+    visit_budgets = []
     reached_budget = state.get("reached_budget", "")
     table_name, node_name = split_value_name(reached_budget)
-    if table_name == "visit_budgets" and _is_visit_budget_reached(state, node_name):
+    # Only the branches of continued_map_name report an awaited visit budget.
+    if (
+        table_name == "visit_budgets"
+        and reached_budget not in awaited_visit_budgets
+        and _is_visit_budget_reached(state, node_name)
+    ):
+        visit_budgets.append(reached_budget)
+    if continued_map_name is not None:
+        visit_budgets.extend(
+            _collect_awaited_visit_budgets(state, nodes, continued_map_name).values()
+        )
+    for visit_budget in visit_budgets:
+        budget_node_name = split_value_name(visit_budget)[1]
         refusals.append(
-            f"the visit count of node '{node_name}' is at or past its visit budget of"
-            f" {_read_value(state, reached_budget):g}; pass --add {reached_budget}=<count>"
-            f" or --set {node_name}.visits=<count> to resume"
+            f"the visit count of node '{budget_node_name}' is at or past its visit budget of"
+            f" {_read_value(state, visit_budget):g}; pass --add {visit_budget}=<count>"
+            f" or --set {budget_node_name}.visits=<count> to resume"
         )
     if refusals:
         raise DecisionError("\n".join(refusals))
@@ -1479,9 +1517,9 @@ def _run_nodes(run_context: _RunContext, stop_node: str) -> None:
             node_run_name, result = _run_node_and_add_spent_amounts(
                 run_context, current_node, node_definition, handoff
             )
-        except _HardLimitFailure:
+        except _BudgetFailure as failure:
             target = _take_budget_transition(
-                run_context, current_node, "budget.time_hard", current_node, handoff
+                run_context, current_node, failure.reached_budget, current_node, handoff
             )
         else:
             target, handoff = _end_node_run_and_find_target(
@@ -1509,7 +1547,8 @@ def _follow_transition(
     """Follow the transition of the node's outcome to target and return the node the run enters.
 
     received_handoff is the one the node received, and handoff is the one target receives. A reached
-    budget takes its budget transition, else gives the budget stop.
+    budget takes its budget transition, else gives the budget stop. No limit acts before a target in
+    which every branch left waits.
     """
     workflow, state = run_context.workflow, run_context.state
     if _is_steer_node(workflow, target):
@@ -1518,7 +1557,14 @@ def _follow_transition(
         return target
     # The run state holds continue during the node run of the target of a budget transition.
     ends_budget_target = state.pop("continue", None) is not None
-    reached_budget = None if target == END else _find_reached_budget(state, node_name)
+    if target == END:
+        return target
+    reached_limit = (
+        None
+        if _waits_in_every_branch_left(state, workflow["nodes"], target)
+        else _find_reached_limit(state)
+    )
+    reached_budget = reached_limit or _find_reached_visit_budget(state, node_name)
     if reached_budget is None:
         return target
     if ends_budget_target or _find_budget_transition(workflow, reached_budget) is None:
@@ -1616,14 +1662,17 @@ def _stop_run_on_budget(
     raise error
 
 
-def _find_reached_budget(state: dict[str, Any], node_name: str) -> str | None:
-    """Return the name of the first reached budget, or None.
+def _find_reached_limit(state: dict[str, Any]) -> str | None:
+    """Return the name of the first reached limit, or None.
 
-    The order is the hard limit, the soft limit, the cost limit, and the visit budget of the node.
+    The order is the hard limit, the soft limit, and the cost limit.
     """
     reached_limits = _list_reached_limits(state)
-    if reached_limits:
-        return f"budget.{reached_limits[0]}"
+    return f"budget.{reached_limits[0]}" if reached_limits else None
+
+
+def _find_reached_visit_budget(state: dict[str, Any], node_name: str) -> str | None:
+    """Return the name of the node's visit budget when the node reached it, or None."""
     return f"{node_name}.budget.visits" if _is_visit_budget_reached(state, node_name) else None
 
 
@@ -1642,6 +1691,39 @@ def _is_visit_budget_reached(state: dict[str, Any], node_name: str) -> bool:
     visit_budgets = state["visit_budgets"]
     return (
         node_name in visit_budgets and state["visits"].get(node_name, 0) >= visit_budgets[node_name]
+    )
+
+
+def _collect_awaited_visit_budgets(
+    state: dict[str, Any], nodes: dict[str, NodeDefinition], map_name: str
+) -> dict[str, str]:
+    """Return the awaited visit budget of each branch of the map node that waits, in map order.
+
+    A branch waits while the node of its awaited visit budget is at or past that visit budget. A
+    node that is no map node or has no fan-out in the run state gives no branch.
+    """
+    fan_out = state.get("fan_out", {}).get(map_name)
+    if fan_out is None or "map" not in nodes[map_name]:
+        return {}
+    return {
+        first_node: visit_budget
+        for first_node in nodes[map_name]["map"]
+        if (visit_budget := fan_out["branches"].get(first_node, {}).get("awaited_visit_budget"))
+        and _is_visit_budget_reached(state, split_value_name(visit_budget)[1])
+    }
+
+
+def _waits_in_every_branch_left(
+    state: dict[str, Any], nodes: dict[str, NodeDefinition], map_name: str
+) -> bool:
+    """Return whether a branch of the map node waits and every other branch of it has an outcome."""
+    waiting_branches = _collect_awaited_visit_budgets(state, nodes, map_name)
+    if not waiting_branches:
+        return False
+    branch_entries = state["fan_out"][map_name]["branches"]
+    return all(
+        first_node in waiting_branches or "outcome" in branch_entries.get(first_node, {})
+        for first_node in nodes[map_name]["map"]
     )
 
 
@@ -1686,15 +1768,28 @@ def _take_budget_transition(
     chosen_entry, changed_values = _choose_entry_and_apply_value_changes(state, transition)
     if chosen_entry.target != END:
         state["continue"] = {"node": continue_node, "handoff": continue_handoff}
+    _append_budget_event(run_context, node_name, budget_name, chosen_entry.target, changed_values)
+    return chosen_entry.target
+
+
+def _append_budget_event(
+    run_context: _RunContext,
+    node_name: str,
+    budget_name: str,
+    target: str | None,
+    changed_values: dict[str, float],
+    branch: _Branch | None = None,
+) -> None:
+    """Journal the budget event of the node; the target is None for a branch that stops."""
     _append_journal_event(
         run_context.run_record,
         "budget",
         node=node_name,
         budget=budget_name,
-        target=chosen_entry.target,
+        target=target,
+        **_build_branch_fields(branch),
         **({"changed_values": changed_values} if changed_values else {}),
     )
-    return chosen_entry.target
 
 
 def _keeps_instruction(outcome_entry: OutcomeEntry, target: str) -> bool:
@@ -1710,8 +1805,8 @@ def _run_node_and_add_spent_amounts(
 ) -> tuple[str, _NodeRunResult]:
     """Run the node, add its time and cost to the spent amounts, and return its node run name and result.
 
-    A node run that the hard limit killed raises its _HardLimitFailure when the workflow declares a
-    time_hard budget transition, and gives the budget stop otherwise.
+    A node run that a budget ended raises its _BudgetFailure when the budget is a limit with a
+    budget transition and the run state holds no continue, and gives the budget stop otherwise.
     """
     spent_time = run_context.state["spent_time"]
     node_run_name, resumed_session, delivered_slots = _take_session_and_start_node_run(
@@ -1750,10 +1845,15 @@ def _run_node_and_add_spent_amounts(
             error.cost,
             error.session,
         )
-        if isinstance(error, _HardLimitFailure):
-            if _find_budget_transition(run_context.workflow, "budget.time_hard") is not None:
+        if isinstance(error, _BudgetFailure):
+            takes_budget_transition = (
+                split_value_name(error.reached_budget)[0] == "budget"
+                and "continue" not in run_context.state
+                and _find_budget_transition(run_context.workflow, error.reached_budget) is not None
+            )
+            if takes_budget_transition:
                 raise error
-            _stop_run_on_budget(run_context, node_name, handoff, str(error), "budget.time_hard")
+            _stop_run_on_budget(run_context, node_name, handoff, str(error), error.reached_budget)
         _stop_run(run_context, node_name, handoff, "failure", error)
         raise error from None
     run_context.state["spent_time"] += time.monotonic() - started_monotonic
@@ -2103,20 +2203,32 @@ def _choose_branch_entry(
     """Return the held entry of the branch, else a new entry at its first node with the handoff.
 
     branch_nodes holds the nodes of the branch, the first node first. A held entry that names a node
-    outside them gives a new entry, which keeps the dropped_instruction of the held one.
+    outside them gives a new entry, which keeps the dropped_instruction and the
+    awaited_visit_budget of the held one.
     """
     if held_entry is None:
         return _build_branch_entry(branch_nodes[0], handoff, False)
     if "outcome" in held_entry or held_entry["node"] in branch_nodes:
         return held_entry
-    return _build_branch_entry(branch_nodes[0], handoff, held_entry["dropped_instruction"])
+    return _build_branch_entry(
+        branch_nodes[0],
+        handoff,
+        held_entry["dropped_instruction"],
+        held_entry.get("awaited_visit_budget"),
+    )
 
 
 def _build_branch_entry(
-    node_name: str, handoff: tuple[str, str] | None, dropped_instruction: bool
+    node_name: str,
+    handoff: tuple[str, str] | None,
+    dropped_instruction: bool,
+    awaited_visit_budget: str | None = None,
 ) -> dict[str, Any]:
     """Return the entry of a branch that runs the node next with the handoff."""
-    return {"node": node_name, "handoff": handoff, "dropped_instruction": dropped_instruction}
+    entry = {"node": node_name, "handoff": handoff, "dropped_instruction": dropped_instruction}
+    if awaited_visit_budget is not None:
+        entry["awaited_visit_budget"] = awaited_visit_budget
+    return entry
 
 
 def _collect_delivered_slots(
@@ -2938,17 +3050,24 @@ def _end_fanned_out_node_run(
     node_run_name: str,
     handoff: tuple[str, str] | None,
     result: _NodeRunResult,
-) -> None:
+) -> bool:
     """End a node run of a branch with an outcome and replace the entry of the branch.
 
-    A node without transitions targets END.
+    A node without transitions targets END. A visit budget that is the first reached budget takes its
+    budget transition. The entry names a reached visit budget without budget transition as
+    awaited_visit_budget. It returns whether a reached budget keeps the branch from starting its
+    next node.
     """
     node_name = parse_node_name(node_run_name)
     node_definition = run_context.workflow["nodes"][node_name]
     passed_handoff = _choose_passed_handoff(node_name, handoff, result)
     target = END
     changed_values: dict[str, float] = {}
-    # The state lock makes the changes of the run state and the end event one step.
+    reached_budget: str | None = None
+    budget_target: str | None = None
+    budget_changed_values: dict[str, float] = {}
+    awaited_visit_budget: str | None = None
+    # The state lock makes the changes of the run state and the events one step.
     with _STATE_LOCK:
         run_context.state["spent_cost"] += result.cost
         _count_visit(run_context.state, node_name)
@@ -2959,8 +3078,27 @@ def _end_fanned_out_node_run(
                 branch.compute_spent_time(),
             )
             target = chosen_entry.target
+        if target != END:
+            # The run state holds continue while the map node is the target of a budget transition.
+            if "continue" not in run_context.state:
+                reached_budget = _find_reached_limit(
+                    {**run_context.state, "spent_time": branch.compute_spent_time()}
+                )
+            visit_budget = _find_reached_visit_budget(run_context.state, node_name)
+            if visit_budget is not None:
+                transition = _find_budget_transition(run_context.workflow, visit_budget)
+                if transition is None:
+                    awaited_visit_budget = visit_budget
+                    reached_budget = reached_budget or visit_budget
+                elif reached_budget is None:
+                    reached_budget = visit_budget
+                    budget_entry, budget_changed_values = _choose_entry_and_apply_value_changes(
+                        run_context.state, transition, branch.compute_spent_time()
+                    )
+                    budget_target = budget_entry.target
+        next_target = target if budget_target is None else budget_target
         branch_entries = run_context.state["fan_out"][branch.map_name]["branches"]
-        if target == END:
+        if next_target == END:
             block = f"{branch.first_node}: {result.outcome.name}"
             # A block never holds the handoff that the map node received.
             if passed_handoff is not None and passed_handoff != branch.handoff:
@@ -2969,9 +3107,10 @@ def _end_fanned_out_node_run(
         else:
             dropped_instruction = branch_entries[branch.first_node]["dropped_instruction"]
             branch_entries[branch.first_node] = _build_branch_entry(
-                target,
+                next_target,
                 passed_handoff,
-                dropped_instruction or not _keeps_instruction(result.outcome, target),
+                dropped_instruction or not _keeps_instruction(result.outcome, next_target),
+                awaited_visit_budget,
             )
         # _end_node_run saves the entry, the spent cost, the visit count, and the slot together.
         _end_node_run(
@@ -2986,6 +3125,16 @@ def _end_fanned_out_node_run(
             branch=branch,
             changed_values=changed_values,
         )
+        if reached_budget is not None:
+            _append_budget_event(
+                run_context,
+                node_name,
+                reached_budget,
+                budget_target,
+                budget_changed_values,
+                branch,
+            )
+    return reached_budget is not None and budget_target is None
 
 
 def _run_branch(run_context: _RunContext, branch: _Branch) -> _BranchSummary:
@@ -3034,7 +3183,8 @@ def _run_branch(run_context: _RunContext, branch: _Branch) -> _BranchSummary:
                 f"{branch.first_node}: {FAILURE}\n{error}",
             )
         branch_cost += result.cost
-        _end_fanned_out_node_run(run_context, branch, node_run_name, handoff, result)
+        if _end_fanned_out_node_run(run_context, branch, node_run_name, handoff, result):
+            return _BranchSummary(FAILURE, False, branch_cost, "", was_stopped=True)
     return _build_ended_branch_summary(entry, branch_cost)
 
 
@@ -3077,10 +3227,18 @@ def _run_map(
     handoff: tuple[str, str] | None,
     spent_time: float,
 ) -> _NodeRunResult:
+    """Run the branches of a map node run and return its result.
+
+    A branch that waits starts no node run. It raises _HardLimitFailure after a kill in a branch,
+    else _BudgetFailure when a budget stopped a branch or a branch waits. That failure names the
+    first reached limit, and the visit budgets of the branches that wait when no limit is reached or
+    no fanned-out node run started.
+    """
     map_name = parse_node_name(node_run_name)
     started_monotonic = time.monotonic()
     nodes = run_context.workflow["nodes"]
     fan_out = run_context.state["fan_out"][map_name]
+    waiting_branches = _collect_awaited_visit_budgets(run_context.state, nodes, map_name)
     branches_to_run = [
         _Branch(
             map_name,
@@ -3099,7 +3257,7 @@ def _run_map(
             ),
         )
         for first_node in node_definition["map"]
-        if "outcome" not in fan_out["branches"][first_node]
+        if "outcome" not in fan_out["branches"][first_node] and first_node not in waiting_branches
     ]
     run_summaries = dict(
         zip(
@@ -3108,6 +3266,8 @@ def _run_map(
             strict=True,
         )
     )
+    for first_node in waiting_branches:
+        run_summaries[first_node] = _BranchSummary(FAILURE, False, 0.0, "", was_stopped=True)
     # A branch that does not run adds no cost.
     branch_summaries = [
         run_summaries.get(first_node)
@@ -3118,6 +3278,30 @@ def _run_map(
     if any(summary.was_killed for summary in branch_summaries):
         raise _HardLimitFailure(
             _describe_reached_budget(run_context.state, map_name, "budget.time_hard"),
+            fanned_out_cost,
+        )
+    if any(summary.was_stopped for summary in branch_summaries):
+        reached_limit = None
+        if branches_to_run:
+            end_spent_time = spent_time + time.monotonic() - started_monotonic
+            reached_limit = _find_reached_limit({**run_context.state, "spent_time": end_spent_time})
+        if reached_limit is not None:
+            raise _BudgetFailure(
+                _describe_reached_budget(run_context.state, map_name, reached_limit),
+                reached_limit,
+                fanned_out_cost,
+            )
+        visit_budgets = list(
+            _collect_awaited_visit_budgets(run_context.state, nodes, map_name).values()
+        )
+        raise _BudgetFailure(
+            "\n".join(
+                _describe_reached_budget(
+                    run_context.state, split_value_name(visit_budget)[1], visit_budget
+                )
+                for visit_budget in visit_budgets
+            ),
+            visit_budgets[0],
             fanned_out_cost,
         )
     return _NodeRunResult(

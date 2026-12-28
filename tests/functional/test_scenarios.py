@@ -1,7 +1,7 @@
 """The functional scenarios of the CLI boundary.
 
 Each test runs one scenario of #554, #608, #713, #744, #745, #746, #748, #755, #767, #773, #774,
-#775, or #776 through the `workgraph` executable, one subprocess per CLI call.
+#775, #776, or #777 through the `workgraph` executable, one subprocess per CLI call.
 """
 
 import os
@@ -22,8 +22,10 @@ from tests.util.harness_output import (
     build_copilot_response,
     build_outcome_response,
     build_pi_response,
+    build_response_after_the_budget_event,
     find_flag_value,
     queue_agent_responses,
+    queue_budgeted_review_responses,
     queue_responses,
     read_spawn_argv,
     read_spawn_prompts,
@@ -2962,5 +2964,640 @@ pass → END
             "[workgraph#] <time>  review/spec-review/validate-spec-review#2: pass → END  Ns",
             "[workgraph#] <time>  review#1: pass → END  Ns",
             "[workgraph#] <time>  END · spent Ns",
+        ],
+    )
+
+
+def test_a_visit_budget_transition_ends_the_loop_of_a_branch_and_the_views_show_it(
+    project: Path, home: Path, fake_claude: None
+) -> None:
+    """The third failure of the check takes its budget transition, and `review` gives `fail`."""
+    write_workflow(project, "budgeted_review", {"nodes.review.transitions.fail": "END"})
+    queue_budgeted_review_responses(
+        project, [build_outcome_response("pass")] * 3, [build_outcome_response("pass")]
+    )
+
+    assert_fan_out_call(
+        run_workgraph(project, "run", "budgeted_review", "issue #9"),
+        0,
+        [(1, 8)],
+        [
+            "implement: done",
+            "review/spec-review/validate-spec-review: fail",
+            "review/spec-review/validate-spec-review: fail",
+            "review/spec-review/validate-spec-review: fail",
+            "review/spec-review: pass",
+            "review/spec-review: pass",
+            "review/spec-review: pass",
+            "review/test-review: pass",
+            "review: fail",
+            "END · spent Ns · $28.00",
+        ],
+    )
+    assert_cli_call(run_workgraph(project, "status"), 0, "END · spent Ns · $28.00\n")
+    check_name = "review/spec-review/validate-spec-review"
+    assert_fan_out_call(
+        run_workgraph(project, "show-journal"),
+        0,
+        [(4, 19)],
+        [
+            '<time>  run: budgeted_review "issue #9"',
+            "<time>  implement#1: started",
+            "<time>  implement#1: done → review  Ns  $28.00",
+            "<time>  review#1: started",
+            "<time>  review/spec-review#1: pass → validate-spec-review  Ns  $0.00",
+            "<time>  review/spec-review#1: started",
+            "<time>  review/spec-review#2: pass → validate-spec-review  Ns  $0.00",
+            "<time>  review/spec-review#2: started",
+            "<time>  review/spec-review#3: pass → validate-spec-review  Ns  $0.00",
+            "<time>  review/spec-review#3: started",
+            f"<time>  {check_name}#1: fail → spec-review  Ns",
+            f"<time>  {check_name}#1: started",
+            f"<time>  {check_name}#2: fail → spec-review  Ns",
+            f"<time>  {check_name}#2: started",
+            f"<time>  {check_name}#3: fail → spec-review  Ns",
+            f"<time>  {check_name}#3: started",
+            f"<time>  {check_name}: validate-spec-review.budget.visits → END",
+            "<time>  review/test-review#1: pass → END  Ns  $0.00",
+            "<time>  review/test-review#1: started",
+            "<time>  review#1: fail → END  Ns",
+            "<time>  END · spent Ns · $28.00",
+        ],
+    )
+    fanned_out_rows = order_rows_by_start(
+        project,
+        {
+            "spec-review#1": "· spec-review#1  Ns  $0.00  pass",
+            "spec-review#2": "· spec-review#2  Ns  $0.00  pass",
+            "spec-review#3": "· spec-review#3  Ns  $0.00  pass",
+            "validate-spec-review#1": "✗ validate-spec-review#1  Ns  fail",
+            "validate-spec-review#2": "✗ validate-spec-review#2  Ns  fail",
+            "validate-spec-review#3": "✗ validate-spec-review#3  Ns  fail",
+            "test-review#1": "· test-review#1  Ns  $0.00  pass",
+        },
+    )
+    assert_cli_call(
+        run_workgraph(project, "show-journal", "--graph"),
+        0,
+        f"""\
+· implement#1             Ns  $28.00
+│ done
+✗ review#1                Ns ───────────────────────────────┬ {fanned_out_rows[0]}
+│ fail                                                      ├ {fanned_out_rows[1]}
+│                                                           ├ {fanned_out_rows[2]}
+│                                                           ├ {fanned_out_rows[3]}
+│                                                           ├ {fanned_out_rows[4]}
+│                                                           ├ {fanned_out_rows[5]}
+│                                                           └ {fanned_out_rows[6]}
+┆ validate-spec-review → validate-spec-review.budget.visits
+END
+
+run: budgeted_review "issue #9" · spent Ns · $28.00 · END
+""",
+    )
+    outcome_lines = order_rows_by_start(
+        project,
+        {
+            "spec-review#1": "  review/spec-review#1  pass → validate-spec-review  Ns",
+            "spec-review#2": "  review/spec-review#2  pass → validate-spec-review  Ns",
+            "spec-review#3": "  review/spec-review#3  pass → validate-spec-review  Ns",
+            "validate-spec-review#1": f"  {check_name}#1  fail → spec-review  Ns",
+            "validate-spec-review#2": f"  {check_name}#2  fail → spec-review  Ns",
+            "validate-spec-review#3": f"  {check_name}#3  fail → spec-review  Ns",
+            "test-review#1": "  review/test-review#1  pass → END  Ns",
+        },
+    )
+    run_record = f"{home}/.workgraph/run-records/default/<run id>"
+    joined_outcome_lines = "\n".join(outcome_lines)
+    assert_cli_call(
+        run_workgraph(project, "show-node", "review"),
+        0,
+        f"""\
+review#1
+started  <time>
+ended    <time>  Ns
+cost     $0.00  spent $28.00
+
+── input ──
+issue #9
+
+── stdout ──
+(none: map node)
+
+── stderr ──
+(none: map node)
+
+── outcome ──
+fail → END
+{joined_outcome_lines}
+
+── handoff ──
+spec-review: fail
+false
+exit 1 -> fail
+{run_record}/validate-spec-review#3.stdout
+{run_record}/validate-spec-review#3.stderr
+
+test-review: pass
+
+""",
+    )
+
+
+def test_a_visit_budget_stops_a_branch_and_a_resume_with_an_add_keeps_the_result_of_the_other_branch(
+    project: Path, fake_claude: None
+) -> None:
+    """The check reaches its visit budget, and the resume starts only the branch of the check."""
+    write_workflow(
+        project,
+        "budgeted_review",
+        {
+            "nodes.validate-spec-review.budget.transitions": None,
+            "nodes.validate-spec-review.command": "test -f fixed",
+        },
+    )
+    queue_budgeted_review_responses(
+        project, [build_outcome_response("pass")] * 4, [build_outcome_response("pass")]
+    )
+    stop_message = "node 'validate-spec-review': validate-spec-review.budget.visits of 3 reached"
+
+    assert_fan_out_call(
+        run_workgraph(project, "run", "budgeted_review", "issue #9"),
+        5,
+        [(1, 8)],
+        [
+            "implement: done",
+            "review/spec-review/validate-spec-review: fail",
+            "review/spec-review/validate-spec-review: fail",
+            "review/spec-review/validate-spec-review: fail",
+            "review/spec-review: pass",
+            "review/spec-review: pass",
+            "review/spec-review: pass",
+            "review/test-review: pass",
+            "review: failure",
+            "review: budget",
+            "budget at review · spent Ns · $28.00",
+        ],
+        f"{stop_message}\n",
+    )
+    assert_cli_call(
+        run_workgraph(project, "status"),
+        0,
+        f"""\
+budget at review · spent Ns · $28.00
+{stop_message}
+spent time: N s
+spent cost: 28.00 USD
+cost limit: 30 USD
+visit budget validate-spec-review: 3 of 3
+""",
+    )
+    check_name = "review/spec-review/validate-spec-review"
+    assert_fan_out_call(
+        run_workgraph(project, "show-journal"),
+        0,
+        [(4, 19)],
+        [
+            '<time>  run: budgeted_review "issue #9"',
+            "<time>  implement#1: started",
+            "<time>  implement#1: done → review  Ns  $28.00",
+            "<time>  review#1: started",
+            "<time>  review/spec-review#1: pass → validate-spec-review  Ns  $0.00",
+            "<time>  review/spec-review#1: started",
+            "<time>  review/spec-review#2: pass → validate-spec-review  Ns  $0.00",
+            "<time>  review/spec-review#2: started",
+            "<time>  review/spec-review#3: pass → validate-spec-review  Ns  $0.00",
+            "<time>  review/spec-review#3: started",
+            f"<time>  {check_name}#1: fail → spec-review  Ns",
+            f"<time>  {check_name}#1: started",
+            f"<time>  {check_name}#2: fail → spec-review  Ns",
+            f"<time>  {check_name}#2: started",
+            f"<time>  {check_name}#3: fail → spec-review  Ns",
+            f"<time>  {check_name}#3: started",
+            f"<time>  {check_name}: validate-spec-review.budget.visits reached,"
+            " spec-review not started",
+            "<time>  review/test-review#1: pass → END  Ns  $0.00",
+            "<time>  review/test-review#1: started",
+            f"<time>  review#1: failure: {stop_message}  Ns",
+            "<time>  budget at review · spent Ns · $28.00",
+        ],
+    )
+    fanned_out_rows = order_rows_by_start(
+        project,
+        {
+            "spec-review#1": "· spec-review#1  Ns  $0.00  pass",
+            "spec-review#2": "· spec-review#2  Ns  $0.00  pass",
+            "spec-review#3": "· spec-review#3  Ns  $0.00  pass",
+            "validate-spec-review#1": "✗ validate-spec-review#1  Ns  fail",
+            "validate-spec-review#2": "✗ validate-spec-review#2  Ns  fail",
+            "validate-spec-review#3": "✗ validate-spec-review#3  Ns  fail",
+            "test-review#1": "· test-review#1  Ns  $0.00  pass",
+        },
+    )
+    assert_cli_call(
+        run_workgraph(project, "show-journal", "--graph"),
+        0,
+        f"""\
+· implement#1             Ns  $28.00
+│ done
+✗ review#1                Ns ───────────────────────────────┬ {fanned_out_rows[0]}
+│                                                           ├ {fanned_out_rows[1]}
+│                                                           ├ {fanned_out_rows[2]}
+│                                                           ├ {fanned_out_rows[3]}
+│                                                           ├ {fanned_out_rows[4]}
+│                                                           ├ {fanned_out_rows[5]}
+│                                                           └ {fanned_out_rows[6]}
+┆ validate-spec-review → validate-spec-review.budget.visits
+⚠ budget at review
+
+run: budgeted_review "issue #9" · spent Ns · $28.00 · budget at review
+""",
+    )
+    outcome_lines = order_rows_by_start(
+        project,
+        {
+            "spec-review#1": "  review/spec-review#1  pass → validate-spec-review  Ns",
+            "spec-review#2": "  review/spec-review#2  pass → validate-spec-review  Ns",
+            "spec-review#3": "  review/spec-review#3  pass → validate-spec-review  Ns",
+            "validate-spec-review#1": f"  {check_name}#1  fail → spec-review  Ns",
+            "validate-spec-review#2": f"  {check_name}#2  fail → spec-review  Ns",
+            "validate-spec-review#3": f"  {check_name}#3  fail → spec-review  Ns",
+            "test-review#1": "  review/test-review#1  pass → END  Ns",
+        },
+    )
+    joined_outcome_lines = "\n".join(outcome_lines)
+    assert_cli_call(
+        run_workgraph(project, "show-node", "review"),
+        0,
+        f"""\
+review#1
+started  <time>
+ended    <time>  Ns
+cost     $0.00  spent $28.00
+
+── input ──
+issue #9
+
+── stdout ──
+(none: map node)
+
+── stderr ──
+(none: map node)
+
+── outcome ──
+failure: {stop_message}
+{joined_outcome_lines}
+
+── handoff ──
+(none)
+
+""",
+    )
+    (project / "fixed").touch()
+    assert_cli_call(
+        run_workgraph(project, "resume", "--add", "validate-spec-review.budget.visits=2"),
+        0,
+        """\
+review/spec-review: pass
+review/spec-review/validate-spec-review: pass
+review: pass
+summary: pass
+END · spent Ns · $28.00
+""",
+    )
+
+
+def test_a_cost_limit_stops_a_branch_before_its_check_and_a_resume_with_an_add_starts_only_the_check(
+    project: Path, fake_claude: None
+) -> None:
+    """The cost of `spec-review` reaches the cost limit, so the branch does not start its check."""
+    write_workflow(project, "budgeted_review", {"nodes.validate-spec-review.command": "true"})
+    queue_budgeted_review_responses(
+        project,
+        [build_outcome_response("pass", "Reviewed.", cost=3)],
+        [build_outcome_response("pass")],
+    )
+    stop_message = "node 'review': budget.cost of 30 USD reached"
+
+    assert_fan_out_call(
+        run_workgraph(project, "run", "budgeted_review", "issue #9"),
+        5,
+        [(1, 3)],
+        [
+            "implement: done",
+            "review/spec-review: pass",
+            "review/test-review: pass",
+            "review: failure",
+            "review: budget",
+            "budget at review · spent Ns · $31.00",
+        ],
+        f"{stop_message}\n",
+    )
+    assert_cli_call(
+        run_workgraph(project, "status"),
+        0,
+        f"""\
+budget at review · spent Ns · $31.00
+{stop_message}
+spent time: N s
+spent cost: 31.00 USD
+cost limit: 30 USD
+visit budget validate-spec-review: 0 of 3
+""",
+    )
+    assert_fan_out_call(
+        run_workgraph(project, "show-journal"),
+        0,
+        [(4, 9)],
+        [
+            '<time>  run: budgeted_review "issue #9"',
+            "<time>  implement#1: started",
+            "<time>  implement#1: done → review  Ns  $28.00",
+            "<time>  review#1: started",
+            "<time>  review/spec-review#1: pass → validate-spec-review  Ns  $3.00",
+            "<time>  review/spec-review#1: started",
+            "<time>  review/spec-review: budget.cost reached, validate-spec-review not started",
+            "<time>  review/test-review#1: pass → END  Ns  $0.00",
+            "<time>  review/test-review#1: started",
+            f"<time>  review#1: failure: {stop_message}  Ns",
+            "<time>  budget at review · spent Ns · $31.00",
+        ],
+    )
+    fanned_out_rows = order_rows_by_start(
+        project,
+        {
+            "spec-review#1": "· spec-review#1  Ns  $3.00  pass",
+            "test-review#1": "· test-review#1  Ns  $0.00  pass",
+        },
+    )
+    assert_cli_call(
+        run_workgraph(project, "show-journal", "--graph"),
+        0,
+        f"""\
+· implement#1             Ns  $28.00
+│ done
+✗ review#1                Ns ────────┬ {fanned_out_rows[0]}
+│                                    └ {fanned_out_rows[1]}
+┆ spec-review → budget.cost
+⚠ budget at review
+
+run: budgeted_review "issue #9" · spent Ns · $31.00 · budget at review
+""",
+    )
+    outcome_lines = order_rows_by_start(
+        project,
+        {
+            "spec-review#1": "  review/spec-review#1  pass → validate-spec-review  Ns",
+            "test-review#1": "  review/test-review#1  pass → END  Ns",
+        },
+    )
+    joined_outcome_lines = "\n".join(outcome_lines)
+    assert_cli_call(
+        run_workgraph(project, "show-node", "review"),
+        0,
+        f"""\
+review#1
+started  <time>
+ended    <time>  Ns
+cost     $3.00  spent $31.00
+
+── input ──
+issue #9
+
+── stdout ──
+(none: map node)
+
+── stderr ──
+(none: map node)
+
+── outcome ──
+failure: {stop_message}
+{joined_outcome_lines}
+
+── handoff ──
+(none)
+
+""",
+    )
+    assert_cli_call(
+        run_workgraph(project, "resume", "--add", "budget.cost=10"),
+        0,
+        """\
+review/spec-review/validate-spec-review: pass
+review: pass
+summary: pass
+END · spent Ns · $31.00
+""",
+    )
+    check_start = next(
+        event
+        for event in read_project_journal(project)
+        if event["event"] == "start" and event["node"] == "validate-spec-review#1"
+    )
+    assert check_start["handoff"] == {"source": "spec-review", "text": "Reviewed."}
+
+
+def test_two_branches_stop_at_their_visit_budgets_and_a_resume_needs_a_raise_of_each_one(
+    project: Path, fake_claude: None
+) -> None:
+    """Both branches reach a visit budget, and only a raise of both visit budgets lets them go on."""
+    write_workflow(
+        project,
+        "budgeted_review",
+        {
+            "nodes.validate-spec-review.budget.transitions": None,
+            "nodes.validate-spec-review.command": "test -f fixed",
+            "nodes.test-review": {
+                "agent": "test-review",
+                "outcomes": ["pass", "fail"],
+                "transitions": {"pass": "END", "fail": "test-review"},
+                "budget": {"visits": 2},
+            },
+        },
+    )
+    queue_budgeted_review_responses(
+        project,
+        [build_outcome_response("pass")] * 4,
+        [
+            build_response_after_the_budget_event(
+                "validate-spec-review", build_outcome_response("fail")
+            ),
+            build_outcome_response("fail"),
+            build_outcome_response("pass"),
+        ],
+    )
+    check_line = "node 'validate-spec-review': validate-spec-review.budget.visits of 3 reached"
+    test_review_line = "node 'test-review': test-review.budget.visits of 2 reached"
+
+    assert_fan_out_call(
+        run_workgraph(project, "run", "budgeted_review", "issue #9"),
+        5,
+        [(1, 9)],
+        [
+            "implement: done",
+            "review/spec-review/validate-spec-review: fail",
+            "review/spec-review/validate-spec-review: fail",
+            "review/spec-review/validate-spec-review: fail",
+            "review/spec-review: pass",
+            "review/spec-review: pass",
+            "review/spec-review: pass",
+            "review/test-review: fail",
+            "review/test-review: fail",
+            "review: failure",
+            "review: budget",
+            "budget at review · spent Ns · $28.00",
+        ],
+        f"{check_line}\n{test_review_line}\n",
+    )
+    assert_cli_call(
+        run_workgraph(project, "status"),
+        0,
+        f"""\
+budget at review · spent Ns · $28.00
+{check_line}
+{test_review_line}
+spent time: N s
+spent cost: 28.00 USD
+cost limit: 30 USD
+visit budget validate-spec-review: 3 of 3
+visit budget test-review: 2 of 2
+""",
+    )
+    check_name = "review/spec-review/validate-spec-review"
+    assert_fan_out_call(
+        run_workgraph(project, "show-journal"),
+        0,
+        [(4, 22)],
+        [
+            '<time>  run: budgeted_review "issue #9"',
+            "<time>  implement#1: started",
+            "<time>  implement#1: done → review  Ns  $28.00",
+            "<time>  review#1: started",
+            "<time>  review/spec-review#1: pass → validate-spec-review  Ns  $0.00",
+            "<time>  review/spec-review#1: started",
+            "<time>  review/spec-review#2: pass → validate-spec-review  Ns  $0.00",
+            "<time>  review/spec-review#2: started",
+            "<time>  review/spec-review#3: pass → validate-spec-review  Ns  $0.00",
+            "<time>  review/spec-review#3: started",
+            f"<time>  {check_name}#1: fail → spec-review  Ns",
+            f"<time>  {check_name}#1: started",
+            f"<time>  {check_name}#2: fail → spec-review  Ns",
+            f"<time>  {check_name}#2: started",
+            f"<time>  {check_name}#3: fail → spec-review  Ns",
+            f"<time>  {check_name}#3: started",
+            f"<time>  {check_name}: validate-spec-review.budget.visits reached,"
+            " spec-review not started",
+            "<time>  review/test-review#1: fail → test-review  Ns  $0.00",
+            "<time>  review/test-review#1: started",
+            "<time>  review/test-review#2: fail → test-review  Ns  $0.00",
+            "<time>  review/test-review#2: started",
+            "<time>  review/test-review: test-review.budget.visits reached,"
+            " test-review not started",
+            f"<time>  review#1: failure: {check_line}; {test_review_line}  Ns",
+            "<time>  budget at review · spent Ns · $28.00",
+        ],
+    )
+    fanned_out_rows = order_rows_by_start(
+        project,
+        {
+            "spec-review#1": "· spec-review#1  Ns  $0.00  pass",
+            "spec-review#2": "· spec-review#2  Ns  $0.00  pass",
+            "spec-review#3": "· spec-review#3  Ns  $0.00  pass",
+            "validate-spec-review#1": "✗ validate-spec-review#1  Ns  fail",
+            "validate-spec-review#2": "✗ validate-spec-review#2  Ns  fail",
+            "validate-spec-review#3": "✗ validate-spec-review#3  Ns  fail",
+            "test-review#1": "· test-review#1  Ns  $0.00  fail",
+            "test-review#2": "· test-review#2  Ns  $0.00  fail",
+        },
+    )
+    assert_cli_call(
+        run_workgraph(project, "show-journal", "--graph"),
+        0,
+        f"""\
+· implement#1             Ns  $28.00
+│ done
+✗ review#1                Ns ───────────────────────────────┬ {fanned_out_rows[0]}
+│                                                           ├ {fanned_out_rows[1]}
+│                                                           ├ {fanned_out_rows[2]}
+│                                                           ├ {fanned_out_rows[3]}
+│                                                           ├ {fanned_out_rows[4]}
+│                                                           ├ {fanned_out_rows[5]}
+│                                                           ├ {fanned_out_rows[6]}
+│                                                           └ {fanned_out_rows[7]}
+┆ validate-spec-review → validate-spec-review.budget.visits
+┆ test-review → test-review.budget.visits
+⚠ budget at review
+
+run: budgeted_review "issue #9" · spent Ns · $28.00 · budget at review
+""",
+    )
+    outcome_lines = order_rows_by_start(
+        project,
+        {
+            "spec-review#1": "  review/spec-review#1  pass → validate-spec-review  Ns",
+            "spec-review#2": "  review/spec-review#2  pass → validate-spec-review  Ns",
+            "spec-review#3": "  review/spec-review#3  pass → validate-spec-review  Ns",
+            "validate-spec-review#1": f"  {check_name}#1  fail → spec-review  Ns",
+            "validate-spec-review#2": f"  {check_name}#2  fail → spec-review  Ns",
+            "validate-spec-review#3": f"  {check_name}#3  fail → spec-review  Ns",
+            "test-review#1": "  review/test-review#1  fail → test-review  Ns",
+            "test-review#2": "  review/test-review#2  fail → test-review  Ns",
+        },
+    )
+    joined_outcome_lines = "\n".join(outcome_lines)
+    assert_cli_call(
+        run_workgraph(project, "show-node", "review"),
+        0,
+        f"""\
+review#1
+started  <time>
+ended    <time>  Ns
+cost     $0.00  spent $28.00
+
+── input ──
+issue #9
+
+── stdout ──
+(none: map node)
+
+── stderr ──
+(none: map node)
+
+── outcome ──
+failure: {check_line}; {test_review_line}
+{joined_outcome_lines}
+
+── handoff ──
+(none)
+
+""",
+    )
+    check_refusal = (
+        "the visit count of node 'validate-spec-review' is at or past its visit budget of 3;"
+        " pass --add validate-spec-review.budget.visits=<count>"
+        " or --set validate-spec-review.visits=<count> to resume\n"
+    )
+    test_review_refusal = (
+        "the visit count of node 'test-review' is at or past its visit budget of 2;"
+        " pass --add test-review.budget.visits=<count>"
+        " or --set test-review.visits=<count> to resume\n"
+    )
+    entries_before = read_run_state_and_run_records_bytes(project)
+    assert_cli_call(run_workgraph(project, "resume"), 1, "", check_refusal + test_review_refusal)
+    check_raise = ("--add", "validate-spec-review.budget.visits=2")
+    assert_cli_call(run_workgraph(project, "resume", *check_raise), 1, "", test_review_refusal)
+    assert read_run_state_and_run_records_bytes(project) == entries_before
+    (project / "fixed").touch()
+    assert_fan_out_call(
+        run_workgraph(project, "resume", *check_raise, "--add", "test-review.budget.visits=2"),
+        0,
+        [(0, 3)],
+        [
+            "review/spec-review/validate-spec-review: pass",
+            "review/spec-review: pass",
+            "review/test-review: pass",
+            "review: pass",
+            "summary: pass",
+            "END · spent Ns · $28.00",
         ],
     )

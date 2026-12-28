@@ -5,7 +5,7 @@ import operator
 import os
 import re
 import tomllib
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, NoReturn, NotRequired, Required, TypedDict, cast
@@ -457,11 +457,11 @@ def _validate_branch_values(workflow_name: str, workflow: WorkflowDefinition) ->
 
 def _validate_unchanged_limits(node_prefix: str, node_definition: NodeDefinition) -> None:
     """Refuse a transition entry of the node that changes a limit."""
-    for transition_key, entry_number, transition_entry in _list_transition_entries(node_definition):
+    for full_key, entry_number, transition_entry in _list_transition_entries(node_definition):
         for value_change in transition_entry.value_changes:
             if split_value_name(value_change.name)[0] == "budget":
                 raise WorkflowError(
-                    f"{node_prefix}'transitions.{transition_key}': transition entry"
+                    f"{node_prefix}'{full_key}': transition entry"
                     f" {entry_number}: '{value_change.operation}.{value_change.name}': a"
                     " fanned-out node cannot change a limit"
                 )
@@ -482,6 +482,10 @@ def _list_branch_values(
         for value_change in transition_entry.value_changes
     ]
     read_names = [
+        f"{node_name}.budget.visits"
+        for node_name in branch_nodes
+        if "visits" in nodes[node_name]["budget"]
+    ] + [
         name
         for transition_entry in transition_entries
         for comparison in transition_entry.comparisons
@@ -494,10 +498,15 @@ def _list_branch_values(
 def _list_transition_entries(
     node_definition: NodeDefinition,
 ) -> list[tuple[str, int, TransitionEntry]]:
-    """Return the key, the number, and the transition entry of each entry of the transitions."""
+    """Return the full key, the number, and the transition entry of each entry of the node."""
+    keyed_tables = (
+        ("transitions", node_definition["transitions"]),
+        ("budget.transitions", node_definition["budget"].get("transitions", {})),
+    )
     return [
-        (transition_key, entry_number, transition_entry)
-        for transition_key, transition in node_definition["transitions"].items()
+        (f"{table_key}.{transition_key}", entry_number, transition_entry)
+        for table_key, transitions in keyed_tables
+        for transition_key, transition in transitions.items()
         if isinstance(transition, list)
         for entry_number, transition_entry in enumerate(transition, start=1)
     ]
@@ -1173,7 +1182,12 @@ def _validate_outcome_conditions(workflow_name: str, nodes: dict[str, NodeDefini
 
 def _list_ending_outcomes(node_definition: NodeDefinition) -> list[str]:
     """Return the outcomes of a fanned-out node that can end its branch."""
-    if "transitions" not in node_definition:
+    budget_transitions = node_definition.get("budget", {}).get("transitions", {})
+    ends_at_budget = any(
+        END in _list_transition_targets(cast(str | list[dict[str, str]], transition))
+        for transition in budget_transitions.values()
+    )
+    if "transitions" not in node_definition or ends_at_budget:
         return [entry.name for entry in node_definition["outcomes"]]
     return [
         outcome_name
@@ -1207,17 +1221,23 @@ def _validate_budget_transition(
     fail: Callable[[str], NoReturn],
 ) -> None:
     """Check the transition entries and the targets of one budget transition."""
-    targets = (
-        [(message_prefix, transition)]
-        if isinstance(transition, str)
-        else _check_transition_entries(message_prefix, transition, fail)
-    )
-    for target_prefix, target in targets:
+    for target_prefix, target in _list_prefixed_targets(message_prefix, transition, fail):
         if target == CONTINUE:
             fail(f"{target_prefix}a budget transition cannot target '{target}'")
         if "steer" in nodes.get(target, {}):
             fail(f"{target_prefix}a budget transition cannot target steer node '{target}'")
         _validate_target(target_prefix, target, nodes, fanned_out_by, fail)
+
+
+def _list_prefixed_targets(
+    message_prefix: str,
+    transition: str | list[dict[str, str]],
+    fail: Callable[[str], NoReturn],
+) -> Iterable[tuple[str, str]]:
+    """Return the message prefix and the target of a target string or of each transition entry."""
+    if isinstance(transition, str):
+        return [(message_prefix, transition)]
+    return _check_transition_entries(message_prefix, transition, fail)
 
 
 def _list_transition_targets(transition: str | list[dict[str, str]]) -> list[str]:
@@ -1247,8 +1267,20 @@ def _collect_budget_transition_targets(workflow: dict[str, Any]) -> set[str]:
 def _validate_continue_targets(
     workflow_name: str, workflow: dict[str, Any], fanned_out_by: dict[str, str]
 ) -> None:
-    """Check that only a budget transition can enter a node that names CONTINUE."""
+    """Refuse CONTINUE in a branch, and a node that names it unless only budgets can enter it."""
+
+    def fail(rule: str) -> NoReturn:
+        raise WorkflowError(f"{workflow_name}: {rule}")
+
     nodes = workflow["nodes"]
+    for node_name, node_definition in nodes.items():
+        if node_name not in fanned_out_by:
+            continue
+        for transition_key, transition in node_definition.get("transitions", {}).items():
+            message_prefix = f"node '{node_name}': 'transitions.{transition_key}': "
+            for target_prefix, target in _list_prefixed_targets(message_prefix, transition, fail):
+                if target == CONTINUE:
+                    fail(f"{target_prefix}a fanned-out node cannot transition to '{CONTINUE}'")
     node_targets = {
         node_name: [
             (transition_key, target)
@@ -1274,8 +1306,7 @@ def _validate_continue_targets(
                 raise WorkflowError(
                     f"{prefix}only the target of a budget transition can transition to '{CONTINUE}'"
                 )
-            # A fanned-out node that names CONTINUE fails the check above.
-            if target in continue_nodes and target not in fanned_out_by:
+            if target in continue_nodes:
                 raise WorkflowError(
                     f"{prefix}node '{target}' transitions to '{CONTINUE}', so only a budget"
                     " transition can target it"
@@ -1350,7 +1381,8 @@ def _validate_variables(workflow_name: str, variables: object) -> dict[str, floa
 def _collect_fanned_out(workflow_name: str, nodes: dict[str, NodeDefinition]) -> dict[str, str]:
     """Set the branches of each map node and return the map node of each node of a branch.
 
-    A branch holds the node that `map` lists and every node that its transitions reach.
+    A branch holds the node that `map` lists and every node that transitions and budget
+    transitions reach from there.
     """
     fanned_out_by: dict[str, str] = {}
     for map_node_name, map_node_definition in nodes.items():
@@ -1387,10 +1419,14 @@ def _collect_fanned_out(workflow_name: str, nodes: dict[str, NodeDefinition]) ->
 
 
 def _list_next_nodes(nodes: dict[str, NodeDefinition], node_name: str) -> list[str]:
-    """Return the nodes that the transitions of the node target, in transition order."""
+    """Return the nodes that the transitions and then the budget transition of the node target."""
+    node_definition = nodes[node_name]
     return [
         target
-        for transition in nodes[node_name].get("transitions", {}).values()
+        for transition in (
+            *node_definition.get("transitions", {}).values(),
+            *node_definition.get("budget", {}).get("transitions", {}).values(),
+        )
         for target in _list_transition_targets(cast(str | list[dict[str, str]], transition))
         if target in nodes and target not in _RESERVED_NAMES
     ]
@@ -1584,10 +1620,9 @@ def _validate_node(
     if node_name not in fanned_out_by:
         _validate_transitions(node_definition, outcomes, nodes, fanned_out_by, fail)
         return
-    if "budget" in node_definition:
-        fail("a fanned-out node cannot declare 'budget'")
-    is_first_node = node_name in nodes[fanned_out_by[node_name]]["branches"]
-    # A first node without `transitions` is the only node of its branch.
-    if not is_first_node or "transitions" in node_definition:
-        # Every existing target of a fanned-out node is a node of its branch.
-        _validate_transitions(node_definition, outcomes, nodes, {}, fail)
+    # The only node of a branch may declare no `transitions`.
+    is_only_node = nodes[fanned_out_by[node_name]]["branches"].get(node_name) == [node_name]
+    if is_only_node and "transitions" not in node_definition:
+        outcomes = []
+    # Every existing target of a fanned-out node is a node of its branch.
+    _validate_transitions(node_definition, outcomes, nodes, {}, fail)
