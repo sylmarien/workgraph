@@ -2,6 +2,17 @@
 
 <!-- version list -->
 
+## v10.1.0 (2026-12-28)
+
+### Features
+
+- Go on with the unfinished fan-out of a map node
+  ([`b22fe0f`](https://github.com/sylmarien/workgraph/commit/b22fe0fdb5eafec8bc75885298a3d9fd530774a5))
+
+- Run several nodes one after the other in a branch of a map node
+  ([`5927688`](https://github.com/sylmarien/workgraph/commit/5927688e895f4f1c3be7b0d1e493e37685550ce5))
+
+
 ## v10.0.0 (2026-12-27)
 
 ### Bug Fixes
