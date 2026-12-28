@@ -20,7 +20,7 @@ from tests.util.harness_output import (
     read_agent_prompts,
     read_spawn_argv,
 )
-from tests.util.journal_events import write_previous_run
+from tests.util.journal_events import build_branch_entry, write_previous_run
 from tests.util.paths import FIXTURES_DIR, RUN_STATE_DIR
 from tests.util.processes import (
     build_interrupt_once_command,
@@ -937,11 +937,7 @@ def test_a_map_node_run_that_goes_on_composes_its_outcome_and_its_handoff_from_e
 
 def build_entry_at(node_name: str) -> dict[str, object]:
     """Return the entry of a branch that runs the node next with the handoff of acceptance."""
-    return {
-        "node": node_name,
-        "handoff": ["acceptance", "All criteria hold"],
-        "dropped_instruction": False,
-    }
+    return build_branch_entry(node_name, handoff=["acceptance", "All criteria hold"])
 
 
 def test_a_map_node_run_that_goes_on_without_a_kept_branch_writes_empty_kept_branches(

@@ -345,7 +345,7 @@ _Avoid_: Crash
 Restarting a stopped run at the node where it stopped, from the run's saved state. Resuming a run parked at a gate node delivers a decision to the gate node instead of re-running it. Resuming a run parked at a steer node takes no decision and runs the sender again with the handoff that the sender received. A resume that enters a map node goes on with its fan-out or starts a new one. A resume can give the outcome of the agent node that it would enter, the sender after a park at a steer node; the run then follows the transition of that outcome, and the node does not run again. A decision whose chosen target is `CONTINUE` enters the node that a budget transition routed the run away from. A resume at the target of a budget transition keeps the rules of that node run. A resume changes the limits, the variables, the visit counts, and the visit budgets of the run as its options state. A run at or past a limit resumes only when the resume raises the limit above the spent amount, or when the chosen target of its decision or outcome is `END`. After the budget stop of a visit budget, a run resumes only when each visit count that reached its visit budget is below it, or when the resume gives an outcome whose chosen target is `END`.
 
 **Take-over**:
-Opening the agent session of a stopped run in an interactive harness session that the human drives. The run stays stopped.
+Opening the agent session of an agent node of a stopped run in an interactive harness session that the human drives. The agent node is the node that a resume would enter, or a node where a resume would start a branch. The run stays stopped.
 
 **Hand-back**:
 The resume that follows a take-over.

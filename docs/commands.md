@@ -31,10 +31,11 @@
   [Refusals of a decision](#refusals-of-a-decision)). `--add`, `--sub`, and
   `--set` change the limits, the variables, the
   visit counts, and the visit budgets of the run (see
-  [Resume options](#resume-options)). `--interactive` starts an interactive
-  harness session that opens the agent session of the stopped run, and
-  `--interactive --print-command` prints the shell line that opens it. Both
-  leave the run stopped (see [Take-over](#take-over)).
+  [Resume options](#resume-options)). `--interactive [<node>]` starts an
+  interactive harness session that opens the agent session of the stopped run,
+  and `--interactive [<node>] --print-command` prints the shell line that opens
+  it. `<node>` names the node of that agent session. Both leave the run stopped
+  (see [Take-over](#take-over)).
   `--outcome <outcome>` and `--handoff "<text>"` give the outcome of the agent
   node that the resume would enter, without a node run of that node (see
   [Outcome of an agent node](#outcome-of-an-agent-node)).
@@ -868,10 +869,10 @@ A take-over opens the agent session of a stopped run in an interactive harness
 session that the human drives, and the run stays stopped. Two commands take
 over a run:
 
-- `workgraph resume --interactive` starts the session in the terminal of the
-  human.
-- `workgraph resume --interactive --print-command` prints the shell line that
-  opens the session, and the human runs that line.
+- `workgraph resume --interactive [<node>]` starts the session in the terminal
+  of the human.
+- `workgraph resume --interactive [<node>] --print-command` prints the shell
+  line that opens the session, and the human runs that line.
 
 Neither command writes a journal event or changes the state file, and neither
 checks a budget.
@@ -886,10 +887,25 @@ of `--interactive` and `--print-command`.
 
 ### Node and agent session
 
-The take-over opens the agent session that `resume` would resume, at the node
-that `resume` would enter. After a park at a steer node, that node is the
-sender. [Agent sessions](workflow-files.md#agent-sessions) states which agent
-session `resume` resumes, also for a run that SIGKILL ended.
+The take-over opens the agent session that `resume` would resume for one node.
+Outside a fan-out, that node is the node that `resume` would enter, and after a
+park at a steer node it is the sender. A name is valid outside a fan-out when it
+is the node that `resume` would enter.
+[Agent sessions](workflow-files.md#agent-sessions) states which agent session
+`resume` resumes, also for a run that SIGKILL ended.
+
+At a map node, `resume` can start several branches. The take-over accepts an
+agent node where `resume` would start a branch, when that node has an agent
+session. `--interactive <node>` names the node. The name can be left out when
+one node qualifies.
+
+The take-over does not accept an agent node that `resume` reaches later in a
+branch. When a branch starts with a command node that decides whether a review
+runs, and `resume` runs the whole branch again, the human cannot take over that
+review.
+
+`--instruction` on the hand-back goes to every branch that runs again. To
+address one node only, write the text in its interactive session.
 
 ### Refusals
 
@@ -906,9 +922,20 @@ changes no file. Both check the cases in this order:
 | No state, a malformed run state, a run that reached `END`, a run state that predates the current format, a missing run record, an invalid workflow file, or a node of the run state that the workflow file does not declare | the line of `resume` |
 | The run is parked at a gate node, with or without `--decision` and `--feedback` | `the run is parked at gate '<gate>'; drop --interactive` |
 | `--decision` or `--feedback` that `resume` refuses at another stop | the line of `resume` |
-| `resume` would enter a command, map, gate, or steer node | `node '<node>' is a <kind> node; drop --interactive` |
-| `resume` would enter an agent node that has no agent session | `node '<node>' has no agent session; drop --interactive` |
+| `resume` would enter a map node, `--interactive` has no name, and not exactly one node qualifies | `node '<map node>' is a map node; <next step>` |
+| `--interactive` names the map node that `resume` would enter | `node '<map node>' is a map node; <next step>` |
+| `resume` would enter a command, gate, or steer node, and `--interactive` has no name or names that node | `node '<node>' is a <kind> node; <next step>` |
+| `--interactive` names a command node where `resume` would start a branch | `node '<node>' is a command node; <next step>` |
+| `resume` would enter an agent node that has no agent session, and `--interactive` has no name or names that node | `node '<node>' has no agent session; <next step>` |
+| `--interactive` names an agent node where `resume` would start a branch, and that node has no agent session | `node '<node>' has no agent session; <next step>` |
+| `--interactive` names any other node, a name that the workflow does not declare and the empty text included | `resume would not enter node '<node>'; <next step>` |
 | With sandboxing `"podman"`, the access of the node holds no home mount of its harness | `<workflow>: node '<node>': harness <harness> has no home mount` |
+
+`<next step>` is `pass --interactive with one of <nodes>` when at least one node
+qualifies, else `drop --interactive`. An agent node qualifies when it has an
+agent session and `resume` would enter it, or would start a branch at it.
+`<nodes>` are the names of the nodes that qualify, in `map` order, separated by
+`, `.
 
 ### Printed line
 

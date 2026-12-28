@@ -1,0 +1,50 @@
+start = "review"
+
+[defaults]
+harness = "claude"
+access = []
+
+[defaults.claude]
+model = "opus"
+effort = "high"
+
+[shared.review]
+outcomes = ["pass", "fail", "stale"]
+
+[nodes.review]
+map = ["spec-review", "standards-review", "overengineering-review", "test-review"]
+outcomes = [
+  { name = "stale", any = "stale", tone = "attention" },
+  { name = "broken", any = "FAILURE", tone = "attention" },
+  { name = "pass", all = "pass", tone = "success" },
+  { name = "fail", tone = "failure" },
+]
+transitions = { stale = "ask-human", broken = "ask-human", pass = "END", fail = "END" }
+
+[nodes.spec-review]
+use = "review"
+agent = "spec-review"
+transitions = { pass = "validate-spec-review", fail = "END", stale = "END" }
+
+[nodes.validate-spec-review]
+command = "true"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
+transitions = { pass = "END", fail = "spec-review" }
+
+[nodes.standards-review]
+use = "review"
+agent = "standards-review"
+
+[nodes.overengineering-review]
+use = "review"
+agent = "overengineering-review"
+
+[nodes.test-review]
+use = "review"
+agent = "test-review"
+
+[nodes.ask-human]
+steer = "Remove the cause that the handoff names, then resume."

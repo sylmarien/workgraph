@@ -168,8 +168,12 @@ def _add_resume_parser(subparsers: "argparse._SubParsersAction[argparse.Argument
     )
     resume_parser.add_argument(
         "--interactive",
-        action="store_true",
-        help="Open the agent session of the stopped run in an interactive harness session.",
+        nargs="?",
+        const=True,
+        default=False,
+        metavar="NODE",
+        help="Open the agent session of the stopped run in an interactive harness session."
+        " NODE names an agent node that the resume would enter, or where it would start a branch.",
     )
     resume_parser.add_argument(
         "--print-command",
@@ -333,11 +337,12 @@ def _run(args: argparse.Namespace) -> int:
 
 def _check_interactive_options(args: argparse.Namespace) -> None:
     """Report the first usage error of --interactive, --print-command, or --handoff, with exit 2."""
-    if args.print_command and not args.interactive:
+    # args.interactive is False without --interactive, True without NODE, and else the text of NODE.
+    if args.print_command and args.interactive is False:
         args.report_usage_error("--print-command requires --interactive")
     if args.handoff is not None and args.outcome is None:
         args.report_usage_error("--handoff requires --outcome")
-    if not args.interactive:
+    if args.interactive is False:
         return
     if args.value_changes:
         operation = args.value_changes[0][0]
@@ -352,11 +357,14 @@ def _resume(args: argparse.Namespace) -> int:
     _check_interactive_options(args)
 
     def command_action() -> bool | None:
+        named_node = args.interactive if isinstance(args.interactive, str) else None
         if args.print_command:
-            for line in build_take_over_lines(args.directory, args.decision, args.feedback):
+            for line in build_take_over_lines(
+                args.directory, args.decision, args.feedback, named_node
+            ):
                 print(line)
-        elif args.interactive:
-            return run_take_over(args.directory, args.decision, args.feedback)
+        elif args.interactive is not False:
+            return run_take_over(args.directory, args.decision, args.feedback, named_node)
         else:
             resume_run(
                 args.directory,
