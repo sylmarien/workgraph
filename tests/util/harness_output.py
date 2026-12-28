@@ -1,6 +1,7 @@
 """Builders of the output of a fake harness, and readers of the spawn records."""
 
 import json
+import shlex
 from collections.abc import Iterable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -10,6 +11,7 @@ import pytest
 from rich.text import Text
 
 from tests.util.paths import FIXTURES_DIR
+from tests.util.processes import build_journal_wait
 from tests.util.workflow_files import write_workflow
 from workgraph.harness.harness import AgentInvocation, InteractiveInvocation
 
@@ -58,6 +60,25 @@ def build_outcome_response(
     if session is not None:
         result_event["session_id"] = session
     return json.dumps(result_event)
+
+
+def build_response_after_the_budget_event(
+    node_name: str, response: str, command: str = "true"
+) -> str:
+    """Return the response that ends after the budget event of the node, and after the command."""
+    wait = build_journal_wait(f'"budget".*"{node_name}"')
+    return "\t".join(
+        [f"RUN{shlex.join(['timeout', '10', 'sh', '-c', wait])} && {command}", response]
+    )
+
+
+def queue_budgeted_review_responses(
+    project: Path, spec_review_responses: list[str], test_review_responses: list[str]
+) -> None:
+    """Queue the responses of budgeted_review, in which implement costs 28 USD."""
+    queue_agent_responses(project, "implementer", build_outcome_response("done", cost=28))
+    queue_agent_responses(project, "spec-review", *spec_review_responses)
+    queue_agent_responses(project, "test-review", *test_review_responses)
 
 
 def build_codex_event(

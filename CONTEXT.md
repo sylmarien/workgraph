@@ -342,7 +342,7 @@ A node run ending without an outcome. The failure of a fanned-out node run ends 
 _Avoid_: Crash
 
 **Resume**:
-Restarting a stopped run at the node where it stopped, from the run's saved state. Resuming a run parked at a gate node delivers a decision to the gate node instead of re-running it. Resuming a run parked at a steer node takes no decision and runs the sender again with the handoff that the sender received. A resume that enters a map node goes on with its fan-out or starts a new one. A resume can give the outcome of the agent node that it would enter, the sender after a park at a steer node; the run then follows the transition of that outcome, and the node does not run again. A decision whose chosen target is `CONTINUE` enters the node that a budget transition routed the run away from. A resume at the target of a budget transition keeps the rules of that node run. A resume changes the limits, the variables, the visit counts, and the visit budgets of the run as its options state. A run at or past a limit resumes only when the resume raises the limit above the spent amount, or when the chosen target of its decision or outcome is `END`. After the budget stop of a visit budget, a run resumes only when the visit count is below the visit budget, or when the resume gives an outcome whose chosen target is `END`.
+Restarting a stopped run at the node where it stopped, from the run's saved state. Resuming a run parked at a gate node delivers a decision to the gate node instead of re-running it. Resuming a run parked at a steer node takes no decision and runs the sender again with the handoff that the sender received. A resume that enters a map node goes on with its fan-out or starts a new one. A resume can give the outcome of the agent node that it would enter, the sender after a park at a steer node; the run then follows the transition of that outcome, and the node does not run again. A decision whose chosen target is `CONTINUE` enters the node that a budget transition routed the run away from. A resume at the target of a budget transition keeps the rules of that node run. A resume changes the limits, the variables, the visit counts, and the visit budgets of the run as its options state. A run at or past a limit resumes only when the resume raises the limit above the spent amount, or when the chosen target of its decision or outcome is `END`. After the budget stop of a visit budget, a run resumes only when each visit count that reached its visit budget is below it, or when the resume gives an outcome whose chosen target is `END`.
 
 **Take-over**:
 Opening the agent session of a stopped run in an interactive harness session that the human drives. The run stays stopped.
@@ -377,7 +377,7 @@ The routing from an outcome of a node run to a target node, `END`, or `CONTINUE`
 _Avoid_: Edge (in prose; fine in graph rendering), route
 
 **Budget transition**:
-The routing that a workflow declares for a budget: a target string or a list of transition entries in `[budget.transitions]` or in `[nodes.<node>.budget.transitions]`. Its target is a node or `END`. The run takes it when the budget is reached at the end of a node run, or when the hard limit kills a node run. A resume that gives the outcome of a node whose visit budget is reached takes it too. The transitions of its target may name `CONTINUE`, the node that the run was about to enter or the killed node.
+The routing that a workflow declares for a budget: a target string or a list of transition entries in `[budget.transitions]` or in `[nodes.<node>.budget.transitions]`. Its target is a node or `END`. The run takes it when the budget is reached at the end of a node run, or when the hard limit kills a node run. A resume that gives the outcome of a node whose visit budget is reached takes it too. The transitions of its target may name `CONTINUE`, the node that the run was about to enter or the killed node. The budget transition of a fanned-out node targets `END` or a node of the same branch. When a budget stops a fan-out, `CONTINUE` names the map node.
 _Avoid_: Limit transition, budget route
 
 **Transition entry**:
@@ -412,7 +412,7 @@ The wall-clock bound a workflow declares for a run: a soft limit, a hard limit, 
 _Avoid_: Timeout, deadline, time limit
 
 **Soft limit**:
-The spent time at which a run takes a budget transition, else gets the budget stop, at the end of a node run: the current value of `budget.time_soft` in the run state. The node run in progress finishes.
+The spent time at which a run takes a budget transition, else gets the budget stop, at the end of a node run: the current value of `budget.time_soft` in the run state. Every node run in progress finishes.
 _Avoid_: Warning threshold, grace limit
 
 **Hard limit**:
@@ -424,7 +424,7 @@ The sum of the wall-clock durations of a run's node runs, carried across resumes
 _Avoid_: Elapsed time, runtime, duration
 
 **Cost budget**:
-The USD bound a workflow declares for a run, measured against spent cost. A run takes a budget transition, else gets the budget stop, at the end of a node run that leaves the spent cost at or past its cost limit; the node run in progress finishes.
+The USD bound a workflow declares for a run, measured against spent cost. A run takes a budget transition, else gets the budget stop, at the end of a node run that leaves the spent cost at or past its cost limit; every node run in progress finishes.
 _Avoid_: Usage budget, money budget, spend limit
 
 **Cost limit**:
@@ -436,7 +436,7 @@ The sum of the USD costs the harness reports for a run's agent node runs, carrie
 _Avoid_: Usage, spend, burn
 
 **Budget stop**:
-Stopping a run because it reached a budget and no budget transition applies, or because it reached a budget at the end of the node run of the target of a budget transition, or when a resume gave the outcome of that target. workgraph checks the budgets at the end of a node run and at a hard limit kill, and it checks the visit budget of a node also when a resume gives the outcome of that node.
+Stopping a run because it reached a budget and no budget transition applies, or because it reached a budget at the end of the node run of the target of a budget transition, or when a resume gave the outcome of that target. workgraph checks the budgets at the end of a node run and at a hard limit kill, and it checks the visit budget of a node also when a resume gives the outcome of that node. When a reached budget keeps a branch from starting its next node, the run gets the budget stop at the map node once the other branches have stopped, unless a budget transition applies.
 _Avoid_: Timeout, abort
 
 **Test interface**:

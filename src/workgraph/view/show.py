@@ -470,6 +470,8 @@ class _JournalRenderer:
         self.raw = raw
         self.rendered_event_count = 0
         self.stopped_at_node = ""
+        # The last rendered end event of each node by node name.
+        self.last_end_events: dict[str, Event] = {}
         # The output readers of the node runs in progress, in start order.
         self.output_readers: dict[str, tuple[_LineReader, _LineReader]] = {}
 
@@ -554,12 +556,10 @@ class _JournalRenderer:
                 resumed_suffix = format_resumed_suffix(record, event["node"])
                 event_text = Text(f"{format_display_name(event)}: started{resumed_suffix}", GREY)
             case "end":
+                self.last_end_events[parse_node_name(event["node"])] = event
                 event_text = _render_end_row_text(record, event)
             case "budget":
-                event_text = Text(
-                    f"{event['node']}: {event['budget']} → {event['target']}", "yellow"
-                )
-                event_text.append(_format_changed_values(event.get("changed_values", {})), GREY)
+                event_text = self._render_budget_row_text(event)
             case "fallback" | "outcome_request":
                 event_text = _render_marker_text(
                     event, with_error=True, prefix=f"{event['node']}: "
@@ -588,6 +588,22 @@ class _JournalRenderer:
             case _:
                 raise RecordError(f"unknown event kind: {event['event']}")
         return Text().append(_format_time_column(event["time"]), GREY).append_text(event_text)
+
+    def _render_budget_row_text(self, event: Event) -> Text:
+        """Render a budget event: the target and changed values, or the node that did not start.
+
+        The event of a branch names the node run whose end event precedes it, without its number.
+        """
+        name = event["node"]
+        next_node = None
+        if event.get("map"):
+            end_event = self.last_end_events[name]
+            name = parse_node_name(format_display_name(end_event))
+            next_node = end_event["target"]
+        if event["target"] is None:
+            return Text(f"{name}: {event['budget']} reached, {next_node} not started", "yellow")
+        event_text = Text(f"{name}: {event['budget']} → {event['target']}", "yellow")
+        return event_text.append(_format_changed_values(event.get("changed_values", {})), GREY)
 
 
 def _render_end_row_text(record: RunRecord, event: Event) -> Text:
@@ -829,10 +845,16 @@ def _render_marker_text(marker_event: Event, with_error: bool, prefix: str = "")
 
 
 def _render_end_text(record: RunRecord, node_run_name: str) -> Text:
-    """Render the outcome and target in the color of the tone of the outcome, a failure in red."""
+    """Render the outcome and target in the color of the tone of the outcome, a failure in red.
+
+    The lines of the failure of a map node run join with `; `.
+    """
     end_event = record.end_events[node_run_name]
     if "failure" in end_event:
-        return Text(f"failure: {end_event['failure']}", "red")
+        failure = end_event["failure"]
+        if record.start_events[node_run_name]["kind"] == "map":
+            failure = "; ".join(failure.splitlines())
+        return Text(f"failure: {failure}", "red")
     outcome = str(end_event["outcome"])
     text = f"{outcome} → {end_event['target']}" if end_event["target"] else outcome
     return Text(text, TONE_STYLES[read_tone(end_event)])

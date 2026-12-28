@@ -415,7 +415,9 @@ outcomes = [
   else with the last one. A list of one outcome entry is valid.
 - A branch can give an outcome of one of its nodes when the transition of that
   outcome, or one of its transition entries, targets `END`. It can give every
-  outcome of a first node without `transitions`. It can also give `FAILURE`.
+  outcome of the only node of a branch without `transitions`, and every outcome
+  of a node whose [budget transition](#budget-transitions), or one of its
+  transition entries, targets `END`. It can also give `FAILURE`.
 - Some branch can give each name of a condition. Each branch can give at least
   one name of an `all` condition.
 
@@ -475,7 +477,8 @@ The loader refuses the workflow with one of these messages, each after
 ## Branches
 
 `map` lists the first node of each branch. A branch holds that node and every
-node that the transitions reach from there.
+node that transitions and [budget transitions](#budget-transitions) reach from
+there.
 
 ```toml
 [nodes.review]
@@ -516,10 +519,17 @@ In the example, the branch of `spec-review` holds `spec-review` and
   branch, or `END`.
 - The target `END` ends the branch, and the branch gives the outcome of its
   last node run.
-- The `transitions` of a fanned-out node name every outcome. Only the first
-  node of a branch may have no `transitions`. The branch then holds that node
-  alone, and each of its outcomes ends the branch.
-- A fanned-out node declares no `budget`.
+- The `transitions` of a fanned-out node name every outcome. The only node of a
+  branch may have no `transitions`, and each of its outcomes then ends the
+  branch.
+- A fanned-out node may declare `budget`, with the keys and the shapes of every
+  other node.
+- The budget transition of a fanned-out node targets `END` or a node of the same
+  branch. A node that only a budget transition reaches belongs to the branch,
+  and the rules of a branch apply to it.
+- A budget transition that targets `END` adds every outcome of its node to the
+  outcomes that the branch can give.
+- A fanned-out node cannot transition to `CONTINUE`.
 - A fanned-out node is not the start node, and no transition from outside its
   branch targets it.
 - Nodes of one branch may declare the same [`store`](#store).
@@ -531,12 +541,15 @@ them changes:
   reads it. The rule covers variables, visit counts, and visit budgets.
 - A node run changes the visit count of its node. A transition entry changes
   each value of its [`add`, `sub`, and `set`](#add-sub-and-set). A `when` reads
-  each value that it names, thresholds included.
+  each value that it names, thresholds included. The transition entries of a
+  budget transition follow the same rules.
+- A node with a [visit budget](#visit-budget) reads its visit count and its
+  visit budget.
 - A node that is not fanned out may read and change every one of these values.
   A branch may read a value that no other branch changes, such as
   `review.visits`.
-- A transition of a fanned-out node changes no limit. Its `when` may read a
-  limit.
+- A transition and a budget transition of a fanned-out node change no limit.
+  Their `when` may read a limit.
 
 The loader refuses the workflow with one of these messages, each after
 `<workflow>: `. It reports the first four before the others.
@@ -554,9 +567,14 @@ The loader refuses the workflow with one of these messages, each after
 - `node '<node>': 'store': slot '<slot>' is already declared by node '<other>', and map node '<map>' runs both in parallel`,
   for one slot in two branches of one map node
 - `node '<node>': missing a transition for outcome '<outcome>'`, for a later
-  node of a branch, and for a first node with `transitions`
-- `node '<node>': a fanned-out node cannot declare 'budget'`
-- `node '<node>': 'transitions.<key>': transition entry <n>: '<operation>.<limit>': a fanned-out node cannot change a limit`
+  node of a branch, for a first node with `transitions`, and for a first node
+  without `transitions` in a branch of several nodes
+- `node '<node>': 'transitions.<key>': a fanned-out node cannot transition to 'CONTINUE'`,
+  with `transition entry <n>: ` before the reason for an entry of a list
+- `node '<node>': 'budget.transitions.visits': a budget transition cannot target 'CONTINUE'`,
+  with `transition entry <n>: ` before the reason for an entry of a list
+- `node '<node>': 'transitions.<key>': transition entry <n>: '<operation>.<limit>': a fanned-out node cannot change a limit`,
+  also with `'budget.transitions.visits'` in place of `'transitions.<key>'`
 - `node '<map>': branch '<first node>' changes '<value>', and branch '<first node>' reads or changes it`.
   The line names the branch that changes the value first. When both branches
   change it, the line names them in `map` order.
@@ -570,10 +588,11 @@ The loader refuses the workflow with one of these messages, each after
   passes on.
 - At the end of each node run with an outcome, workgraph adds its cost to the
   spent cost, runs steps 1 to 4 of the
-  [order at the end of a node run](#order-at-the-end-of-a-node-run), stores the
-  agent session, writes the slot, changes the entry of its branch in
+  [order at the end of a node run](#order-at-the-end-of-a-node-run), and, when
+  the chosen target is not `END`, checks the budgets in the branch. It then
+  stores the agent session, writes the slot, changes the entry of its branch in
   [`fan_out`](#journal-events), and saves all of them in the run state together.
-  It checks the budgets after the map node run.
+  It checks the budgets of the map node after the map node run.
 - A `when` in a branch reads `spent_cost` with the cost of every ended node run
   of every branch. It reads `spent_time` as the spent time at the start of the
   map node run plus the time since then.
@@ -583,12 +602,59 @@ The loader refuses the workflow with one of these messages, each after
   own, by the rules of [`resume --instruction`](commands.md). The run state
   keeps it until the map node run ends with an outcome.
 
+The check in a branch reads the spent time and the spent cost of the whole run
+at that moment, and it takes the first reached budget in this order:
+`budget.time_hard`, `budget.time_soft`, `budget.cost`, and the
+[visit budget](#visit-budget) of the node.
+
+- A reached limit stops the branch before its next node. Each other branch
+  finishes its node run in progress. It then ends and keeps its result at the
+  target `END`, and it stops at any other target.
+- A visit budget with a budget transition takes the
+  [budget transition in the branch](#budget-transitions), and the other branches
+  go on.
+- A visit budget without a budget transition stops the branch before its next
+  node, and the other branches go on to their end.
+- A node run that fails ends its branch, and workgraph checks no budget at its
+  end.
+- While the run state holds [`continue`](#budget-transitions), the map node is
+  the target of a budget transition. workgraph then checks no limit in its
+  branches. It still checks the visit budgets of the branch nodes.
+
+A branch waits for a visit budget when its last node run with an outcome reached
+a visit budget without a budget transition, also when a limit was the first
+reached budget of that node run. It waits while the visit count is at or past the
+current visit budget, and it does not wait for a visit budget that the workflow
+file no longer declares. Its entry in [`fan_out`](#journal-events) names the
+visit budget as `awaited_visit_budget`. A branch that waits starts no node run
+and writes no event.
+
+The first row that applies decides the result of the map node run. The check
+reads the spent amounts at the end of the map node run.
+
+| State at the end of the map node run | Result |
+| --- | --- |
+| The hard limit killed a node run of a branch, or left no time to start the next one | The [result of a kill](#time-budget) |
+| Every branch gave an outcome or failed | The map node gives its outcome, and workgraph checks the budgets after it |
+| The map node run started no fanned-out node run, because every branch that is left waits | The [budget stop](#time-budget) of the visit budgets, also at a reached limit |
+| A limit is reached, and the run state holds no `continue` | The limit takes its [budget transition](#budget-transitions), with the map node as the `CONTINUE` node and the handoff that the map node received. Without a budget transition, it gives the budget stop |
+| A limit is reached, and the run state holds `continue` | The budget stop of the limit |
+| No limit is reached | The budget stop of the visit budgets |
+
+In every row but the second, the map node run has no outcome and counts no
+visit, and the run state keeps the fan-out, the instruction, and `continue`.
+When a budget ends the map node run, its `end` event carries `failure` with the
+message of the budget stop, such as `node 'review': budget.cost of 30 USD reached`
+for a limit. Each budget stop is at the map node, with the handoff that the map
+node received.
+
 ### A fan-out over several map node runs
 
 A map node run goes on with the fan-out that the run state holds for its map
 node under [`fan_out`](#journal-events). Without one, it starts a new fan-out.
 An interrupt, a SIGKILL of workgraph, or a hard limit kill ends a map node run
-and leaves the fan-out unfinished.
+and leaves the fan-out unfinished, and so does a reached budget that stops a
+branch.
 
 A map node run that ends with an outcome finishes its fan-out, with one
 exception. When the condition of its outcome entry is `any = "FAILURE"` or
@@ -604,8 +670,10 @@ When a map node run goes on with a fan-out:
   node run, so it adds no cost and no visit.
 - Every other branch starts at the node where it stopped, with the handoff that
   this node had received or was about to receive. This applies to a branch that
-  failed, that the interrupt or the kill cut, or that had no time left for its
-  next node. An agent node resumes its [agent session](#agent-sessions).
+  failed, that the interrupt or the kill cut, that had no time left for its
+  next node, or that a reached budget stopped. An agent node resumes its
+  [agent session](#agent-sessions). A
+  [branch that waits](#node-runs-of-a-branch) starts no node run.
 - The visit counts keep their values.
 - A slot that a node of another branch writes has the value that it held at the
   start of the fan-out. Every other slot has its current value.
@@ -631,7 +699,7 @@ The map node run applies the workflow file that it reads to each branch:
 | --- | --- |
 | It gave an outcome, and its first node is still in `map` | It keeps the outcome and the block |
 | Its first node is no longer in `map` | It drops the entry, and the branch does not run |
-| It gave no outcome, and its first node is still in `map` | It starts the branch at the node of its entry. When the branch no longer holds that node, it starts the branch at its first node with the handoff of the map node |
+| It gave no outcome, and its first node is still in `map` | It starts the branch at the node of its entry. When the branch no longer holds that node, it starts the branch at its first node with the handoff of the map node, and the entry keeps `awaited_visit_budget` |
 | Its first node is new in `map` | It starts the branch at its first node with the handoff of the map node |
 
 The outcome entries of that file read the kept outcomes, and the last entry
@@ -641,10 +709,18 @@ nodes that `fan_out` names.
 
 ### Loops in a branch
 
-The loader accepts a loop without a bound. A condition bounds a loop, such as
-`when = "spec-review.visits < 3"` on the transition that goes back, and so does
-[`time_hard`](#time-budget). A new fan-out keeps the visit counts, so a
-condition on a visit count reads the node runs of every fan-out of the run. A
+The loader accepts a loop without a bound. Each of these bounds a loop:
+
+- a [visit budget](#visit-budget), with a budget transition such as
+  `visits = "END"` or without one,
+- a condition, such as `when = "spec-review.visits < 3"` on the transition that
+  goes back,
+- [`budget.cost`](#cost-budget), which does not stop a loop of command nodes
+  alone, because they cost nothing,
+- a time limit, [`budget.time_soft` or `budget.time_hard`](#time-budget).
+
+A new fan-out keeps the visit counts, so a visit budget and a condition on a
+visit count read the node runs of every fan-out of the run. A
 [`set`](#add-sub-and-set) on a transition of the map node, such as
 `set = { spec-review.visits = 0 }`, resets a visit count.
 
@@ -1512,8 +1588,9 @@ fail = "implement"
 workgraph then saves the run state and enters the node. The conditions and
 step 5 read the spent amounts that include the node run that ended. workgraph
 checks no budget before a node run. A node run of a
-[branch](#node-runs-of-a-branch) runs steps 1 to 4, and workgraph checks the
-budgets after the map node run.
+[branch](#node-runs-of-a-branch) runs steps 1 to 4, then workgraph checks the
+budgets in the branch. It checks the budgets of the map node after the map node
+run.
 
 A gate node run ends when `workgraph resume --decision` delivers the decision.
 That resume runs these steps:
@@ -1605,12 +1682,17 @@ The journal `journal.jsonl` of the run record holds the facts that
 - `stop` carries `sender`, the node whose node run, decision, or
   `resume --outcome` chose the steer node as its target, and `steer`, the text of
   the steer node, for the reason `steer`. Its `node` is the steer node.
-- `budget` records a [budget transition](#budget-transitions). It carries
-  `node`, the node whose node run reached the budget, or whose outcome
+- `budget` records a [budget transition](#budget-transitions), in a
+  [branch](#node-runs-of-a-branch) included, or a branch that a reached budget
+  stops. It carries `node`, the node whose node run reached the budget, or whose outcome
   `resume --outcome` gave, `budget`, the name of the budget, `target`, the target
-  of the chosen transition entry, and
-  `changed_values` when that transition entry changes a value. It prints no
-  progress line.
+  of the chosen transition entry, or `null` for a branch that stops, and
+  `changed_values` when that transition entry changes a value. The `budget` event
+  of a branch also carries `map` and `branch`, and it follows the `end` event of
+  the node run, whose `target` names the node that the branch was about to enter.
+  The event prints no progress line.
+- The `end` event of a map node run that a budget ended carries `failure` with
+  the message of the budget stop, and `"target": null`.
 - `end` carries `tone`, the [tone](#outcome-entries-and-tones) of its
   `outcome`, on every node run that ends with an outcome: agent, command, and
   map node runs, fanned-out node runs included. An `end` that carries `failure`
@@ -1659,7 +1741,9 @@ an object from the name of a map node to its fan-out:
 - Every other branch holds `node`, the node that it runs next, `handoff`,
   `[<source>, <text>]` or `null` for the handoff that this node receives, and
   `dropped_instruction`, whether the branch dropped the instruction of the run
-  state.
+  state. When the last node run of the branch with an outcome reached a visit
+  budget without a budget transition, the entry also holds
+  `awaited_visit_budget`, `<node>.budget.visits`.
 
 The state file holds a new fan-out before its first node run starts. A node run
 that fails or that is cut does not change the entry of its branch. When the run
@@ -1703,8 +1787,10 @@ reject = "summary"
 - A value has the form of the transition of an outcome: a target string, or a
   non-empty list of [transition entries](#transition-entries) with `when`,
   `to`, `add`, `sub`, and `set`. The rules of transition entries apply.
-- A target is `END`, or a node that no map node fans out. A budget transition
-  cannot target `CONTINUE` or a steer node.
+- A target is `END`, or a node that no map node fans out. The budget transition
+  of a fanned-out node targets `END` or a node of the same
+  [branch](#branches). A budget transition cannot target `CONTINUE` or a steer
+  node.
 - [`workgraph viz`](commands.md) draws each budget transition as a dotted
   edge. The edge of a limit starts at a box `budget.<key>`. The edge of a visit
   budget starts at its node, with the label `budget.visits`. The edge of a
@@ -1713,9 +1799,12 @@ reject = "summary"
 
 workgraph takes a budget transition at
 [step 5](#order-at-the-end-of-a-node-run) of the end of a node run. It also takes
-the `time_hard` budget transition when the hard limit kills a node run, and a
-`visits` budget transition at
-[`resume --outcome`](commands.md#outcome-of-an-agent-node). Each time:
+the `time_hard` budget transition when the hard limit kills a node run, a
+`visits` budget transition at the end of a node run in a branch, and a `visits`
+budget transition at [`resume --outcome`](commands.md#outcome-of-an-agent-node).
+At the end of a map node run in which a budget stopped a
+[branch](#node-runs-of-a-branch), it takes the budget transition of a reached
+limit, also when that limit stopped no branch. Each time:
 
 1. It chooses the transition entry of the budget transition, and it applies its
    `add`, `sub`, and `set`.
@@ -1723,7 +1812,20 @@ the `time_hard` budget transition when the hard limit kills a node run, and a
 3. It enters the target of the transition entry, although the budget is still
    reached.
 
-The run state holds `continue`:
+A budget transition in a [branch](#node-runs-of-a-branch) stays in the branch:
+
+- At a target other than `END`, the branch runs that node with the handoff that
+  the next node was about to receive. It is an ordinary node run of the branch:
+  the run state holds no `continue`, the hard limit can kill it, and workgraph
+  checks every budget at its end.
+- At the target `END`, the branch gives the outcome of the node run that ended.
+- The branch keeps the instruction by the same rule as after the transition of
+  the outcome.
+- One save of the run state holds the visit count, the values that both
+  transition entries changed, and the entry of the branch. workgraph then writes
+  the `end` event, whose `target` is the next node, and the `budget` event.
+
+After every other budget transition, the run state holds `continue`:
 `{"node": "<node>", "handoff": [<source>, <text>]}`, with `null` for no
 handoff. `node` is the `CONTINUE` node.
 
@@ -1735,6 +1837,11 @@ handoff. `node` is the `CONTINUE` node.
   `CONTINUE` node resumes the [agent session](#agent-sessions) of the killed
   node run. After the kill of a fanned-out node run, the `CONTINUE` node is the
   map node.
+- When a limit stops a fan-out, the `CONTINUE` node is the map node, and its
+  handoff is the handoff that the map node received.
+- While the run state holds `continue`, workgraph checks no limit in a
+  [branch](#node-runs-of-a-branch). It still checks the visit budgets of the
+  branch nodes.
 - The target of the budget transition receives the same handoff.
 - The run state holds `continue` until the run follows a transition of the node
   run of that target, or of the outcome that `resume --outcome` gives for that
@@ -1742,8 +1849,15 @@ handoff. `node` is the `CONTINUE` node.
   steer node keep `continue`. A failure, a park, and an interrupt of that node
   run keep `continue`, so a resume enters the target under the same rules.
 - At the end of the node run of that target, a reached budget gives the budget
-  stop. At `resume --outcome` for that target, a reached visit budget gives the
-  budget stop.
+  stop, with the exception of the limit of the next item. At `resume --outcome`
+  for that target, a reached visit budget gives the budget stop.
+- The target can choose `CONTINUE` at a reached limit. When the `CONTINUE` node
+  is a map node and every branch that is left
+  [waits](#node-runs-of-a-branch), the limit does not stop the run there: the run
+  enters the map node, and that map node run starts no fanned-out node run. The
+  visit budget of the target still gives the budget stop.
+- After a transition to `CONTINUE`, a branch that waits starts no node run, and
+  the other branches of its fan-out go on.
 - The hard limit kills no spawn of that node run.
 - A budget transition keeps the instruction that the run state holds.
 - When the `CONTINUE` node is a map node, the run state keeps its
@@ -1766,7 +1880,7 @@ that handoff and not the feedback, and `resume --outcome` to `CONTINUE`
 delivers it and not the text of `--handoff`.
 
 - Only a node that a budget transition targets may name `CONTINUE` in its
-  transitions.
+  transitions. A fanned-out node cannot name it.
 - No transition of an outcome and no gate decision may target a node that names
   `CONTINUE`. That node is not the start node.
 
@@ -1790,6 +1904,9 @@ The loader refuses the workflow with one of these messages:
   `<workflow>: node '<node>': 'budget.transitions.visits': a budget transition cannot target steer node '<target>'`
   for a visit budget
 - `<workflow>: node '<node>': 'transitions.<key>': only the target of a budget transition can transition to 'CONTINUE'`
+- `<workflow>: node '<node>': 'transitions.<key>': a fanned-out node cannot transition to 'CONTINUE'`,
+  and `<workflow>: node '<node>': 'transitions.<key>': transition entry <n>: a fanned-out node cannot transition to 'CONTINUE'`
+  for a transition entry of a list
 - `<workflow>: node '<node>': 'transitions.<key>': node '<target>' transitions to 'CONTINUE', so only a budget transition can target it`
 - `<workflow>: start node '<node>' transitions to 'CONTINUE'`
 - `<workflow>: node '<node>': 'CONTINUE' is reserved and cannot name a node`,
@@ -1811,25 +1928,32 @@ pass = [{ to = "acceptance", set = { test.visits = 0 } }]
 fail = "implement"
 ```
 
-- An agent node, a command node, and a map node may declare `budget`. A gate
-  and a fanned-out node cannot.
+- An agent node, a command node, and a map node may declare `budget`, and so
+  may a [fanned-out node](#branches). A gate node cannot.
 - `visits` is an integer of at least 1, not a boolean. `transitions` holds the
   [budget transition](#budget-transitions) `visits`.
 - The name of the visit budget is `<node>.budget.visits`.
   [Conditions](#conditions), [`add`, `sub`, and `set`](#add-sub-and-set), and
   the options of `workgraph resume` accept the name.
-- workgraph checks the visit budget of a node at
-  [step 5](#order-at-the-end-of-a-node-run) of the end of a node run of that
-  node, and at the end of no other node run. A node run that ends at the visit
-  budget reaches it for every outcome, unless its transition entry lowers the
-  visit count, as `set = { test.visits = 0 }` does.
+- workgraph checks the visit budget of a node at the end of a node run of that
+  node, and at the end of no other node run: at
+  [step 5](#order-at-the-end-of-a-node-run), and in a
+  [branch](#node-runs-of-a-branch) for a fanned-out node. A node run that ends at
+  the visit budget reaches it for every outcome, unless its transition entry
+  lowers the visit count, as `set = { test.visits = 0 }` does.
 - [`resume --outcome`](commands.md#outcome-of-an-agent-node) checks the visit
   budget of the node that receives the outcome, unless the chosen target is `END`
   or a steer node.
 - A reached visit budget takes its budget transition, or gives the
-  [budget stop](#time-budget). After the budget stop of a visit budget,
-  `resume` refuses, and records nothing, while the visit count is at or past the
-  visit budget, except a resume with `--outcome` whose chosen target is `END`.
+  [budget stop](#time-budget). In a [branch](#node-runs-of-a-branch), a reached
+  visit budget without a budget transition stops the branch, and the branch
+  waits. After the budget stop of a visit budget, `resume` refuses, and records
+  nothing, while the visit count is at or past the visit budget, except a resume
+  with `--outcome` whose chosen target is `END`.
+- `resume` also refuses, and records nothing, while a branch waits, at every stop
+  where it would go on with the fan-out: a budget stop, an interrupt, a kill, a
+  SIGKILL, and a decision or a `--outcome` whose chosen target is `CONTINUE`. It
+  reads the values after `--add`, `--sub`, `--set`, and the transition entry.
 - `workgraph run` copies the declared visit budgets into the run state.
   `resume` keeps the current value of each one. It adds a declared visit budget
   that the run state lacks at its declared value, and it drops one that the
@@ -1838,7 +1962,6 @@ fail = "implement"
 The loader refuses the workflow with one of these messages:
 
 - `<workflow>: node '<node>': a gate node cannot declare 'budget'`
-- `<workflow>: node '<node>': a fanned-out node cannot declare 'budget'`
 - `<workflow>: node '<node>': 'budget.visits' must be an integer of at least 1`
 - `<workflow>: node '<node>': unknown key 'budget.<key>'`, and
   `unknown key 'budget.transitions.<key>'`
@@ -1871,8 +1994,9 @@ time_hard = 2700             # hard limit: kill the node run in progress
   `spent_time`.
 - Soft limit: at the end of a node run, when the spent time is at or past the
   soft limit, the run takes the `time_soft`
-  [budget transition](#budget-transitions), or gets the budget stop. The node run
-  in progress always finishes.
+  [budget transition](#budget-transitions), or gets the budget stop. Every node
+  run in progress finishes, and each [branch](#node-runs-of-a-branch) passes the
+  limit by one node run at most.
 - Hard limit: when the spent time reaches the hard limit, workgraph sends
   SIGINT to the process group of the node run's spawn and waits up to 5 s for
   the spawn to exit. workgraph then kills the process group and every
@@ -1886,13 +2010,14 @@ time_hard = 2700             # hard limit: kill the node run in progress
   `time_hard` budget transition. Without one, the run gets the budget stop at the
   killed node.
 - A hard limit kill of a fanned-out node run ends the map node run without an
-  outcome, once every branch has ended. The `end` event of the map node run
-  carries `failure` with the message of the map node. No condition reads a kill,
-  and a kill decides over a failure of another branch. The run takes the
-  `time_hard` budget transition, or gets the budget stop at the map node. When
-  the [fan-out goes on](#a-fan-out-over-several-map-node-runs), the branches
-  that gave an outcome keep it, and every other branch starts at the node where
-  it stopped.
+  outcome, once every branch has ended or stopped. The `end` event of the map
+  node run carries `failure` with the message of the map node. No condition reads
+  a kill, and a kill decides over a failure of another branch and over a branch
+  that a budget stopped. The run takes the `time_hard` budget transition, or gets
+  the budget stop at the map node. When the
+  [fan-out goes on](#a-fan-out-over-several-map-node-runs), the branches that
+  gave an outcome keep it, and every other branch starts at the node where it
+  stopped.
 - When no time is left, a branch does not start its next node. The journal gets
   no event for that node, the node keeps its agent session and its node run
   count, and the branch counts as killed. While the run state holds `continue`,
@@ -1904,13 +2029,20 @@ time_hard = 2700             # hard limit: kill the node run in progress
 - Budget stop: the run stops with exit 5 and `stopped = "budget"`, and the run
   state holds `reached_budget`, the name of the reached budget. The run state
   names the node that the resume enters, with the handoff that this node was
-  about to receive: the node that the outcome chose, or the node that the hard
-  limit killed. The message names the node whose node run reached the budget, or
-  whose outcome `resume --outcome` gave, with `<n>` in the `g` format of Python:
+  about to receive: the node that the outcome chose, the node that the hard
+  limit killed, or the map node whose branch a budget stopped. The message names
+  the node whose node run reached the budget, or the node whose outcome
+  `resume --outcome` gave. For a limit that is reached at the end of a map node
+  run in which a budget stopped a branch, it names the map node, also when that
+  limit stopped no branch. `<n>` has the `g` format of Python:
   - `node '<node>': budget.time_hard of <n> s reached`
   - `node '<node>': budget.time_soft of <n> s reached`
   - `node '<node>': budget.cost of <n> USD reached`
   - `node '<node>': <node>.budget.visits of <n> reached`
+
+  The budget stop of the visit budgets at a map node has one line of the last
+  form per [branch that waits](#node-runs-of-a-branch), in `map` order. Each line
+  names the node of the visit budget, and `reached_budget` names the first one.
 - Every failure and budget stop stores its message in the run
   state as `reason`; `workgraph status` prints it.
 - The run state holds the current value of each limit, and `workgraph run`
@@ -1983,9 +2115,9 @@ cost = 5.0                   # stop at the end of the node run that reaches 5 US
 - At the end of a node run, when the spent cost is at or past the limit, the
   run takes the `cost` [budget transition](#budget-transitions), or gets the
   [budget stop](#time-budget), as for a soft time limit.
-  The node run in progress always finishes; there is no mid-node cost check.
-  A map node run can therefore overshoot the limit by the cost of its
-  fanned-out node runs.
+  Every node run in progress finishes; there is no mid-node cost check. Each
+  [branch](#node-runs-of-a-branch) of a map node passes the limit by one node
+  run at most.
 - A node run that never ends has no cost bound: declare `time_hard` with
   `cost`; the hard limit stops such a node run.
 - A [take-over](commands.md#take-over) adds turns to an agent session. On Claude
@@ -2117,11 +2249,11 @@ Rules, all validated at load time:
   `use`, no `store`, no `read`, no `access`, and no agent settings. Each map
   node run that ends with an outcome counts one visit of the map node.
 - A fanned-out node may declare any outcomes, and the loader accepts an outcome
-  that no condition names. It declares no `budget`, and its `transitions`
-  follow the rules of [Branches](#branches). It cannot be the start node, a map
-  node, or a node of two branches. No transition from outside its branch can
-  target it. A failure of its node run ends its branch, and the other branches
-  go on.
+  that no condition names. It may declare `budget`, and its `transitions` and its
+  budget transition follow the rules of [Branches](#branches). It cannot be the
+  start node, a map node, or a node of two branches. No transition from outside
+  its branch can target it. A failure of its node run ends its branch, and the
+  other branches go on.
 - A map node's handoff holds one block per branch, in `map` order, separated by
   one blank line. A block opens with `<first node>: <outcome>`, the outcome of
   the last node run of the branch. The handoff that this node run passes on
@@ -2171,7 +2303,7 @@ Rules, all validated at load time:
   slot, and every `read` entry names a slot that some node declares.
 - Transitions are total: every outcome maps to a target or to a list of
   [transition entries](#transition-entries). A target is a node name, `END`, or
-  [`CONTINUE`](#budget-transitions). Only the first node of a branch may declare
+  [`CONTINUE`](#budget-transitions). Only the only node of a branch may declare
   no `transitions`.
 - `END`, `CONTINUE`, and `FAILURE` are reserved, and none of them names a node
   or an outcome. `END` as a transition target completes the run, or ends the

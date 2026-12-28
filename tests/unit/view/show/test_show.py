@@ -3585,3 +3585,121 @@ test: pass
 """,
         "",
     )
+
+
+def build_check_events(
+    node_run_name: str, offset_seconds: int, outcome: str, tone: str, target: str
+) -> list[dict[str, Any]]:
+    """Build the start and the end, one second later, of a node run of validate-spec-review."""
+    return [
+        build_start_event(node_run_name, offset_seconds, kind="command", **_BRANCH_FIELDS),
+        build_end_event(
+            node_run_name,
+            offset_seconds + 1,
+            outcome=outcome,
+            tone=tone,
+            target=target,
+            cost=0,
+            **_BRANCH_FIELDS,
+        ),
+    ]
+
+
+def build_check_budget_event(
+    offset_seconds: int, target: str | None, **fields: Any
+) -> dict[str, Any]:
+    """Build the budget event of the visit budget of validate-spec-review in its branch."""
+    return build_event(
+        "budget",
+        offset_seconds,
+        node="validate-spec-review",
+        budget="validate-spec-review.budget.visits",
+        target=target,
+        **_BRANCH_FIELDS,
+        **fields,
+    )
+
+
+def build_budgeted_events(*events: dict[str, Any]) -> list[dict[str, Any]]:
+    """Return the journal of a run of budgeted_review that holds the events and ends at END."""
+    return [
+        build_event("run", 0, workflow="budgeted_review", input="issue #5", start="review"),
+        *events,
+        build_event("stop", 3, reason="end", node="review", spent_time=3, spent_cost=0),
+    ]
+
+
+def test_show_journal_names_the_budget_that_stopped_a_branch_and_the_node_that_did_not_start(
+    project: Path,
+) -> None:
+    events = build_budgeted_events(
+        *build_check_events("validate-spec-review#1", 0, "pass", "success", "END"),
+        *build_check_events("validate-spec-review#2", 1, "fail", "failure", "spec-review"),
+        build_check_budget_event(2, None),
+    )
+    write_record(project, events, set())
+    stdout_text, stderr_text = render_view_lines(show_journal(project, False, False), color=True)
+    time_column = "\x1b[38;5;248m2026-08-31T12:00:0{}+02:00  \x1b[0m"
+    check_name = "review/spec-review/validate-spec-review"
+    assert stdout_text == (
+        f'{time_column.format(0)}run: budgeted_review "issue #5"\n'
+        f"{time_column.format(0)}\x1b[38;5;248m{check_name}#1: started\x1b[0m\n"
+        f"{time_column.format(1)}{check_name}#1: \x1b[32mpass → END\x1b[0m"
+        "\x1b[38;5;248m  1s\x1b[0m\n"
+        f"{time_column.format(1)}\x1b[38;5;248m{check_name}#2: started\x1b[0m\n"
+        f"{time_column.format(2)}{check_name}#2: \x1b[31mfail → spec-review\x1b[0m"
+        "\x1b[38;5;248m  1s\x1b[0m\n"
+        f"{time_column.format(2)}\x1b[33m{check_name}: validate-spec-review.budget.visits reached,"
+        " spec-review not started\x1b[0m\n"
+        f"{time_column.format(3)}\x1b[32mEND\x1b[0m\x1b[38;5;248m · spent 3s\x1b[0m\n"
+    )
+    assert stderr_text == ""
+
+
+def test_show_journal_prints_a_budget_transition_of_a_later_node_with_its_branch_and_each_changed_value(
+    project: Path,
+) -> None:
+    events = build_budgeted_events(
+        *build_check_events("validate-spec-review#3", 0, "fail", "failure", "spec-review"),
+        build_check_budget_event(
+            1, "END", changed_values={"validate-spec-review.visits": 0, "budget.cost": 40}
+        ),
+    )
+    write_record(project, events, set())
+    stdout_text, stderr_text = render_view_lines(show_journal(project, False, False), color=True)
+    time_column = "\x1b[38;5;248m2026-08-31T12:00:0{}+02:00  \x1b[0m"
+    check_name = "review/spec-review/validate-spec-review"
+    assert stdout_text == (
+        f'{time_column.format(0)}run: budgeted_review "issue #5"\n'
+        f"{time_column.format(0)}\x1b[38;5;248m{check_name}#3: started\x1b[0m\n"
+        f"{time_column.format(1)}{check_name}#3: \x1b[31mfail → spec-review\x1b[0m"
+        "\x1b[38;5;248m  1s\x1b[0m\n"
+        f"{time_column.format(1)}\x1b[33m{check_name}: validate-spec-review.budget.visits → END\x1b[0m"
+        "\x1b[38;5;248m  validate-spec-review.visits=0  budget.cost=40\x1b[0m\n"
+        f"{time_column.format(3)}\x1b[32mEND\x1b[0m\x1b[38;5;248m · spent 3s\x1b[0m\n"
+    )
+    assert stderr_text == ""
+
+
+def test_show_journal_joins_the_failure_lines_of_a_map_node_run_with_semicolons(
+    project: Path,
+) -> None:
+    failure = (
+        "node 'validate-spec-review': validate-spec-review.budget.visits of 3 reached\n"
+        "node 'test-review': test-review.budget.visits of 2 reached"
+    )
+    events = build_budgeted_events(
+        build_start_event("review#1", 0, kind="map"),
+        build_end_event("review#1", 1, failure=failure, cost=0),
+    )
+    write_record(project, events, {"review"})
+    stdout_text, stderr_text = render_view_lines(show_journal(project, False, False))
+    assert stdout_text == (
+        '2026-08-31T12:00:00+02:00  run: budgeted_review "issue #5"\n'
+        "2026-08-31T12:00:00+02:00  review#1: started\n"
+        "2026-08-31T12:00:01+02:00  review#1: failure:"
+        " node 'validate-spec-review': validate-spec-review.budget.visits of 3 reached;"
+        " node 'test-review': test-review.budget.visits of 2 reached  1s\n"
+        "2026-08-31T12:00:03+02:00  END · spent 3s\n"
+    )
+    assert stderr_text == ""

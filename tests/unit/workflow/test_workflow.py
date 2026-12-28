@@ -720,6 +720,75 @@ def test_a_map_node_loads_the_nodes_of_each_branch_by_first_node(project: Path) 
     }
 
 
+def test_a_workflow_with_a_visit_budget_on_a_fanned_out_node_loads(project: Path) -> None:
+    write_workflow(project, "budgeted_review")
+    nodes = load_workflow("budgeted_review", Path())["nodes"]
+    assert nodes["review"]["branches"] == {
+        "spec-review": ["spec-review", "validate-spec-review"],
+        "test-review": ["test-review"],
+    }
+    assert nodes["validate-spec-review"]["budget"] == {
+        "visits": 3,
+        "transitions": {"visits": "END"},
+    }
+
+
+@pytest.mark.parametrize(
+    "budget_transition",
+    [
+        pytest.param("END", id="target"),
+        pytest.param(
+            [{"when": "spent_cost < 1", "to": "spec-review"}, {"to": "END"}], id="list-entry"
+        ),
+    ],
+)
+def test_a_condition_names_an_outcome_that_only_a_budget_transition_to_end_gives_the_branch(
+    project: Path, budget_transition: object
+) -> None:
+    write_workflow(
+        project,
+        "budgeted_review",
+        {
+            "nodes.validate-spec-review.budget.transitions.visits": budget_transition,
+            "nodes.spec-review.outcomes": ["pass", "reject"],
+            "nodes.spec-review.transitions": {"pass": "validate-spec-review", "reject": "END"},
+            "nodes.test-review.outcomes": ["pass", "reject"],
+            "nodes.review.outcomes": [
+                {"name": "refused", "any": "fail"},
+                {"name": "pass", "all": "pass"},
+                {"name": "other"},
+            ],
+            "nodes.review.transitions": {"refused": "END", "pass": "summary", "other": "END"},
+        },
+    )
+    outcome_entries = load_workflow("budgeted_review", Path())["nodes"]["review"]["outcomes"]
+    assert [entry.name for entry in outcome_entries] == ["refused", "pass", "other"]
+
+
+def test_a_node_that_only_a_budget_transition_reaches_belongs_to_the_branch(project: Path) -> None:
+    write_workflow(
+        project,
+        "budgeted_review",
+        {
+            "nodes.validate-spec-review.budget.transitions.visits": "summary",
+            "nodes.review.transitions.pass": "END",
+        },
+    )
+    assert load_workflow("budgeted_review", Path())["nodes"]["review"]["branches"] == {
+        "spec-review": ["spec-review", "validate-spec-review", "summary"],
+        "test-review": ["test-review"],
+    }
+
+
+def test_a_branch_of_one_node_with_a_visit_budget_and_without_transitions_loads(
+    project: Path,
+) -> None:
+    write_workflow(project, "budget_on_fanned_out_node")
+    nodes = load_workflow("budget_on_fanned_out_node", Path())["nodes"]
+    assert nodes["checks"]["branches"] == {"lint": ["lint"], "typecheck": ["typecheck"]}
+    assert nodes["lint"]["budget"] == {"visits": 2}
+
+
 GATED_MERMAID = """\
 flowchart TD
     check([check])
@@ -2621,26 +2690,151 @@ INVALID_WORKFLOWS = [
             (
                 "fanned-out-node-that-targets-continue",
                 {"nodes.spec-review.transitions.fail": "CONTINUE"},
-                "node 'spec-review': 'transitions.fail': only the target of a budget transition"
-                " can transition to 'CONTINUE'",
+                "node 'spec-review': 'transitions.fail': a fanned-out node cannot transition"
+                " to 'CONTINUE'",
             ),
             (
                 "later-node-of-a-branch-that-targets-continue",
                 {"nodes.validate-spec-review.transitions.fail": "CONTINUE"},
-                "node 'validate-spec-review': 'transitions.fail': only the target of a budget"
-                " transition can transition to 'CONTINUE'",
+                "node 'validate-spec-review': 'transitions.fail': a fanned-out node cannot"
+                " transition to 'CONTINUE'",
             ),
             (
-                "budget-on-a-later-node-of-a-branch",
+                "fanned-out-transition-entry-that-targets-continue",
                 {
-                    "nodes.validate-spec-review": {
-                        "command": "true",
-                        "outcomes": PASS_AND_FAIL_OUTCOME_ENTRIES,
-                        "transitions": {"pass": "END", "fail": "spec-review"},
-                        "budget": {"visits": 2},
-                    }
+                    "nodes.spec-review.transitions.fail": [
+                        {"when": "spent_cost < 1", "to": "CONTINUE"},
+                        {"to": "END"},
+                    ]
                 },
-                "node 'validate-spec-review': a fanned-out node cannot declare 'budget'",
+                "node 'spec-review': 'transitions.fail': transition entry 1: a fanned-out node"
+                " cannot transition to 'CONTINUE'",
+            ),
+        )
+    ),
+    *(
+        pytest.param("budgeted_review", overrides, message, id=case_id)
+        for case_id, overrides, message in (
+            (
+                "budget-transition-of-a-fanned-out-node-that-targets-continue",
+                {"nodes.validate-spec-review.budget.transitions.visits": "CONTINUE"},
+                "node 'validate-spec-review': 'budget.transitions.visits': a budget transition"
+                " cannot target 'CONTINUE'",
+            ),
+            (
+                "budget-transition-entry-of-a-fanned-out-node-that-targets-continue",
+                {
+                    "nodes.validate-spec-review.budget.transitions.visits": [
+                        {"when": "spent_cost < 1", "to": "END"},
+                        {"to": "CONTINUE"},
+                    ]
+                },
+                "node 'validate-spec-review': 'budget.transitions.visits': transition entry 2:"
+                " a budget transition cannot target 'CONTINUE'",
+            ),
+            (
+                "transition-from-outside-to-a-node-that-a-budget-transition-of-a-branch-reaches",
+                {"nodes.validate-spec-review.budget.transitions.visits": "summary"},
+                "node 'review': transition target 'summary' is fanned out by map node 'review'",
+            ),
+            (
+                "first-node-without-transitions-whose-budget-transition-targets-another-node",
+                {
+                    "nodes.review.transitions.pass": "END",
+                    "nodes.test-review": {
+                        "agent": "test-review",
+                        "outcomes": ["pass", "fail"],
+                        "budget": {"visits": 2, "transitions": {"visits": "summary"}},
+                    },
+                },
+                "node 'test-review': missing a transition for outcome 'pass'",
+            ),
+            (
+                "any-of-an-outcome-that-only-a-budget-transition-without-end-gives",
+                {
+                    "nodes.validate-spec-review.budget.transitions.visits": "spec-review",
+                    "nodes.spec-review.outcomes": ["pass", "reject"],
+                    "nodes.spec-review.transitions": {
+                        "pass": "validate-spec-review",
+                        "reject": "END",
+                    },
+                    "nodes.test-review.outcomes": ["pass", "reject"],
+                    "nodes.review.outcomes": [
+                        {"name": "refused", "any": "fail"},
+                        {"name": "other"},
+                    ],
+                    "nodes.review.transitions": {"refused": "END", "other": "END"},
+                },
+                "node 'review': 'outcomes': outcome entry 1: 'any': no branch gives the outcome"
+                " 'fail'",
+            ),
+            (
+                "budget-transition-that-reaches-a-gate-node",
+                {
+                    "nodes.validate-spec-review.budget.transitions.visits": "summary",
+                    "nodes.review.transitions.pass": "END",
+                    "nodes.summary": {
+                        "gate": "Ship it?",
+                        "transitions": {"accept": "END", "reject": "spec-review"},
+                    },
+                },
+                "node 'review': fanned-out node 'summary' is a gate node",
+            ),
+            (
+                "budget-transition-that-reaches-a-steer-node",
+                {
+                    "nodes.validate-spec-review.budget.transitions.visits": "summary",
+                    "nodes.review.transitions.pass": "END",
+                    "nodes.summary": {"steer": "Fix it, then resume."},
+                },
+                "node 'review': fanned-out node 'summary' is a steer node",
+            ),
+            (
+                "budget-transition-that-reaches-a-map-node",
+                {
+                    "nodes.validate-spec-review.budget.transitions.visits": "summary",
+                    "nodes.review.transitions.pass": "END",
+                    "nodes.summary": {
+                        "map": ["test-review"],
+                        "outcomes": MAP_PASS_AND_FAIL_OUTCOME_ENTRIES,
+                        "transitions": {"pass": "END", "fail": "END"},
+                    },
+                },
+                "node 'review': fanned-out node 'summary' is a map node",
+            ),
+            (
+                "budget-transition-that-reaches-a-node-of-a-second-branch",
+                {"nodes.validate-spec-review.budget.transitions.visits": "test-review"},
+                "node 'review': fanned-out node 'test-review' is in the branches 'spec-review'"
+                " and 'test-review'",
+            ),
+            (
+                "budget-transition-that-reaches-a-node-of-a-branch-of-a-second-map-node",
+                {
+                    "nodes.validate-spec-review.budget.transitions.visits": "summary",
+                    "nodes.review.map": ["spec-review"],
+                    "nodes.review.transitions.pass": "END",
+                    "nodes.test-review": {
+                        "map": ["summary"],
+                        "outcomes": MAP_PASS_AND_FAIL_OUTCOME_ENTRIES,
+                        "transitions": {"pass": "END", "fail": "END"},
+                    },
+                },
+                "node 'test-review': fanned-out node 'summary' is already fanned out by map node"
+                " 'review'",
+            ),
+            *(
+                (
+                    f"{operation}-of-a-limit-in-the-budget-transition-of-a-fanned-out-node",
+                    {
+                        "nodes.validate-spec-review.budget.transitions.visits": [
+                            {"to": "END", operation: {"budget": {"cost": 1}}}
+                        ]
+                    },
+                    "node 'validate-spec-review': 'budget.transitions.visits': transition entry"
+                    f" 1: '{operation}.budget.cost': a fanned-out node cannot change a limit",
+                )
+                for operation in ("add", "sub", "set")
             ),
         )
     ),
@@ -3420,12 +3614,6 @@ INVALID_WORKFLOWS = [
         },
         "node 'approve': a gate node cannot declare 'budget'",
         id="budget-on-a-gate",
-    ),
-    pytest.param(
-        "budget_on_fanned_out_node",
-        None,
-        "node 'lint': a fanned-out node cannot declare 'budget'",
-        id="budget-on-a-fanned-out-node",
     ),
     pytest.param(
         "spin",
@@ -4322,6 +4510,69 @@ INVALID_WORKFLOWS = [
                 },
                 "node 'checks': branch 'lint' changes 'check.budget.visits', and branch"
                 " 'typecheck' reads or changes it",
+            ),
+            (
+                "budget-transitions-of-two-branches-change-one-variable",
+                {
+                    "variables": {"rounds": 0, "max_retries": 2, "skips": 0},
+                    "nodes.lint": {
+                        "command": "true",
+                        "outcomes": PASS_AND_FAIL_OUTCOME_ENTRIES,
+                        "transitions": {"pass": "END", "fail": "fix"},
+                        "budget": {
+                            "visits": 2,
+                            "transitions": {"visits": [{"to": "END", "add": {"skips": 1}}]},
+                        },
+                    },
+                    "nodes.typecheck": {
+                        "command": "true",
+                        "outcomes": PASS_AND_FAIL_OUTCOME_ENTRIES,
+                        "transitions": {"pass": "END", "fail": "END"},
+                        "budget": {
+                            "visits": 2,
+                            "transitions": {"visits": [{"to": "END", "add": {"skips": 1}}]},
+                        },
+                    },
+                },
+                "node 'checks': branch 'lint' changes 'skips', and branch 'typecheck' reads or"
+                " changes it",
+            ),
+            (
+                "budget-transition-compares-with-a-variable-that-another-branch-changes",
+                {
+                    "nodes.typecheck": {
+                        "command": "true",
+                        "outcomes": PASS_AND_FAIL_OUTCOME_ENTRIES,
+                        "transitions": {"pass": "END", "fail": "END"},
+                        "budget": {
+                            "visits": 2,
+                            "transitions": {
+                                "visits": [
+                                    {"when": "typecheck.visits < rounds", "to": "END"},
+                                    {"to": "END"},
+                                ]
+                            },
+                        },
+                    },
+                },
+                "node 'checks': branch 'lint' changes 'rounds', and branch 'typecheck' reads or"
+                " changes it",
+            ),
+            (
+                "branch-changes-the-visit-budget-of-a-node-of-another-branch",
+                {
+                    "nodes.lint": {
+                        "command": "true",
+                        "outcomes": PASS_AND_FAIL_OUTCOME_ENTRIES,
+                        "transitions": {"pass": "END", "fail": "fix"},
+                        "budget": {"visits": 2},
+                    },
+                    "nodes.typecheck.transitions.pass": [
+                        {"to": "END", "add": {"lint": {"budget": {"visits": 1}}}}
+                    ],
+                },
+                "node 'checks': branch 'typecheck' changes 'lint.budget.visits', and branch"
+                " 'lint' reads or changes it",
             ),
         )
     ),
