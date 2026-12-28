@@ -808,9 +808,7 @@ def resume_run(
         resume_event: dict[str, Any] = {}
         passed_handoff: tuple[str, str] | None = None
         if outcome is not None:
-            resumed_node = _find_agent_node_to_resume(
-                workflow, state, decision, feedback, "--outcome"
-            )
+            resumed_node = _find_agent_node_to_resume(workflow, state, decision, feedback)
             node_label = f"node '{resumed_node}'"
             followed_entry = _find_declared_outcome(workflow, resumed_node, outcome)
             resume_event.update(
@@ -886,31 +884,44 @@ def resume_run(
 
 
 def build_take_over_lines(
-    directory: Path, decision: str | None = None, feedback: str | None = None
+    directory: Path,
+    decision: str | None = None,
+    feedback: str | None = None,
+    named_node: str | None = None,
 ) -> list[str]:
-    """Return the lines that open the agent session of the stopped run in an interactive harness session.
+    """Return the lines that open an agent session of the stopped run in an interactive harness session.
 
-    It writes the file of the agent prompt into the run state directory.
+    named_node is the node that the human names, or None without a name. It writes the file of the
+    agent prompt into the run state directory.
     """
     user_configuration = load_user_configuration(directory)
     if is_run_lock_held(directory):
         raise RunInProgress(f"a run is already in progress in {directory}")
     take_over = _find_take_over(
-        directory, user_configuration, _load_stopped_run(directory), decision, feedback
+        directory,
+        user_configuration,
+        _load_stopped_run(directory),
+        decision,
+        feedback,
+        named_node,
     )
     return _format_take_over_lines(take_over, _write_take_over_command(take_over))
 
 
 def run_take_over(
-    directory: Path, decision: str | None = None, feedback: str | None = None
+    directory: Path,
+    decision: str | None = None,
+    feedback: str | None = None,
+    named_node: str | None = None,
 ) -> bool:
     """Run the interactive harness session of a take-over and return whether the harness exited 0.
 
-    It holds the lock on _LOCK_FILE until it returns. With sandboxing "podman", it removes the
-    leftover containers after the refusals and prints one line for each. It writes the file of
-    the agent prompt and prints the lines of build_take_over_lines before it starts the harness.
-    After the harness has exited, it prints the line of a failure on stderr, then the stop line
-    on stdout. It changes neither the state file nor the journal.
+    named_node is the node that the human names, or None without a name. It holds the lock on
+    _LOCK_FILE until it returns. With sandboxing "podman", it removes the leftover containers after
+    the refusals and prints one line for each. It writes the file of the agent prompt and prints
+    the lines of build_take_over_lines before it starts the harness. After the harness has exited,
+    it prints the line of a failure on stderr, then the stop line on stdout. It changes neither the
+    state file nor the journal.
     """
     user_configuration = load_user_configuration(directory)
     with _lock(directory):
@@ -918,7 +929,9 @@ def run_take_over(
         state, run_record, workflow = stopped_run
         # The stop line reads the state as the state file holds it, ahead of _find_take_over.
         stop_line = format_stopped_run_line(state, read_journal(run_record), workflow)
-        take_over = _find_take_over(directory, user_configuration, stopped_run, decision, feedback)
+        take_over = _find_take_over(
+            directory, user_configuration, stopped_run, decision, feedback, named_node
+        )
         if user_configuration.sandboxing == "podman":
             check_podman_on_path()
         for removed_container in _remove_leftover_containers_when_sandboxed(
@@ -940,15 +953,14 @@ def _find_take_over(
     stopped_run: tuple[dict[str, Any], Path, WorkflowDefinition],
     decision: str | None,
     feedback: str | None,
+    named_node: str | None,
 ) -> _TakeOver:
     """Return the take-over of the stopped run after its refusals, and write no file."""
     state, _, workflow = stopped_run
-    node_name = _find_agent_node_to_resume(workflow, state, decision, feedback, "--interactive")
-    node_definition = workflow["nodes"][node_name]
+    resumed_node = _find_node_to_resume(workflow, state, decision, feedback, "--interactive")
     run_context = _build_run_context(workflow, state, directory, user_configuration)
-    session = _take_session(run_context, node_name, node_definition)
-    if session is None:
-        raise DecisionError(f"node '{node_name}' has no agent session; drop --interactive")
+    node_name, session = _choose_take_over_node(run_context, resumed_node, named_node)
+    node_definition = workflow["nodes"][node_name]
     settings = resolve_agent_settings(node_definition, workflow["defaults"])
     harness_name = settings["harness"]
     preceding_lines: list[str] = []
@@ -978,6 +990,48 @@ def _find_take_over(
         find_harness(harness_name),
         invocation,
     )
+
+
+def _choose_take_over_node(
+    run_context: _RunContext, resumed_node: str, named_node: str | None
+) -> tuple[str, str]:
+    """Return the node that the take-over opens and its agent session.
+
+    resumed_node is the node that a resume would enter, and named_node is the node that the human
+    names, or None without a name. At a map node, a node where a resume would start a branch can
+    qualify. It raises DecisionError when the named node does not qualify, and without a name when
+    not exactly one node qualifies.
+    """
+    nodes = run_context.workflow["nodes"]
+    candidate_nodes = (
+        _list_nodes_where_branches_start(run_context.state, resumed_node, nodes[resumed_node])
+        if "map" in nodes[resumed_node]
+        else [resumed_node]
+    )
+    sessions = {
+        node_name: session
+        for node_name in candidate_nodes
+        if find_node_kind(nodes[node_name]) == "agent"
+        and (session := _take_session(run_context, node_name, nodes[node_name])) is not None
+    }
+    chosen_node = named_node
+    if chosen_node is None and len(sessions) == 1:
+        [chosen_node] = sessions
+    if chosen_node in sessions:
+        return chosen_node, sessions[chosen_node]
+    refused_node = resumed_node if named_node is None else named_node
+    if refused_node not in (resumed_node, *candidate_nodes):
+        reason = f"resume would not enter node '{refused_node}'"
+    elif (node_kind := find_node_kind(nodes[refused_node])) != "agent":
+        reason = f"node '{refused_node}' is a {node_kind} node"
+    else:
+        reason = f"node '{refused_node}' has no agent session"
+    next_step = (
+        f"pass --interactive with one of {', '.join(sessions)}"
+        if sessions
+        else "drop --interactive"
+    )
+    raise DecisionError(f"{reason}; {next_step}")
 
 
 def _write_take_over_command(take_over: _TakeOver) -> list[str | FileArgument]:
@@ -1100,12 +1154,26 @@ def _find_agent_node_to_resume(
     state: dict[str, Any],
     decision: str | None,
     feedback: str | None,
+) -> str:
+    """Return the agent node that a resume with --outcome would enter."""
+    node_name = _find_node_to_resume(workflow, state, decision, feedback, "--outcome")
+    node_kind = find_node_kind(workflow["nodes"][node_name])
+    if node_kind != "agent":
+        raise DecisionError(f"node '{node_name}' is a {node_kind} node; drop --outcome")
+    return node_name
+
+
+def _find_node_to_resume(
+    workflow: WorkflowDefinition,
+    state: dict[str, Any],
+    decision: str | None,
+    feedback: str | None,
     option: str,
 ) -> str:
-    """Return the agent node that a resume of the stopped run would enter.
+    """Return the node that a resume of the stopped run would enter.
 
-    After a park at a steer node, it moves the run state to the sender. A refusal names option as
-    the one to drop.
+    After a park at a steer node, it moves the run state to the sender. The refusal of a park at a
+    gate node names option as the one to drop.
     """
     stop_reason = state.get("stopped")
     if stop_reason == "gate":
@@ -1114,9 +1182,6 @@ def _find_agent_node_to_resume(
     if stop_reason == "steer":
         _leave_steer_node(state)
     node_name: str = state["node"]
-    node_kind = find_node_kind(workflow["nodes"][node_name])
-    if node_kind != "agent":
-        raise DecisionError(f"node '{node_name}' is a {node_kind} node; drop {option}")
     return node_name
 
 
@@ -2173,13 +2238,7 @@ def _enter_fan_out(
     """
     fan_outs = run_context.state.setdefault("fan_out", {})
     held_fan_out = fan_outs.get(map_name)
-    held_branch_entries = {} if held_fan_out is None else held_fan_out["branches"]
-    branch_entries = {
-        first_node: _choose_branch_entry(
-            held_branch_entries.get(first_node), node_definition["branches"][first_node], handoff
-        )
-        for first_node in node_definition["map"]
-    }
+    branch_entries = _choose_branch_entries(run_context.state, map_name, node_definition, handoff)
     fan_outs[map_name] = {
         "store": dict(run_context.state.get("store", {}))
         if held_fan_out is None
@@ -2193,6 +2252,34 @@ def _enter_fan_out(
         for first_node, entry in branch_entries.items()
         if "outcome" in entry
     }
+
+
+def _choose_branch_entries(
+    state: dict[str, Any],
+    map_name: str,
+    node_definition: NodeDefinition,
+    handoff: tuple[str, str] | None,
+) -> dict[str, dict[str, Any]]:
+    """Return the entry of each branch of the next map node run by its first node, in map order.
+
+    It reads the fan-out that the run state holds for the map node and changes no state.
+    """
+    held_fan_out = state.get("fan_out", {}).get(map_name)
+    held_branch_entries = {} if held_fan_out is None else held_fan_out["branches"]
+    return {
+        first_node: _choose_branch_entry(
+            held_branch_entries.get(first_node), node_definition["branches"][first_node], handoff
+        )
+        for first_node in node_definition["map"]
+    }
+
+
+def _list_nodes_where_branches_start(
+    state: dict[str, Any], map_name: str, node_definition: NodeDefinition
+) -> list[str]:
+    """Return the node where each branch of the next map node run starts, in map order."""
+    branch_entries = _choose_branch_entries(state, map_name, node_definition, None)
+    return [entry["node"] for entry in branch_entries.values() if "outcome" not in entry]
 
 
 def _choose_branch_entry(

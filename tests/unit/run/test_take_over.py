@@ -9,13 +9,18 @@ import termios
 import time
 import tomllib
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from tests.util.harness_output import queue_responses, read_spawn_argv
-from tests.util.journal_events import write_cut_node_run, write_previous_run
+from tests.util.journal_events import (
+    build_branch_entry,
+    write_cut_node_run,
+    write_previous_run,
+)
 from tests.util.paths import FIXTURES_DIR, LOCK_FILE, RUN_STATE_DIR, STATE_FILE
 from tests.util.podman import (
     install_failing_podman,
@@ -128,6 +133,43 @@ def assert_refused(
         assert read_directory_bytes(records_directory) == record_entries
 
     return assert_refusal
+
+
+@pytest.fixture(
+    params=[build_take_over_lines, run_take_over], ids=["build_take_over_lines", "run_take_over"]
+)
+def assert_opened(
+    request: pytest.FixtureRequest,
+    project: Path,
+    fake_claude: None,
+    capsys: pytest.CaptureFixture[str],
+) -> Callable[..., None]:
+    """Return a function that asserts that a take-over function opens an agent session of a node.
+
+    It also asserts that the state file and the run record stay unchanged.
+    """
+    take_over_function = request.param
+
+    def assert_opening(
+        node_name: str, agent_name: str, session: str, stop_line: str, **options: str
+    ) -> None:
+        line = build_claude_line(project, node_name, agent_name, session)
+        state_bytes = (project / STATE_FILE).read_bytes()
+        record_entries = read_directory_bytes(build_default_run_records_directory())
+        if take_over_function is build_take_over_lines:
+            assert build_take_over_lines(Path(), **options) == [line]
+        else:
+            queue_responses(project, "")
+            assert run_take_over(Path(), **options) is True
+            captured = capsys.readouterr()
+            assert captured.out == f"{line}\n{stop_line}\n"
+            assert captured.err == ""
+            [argv] = read_spawn_argv(project)
+            assert argv[-2:] == ["--resume", session]
+        assert (project / STATE_FILE).read_bytes() == state_bytes
+        assert read_directory_bytes(build_default_run_records_directory()) == record_entries
+
+    return assert_opening
 
 
 def test_build_take_over_lines_returns_the_line_of_the_stored_agent_session_and_writes_only_the_agent_prompt_file(
@@ -260,6 +302,482 @@ def test_build_take_over_lines_leaves_out_the_argument_lists_of_the_node_and_of_
     ]
 
 
+def build_ended_entry(first_node: str) -> dict[str, object]:
+    """Return the fan-out entry of a branch that gave the outcome pass."""
+    return {"outcome": "pass", "block": f"{first_node}: pass"}
+
+
+@dataclass(frozen=True)
+class FanOutStop:
+    """A stop of a run at the map node review, or at the park of a steer node after it.
+
+    entries holds the fan-out of the map node, or None for a run state that holds none. cut_sessions
+    holds the cut node runs, each with the session that its stdout file names, or None for an empty
+    stdout file. overrides changes the workflow file that the take-over reads.
+    """
+
+    entries: dict[str, dict[str, object]] | None = None
+    stop_reason: str | None = "interrupted"
+    cut_sessions: dict[str, str | None] = field(default_factory=dict)
+    state_fields: dict[str, object] = field(default_factory=dict)
+    workflow_name: str = "agent_reviews"
+    overrides: dict[str, object] = field(default_factory=dict)
+
+
+def write_fan_out_stop(project: Path, stop: FanOutStop) -> None:
+    """Write the workflow file of the stop and the run of the stop."""
+    write_workflow(project, stop.workflow_name, stop.overrides)
+    node_name = "review"
+    state_fields = dict(stop.state_fields)
+    if stop.stop_reason == "steer":
+        node_name = "ask-human"
+        state_fields["steer"] = {"sender": "review", "handoff": None}
+    if stop.entries is not None:
+        state_fields["fan_out"] = {"review": {"store": {}, "branches": stop.entries}}
+    write_previous_run(project, stop.workflow_name, node_name, stop.stop_reason, **state_fields)
+    for node_run_name, session in stop.cut_sessions.items():
+        stdout = "" if session is None else json.dumps({"type": "system", "session_id": session})
+        write_cut_node_run(project, node_run_name, stdout.encode())
+
+
+# The branches of standards-review and overengineering-review, which gave an outcome.
+ENDED_BRANCHES = {
+    "standards-review": build_ended_entry("standards-review"),
+    "overengineering-review": build_ended_entry("overengineering-review"),
+}
+# An interrupt cut spec-review and test-review, and the two other branches gave an outcome.
+CUT_SPEC_AND_TEST_REVIEW = FanOutStop(
+    {
+        "spec-review": build_branch_entry("spec-review"),
+        **ENDED_BRANCHES,
+        "test-review": build_branch_entry("test-review"),
+    },
+    cut_sessions={"spec-review#1": "spec-1", "test-review#1": "test-1"},
+    state_fields={"node_runs": {"review": 1, "spec-review": 1, "test-review": 1}},
+)
+# The same stop, with the cut of spec-review before it had an agent session.
+CUT_SPEC_REVIEW_WITHOUT_A_SESSION = replace(
+    CUT_SPEC_AND_TEST_REVIEW, cut_sessions={"spec-review#1": None, "test-review#1": "test-1"}
+)
+# An interrupt cut validate-spec-review, and the three other branches gave an outcome.
+CUT_VALIDATE_SPEC_REVIEW = FanOutStop(
+    {
+        "spec-review": build_branch_entry("validate-spec-review"),
+        **ENDED_BRANCHES,
+        "test-review": build_ended_entry("test-review"),
+    },
+    state_fields={
+        "sessions": {"spec-review": "spec-1"},
+        "node_runs": {"review": 1, "spec-review": 1, "validate-spec-review": 1},
+    },
+)
+REVIEW_NODES = ("spec-review", "standards-review", "overengineering-review", "test-review")
+# A park for the outcome stale, after which resume starts a new fan-out.
+PARK_AFTER_STALE = FanOutStop(
+    stop_reason="steer",
+    state_fields={
+        "sessions": {node_name: f"{node_name}-1" for node_name in REVIEW_NODES},
+        "node_runs": {"review": 1, **dict.fromkeys(REVIEW_NODES, 1)},
+    },
+)
+# A park for a failed test-review, after which resume goes on with the fan-out.
+PARK_AFTER_A_FAILED_TEST_REVIEW = FanOutStop(
+    {
+        "spec-review": build_ended_entry("spec-review"),
+        **ENDED_BRANCHES,
+        "test-review": build_branch_entry("test-review"),
+    },
+    stop_reason="steer",
+    state_fields={
+        "sessions": {"spec-review": "spec-1", "test-review": "test-1"},
+        "node_runs": {"review": 1, "spec-review": 1, "test-review": 1},
+    },
+)
+# The fields of a run state that the cost limit stopped.
+COST_LIMIT_FIELDS: dict[str, object] = {
+    "reached_budget": "budget.cost",
+    "budget": {"cost": 1},
+    "spent_cost": 1,
+}
+# A cost limit that stopped spec-review before its second node run and test-review before its first.
+COST_LIMIT_STOP = FanOutStop(
+    {
+        "spec-review": build_branch_entry("spec-review"),
+        **ENDED_BRANCHES,
+        "test-review": build_branch_entry("test-review"),
+    },
+    stop_reason="budget",
+    state_fields={
+        **COST_LIMIT_FIELDS,
+        "sessions": {"spec-review": "spec-1"},
+        "node_runs": {"review": 1, "spec-review": 1},
+    },
+)
+INTERRUPTED_AT_REVIEW_LINE = "interrupted at review · spent 0s"
+PARKED_AFTER_REVIEW_LINE = (
+    "parked at ask-human from review: Remove the cause that the handoff names, then resume."
+    " · spent 0s"
+)
+
+
+@pytest.mark.parametrize(
+    ("stop", "options", "node_name", "session", "stop_line"),
+    [
+        pytest.param(
+            CUT_SPEC_AND_TEST_REVIEW,
+            {"named_node": "spec-review"},
+            "spec-review",
+            "spec-1",
+            INTERRUPTED_AT_REVIEW_LINE,
+            id="first-cut-node",
+        ),
+        pytest.param(
+            CUT_SPEC_AND_TEST_REVIEW,
+            {"named_node": "test-review"},
+            "test-review",
+            "test-1",
+            INTERRUPTED_AT_REVIEW_LINE,
+            id="second-cut-node",
+        ),
+        pytest.param(
+            CUT_SPEC_REVIEW_WITHOUT_A_SESSION,
+            {},
+            "test-review",
+            "test-1",
+            INTERRUPTED_AT_REVIEW_LINE,
+            id="no-name-with-one-node-that-qualifies",
+        ),
+        *(
+            pytest.param(
+                PARK_AFTER_STALE,
+                {"named_node": node_name},
+                node_name,
+                f"{node_name}-1",
+                PARKED_AFTER_REVIEW_LINE,
+                id=f"park-after-stale-{node_name}",
+            )
+            for node_name in REVIEW_NODES
+        ),
+        pytest.param(
+            PARK_AFTER_A_FAILED_TEST_REVIEW,
+            {},
+            "test-review",
+            "test-1",
+            PARKED_AFTER_REVIEW_LINE,
+            id="no-name-after-a-park-for-a-failed-branch",
+        ),
+        pytest.param(
+            COST_LIMIT_STOP,
+            {"named_node": "spec-review"},
+            "spec-review",
+            "spec-1",
+            "budget at review · spent 0s · $1.00",
+            id="cost-limit-before-the-node",
+        ),
+        pytest.param(
+            FanOutStop(
+                {
+                    "spec-review": build_branch_entry(
+                        "spec-review", awaited_visit_budget="spec-review.budget.visits"
+                    ),
+                    **ENDED_BRANCHES,
+                    "test-review": build_ended_entry("test-review"),
+                },
+                stop_reason="budget",
+                state_fields={
+                    "reached_budget": "spec-review.budget.visits",
+                    "visit_budgets": {"spec-review": 1},
+                    "visits": {"spec-review": 1},
+                    "sessions": {"spec-review": "spec-1"},
+                    "node_runs": {"review": 1, "spec-review": 1},
+                },
+            ),
+            {"named_node": "spec-review"},
+            "spec-review",
+            "spec-1",
+            "budget at review · spent 0s",
+            id="branch-that-waits-for-a-visit-budget",
+        ),
+        pytest.param(
+            replace(CUT_SPEC_AND_TEST_REVIEW, stop_reason=None),
+            {"named_node": "spec-review"},
+            "spec-review",
+            "spec-1",
+            INTERRUPTED_AT_REVIEW_LINE,
+            id="sigkill",
+        ),
+        pytest.param(
+            replace(
+                CUT_SPEC_AND_TEST_REVIEW,
+                stop_reason="failure",
+                cut_sessions={},
+                state_fields={"sessions": {"spec-review": "spec-1"}},
+            ),
+            {"named_node": "spec-review"},
+            "spec-review",
+            "spec-1",
+            "failure at review · spent 0s",
+            id="failure-at-the-map-node",
+        ),
+        pytest.param(
+            FanOutStop(
+                {
+                    "spec-review": build_branch_entry("ghost"),
+                    **ENDED_BRANCHES,
+                    "test-review": build_ended_entry("test-review"),
+                },
+                state_fields={"sessions": {"spec-review": "spec-1"}},
+            ),
+            {"named_node": "spec-review"},
+            "spec-review",
+            "spec-1",
+            INTERRUPTED_AT_REVIEW_LINE,
+            id="branch-that-lost-its-node",
+        ),
+        pytest.param(
+            FanOutStop(
+                {"spec-review": build_ended_entry("spec-review"), **ENDED_BRANCHES},
+                state_fields={"sessions": {"test-review": "test-1"}},
+            ),
+            {"named_node": "test-review"},
+            "test-review",
+            "test-1",
+            INTERRUPTED_AT_REVIEW_LINE,
+            id="first-node-new-in-map",
+        ),
+    ],
+)
+def test_a_take_over_opens_an_agent_node_where_resume_would_start_a_branch(
+    project: Path,
+    assert_opened: Callable[..., None],
+    stop: FanOutStop,
+    options: dict[str, str],
+    node_name: str,
+    session: str,
+    stop_line: str,
+) -> None:
+    write_fan_out_stop(project, stop)
+    assert_opened(node_name, node_name, session, stop_line, **options)
+
+
+# The end of a refusal line, by the stop whose nodes qualify.
+PASS_SPEC_OR_TEST_REVIEW = "pass --interactive with one of spec-review, test-review"
+PASS_TEST_REVIEW = "pass --interactive with one of test-review"
+
+
+@pytest.mark.parametrize(
+    ("stop", "options", "message"),
+    [
+        pytest.param(
+            CUT_SPEC_AND_TEST_REVIEW,
+            {},
+            f"node 'review' is a map node; {PASS_SPEC_OR_TEST_REVIEW}",
+            id="no-name-with-two-nodes",
+        ),
+        pytest.param(
+            CUT_SPEC_AND_TEST_REVIEW,
+            {"named_node": "standards-review"},
+            f"resume would not enter node 'standards-review'; {PASS_SPEC_OR_TEST_REVIEW}",
+            id="ended-branch",
+        ),
+        pytest.param(
+            CUT_SPEC_REVIEW_WITHOUT_A_SESSION,
+            {"named_node": "spec-review"},
+            f"node 'spec-review' has no agent session; {PASS_TEST_REVIEW}",
+            id="cut-node-without-an-agent-session",
+        ),
+        pytest.param(
+            CUT_VALIDATE_SPEC_REVIEW,
+            {},
+            "node 'review' is a map node; drop --interactive",
+            id="no-name-without-a-node-that-qualifies",
+        ),
+        pytest.param(
+            CUT_VALIDATE_SPEC_REVIEW,
+            {"named_node": "validate-spec-review"},
+            "node 'validate-spec-review' is a command node; drop --interactive",
+            id="command-node-where-a-branch-starts",
+        ),
+        pytest.param(
+            CUT_VALIDATE_SPEC_REVIEW,
+            {"named_node": "spec-review"},
+            "resume would not enter node 'spec-review'; drop --interactive",
+            id="earlier-node-of-the-branch",
+        ),
+        pytest.param(
+            PARK_AFTER_STALE,
+            {},
+            "node 'review' is a map node; pass --interactive with one of"
+            " spec-review, standards-review, overengineering-review, test-review",
+            id="no-name-after-a-park-for-stale",
+        ),
+        pytest.param(
+            PARK_AFTER_A_FAILED_TEST_REVIEW,
+            {"named_node": "spec-review"},
+            f"resume would not enter node 'spec-review'; {PASS_TEST_REVIEW}",
+            id="ended-branch-after-a-park-for-a-failed-branch",
+        ),
+        pytest.param(
+            CUT_SPEC_AND_TEST_REVIEW,
+            {"named_node": "review"},
+            f"node 'review' is a map node; {PASS_SPEC_OR_TEST_REVIEW}",
+            id="map-node-with-two-nodes",
+        ),
+        pytest.param(
+            CUT_SPEC_REVIEW_WITHOUT_A_SESSION,
+            {"named_node": "review"},
+            f"node 'review' is a map node; {PASS_TEST_REVIEW}",
+            id="map-node-with-one-node",
+        ),
+        pytest.param(
+            COST_LIMIT_STOP,
+            {"named_node": "test-review"},
+            "node 'test-review' has no agent session; pass --interactive with one of spec-review",
+            id="node-that-never-ran-after-a-cost-limit",
+        ),
+        pytest.param(
+            FanOutStop(
+                {
+                    "spec-review": build_ended_entry("spec-review"),
+                    "security-review": build_branch_entry("security-review"),
+                    "architecture-review": build_ended_entry("architecture-review"),
+                },
+                state_fields={"sessions": {"security-review-agent": "security-1"}},
+                workflow_name="optional_review",
+            ),
+            {"named_node": "security-review-agent"},
+            "resume would not enter node 'security-review-agent'; drop --interactive",
+            id="later-agent-node-of-a-branch",
+        ),
+        pytest.param(
+            replace(
+                CUT_SPEC_AND_TEST_REVIEW,
+                overrides={
+                    "nodes.review.map": [
+                        "spec-review",
+                        "standards-review",
+                        "overengineering-review",
+                    ],
+                    "nodes.test-review": None,
+                },
+            ),
+            {"named_node": "test-review"},
+            "resume would not enter node 'test-review'; pass --interactive with one of spec-review",
+            id="branch-that-left-map",
+        ),
+    ],
+)
+def test_a_take_over_at_a_map_node_refuses_a_node_that_does_not_qualify(
+    project: Path,
+    assert_refused: Callable[..., None],
+    stop: FanOutStop,
+    options: dict[str, str],
+    message: str,
+) -> None:
+    write_fan_out_stop(project, stop)
+    assert_refused(DecisionError, message, **options)
+
+
+def test_build_take_over_lines_takes_the_settings_of_the_chosen_node(project: Path) -> None:
+    test_review = {
+        "use": "review",
+        "agent": "tester",
+        "harness": "codex",
+        "model": "gpt-5",
+        "effort": "low",
+    }
+    stop = replace(PARK_AFTER_STALE, overrides={"nodes.test-review": test_review})
+    write_fan_out_stop(project, stop)
+    assert build_take_over_lines(Path(), named_node="spec-review") == [
+        build_claude_line(project, "spec-review", "spec-review", "spec-review-1")
+    ]
+    prompt_path = project / RUN_STATE_DIR / "test-review.take-over.codex"
+    assert build_take_over_lines(Path(), named_node="test-review") == [
+        f"cd {project} && codex resume --no-daemon --model gpt-5"
+        " -c 'model_reasoning_effort=\"low\"'"
+        f' -c "developer_instructions=$(cat {prompt_path})" test-review-1'
+    ]
+    assert (project / RUN_STATE_DIR / "spec-review.take-over.claude").read_bytes() == (
+        b'{"spec-review": {"description": "spec-review", "prompt": "You are the spec-review."}}'
+    )
+    assert prompt_path.read_bytes() == b'"You are the tester."'
+
+
+def write_podman_cut_reviews(project: Path, access_by_node: dict[str, str]) -> None:
+    """Write the cut spec-review and test-review with sandboxing "podman".
+
+    access_by_node gives each node the home mount of Claude Code with that name, whose source is
+    /srv/<name>.
+    """
+    overrides: dict[str, object] = {}
+    if "spec-review" in access_by_node:
+        overrides["nodes.spec-review"] = {
+            "use": "review",
+            "agent": "spec-review",
+            "access": [access_by_node["spec-review"]],
+            "transitions": {"pass": "validate-spec-review", "fail": "END", "stale": "END"},
+        }
+    if "test-review" in access_by_node:
+        overrides["nodes.test-review"] = {
+            "use": "review",
+            "agent": "test-review",
+            "access": [access_by_node["test-review"]],
+        }
+    write_fan_out_stop(project, replace(CUT_SPEC_AND_TEST_REVIEW, overrides=overrides))
+    mounts = {
+        name: {"source": f"/srv/{name}", "mode": "rw", "home": "claude"}
+        for name in access_by_node.values()
+    }
+    write_user_configuration(project, "podman", {"mounts": mounts})
+
+
+@pytest.mark.parametrize(
+    ("node_name", "session", "home_mount_name"),
+    [
+        pytest.param("spec-review", "spec-1", "spec-home", id="first-node"),
+        pytest.param("test-review", "test-1", "test-home", id="second-node"),
+    ],
+)
+def test_build_take_over_lines_names_the_access_and_sets_the_harness_home_of_the_chosen_node(
+    project: Path, node_name: str, session: str, home_mount_name: str
+) -> None:
+    write_podman_cut_reviews(project, {"spec-review": "spec-home", "test-review": "test-home"})
+    assignment = f"CLAUDE_CONFIG_DIR=/srv/{home_mount_name} "
+    assert build_take_over_lines(Path(), named_node=node_name) == [
+        f"the interactive session runs on the host: the access of node '{node_name}'"
+        " does not apply",
+        build_claude_line(project, node_name, node_name, session, assignment),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("options", "error_type", "message"),
+    [
+        pytest.param(
+            {"named_node": "test-review"},
+            SandboxingError,
+            "agent_reviews: node 'test-review': harness claude has no home mount",
+            id="name",
+        ),
+        pytest.param(
+            {},
+            DecisionError,
+            "node 'review' is a map node; pass --interactive with one of spec-review, test-review",
+            id="no-name",
+        ),
+    ],
+)
+def test_a_take_over_refuses_an_access_without_a_home_mount_of_the_chosen_node_alone(
+    project: Path,
+    assert_refused: Callable[..., None],
+    options: dict[str, str],
+    error_type: type[Exception],
+    message: str,
+) -> None:
+    write_podman_cut_reviews(project, {"spec-review": "spec-home"})
+    assert_refused(error_type, message, **options)
+
+
 # The stop reason, the state fields, and the stop line of each stop that is no park, by case id.
 STOPS_OTHER_THAN_A_PARK: dict[str, tuple[str, dict[str, object], str]] = {
     "failure": ("failure", {}, "failure at plan · spent 0s"),
@@ -268,11 +786,7 @@ STOPS_OTHER_THAN_A_PARK: dict[str, tuple[str, dict[str, object], str]] = {
         {"reached_budget": "budget.time_hard", "budget": {"time_hard": 10}, "spent_time": 10},
         "budget at plan · spent 10s",
     ),
-    "cost-limit": (
-        "budget",
-        {"reached_budget": "budget.cost", "budget": {"cost": 1}, "spent_cost": 1},
-        "budget at plan · spent 0s · $1.00",
-    ),
+    "cost-limit": ("budget", COST_LIMIT_FIELDS, "budget at plan · spent 0s · $1.00"),
     "visit-budget": (
         "budget",
         {
@@ -331,6 +845,124 @@ def test_build_take_over_lines_opens_the_agent_session_of_the_sender_after_a_par
     ]
 
 
+# The workflow file, the node, the stop reason, and the state fields of a stopped run.
+StoppedRun = tuple[str, str, str, dict[str, object]]
+# The stop of a run that an interrupt stopped at implement, which has a stored session.
+INTERRUPTED_AT_IMPLEMENT: StoppedRun = (
+    "implement_review",
+    "implement",
+    "interrupted",
+    {"sessions": {"implement": "implement-1"}, "node_runs": {"implement": 1}},
+)
+# A park at a steer node whose sender is implement, which has a stored session.
+PARKED_AFTER_IMPLEMENT: StoppedRun = (
+    "steer_agent",
+    "ask-human",
+    "steer",
+    {
+        "steer": {"sender": "implement", "handoff": None},
+        "sessions": {"implement": "implement-1"},
+        "node_runs": {"implement": 1},
+    },
+)
+
+
+def write_stopped_run(project: Path, stop: StoppedRun) -> None:
+    """Write the workflow file and the stopped run."""
+    workflow_name, node_name, stop_reason, state_fields = stop
+    write_workflow(project, workflow_name)
+    write_previous_run(project, workflow_name, node_name, stop_reason, **state_fields)
+
+
+@pytest.mark.parametrize(
+    ("stop", "stop_line"),
+    [
+        pytest.param(
+            INTERRUPTED_AT_IMPLEMENT,
+            "interrupted at implement · spent 0s",
+            id="interrupted-node",
+        ),
+        pytest.param(
+            PARKED_AFTER_IMPLEMENT,
+            "parked at ask-human from implement: Fix it, then resume. · spent 0s",
+            id="sender-of-a-park-at-a-steer-node",
+        ),
+    ],
+)
+def test_a_take_over_opens_the_node_that_resume_would_enter_by_its_name(
+    project: Path, assert_opened: Callable[..., None], stop: StoppedRun, stop_line: str
+) -> None:
+    write_stopped_run(project, stop)
+    assert_opened("implement", "implementer", "implement-1", stop_line, named_node="implement")
+
+
+# The stop of a run that an interrupt stopped at the command node plan.
+INTERRUPTED_AT_PLAN: StoppedRun = (
+    "implement_review",
+    "plan",
+    "interrupted",
+    {"sessions": {"implement": "implement-1"}, "node_runs": {"implement": 1}},
+)
+
+
+@pytest.mark.parametrize(
+    ("stop", "named_node", "message"),
+    [
+        pytest.param(
+            INTERRUPTED_AT_IMPLEMENT,
+            "plan",
+            "resume would not enter node 'plan'; pass --interactive with one of implement",
+            id="another-node",
+        ),
+        pytest.param(
+            INTERRUPTED_AT_IMPLEMENT,
+            "ghost",
+            "resume would not enter node 'ghost'; pass --interactive with one of implement",
+            id="undeclared-name",
+        ),
+        pytest.param(
+            INTERRUPTED_AT_IMPLEMENT,
+            "",
+            "resume would not enter node ''; pass --interactive with one of implement",
+            id="empty-name",
+        ),
+        pytest.param(
+            PARKED_AFTER_IMPLEMENT,
+            "ask-human",
+            "resume would not enter node 'ask-human'; pass --interactive with one of implement",
+            id="steer-node-of-the-park",
+        ),
+        pytest.param(
+            INTERRUPTED_AT_PLAN,
+            "plan",
+            "node 'plan' is a command node; drop --interactive",
+            id="command-node",
+        ),
+        pytest.param(
+            INTERRUPTED_AT_PLAN,
+            "implement",
+            "resume would not enter node 'implement'; drop --interactive",
+            id="another-node-at-a-command-node",
+        ),
+        pytest.param(
+            ("implement_review", "implement", "interrupted", {}),
+            "implement",
+            "node 'implement' has no agent session; drop --interactive",
+            id="agent-node-without-an-agent-session",
+        ),
+    ],
+)
+def test_a_take_over_outside_a_fan_out_refuses_a_name_that_does_not_qualify(
+    project: Path,
+    assert_refused: Callable[..., None],
+    stop: StoppedRun,
+    named_node: str,
+    message: str,
+) -> None:
+    write_stopped_run(project, stop)
+    assert_refused(DecisionError, message, named_node=named_node)
+
+
 @pytest.mark.parametrize(
     ("stdout", "session"),
     [
@@ -357,6 +989,8 @@ def test_build_take_over_lines_opens_the_agent_session_of_a_cut_node_run(
         pytest.param({}, id="no-option"),
         pytest.param({"decision": "accept"}, id="accept"),
         pytest.param({"decision": "reject", "feedback": "x"}, id="reject"),
+        pytest.param({"named_node": "check"}, id="name"),
+        pytest.param({"named_node": ""}, id="empty-name"),
     ],
 )
 def test_a_take_over_refuses_a_run_that_is_parked_at_a_gate(
@@ -397,6 +1031,14 @@ def test_a_take_over_refuses_a_run_that_is_parked_at_a_gate(
             {"feedback": "x"},
             "the run is parked at steer node 'ask-human'; drop --feedback",
             id="feedback-at-a-steer-node",
+        ),
+        pytest.param(
+            "steer_agent",
+            "ask-human",
+            "steer",
+            {"decision": "accept", "named_node": "implement"},
+            "the run is parked at steer node 'ask-human'; drop --decision",
+            id="decision-with-a-name-at-a-steer-node",
         ),
     ],
 )
@@ -536,15 +1178,20 @@ def test_a_take_over_refuses_an_agent_node_without_an_agent_session(
     assert_refused(DecisionError, "node 'plan' has no agent session; drop --interactive")
 
 
+@pytest.mark.parametrize(
+    "options",
+    [pytest.param({}, id="no-name"), pytest.param({"named_node": "plan"}, id="name")],
+)
 def test_a_take_over_refuses_a_directory_whose_lock_a_process_holds(
     project: Path,
     assert_refused: Callable[..., None],
     hold_run_lock: RunLockHolder,
     monkeypatch: pytest.MonkeyPatch,
+    options: dict[str, str],
 ) -> None:
     monkeypatch.setattr("workgraph.run._LOCK_RETRY_TIMEOUT_SECONDS", 0)
     hold_run_lock(project)
-    assert_refused(RunInProgress, "a run is already in progress in .")
+    assert_refused(RunInProgress, "a run is already in progress in .", **options)
 
 
 def remove_state(project: Path) -> None:

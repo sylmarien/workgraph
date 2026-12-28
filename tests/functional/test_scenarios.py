@@ -1,7 +1,7 @@
 """The functional scenarios of the CLI boundary.
 
 Each test runs one scenario of #554, #608, #713, #744, #745, #746, #748, #755, #767, #773, #774,
-#775, #776, or #777 through the `workgraph` executable, one subprocess per CLI call.
+#775, #776, #777, or #778 through the `workgraph` executable, one subprocess per CLI call.
 """
 
 import os
@@ -18,6 +18,7 @@ from tests.util.git_repositories import init_repository
 from tests.util.harness_output import (
     OUTCOME_REQUEST_MESSAGE,
     build_amp_response,
+    build_claude_session_event,
     build_codex_response,
     build_copilot_response,
     build_outcome_response,
@@ -47,6 +48,8 @@ from tests.util.processes import (
     start_workgraph,
 )
 from tests.util.run_records import (
+    find_run_record,
+    list_start_handoffs_after_the_resume,
     read_project_journal,
     read_project_state,
     read_run_state_and_run_records_bytes,
@@ -893,6 +896,95 @@ END · spent Ns · $0.75
 """,
     )
     assert find_flag_value(read_spawn_argv(project)[-1], "--resume") == "plan-1"
+
+
+def test_two_take_overs_of_a_cut_fan_out_change_no_run_state_and_a_resume_continues_both_agent_sessions(  # noqa: E501
+    project: Path, fake_claude: None
+) -> None:
+    """An interrupt cuts `spec-review` and `test-review` after the two other branches have ended."""
+    write_workflow(project, "agent_reviews")
+    wait_for_ended_branches = "; ".join(
+        build_journal_wait(f'"end".*"{node_name}#1"')
+        for node_name in ("standards-review", "overengineering-review")
+    )
+    waiting_files = []
+    for node_name in ("spec-review", "test-review"):
+        waiting_file = project / f"{node_name}-waits"
+        waiting_files.append(waiting_file)
+        session_event = build_claude_session_event(f"{node_name}-session")
+        queue_agent_responses(
+            project,
+            node_name,
+            f"{session_event}\tRUN{wait_for_ended_branches}; touch {waiting_file.name}; sleep 60",
+        )
+    for node_name in ("standards-review", "overengineering-review"):
+        queue_agent_responses(project, node_name, build_outcome_response("pass"))
+    started_run = start_workgraph(project, "run", "agent_reviews", "issue #9")
+    for waiting_file in waiting_files:
+        poll_until(waiting_file.exists)
+    started_run.send_signal(signal.SIGINT)
+    assert_fan_out_call(
+        finish_started_call(started_run, ""),
+        130,
+        [(0, 2)],
+        [
+            "review/overengineering-review: pass",
+            "review/standards-review: pass",
+            "interrupted at review · spent Ns",
+        ],
+    )
+    state_path = project / ".workgraph" / "run-state" / "state.json"
+    state_bytes = state_path.read_bytes()
+    journal_path = find_run_record(project) / "journal.jsonl"
+    journal_bytes = journal_path.read_bytes()
+
+    assert_cli_call(
+        run_workgraph(project, "resume", "--interactive"),
+        1,
+        "",
+        "node 'review' is a map node; pass --interactive with one of spec-review, test-review\n",
+    )
+    for node_name in ("spec-review", "test-review"):
+        queue_agent_responses(project, node_name, "")
+        agents_path = project / ".workgraph" / "run-state" / f"{node_name}.take-over.claude"
+        assert_cli_call(
+            run_workgraph(project, "resume", "--interactive", node_name),
+            0,
+            f'cd {project} && claude --agents "$(cat {agents_path})" --agent {node_name}'
+            f" --model opus --effort high --resume {node_name}-session\n"
+            "interrupted at review · spent Ns\n",
+        )
+    assert state_path.read_bytes() == state_bytes
+    assert journal_path.read_bytes() == journal_bytes
+
+    for node_name in ("spec-review", "test-review"):
+        queue_agent_responses(project, node_name, build_outcome_response("pass"))
+    assert_fan_out_call(
+        run_workgraph(project, "resume"),
+        0,
+        [(0, 3)],
+        [
+            "review/spec-review/validate-spec-review: pass",
+            "review/spec-review: pass",
+            "review/test-review: pass",
+            "review: pass",
+            "END · spent Ns",
+        ],
+    )
+    for node_name in ("spec-review", "test-review"):
+        _, take_over_argv, resumed_argv = [
+            argv
+            for argv in read_spawn_argv(project)
+            if find_flag_value(argv, "--agent") == node_name
+        ]
+        assert find_flag_value(take_over_argv, "--resume") == f"{node_name}-session"
+        assert find_flag_value(resumed_argv, "--resume") == f"{node_name}-session"
+    assert sorted(list_start_handoffs_after_the_resume(project)) == [
+        "review#2",
+        "spec-review#2",
+        "test-review#2",
+        "validate-spec-review#1",
+    ]
 
 
 def test_run_fails_the_node_run_on_an_outcome_outside_the_schema_and_a_resume_ends_the_run(

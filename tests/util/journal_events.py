@@ -1,4 +1,4 @@
-"""Builders of journal events, and writers of prepared run records."""
+"""Builders of journal events and fan-out entries, and writers of prepared run records."""
 
 import json
 import shutil
@@ -100,6 +100,11 @@ def write_state(project: Path, **state: Any) -> None:
     )
     state_path.parent.mkdir(parents=True, exist_ok=True)
     state_path.write_text(json.dumps({"workflow": "observed", **kept_state, **state}))
+
+
+def build_branch_entry(node_name: str, **fields: object) -> dict[str, object]:
+    """Build the fan-out entry of a branch that runs the node next; the fields replace its defaults."""
+    return {"node": node_name, "handoff": None, "dropped_instruction": False, **fields}
 
 
 def write_previous_run(

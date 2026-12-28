@@ -13,7 +13,7 @@ from tests.util.harness_output import (
     queue_agent_responses,
     queue_budgeted_review_responses,
 )
-from tests.util.journal_events import write_previous_run
+from tests.util.journal_events import build_branch_entry, write_previous_run
 from tests.util.paths import STATE_FILE
 from tests.util.processes import list_progress_lines
 from tests.util.run_records import (
@@ -820,12 +820,12 @@ def read_branch_entries() -> dict[str, Any]:
 
 def build_waiting_entry(node_name: str, awaited_visit_budget: str) -> dict[str, object]:
     """Return the entry of a branch that waits for the visit budget before it runs the node."""
-    return {
-        "node": node_name,
-        "handoff": IMPLEMENT_HANDOFF,
-        "dropped_instruction": True,
-        "awaited_visit_budget": awaited_visit_budget,
-    }
+    return build_branch_entry(
+        node_name,
+        handoff=IMPLEMENT_HANDOFF,
+        dropped_instruction=True,
+        awaited_visit_budget=awaited_visit_budget,
+    )
 
 
 def write_waiting_run(

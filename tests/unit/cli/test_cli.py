@@ -214,7 +214,7 @@ def test_resume_help_lists_its_options(
         "                        [--outcome OUTCOME] [--handoff HANDOFF]\n"
         "                        [--add NAME=AMOUNT] [--sub NAME=AMOUNT]\n"
         "                        [--set NAME=AMOUNT] [--instruction INSTRUCTION]\n"
-        "                        [--interactive] [--print-command]\n"
+        "                        [--interactive [NODE]] [--print-command]\n"
         "\n"
         "options:\n"
         "  -h, --help            show this help message and exit\n"
@@ -232,8 +232,10 @@ def test_resume_help_lists_its_options(
         "  --instruction INSTRUCTION\n"
         "                        Instruction delivered to the node run the resume\n"
         "                        starts.\n"
-        "  --interactive         Open the agent session of the stopped run in an\n"
-        "                        interactive harness session.\n"
+        "  --interactive [NODE]  Open the agent session of the stopped run in an\n"
+        "                        interactive harness session. NODE names an agent node\n"
+        "                        that the resume would enter, or where it would start a\n"
+        "                        branch.\n"
         "  --print-command       Print the command that opens the agent session, and\n"
         "                        start no process.\n"
     )
@@ -411,6 +413,29 @@ def test_resume_refuses_add_time_add_cost_and_a_value_change_without_an_equals_s
             "--interactive does not take --instruction",
             id="instruction-before-outcome",
         ),
+        *(
+            pytest.param(
+                ["--interactive", named_node, *options], message, id=f"{case_id}-with-{name_id}"
+            )
+            for named_node, name_id in (("plan", "a-name"), ("", "an-empty-name"))
+            for options, message, case_id in (
+                (["--add", "budget.cost=1"], "--interactive does not take --add", "add"),
+                (["--sub", "budget.cost=1"], "--interactive does not take --sub", "sub"),
+                (["--set", "budget.cost=1"], "--interactive does not take --set", "set"),
+                (
+                    ["--instruction", "x"],
+                    "--interactive does not take --instruction",
+                    "instruction",
+                ),
+                (["--outcome", "done"], "--interactive does not take --outcome", "outcome"),
+                (["--handoff", "x"], "--handoff requires --outcome", "handoff"),
+                (
+                    ["--print-command", "--add", "budget.cost=1"],
+                    "--interactive does not take --add",
+                    "print-command-with-add",
+                ),
+            )
+        ),
     ],
 )
 def test_resume_refuses_options_that_do_not_fit_together(
@@ -544,6 +569,39 @@ def test_resume_interactive_refuses_a_decision_and_feedback_at_a_steer_node(
     captured = capsys.readouterr()
     assert captured.out == ""
     assert captured.err == f"the run is parked at steer node 'ask-human'; drop {option_name}\n"
+    assert read_run_state_and_run_records_bytes(project) == entries
+
+
+@pytest.mark.parametrize(
+    "print_command_options",
+    [pytest.param(["--print-command"], id="print-command"), pytest.param([], id="start")],
+)
+@pytest.mark.parametrize(
+    "named_node", [pytest.param("ghost", id="name"), pytest.param("", id="empty-name")]
+)
+def test_resume_interactive_refuses_a_name_that_resume_would_not_enter(
+    project: Path,
+    capsys: pytest.CaptureFixture[str],
+    fake_claude: None,
+    print_command_options: list[str],
+    named_node: str,
+) -> None:
+    write_workflow(project, "agents")
+    write_previous_run(
+        project,
+        "agents",
+        "plan",
+        "interrupted",
+        sessions={"plan": "plan-1"},
+        node_runs={"plan": 1},
+    )
+    entries = read_run_state_and_run_records_bytes(project)
+    assert main(["resume", "--interactive", named_node, *print_command_options]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == (
+        f"resume would not enter node '{named_node}'; pass --interactive with one of plan\n"
+    )
     assert read_run_state_and_run_records_bytes(project) == entries
 
 
