@@ -594,3 +594,81 @@ GATED_EVENTS = [
     build_event("resume", 123, decision="accept", tone="success", feedback=None),
     build_event("stop", 123, reason="end", node="approve", spent_time=2, spent_cost=0),
 ]
+
+
+SPEC_REVIEW_BRANCH_FIELDS = {"map": "review", "branch": "spec-review"}
+
+
+TEST_REVIEW_BRANCH_FIELDS = {"map": "review", "branch": "test-review"}
+
+
+# review#1 in progress: spec-review#1 has ended into its check, and test-review#1 is running.
+AT_REVIEW_1_EVENTS = [
+    build_event("run", 0, workflow="branched_review", input="issue #9", start="review"),
+    build_start_event("review#1", 0, kind="map"),
+    build_start_event(
+        "spec-review#1", 0, None, kind="agent", harness="claude", **SPEC_REVIEW_BRANCH_FIELDS
+    ),
+    build_start_event(
+        "test-review#1", 0, None, kind="agent", harness="claude", **TEST_REVIEW_BRANCH_FIELDS
+    ),
+    build_end_event(
+        "spec-review#1",
+        100,
+        outcome="pass",
+        tone="success",
+        target="validate-spec-review",
+        cost=2.1,
+        **SPEC_REVIEW_BRANCH_FIELDS,
+    ),
+]
+
+
+# The check of spec-review starts, after AT_REVIEW_1_EVENTS.
+VALIDATE_SPEC_REVIEW_1_START_EVENT = build_start_event(
+    "validate-spec-review#1", 100, None, kind="command", **SPEC_REVIEW_BRANCH_FIELDS
+)
+
+
+# Both branches end, and review#1 ends the run.
+REVIEW_1_ENDED_EVENTS = [
+    build_end_event(
+        "validate-spec-review#1",
+        102,
+        outcome="pass",
+        tone="success",
+        target="END",
+        cost=0,
+        **SPEC_REVIEW_BRANCH_FIELDS,
+    ),
+    build_end_event(
+        "test-review#1",
+        145,
+        outcome="pass",
+        tone="success",
+        target="END",
+        cost=2.5,
+        **TEST_REVIEW_BRANCH_FIELDS,
+    ),
+    build_end_event(
+        "review#1",
+        150,
+        outcome="pass",
+        tone="success",
+        target="END",
+        cost=4.6,
+        spent_time=150,
+        spent_cost=4.6,
+    ),
+    build_event("stop", 150, reason="end", node="review", spent_time=150, spent_cost=4.6),
+]
+
+
+# The graph of AT_REVIEW_1_EVENTS, VALIDATE_SPEC_REVIEW_1_START_EVENT, and REVIEW_1_ENDED_EVENTS.
+GRAPH_REVIEW_1_ENDED_OUTPUT = """✓ review#1  2m30s ┬ ✓ spec-review#1  1m40s  $2.10  pass
+│ pass            │ ✓ validate-spec-review#1  2s  pass
+│                 └ ✓ test-review#1  2m25s  $2.50  pass
+END
+
+run: branched_review "issue #9" · spent 2m30s · $4.60 · END
+"""

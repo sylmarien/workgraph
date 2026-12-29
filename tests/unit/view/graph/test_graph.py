@@ -18,6 +18,7 @@ from tests.util.journal_events import (
 from tests.util.paths import LOCK_FILE
 from tests.util.recorded_journals import (
     AT_CHECKS_2_EVENTS,
+    AT_REVIEW_1_EVENTS,
     BUDGET_EVENTS,
     BUDGET_STOP_EVENT,
     CHECKS_2_CUT_BY_RESUME_EVENTS,
@@ -32,6 +33,7 @@ from tests.util.recorded_journals import (
     GRAPH_AT_CHECKS_2_OUTPUT,
     GRAPH_CHECKS_2_ENDED_OUTPUT,
     GRAPH_ENDED_OUTPUT,
+    GRAPH_REVIEW_1_ENDED_OUTPUT,
     IN_PROGRESS_EVENTS,
     INTERRUPTED_EVENTS,
     INTERRUPTED_PR_RESUMED_EVENTS,
@@ -44,10 +46,14 @@ from tests.util.recorded_journals import (
     REDRAWS_WITHOUT_A_READ,
     RESUMED_EVENTS,
     RESUMED_EVENTS_AT_PLAN_2,
+    REVIEW_1_ENDED_EVENTS,
+    SPEC_REVIEW_BRANCH_FIELDS,
     STEER_PARK_EVENTS,
     STEER_RESUMED_EVENTS,
+    TEST_REVIEW_BRANCH_FIELDS,
     TONES_EVENTS,
     UNMATCHED_SESSION_EVENTS,
+    VALIDATE_SPEC_REVIEW_1_START_EVENT,
 )
 from tests.util.run_records import RunLockHolder, find_event_index
 from tests.util.terminal import render_view_lines
@@ -517,6 +523,19 @@ def test_show_graph_draws_end_events_and_resume_events_without_tone_with_the_neu
 
 
 @pytest.mark.parametrize(
+    "events",
+    [
+        pytest.param(TONES_EVENTS, id="without-branch"),
+        pytest.param(
+            [
+                {**event, "branch": event["node"].partition("#")[0]} if event.get("map") else event
+                for event in TONES_EVENTS
+            ],
+            id="with-branch",
+        ),
+    ],
+)
+@pytest.mark.parametrize(
     ("color", "expected_output"),
     [
         pytest.param(
@@ -564,9 +583,9 @@ run: tones "issue #9" · spent 51s · $0.60 · END
     ],
 )
 def test_show_graph_draws_each_node_run_that_ended_with_an_outcome_with_the_glyph_and_the_color_of_its_tone(
-    dev_project: Path, color: bool, expected_output: str
+    dev_project: Path, color: bool, expected_output: str, events: list[dict[str, Any]]
 ) -> None:
-    write_record(dev_project, TONES_EVENTS, {"checks"})
+    write_record(dev_project, events, {"checks"})
     assert render_view_lines(show_graph(dev_project), color=color) == (expected_output, "")
 
 
@@ -1140,31 +1159,1163 @@ def test_graph_follow_pulses_the_resumed_glyph_until_the_fallback(
     assert frame_texts[-1] == GRAPH_FELL_BACK_PARKED_OUTPUT
 
 
-def test_a_map_node_run_without_a_fanned_out_node_run_draws_no_fan_out(dev_project: Path) -> None:
-    events = [
-        build_event("run", 0, workflow="observed", input="issue #5", start="checks"),
+def build_review_events(*events: dict[str, Any]) -> list[dict[str, Any]]:
+    """Build the journal of a run of branched_review whose map node run review#1 holds the events."""
+    return [
+        build_event("run", 0, workflow="branched_review", input="issue #9", start="review"),
+        build_start_event("review#1", 0, kind="map"),
+        *events,
+    ]
+
+
+def build_agent_events(
+    node_run_name: str,
+    branch_fields: dict[str, str],
+    start_seconds: int,
+    end_seconds: int,
+    cost: float,
+    **end_fields: Any,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Build the start event and the end event of a fanned-out agent node run that passes."""
+    return (
         build_start_event(
-            "checks#2", 1, kind="map", kept_branches={"lint": "pass", "test": "pass"}
+            node_run_name, start_seconds, None, kind="agent", harness="claude", **branch_fields
         ),
         build_end_event(
-            "checks#2",
-            1,
+            node_run_name,
+            end_seconds,
+            outcome="pass",
+            tone="success",
+            cost=cost,
+            **end_fields,
+            **branch_fields,
+        ),
+    )
+
+
+def build_command_events(
+    node_run_name: str,
+    branch_fields: dict[str, str],
+    start_seconds: int,
+    end_seconds: int,
+    outcome: str = "pass",
+    tone: str = "success",
+    target: str | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Build the start event and the end event of a fanned-out command node run."""
+    return (
+        build_start_event(node_run_name, start_seconds, None, kind="command", **branch_fields),
+        build_end_event(
+            node_run_name,
+            end_seconds,
+            outcome=outcome,
+            tone=tone,
+            target=target,
+            cost=0,
+            **branch_fields,
+        ),
+    )
+
+
+def build_review_end_events(
+    end_seconds: int, cost: float, **end_fields: Any
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Build the end event of review#1 and the stop event of the run that ends with it."""
+    spent_amounts = {"spent_time": end_seconds, "spent_cost": cost}
+    return (
+        build_end_event("review#1", end_seconds, cost=cost, **spent_amounts, **end_fields),
+        build_event("stop", end_seconds, reason="end", node="review", **spent_amounts),
+    )
+
+
+def build_spec_review_loop_events() -> list[dict[str, Any]]:
+    """Build a loop of spec-review, between whose node runs test-review#1 starts."""
+    spec_review_1_start, spec_review_1_end = build_agent_events(
+        "spec-review#1", SPEC_REVIEW_BRANCH_FIELDS, 0, 100, 2.1
+    )
+    check_1_start, check_1_end = build_command_events(
+        "validate-spec-review#1", SPEC_REVIEW_BRANCH_FIELDS, 100, 102, "fail", "failure"
+    )
+    spec_review_2_start, spec_review_2_end = build_agent_events(
+        "spec-review#2", SPEC_REVIEW_BRANCH_FIELDS, 102, 148, 0.5
+    )
+    test_review_start, test_review_end = build_agent_events(
+        "test-review#1", TEST_REVIEW_BRANCH_FIELDS, 101, 145, 2.5
+    )
+    return build_review_events(
+        spec_review_1_start,
+        spec_review_1_end,
+        check_1_start,
+        test_review_start,
+        check_1_end,
+        spec_review_2_start,
+        test_review_end,
+        spec_review_2_end,
+        *build_review_end_events(150, 5.1, outcome="pass", tone="success", target="END"),
+    )
+
+
+def build_three_branch_events() -> list[dict[str, Any]]:
+    """Build three branches, of which the middle one runs a second node after all three start."""
+    standards_review_fields = {"map": "review", "branch": "standards-review"}
+    spec_review_start, spec_review_end = build_agent_events(
+        "spec-review#1", SPEC_REVIEW_BRANCH_FIELDS, 0, 100, 2.1
+    )
+    standards_start, standards_end = build_agent_events(
+        "standards-review#1", standards_review_fields, 0, 60, 1.0
+    )
+    test_review_start, test_review_end = build_agent_events(
+        "test-review#1", TEST_REVIEW_BRANCH_FIELDS, 0, 145, 2.5
+    )
+    return build_review_events(
+        spec_review_start,
+        standards_start,
+        test_review_start,
+        standards_end,
+        *build_command_events("validate-standards-review#1", standards_review_fields, 60, 62),
+        spec_review_end,
+        test_review_end,
+        *build_review_end_events(150, 5.6, outcome="pass", tone="success", target="END"),
+    )
+
+
+def build_failed_and_killed_events() -> list[dict[str, Any]]:
+    """Build a branch whose agent fails and a branch whose check the hard limit kills."""
+    spec_review_start, spec_review_end = build_agent_events(
+        "spec-review#1", SPEC_REVIEW_BRANCH_FIELDS, 0, 100, 2.1
+    )
+    test_review_start, _ = build_agent_events(
+        "test-review#1", TEST_REVIEW_BRANCH_FIELDS, 0, 120, 0.5
+    )
+    check_start, _ = build_command_events(
+        "validate-spec-review#1", SPEC_REVIEW_BRANCH_FIELDS, 100, 150
+    )
+    kill_message = "node 'validate-spec-review': budget.time_hard of 150 s reached"
+    spent_amounts = {"spent_time": 150, "spent_cost": 2.6}
+    return build_review_events(
+        spec_review_start,
+        test_review_start,
+        spec_review_end,
+        check_start,
+        build_end_event(
+            "test-review#1",
+            120,
+            failure="node 'test-review': agent exited with code 1",
+            cost=0.5,
+            **TEST_REVIEW_BRANCH_FIELDS,
+        ),
+        build_end_event(
+            "validate-spec-review#1",
+            150,
+            failure=kill_message,
+            cost=0,
+            **SPEC_REVIEW_BRANCH_FIELDS,
+        ),
+        build_end_event(
+            "review#1",
+            150,
+            failure="node 'review': budget.time_hard of 150 s reached",
+            cost=2.6,
+            **spent_amounts,
+        ),
+        build_event("stop", 150, reason="budget", node="review", **spent_amounts),
+    )
+
+
+@pytest.mark.parametrize(
+    ("events", "expected_output"),
+    [
+        pytest.param(
+            build_spec_review_loop_events(),
+            """✓ review#1  2m30s ┬ ✓ spec-review#1  1m40s  $2.10  pass
+│ pass            │ ✗ validate-spec-review#1  2s  fail
+│                 │ ✓ spec-review#2  46s  $0.50  pass
+│                 └ ✓ test-review#1  44s  $2.50  pass
+END
+
+run: branched_review "issue #9" · spent 2m30s · $5.10 · END
+""",
+            id="loop-in-the-first-of-two-branches",
+        ),
+        pytest.param(
+            build_review_events(
+                *build_agent_events("spec-review#1", SPEC_REVIEW_BRANCH_FIELDS, 0, 100, 2.1),
+                *build_command_events(
+                    "validate-spec-review#1", SPEC_REVIEW_BRANCH_FIELDS, 100, 102
+                ),
+                *build_review_end_events(102, 2.1, outcome="pass", tone="success", target="END"),
+            ),
+            """✓ review#1  1m42s ─ ✓ spec-review#1  1m40s  $2.10  pass
+│ pass              ✓ validate-spec-review#1  2s  pass
+END
+
+run: branched_review "issue #9" · spent 1m42s · $2.10 · END
+""",
+            id="one-group",
+        ),
+        pytest.param(
+            build_three_branch_events(),
+            """✓ review#1  2m30s ┬ ✓ spec-review#1  1m40s  $2.10  pass
+│ pass            ├ ✓ standards-review#1  1m00s  $1.00  pass
+│                 │ ✓ validate-standards-review#1  2s  pass
+│                 └ ✓ test-review#1  2m25s  $2.50  pass
+END
+
+run: branched_review "issue #9" · spent 2m30s · $5.60 · END
+""",
+            id="three-groups",
+        ),
+        pytest.param(
+            build_failed_and_killed_events(),
+            """✗ review#1  2m30s ┬ ✓ spec-review#1  1m40s  $2.10  pass
+│                 │ ✗ validate-spec-review#1  50s  failure
+│                 └ ✗ test-review#1  2m00s  $0.50  failure
+⚠ budget at review
+
+run: branched_review "issue #9" · spent 2m30s · $2.60 · budget at review
+""",
+            id="failed-and-killed-node-runs",
+        ),
+    ],
+)
+def test_show_graph_draws_the_node_runs_of_each_branch_as_one_group_in_start_order(
+    project: Path, events: list[dict[str, Any]], expected_output: str
+) -> None:
+    write_record(project, events, {"review"})
+    assert render_view_lines(show_graph(project)) == (expected_output, "")
+
+
+def test_graph_follow_draws_a_new_node_run_of_the_first_branch_above_the_rows_of_the_second_branch(
+    project: Path,
+    frozen_clock: None,
+    queue_actions: Callable[..., None],
+    hold_run_lock: RunLockHolder,
+) -> None:
+    write_record(project, AT_REVIEW_1_EVENTS, {"review"})
+    hold_run_lock(project)
+    queue_actions(
+        *REDRAWS_WITHOUT_A_READ,
+        lambda: append_events(project, VALIDATE_SPEC_REVIEW_1_START_EVENT),
+        *REDRAWS_WITHOUT_A_READ,
+        lambda: append_events(project, *REVIEW_1_ENDED_EVENTS),
+    )
+    frame_texts_and_finished_counts = [
+        (render_view_lines(frame.lines)[0], frame.finished_line_count)
+        for frame in follow_graph(project, False)
+    ]
+    text_before_the_check = """◆ review#1  2m00s… ┬ ✓ spec-review#1  1m40s  $2.10  pass
+                   └ ◆ test-review#1  2m00s…
+
+run: branched_review "issue #9" · spent 2m00s · running review#1 2m00s…
+"""
+    text_with_the_check = """◆ review#1  2m00s… ┬ ✓ spec-review#1  1m40s  $2.10  pass
+                   │ ◆ validate-spec-review#1  20s…
+                   └ ◆ test-review#1  2m00s…
+
+run: branched_review "issue #9" · spent 2m00s · running review#1 2m00s…
+"""
+    assert frame_texts_and_finished_counts == [
+        *[(text_before_the_check, 0)] * 5,
+        *[(text_with_the_check, 0)] * 5,
+        (GRAPH_REVIEW_1_ENDED_OUTPUT, 4),
+    ]
+
+
+# The run event and implement#1, with which the examples of #780 begin.
+IMPLEMENT_1_ENDED_EVENTS: list[dict[str, Any]] = [
+    build_event("run", 0, workflow="budgeted_review", input="issue #9", start="implement"),
+    build_start_event("implement#1", 0, kind="agent", harness="claude"),
+    build_end_event(
+        "implement#1",
+        300,
+        outcome="pass",
+        tone="success",
+        target="review",
+        cost=9.4,
+        spent_time=300,
+        spent_cost=9.4,
+    ),
+]
+
+
+def build_stopped_branch_events() -> list[dict[str, Any]]:
+    """Build Example 2 of #780: the cost limit stops the branch of spec-review after its review."""
+    spec_review_start, spec_review_end = build_agent_events(
+        "spec-review#1",
+        SPEC_REVIEW_BRANCH_FIELDS,
+        300,
+        400,
+        2.1,
+        target="validate-spec-review",
+    )
+    test_review_start, test_review_end = build_agent_events(
+        "test-review#1", TEST_REVIEW_BRANCH_FIELDS, 300, 445, 2.5
+    )
+    spent_amounts = {"spent_time": 445, "spent_cost": 14.0}
+    return [
+        *IMPLEMENT_1_ENDED_EVENTS,
+        build_start_event("review#1", 300, kind="map"),
+        spec_review_start,
+        test_review_start,
+        spec_review_end,
+        build_event(
+            "budget",
+            400,
+            node="spec-review",
+            budget="budget.cost",
+            target=None,
+            **SPEC_REVIEW_BRANCH_FIELDS,
+        ),
+        test_review_end,
+        build_end_event(
+            "review#1",
+            445,
+            failure="node 'review': budget.cost of 10 USD reached",
+            cost=4.6,
+            **spent_amounts,
+        ),
+        build_event("stop", 445, reason="budget", node="review", **spent_amounts),
+    ]
+
+
+def build_branch_budget_transition_events() -> list[dict[str, Any]]:
+    """Build Example 3 of #780: the check of spec-review takes the budget transition of its visits."""
+    spec_review_1_start, spec_review_1_end = build_agent_events(
+        "spec-review#1",
+        SPEC_REVIEW_BRANCH_FIELDS,
+        300,
+        400,
+        2.1,
+        target="validate-spec-review",
+        session="spec-1",
+    )
+    test_review_start, test_review_end = build_agent_events(
+        "test-review#1", TEST_REVIEW_BRANCH_FIELDS, 300, 445, 2.5
+    )
+    spent_amounts = {"spent_time": 472, "spent_cost": 14.6}
+    return [
+        *IMPLEMENT_1_ENDED_EVENTS,
+        build_start_event("review#1", 300, kind="map"),
+        spec_review_1_start,
+        test_review_start,
+        spec_review_1_end,
+        build_start_event(
+            "validate-spec-review#1", 400, None, kind="command", **SPEC_REVIEW_BRANCH_FIELDS
+        ),
+        build_end_event(
+            "validate-spec-review#1",
+            402,
+            outcome="fail",
+            tone="failure",
+            target="spec-review",
+            cost=0,
+            **SPEC_REVIEW_BRANCH_FIELDS,
+        ),
+        build_event(
+            "budget",
+            402,
+            node="validate-spec-review",
+            budget="validate-spec-review.budget.visits",
+            target="spec-review",
+            **SPEC_REVIEW_BRANCH_FIELDS,
+        ),
+        build_start_event(
+            "spec-review#2",
+            402,
+            None,
+            kind="agent",
+            harness="claude",
+            session="spec-1",
+            **SPEC_REVIEW_BRANCH_FIELDS,
+        ),
+        test_review_end,
+        build_end_event(
+            "spec-review#2",
+            470,
+            outcome="pass",
+            tone="success",
+            target="validate-spec-review",
+            cost=0.6,
+            **SPEC_REVIEW_BRANCH_FIELDS,
+        ),
+        *build_command_events("validate-spec-review#2", SPEC_REVIEW_BRANCH_FIELDS, 470, 472),
+        build_end_event(
+            "review#1",
+            472,
             outcome="pass",
             tone="success",
             target="END",
-            cost=0.0,
-            spent_time=0,
-            spent_cost=0,
+            cost=5.2,
+            **spent_amounts,
         ),
-        build_event("stop", 1, reason="end", node="checks", spent_time=0, spent_cost=0),
+        build_event("stop", 472, reason="end", node="review", **spent_amounts),
     ]
-    write_record(dev_project, events, {"checks"})
-    assert render_view_lines(show_graph(dev_project)) == (
-        """✓ checks#2  0s
+
+
+@pytest.mark.parametrize(
+    ("events", "expected_output"),
+    [
+        pytest.param(
+            build_stopped_branch_events(),
+            """✓ implement#1  5m00s  $9.40
+│ pass
+✗ review#1     2m25s ───────┬ ✓ spec-review#1  1m40s  $2.10  pass
+│                           │ ┆ spec-review → budget.cost  validate-spec-review not started
+│                           └ ✓ test-review#1  2m25s  $2.50  pass
+⚠ budget at review
+
+run: budgeted_review "issue #9" · spent 7m25s · $14.00 · budget at review
+""",
+            id="branch-that-stops",
+        ),
+        pytest.param(
+            build_branch_budget_transition_events(),
+            """✓ implement#1  5m00s  $9.40
+│ pass
+✓ review#1     2m52s ───────┬ ✓ spec-review#1  1m40s  $2.10  pass
+│ pass                      │ ✗ validate-spec-review#1  2s  fail
+│                           │ ┆ validate-spec-review → validate-spec-review.budget.visits
+│                           │ ✓ spec-review#2  1m08s  $0.60  resumed spec-review#1  pass
+│                           │ ✓ validate-spec-review#2  2s  pass
+│                           └ ✓ test-review#1  2m25s  $2.50  pass
+END
+
+run: budgeted_review "issue #9" · spent 7m52s · $14.60 · END
+""",
+            id="budget-transition-between-two-node-runs",
+        ),
+    ],
+)
+def test_show_graph_draws_a_budget_event_of_a_branch_below_the_node_run_that_reached_the_budget(
+    project: Path, events: list[dict[str, Any]], expected_output: str
+) -> None:
+    write_record(project, events, {"review"})
+    assert render_view_lines(show_graph(project)) == (expected_output, "")
+
+
+def test_show_graph_draws_a_budget_transition_to_end_as_the_last_row_of_the_group_in_yellow(
+    project: Path,
+) -> None:
+    spec_review_start, spec_review_end = build_agent_events(
+        "spec-review#1", SPEC_REVIEW_BRANCH_FIELDS, 0, 100, 2.1
+    )
+    test_review_start, test_review_end = build_agent_events(
+        "test-review#1", TEST_REVIEW_BRANCH_FIELDS, 0, 145, 2.5
+    )
+    events = build_review_events(
+        spec_review_start,
+        test_review_start,
+        spec_review_end,
+        *build_command_events(
+            "validate-spec-review#1", SPEC_REVIEW_BRANCH_FIELDS, 100, 102, "fail", "failure"
+        ),
+        build_event(
+            "budget",
+            102,
+            node="validate-spec-review",
+            budget="validate-spec-review.budget.visits",
+            target="END",
+            **SPEC_REVIEW_BRANCH_FIELDS,
+        ),
+        test_review_end,
+        *build_review_end_events(150, 4.6, outcome="fail", tone="failure", target="END"),
+    )
+    write_record(project, events, {"review"})
+    assert render_view_lines(show_graph(project), color=True) == (
+        "\x1b[31m✗ review#1\x1b[0m\x1b[38;5;248m  2m30s\x1b[0m\x1b[38;5;248m \x1b[0m"
+        "\x1b[38;5;248m┬ \x1b[0m\x1b[32m✓ spec-review#1\x1b[0m\x1b[38;5;248m  1m40s\x1b[0m"
+        "\x1b[38;5;248m  $2.10\x1b[0m\x1b[32m  pass\x1b[0m\n"
+        "\x1b[38;5;248m│ \x1b[0m\x1b[31mfail\x1b[0m            "
+        "\x1b[38;5;248m│ \x1b[0m\x1b[31m✗ validate-spec-review#1\x1b[0m"
+        "\x1b[38;5;248m  2s\x1b[0m\x1b[31m  fail\x1b[0m\n"
+        "\x1b[38;5;248m│                 \x1b[0m\x1b[38;5;248m│ \x1b[0m"
+        "\x1b[33m┆ validate-spec-review → validate-spec-review.budget.visits\x1b[0m\n"
+        "\x1b[38;5;248m│                 \x1b[0m\x1b[38;5;248m└ \x1b[0m"
+        "\x1b[32m✓ test-review#1\x1b[0m\x1b[38;5;248m  2m25s\x1b[0m\x1b[38;5;248m  $2.50\x1b[0m"
+        "\x1b[32m  pass\x1b[0m\n"
+        "\x1b[32mEND\x1b[0m\n"
+        "\n"
+        'run: branched_review "issue #9" · spent 2m30s · $4.60 · \x1b[32mEND\x1b[0m\n',
+        "",
+    )
+
+
+def build_resumed_fan_out_events() -> list[dict[str, Any]]:
+    """Build Example 1 of #780: an interrupt cuts spec-review#2, and the run resumes."""
+    spec_review_1_start, spec_review_1_end = build_agent_events(
+        "spec-review#1",
+        SPEC_REVIEW_BRANCH_FIELDS,
+        300,
+        400,
+        2.1,
+        target="validate-spec-review",
+        session="spec-1",
+    )
+    test_review_start, test_review_end = build_agent_events(
+        "test-review#1", TEST_REVIEW_BRANCH_FIELDS, 300, 445, 2.5
+    )
+    session_fields = {"kind": "agent", "harness": "claude", "session": "spec-1"}
+    interrupted_amounts = {"spent_time": 450, "spent_cost": 14.0}
+    spent_amounts = {"spent_time": 502, "spent_cost": 14.5}
+    return [
+        *IMPLEMENT_1_ENDED_EVENTS,
+        build_start_event("review#1", 300, kind="map"),
+        spec_review_1_start,
+        test_review_start,
+        spec_review_1_end,
+        *build_command_events(
+            "validate-spec-review#1", SPEC_REVIEW_BRANCH_FIELDS, 400, 402, "fail", "failure"
+        ),
+        build_start_event(
+            "spec-review#2", 402, None, **session_fields, **SPEC_REVIEW_BRANCH_FIELDS
+        ),
+        test_review_end,
+        build_event("stop", 450, reason="interrupted", node="review", **interrupted_amounts),
+        build_event("resume", 500),
+        build_start_event("review#2", 500, kind="map", kept_branches={"test-review": "pass"}),
+        build_start_event(
+            "spec-review#3", 500, None, **session_fields, **SPEC_REVIEW_BRANCH_FIELDS
+        ),
+        build_end_event(
+            "spec-review#3",
+            550,
+            outcome="pass",
+            tone="success",
+            target="validate-spec-review",
+            cost=0.5,
+            **SPEC_REVIEW_BRANCH_FIELDS,
+        ),
+        *build_command_events("validate-spec-review#2", SPEC_REVIEW_BRANCH_FIELDS, 550, 552),
+        build_end_event(
+            "review#2",
+            552,
+            outcome="pass",
+            tone="success",
+            target="END",
+            cost=0.5,
+            **spent_amounts,
+        ),
+        build_event("stop", 552, reason="end", node="review", **spent_amounts),
+    ]
+
+
+def test_show_graph_draws_the_kept_branch_above_the_branch_that_goes_on(project: Path) -> None:
+    write_record(project, build_resumed_fan_out_events(), {"review"})
+    assert render_view_lines(show_graph(project)) == (
+        """✓ implement#1  5m00s  $9.40
+│ pass
+◇ review#1     2m30s ───────┬ ✓ spec-review#1  1m40s  $2.10  pass
+                            │ ✗ validate-spec-review#1  2s  fail
+                            │ ↻ spec-review#2  48s  resumed spec-review#1
+                            └ ✓ test-review#1  2m25s  $2.50  pass
+⚠ interrupted at review
+│ resumed
+✓ review#2     52s ─────────┬ ✓ test-review  kept from review#1  pass
+│ pass                      └ ✓ spec-review#3  50s  $0.50  resumed spec-review#1  pass
+│                             ✓ validate-spec-review#2  2s  pass
+END
+
+run: budgeted_review "issue #9" · spent 8m22s · $14.50 · END
+""",
+        "",
+    )
+
+
+@pytest.mark.parametrize(
+    ("end_fields", "spec_review_row", "kept_branch_row"),
+    [
+        pytest.param(
+            {"tone": "success"},
+            "\x1b[32m✓ spec-review#1\x1b[0m\x1b[38;5;248m  1s\x1b[0m\x1b[32m  done\x1b[0m",
+            "\x1b[32m✓ spec-review\x1b[0m\x1b[38;5;248m  kept from review#1\x1b[0m"
+            "\x1b[32m  done\x1b[0m",
+            id="success",
+        ),
+        pytest.param(
+            {"tone": "attention"},
+            "\x1b[33m! spec-review#1\x1b[0m\x1b[38;5;248m  1s\x1b[0m\x1b[33m  done\x1b[0m",
+            "\x1b[33m! spec-review\x1b[0m\x1b[38;5;248m  kept from review#1\x1b[0m"
+            "\x1b[33m  done\x1b[0m",
+            id="attention",
+        ),
+        pytest.param(
+            {"tone": "failure"},
+            "\x1b[31m✗ spec-review#1\x1b[0m\x1b[38;5;248m  1s\x1b[0m\x1b[31m  done\x1b[0m",
+            "\x1b[31m✗ spec-review\x1b[0m\x1b[38;5;248m  kept from review#1\x1b[0m"
+            "\x1b[31m  done\x1b[0m",
+            id="failure",
+        ),
+        pytest.param(
+            {"tone": "neutral"},
+            "\x1b[37m· spec-review#1\x1b[0m\x1b[38;5;248m  1s\x1b[0m\x1b[37m  done\x1b[0m",
+            "\x1b[37m· spec-review\x1b[0m\x1b[38;5;248m  kept from review#1\x1b[0m"
+            "\x1b[37m  done\x1b[0m",
+            id="neutral",
+        ),
+        pytest.param(
+            {},
+            "\x1b[37m· spec-review#1\x1b[0m\x1b[38;5;248m  1s\x1b[0m\x1b[37m  done\x1b[0m",
+            "\x1b[37m· spec-review\x1b[0m\x1b[38;5;248m  kept from review#1\x1b[0m"
+            "\x1b[37m  done\x1b[0m",
+            id="end-event-without-tone",
+        ),
+        pytest.param(
+            None,
+            "◇ spec-review#1",
+            "\x1b[37m· spec-review\x1b[0m\x1b[38;5;248m  kept from review#1\x1b[0m"
+            "\x1b[37m  done\x1b[0m",
+            id="no-end-event",
+        ),
+    ],
+)
+def test_show_graph_draws_a_kept_branch_with_the_glyph_and_the_color_of_the_tone_of_its_outcome(
+    project: Path, end_fields: dict[str, str] | None, spec_review_row: str, kept_branch_row: str
+) -> None:
+    spent_amounts = {"spent_time": 1, "spent_cost": 0}
+    end_events = (
+        []
+        if end_fields is None
+        else [
+            build_end_event(
+                "spec-review#1",
+                1,
+                outcome="done",
+                target="END",
+                cost=0,
+                **end_fields,
+                **SPEC_REVIEW_BRANCH_FIELDS,
+            )
+        ]
+    )
+    events = build_review_events(
+        build_start_event("spec-review#1", 0, None, kind="command", **SPEC_REVIEW_BRANCH_FIELDS),
+        *end_events,
+        build_event("resume", 2),
+        build_start_event("review#2", 2, kind="map", kept_branches={"spec-review": "done"}),
+        build_end_event(
+            "review#2", 3, outcome="pass", tone="success", target="END", cost=0, **spent_amounts
+        ),
+        build_event("stop", 3, reason="end", node="review", **spent_amounts),
+    )
+    write_record(project, events, {"review"})
+    assert render_view_lines(show_graph(project), color=True) == (
+        "◇ review#1\x1b[38;5;248m ────\x1b[0m\x1b[38;5;248m─ \x1b[0m" + spec_review_row + "\n"
+        "\x1b[38;5;248m│ \x1b[0m\x1b[38;5;248mresumed\x1b[0m\n"
+        "\x1b[32m✓ review#2\x1b[0m\x1b[38;5;248m  1s\x1b[0m\x1b[38;5;248m \x1b[0m"
+        "\x1b[38;5;248m─ \x1b[0m" + kept_branch_row + "\n"
+        "\x1b[38;5;248m│ \x1b[0m\x1b[32mpass\x1b[0m\n"
+        "\x1b[32mEND\x1b[0m\n"
+        "\n"
+        'run: branched_review "issue #9" · spent 1s · \x1b[32mEND\x1b[0m\n',
+        "",
+    )
+
+
+def test_show_graph_draws_one_row_per_kept_branch_for_a_map_node_run_that_starts_no_node_run(
+    project: Path,
+) -> None:
+    interrupted_amounts = {"spent_time": 2, "spent_cost": 0}
+    events = build_review_events(
+        *build_command_events("test-review#1", TEST_REVIEW_BRANCH_FIELDS, 0, 1),
+        *build_command_events("spec-review#1", SPEC_REVIEW_BRANCH_FIELDS, 0, 1),
+        build_event("stop", 2, reason="interrupted", node="review", **interrupted_amounts),
+        build_event("resume", 3),
+        build_start_event(
+            "review#2", 3, kind="map", kept_branches={"spec-review": "pass", "test-review": "pass"}
+        ),
+        build_end_event(
+            "review#2",
+            3,
+            outcome="pass",
+            tone="success",
+            target="END",
+            cost=0,
+            **interrupted_amounts,
+        ),
+        build_event("stop", 3, reason="end", node="review", **interrupted_amounts),
+    )
+    write_record(project, events, {"review"})
+    assert render_view_lines(show_graph(project)) == (
+        """◇ review#1  2s ┬ ✓ test-review#1  1s  pass
+               └ ✓ spec-review#1  1s  pass
+⚠ interrupted at review
+│ resumed
+✓ review#2  0s ┬ ✓ spec-review  kept from review#1  pass
+│ pass         └ ✓ test-review  kept from review#1  pass
+END
+
+run: branched_review "issue #9" · spent 2s · END
+""",
+        "",
+    )
+
+
+def build_waiting_branch_events() -> list[dict[str, Any]]:
+    """Build Example 4 of #780: the branch of spec-review waits while summary runs and after it."""
+    spec_review_start, spec_review_end = build_agent_events(
+        "spec-review#1", SPEC_REVIEW_BRANCH_FIELDS, 300, 400, 2.1
+    )
+    test_review_start, test_review_end = build_agent_events(
+        "test-review#1", TEST_REVIEW_BRANCH_FIELDS, 300, 445, 2.5
+    )
+    first_amounts = {"spent_time": 445, "spent_cost": 14.0}
+    spent_amounts = {"spent_time": 447, "spent_cost": 14.0}
+    failure = "node 'validate-spec-review': validate-spec-review.budget.visits of 3 reached"
+    return [
+        *IMPLEMENT_1_ENDED_EVENTS,
+        build_start_event("review#1", 300, kind="map"),
+        spec_review_start,
+        test_review_start,
+        spec_review_end,
+        *build_command_events(
+            "validate-spec-review#1",
+            SPEC_REVIEW_BRANCH_FIELDS,
+            400,
+            402,
+            "fail",
+            "failure",
+            target="spec-review",
+        ),
+        build_event(
+            "budget",
+            402,
+            node="validate-spec-review",
+            budget="validate-spec-review.budget.visits",
+            target=None,
+            **SPEC_REVIEW_BRANCH_FIELDS,
+        ),
+        test_review_end,
+        build_end_event("review#1", 445, failure=failure, cost=4.6, **first_amounts),
+        build_event("budget", 445, node="review", budget="budget.cost", target="summary"),
+        build_start_event("summary#1", 445, kind="command"),
+        build_end_event(
+            "summary#1",
+            447,
+            outcome="pass",
+            tone="success",
+            target="CONTINUE",
+            cost=0,
+            **spent_amounts,
+        ),
+        build_start_event("review#2", 447, kind="map", kept_branches={"test-review": "pass"}),
+        build_end_event("review#2", 447, failure=failure, cost=0, **spent_amounts),
+        build_event("stop", 447, reason="budget", node="review", **spent_amounts),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("color", "expected_output"),
+    [
+        pytest.param(
+            False,
+            """✓ implement#1  5m00s  $9.40
+│ pass
+✗ review#1     2m25s ───────┬ ✓ spec-review#1  1m40s  $2.10  pass
+│                           │ ✗ validate-spec-review#1  2s  fail
+│                           │ ┆ validate-spec-review → validate-spec-review.budget.visits  spec-review not started
+│                           └ ✓ test-review#1  2m25s  $2.50  pass
+┆ review → budget.cost
+✓ summary#1    2s
+│ pass
+✗ review#2     0s ──────────┬ ✓ test-review  kept from review#1  pass
+│                           └ ┆ validate-spec-review → validate-spec-review.budget.visits  spec-review not started
+⚠ budget at review
+
+run: budgeted_review "issue #9" · spent 7m27s · $14.00 · budget at review
+""",
+            id="plain",
+        ),
+        pytest.param(
+            True,
+            "\x1b[32m✓ implement#1\x1b[0m\x1b[38;5;248m  5m00s\x1b[0m\x1b[38;5;248m  $9.40\x1b[0m\n"
+            "\x1b[38;5;248m│ \x1b[0m\x1b[32mpass\x1b[0m\n"
+            "\x1b[31m✗ review#1   \x1b[0m\x1b[38;5;248m  2m25s\x1b[0m\x1b[38;5;248m ───────\x1b[0m"
+            "\x1b[38;5;248m┬ \x1b[0m\x1b[32m✓ spec-review#1\x1b[0m\x1b[38;5;248m  1m40s\x1b[0m"
+            "\x1b[38;5;248m  $2.10\x1b[0m\x1b[32m  pass\x1b[0m\n"
+            "\x1b[38;5;248m│                           \x1b[0m\x1b[38;5;248m│ \x1b[0m"
+            "\x1b[31m✗ validate-spec-review#1\x1b[0m\x1b[38;5;248m  2s\x1b[0m\x1b[31m  fail\x1b[0m\n"
+            "\x1b[38;5;248m│                           \x1b[0m\x1b[38;5;248m│ \x1b[0m"
+            "\x1b[33m┆ validate-spec-review → validate-spec-review.budget.visits"
+            "  spec-review not started\x1b[0m\n"
+            "\x1b[38;5;248m│                           \x1b[0m\x1b[38;5;248m└ \x1b[0m"
+            "\x1b[32m✓ test-review#1\x1b[0m\x1b[38;5;248m  2m25s\x1b[0m\x1b[38;5;248m  $2.50\x1b[0m"
+            "\x1b[32m  pass\x1b[0m\n"
+            "\x1b[33m┆ review → budget.cost\x1b[0m\n"
+            "\x1b[32m✓ summary#1  \x1b[0m\x1b[38;5;248m  2s\x1b[0m\n"
+            "\x1b[38;5;248m│ \x1b[0m\x1b[32mpass\x1b[0m\n"
+            "\x1b[31m✗ review#2   \x1b[0m\x1b[38;5;248m  0s\x1b[0m\x1b[38;5;248m ──────────\x1b[0m"
+            "\x1b[38;5;248m┬ \x1b[0m\x1b[32m✓ test-review\x1b[0m"
+            "\x1b[38;5;248m  kept from review#1\x1b[0m\x1b[32m  pass\x1b[0m\n"
+            "\x1b[38;5;248m│                           \x1b[0m\x1b[38;5;248m└ \x1b[0m"
+            "\x1b[33m┆ validate-spec-review → validate-spec-review.budget.visits"
+            "  spec-review not started\x1b[0m\n"
+            "\x1b[1;33m⚠ budget at review\x1b[0m\n"
+            "\n"
+            'run: budgeted_review "issue #9" · spent 7m27s · $14.00 · '
+            "\x1b[1;33mbudget at review\x1b[0m\n",
+            id="colored",
+        ),
+    ],
+)
+def test_show_graph_draws_one_row_for_a_branch_that_waits(
+    project: Path, color: bool, expected_output: str
+) -> None:
+    write_record(project, build_waiting_branch_events(), {"review"})
+    assert render_view_lines(show_graph(project), color=color) == (expected_output, "")
+
+
+def build_branch_budget_stop(
+    node_name: str, budget_name: str, offset_seconds: int, branch_fields: dict[str, str]
+) -> dict[str, Any]:
+    """Build the budget event of a branch that stops after a node run of the node."""
+    return build_event(
+        "budget",
+        offset_seconds,
+        node=node_name,
+        budget=budget_name,
+        target=None,
+        **branch_fields,
+    )
+
+
+def test_show_graph_orders_the_branches_that_wait_by_their_last_budget_events(
+    project: Path,
+) -> None:
+    spec_review_start, spec_review_end = build_command_events(
+        "spec-review#1", SPEC_REVIEW_BRANCH_FIELDS, 0, 2, target="validate-spec-review"
+    )
+    test_review_start, test_review_end = build_command_events(
+        "test-review#1",
+        TEST_REVIEW_BRANCH_FIELDS,
+        0,
+        1,
+        "fail",
+        "failure",
+        target="test-review",
+    )
+    stopped_amounts = {"spent_time": 3, "spent_cost": 0}
+    interrupted_amounts = {"spent_time": 4, "spent_cost": 0}
+    events = build_review_events(
+        spec_review_start,
+        test_review_start,
+        test_review_end,
+        build_branch_budget_stop(
+            "test-review", "test-review.budget.visits", 1, TEST_REVIEW_BRANCH_FIELDS
+        ),
+        spec_review_end,
+        *build_command_events(
+            "validate-spec-review#1",
+            SPEC_REVIEW_BRANCH_FIELDS,
+            2,
+            3,
+            "fail",
+            "failure",
+            target="spec-review",
+        ),
+        build_branch_budget_stop(
+            "validate-spec-review", "budget.cost", 3, SPEC_REVIEW_BRANCH_FIELDS
+        ),
+        build_end_event("review#1", 3, failure="stopped", cost=0, **stopped_amounts),
+        build_event("stop", 3, reason="budget", node="review", **stopped_amounts),
+        build_event("resume", 4),
+        build_start_event("review#2", 4, kind="map", kept_branches={}),
+        build_event("stop", 5, reason="interrupted", node="review", **interrupted_amounts),
+    )
+    write_record(project, events, {"review"})
+    assert render_view_lines(show_graph(project)) == (
+        """✗ review#1  3s ┬ ✓ spec-review#1  2s  pass
+│              │ ✗ validate-spec-review#1  1s  fail
+│              │ ┆ validate-spec-review → budget.cost  spec-review not started
+│              └ ✗ test-review#1  1s  fail
+│                ┆ test-review → test-review.budget.visits  test-review not started
+⚠ budget at review
+│ resumed
+◇ review#2  1s ┬ ┆ test-review → test-review.budget.visits  test-review not started
+               └ ┆ validate-spec-review → budget.cost  spec-review not started
+⚠ interrupted at review
+
+run: branched_review "issue #9" · spent 4s · interrupted at review
+""",
+        "",
+    )
+
+
+def test_show_graph_draws_the_kept_branches_then_the_branches_that_wait_then_the_other_branches(
+    project: Path,
+) -> None:
+    standards_review_fields = {"map": "review", "branch": "standards-review"}
+    standards_start, _ = build_command_events("standards-review#1", standards_review_fields, 0, 1)
+    spec_review_start, spec_review_end = build_command_events(
+        "spec-review#1", SPEC_REVIEW_BRANCH_FIELDS, 0, 2, target="validate-spec-review"
+    )
+    test_review_start, test_review_end = build_command_events(
+        "test-review#1", TEST_REVIEW_BRANCH_FIELDS, 0, 3
+    )
+    first_amounts = {"spent_time": 3, "spent_cost": 0}
+    spent_amounts = {"spent_time": 4, "spent_cost": 0}
+    events = build_review_events(
+        standards_start,
+        spec_review_start,
+        test_review_start,
+        build_end_event(
+            "standards-review#1", 1, failure="failed", cost=0, **standards_review_fields
+        ),
+        spec_review_end,
+        build_branch_budget_stop(
+            "spec-review", "spec-review.budget.visits", 2, SPEC_REVIEW_BRANCH_FIELDS
+        ),
+        test_review_end,
+        build_end_event("review#1", 3, failure="stopped", cost=0, **first_amounts),
+        build_event("stop", 3, reason="budget", node="review", **first_amounts),
+        build_event("resume", 4),
+        build_start_event("review#2", 4, kind="map", kept_branches={"test-review": "pass"}),
+        *build_command_events("standards-review#2", standards_review_fields, 4, 5),
+        build_end_event("review#2", 5, failure="stopped", cost=0, **spent_amounts),
+        build_event("stop", 5, reason="budget", node="review", **spent_amounts),
+    )
+    write_record(project, events, {"review"})
+    assert render_view_lines(show_graph(project)) == (
+        """✗ review#1  3s ┬ ✗ standards-review#1  1s  failure
+│              ├ ✓ spec-review#1  2s  pass
+│              │ ┆ spec-review → spec-review.budget.visits  validate-spec-review not started
+│              └ ✓ test-review#1  3s  pass
+⚠ budget at review
+│ resumed
+✗ review#2  1s ┬ ✓ test-review  kept from review#1  pass
+│              ├ ┆ spec-review → spec-review.budget.visits  validate-spec-review not started
+│              └ ✓ standards-review#2  1s  pass
+⚠ budget at review
+
+run: branched_review "issue #9" · spent 4s · budget at review
+""",
+        "",
+    )
+
+
+def test_show_graph_draws_a_map_node_run_that_goes_on_with_a_fan_out_without_an_earlier_map_node_run(
+    project: Path,
+) -> None:
+    spent_amounts = {"spent_time": 1, "spent_cost": 0}
+    events = [
+        build_event("run", 0, workflow="branched_review", input="issue #9", start="review"),
+        build_start_event("review#1", 0, kind="map", kept_branches={}),
+        *build_command_events("spec-review#1", SPEC_REVIEW_BRANCH_FIELDS, 0, 1),
+        build_end_event(
+            "review#1", 1, outcome="pass", tone="success", target="END", cost=0, **spent_amounts
+        ),
+        build_event("stop", 1, reason="end", node="review", **spent_amounts),
+    ]
+    write_record(project, events, {"review"})
+    assert render_view_lines(show_graph(project)) == (
+        """✓ review#1  1s ─ ✓ spec-review#1  1s  pass
 │ pass
 END
 
-run: observed "issue #5" · spent 0s · END
+run: branched_review "issue #9" · spent 1s · END
+""",
+        "",
+    )
+
+
+def build_waiting_spec_review_events(*later_events: dict[str, Any]) -> list[dict[str, Any]]:
+    """Build a review#1 whose cost limit stops the branch of spec-review, then the later events."""
+    spec_review_start, spec_review_end = build_command_events(
+        "spec-review#1", SPEC_REVIEW_BRANCH_FIELDS, 0, 1, target="validate-spec-review"
+    )
+    test_review_start, test_review_end = build_command_events(
+        "test-review#1", TEST_REVIEW_BRANCH_FIELDS, 0, 2
+    )
+    stopped_amounts = {"spent_time": 2, "spent_cost": 0}
+    return build_review_events(
+        spec_review_start,
+        test_review_start,
+        spec_review_end,
+        build_branch_budget_stop("spec-review", "budget.cost", 1, SPEC_REVIEW_BRANCH_FIELDS),
+        test_review_end,
+        build_end_event("review#1", 2, failure="stopped", cost=0, **stopped_amounts),
+        build_event("stop", 2, reason="budget", node="review", **stopped_amounts),
+        build_event("resume", 3),
+        *later_events,
+    )
+
+
+# The rows of review#1 of build_waiting_spec_review_events, the stop, and the resume.
+GRAPH_WAITING_SPEC_REVIEW_OUTPUT = """✗ review#1  2s ┬ ✓ spec-review#1  1s  pass
+│              │ ┆ spec-review → budget.cost  validate-spec-review not started
+│              └ ✓ test-review#1  2s  pass
+⚠ budget at review
+│ resumed
+"""
+
+
+def build_interrupt(offset_seconds: int, spent_seconds: int) -> dict[str, Any]:
+    """Build the stop event of an interrupt at review."""
+    return build_event(
+        "stop",
+        offset_seconds,
+        reason="interrupted",
+        node="review",
+        spent_time=spent_seconds,
+        spent_cost=0,
+    )
+
+
+@pytest.mark.parametrize(
+    ("later_events", "expected_output"),
+    [
+        pytest.param(
+            [
+                build_start_event("review#2", 3, kind="map", kept_branches={"test-review": "pass"}),
+                *build_command_events("validate-spec-review#1", SPEC_REVIEW_BRANCH_FIELDS, 3, 4),
+                build_interrupt(5, 4),
+            ],
+            """◇ review#2  2s ┬ ✓ test-review  kept from review#1  pass
+               └ ✓ validate-spec-review#1  1s  pass
+⚠ interrupted at review
+
+run: branched_review "issue #9" · spent 4s · interrupted at review
+""",
+            id="branch-that-starts-a-node-run",
+        ),
+        pytest.param(
+            [
+                build_start_event("review#2", 3, kind="map", kept_branches={"test-review": "pass"}),
+                build_start_event(
+                    "validate-spec-review#1", 3, None, kind="command", **SPEC_REVIEW_BRANCH_FIELDS
+                ),
+                build_interrupt(4, 3),
+                build_event("resume", 5),
+                build_start_event("review#3", 5, kind="map", kept_branches={"test-review": "pass"}),
+                build_interrupt(6, 4),
+            ],
+            """◇ review#2  1s ┬ ✓ test-review  kept from review#1  pass
+               └ ◇ validate-spec-review#1  1s
+⚠ interrupted at review
+│ resumed
+◇ review#3  1s ─ ✓ test-review  kept from review#1  pass
+⚠ interrupted at review
+
+run: branched_review "issue #9" · spent 4s · interrupted at review
+""",
+            id="branch-whose-node-run-is-cut",
+        ),
+        pytest.param(
+            [
+                build_start_event("review#2", 3, kind="map"),
+                build_start_event(
+                    "test-review#2", 3, None, kind="command", **TEST_REVIEW_BRANCH_FIELDS
+                ),
+                build_interrupt(4, 3),
+                build_event("resume", 5),
+                build_start_event("review#3", 5, kind="map", kept_branches={}),
+                build_interrupt(6, 4),
+            ],
+            """◇ review#2  1s ─ ◇ test-review#2  1s
+⚠ interrupted at review
+│ resumed
+◇ review#3  1s
+⚠ interrupted at review
+
+run: branched_review "issue #9" · spent 4s · interrupted at review
+""",
+            id="new-fan-out",
+        ),
+        pytest.param(
+            [
+                build_start_event("review#2", 3, kind="map", kept_branches={"test-review": "pass"}),
+                build_end_event(
+                    "review#2",
+                    3,
+                    outcome="pass",
+                    tone="success",
+                    target="END",
+                    cost=0,
+                    spent_time=2,
+                    spent_cost=0,
+                ),
+                build_event("stop", 3, reason="end", node="review", spent_time=2, spent_cost=0),
+            ],
+            """✓ review#2  0s ─ ✓ test-review  kept from review#1  pass
+│ pass
+END
+
+run: branched_review "issue #9" · spent 2s · END
+""",
+            id="map-node-run-that-ended-with-an-outcome",
+        ),
+    ],
+)
+def test_show_graph_draws_no_row_of_an_earlier_map_node_run_for_a_branch_that_does_not_wait(
+    project: Path, later_events: list[dict[str, Any]], expected_output: str
+) -> None:
+    write_record(project, build_waiting_spec_review_events(*later_events), {"review"})
+    assert render_view_lines(show_graph(project)) == (
+        GRAPH_WAITING_SPEC_REVIEW_OUTPUT + expected_output,
+        "",
+    )
+
+
+def test_show_graph_draws_the_row_of_a_branch_that_waits_in_each_later_map_node_run_of_the_fan_out(
+    project: Path,
+) -> None:
+    events = build_waiting_spec_review_events(
+        build_start_event("review#2", 3, kind="map", kept_branches={"test-review": "pass"}),
+        build_interrupt(4, 3),
+        build_event("resume", 5),
+        build_start_event("review#3", 5, kind="map", kept_branches={"test-review": "pass"}),
+        build_interrupt(6, 4),
+    )
+    write_record(project, events, {"review"})
+    assert render_view_lines(show_graph(project)) == (
+        GRAPH_WAITING_SPEC_REVIEW_OUTPUT
+        + """◇ review#2  1s ┬ ✓ test-review  kept from review#1  pass
+               └ ┆ spec-review → budget.cost  validate-spec-review not started
+⚠ interrupted at review
+│ resumed
+◇ review#3  1s ┬ ✓ test-review  kept from review#1  pass
+               └ ┆ spec-review → budget.cost  validate-spec-review not started
+⚠ interrupted at review
+
+run: branched_review "issue #9" · spent 4s · interrupted at review
+""",
+        "",
+    )
+
+
+def test_show_graph_draws_a_kept_branch_of_two_node_runs_with_the_tone_of_its_last_end_event(
+    project: Path,
+) -> None:
+    spent_amounts = {"spent_time": 1, "spent_cost": 0}
+    events = build_review_events(
+        *build_command_events(
+            "spec-review#1", SPEC_REVIEW_BRANCH_FIELDS, 0, 1, target="validate-spec-review"
+        ),
+        *build_command_events(
+            "validate-spec-review#1",
+            SPEC_REVIEW_BRANCH_FIELDS,
+            1,
+            2,
+            "fail",
+            "failure",
+            target="END",
+        ),
+        build_event("resume", 3),
+        build_start_event("review#2", 3, kind="map", kept_branches={"spec-review": "fail"}),
+        build_end_event(
+            "review#2", 4, outcome="pass", tone="success", target="END", cost=0, **spent_amounts
+        ),
+        build_event("stop", 4, reason="end", node="review", **spent_amounts),
+    )
+    write_record(project, events, {"review"})
+    assert render_view_lines(show_graph(project)) == (
+        """◇ review#1 ───── ✓ spec-review#1  1s  pass
+                 ✗ validate-spec-review#1  1s  fail
+│ resumed
+✓ review#2  1s ─ ✗ spec-review  kept from review#1  fail
+│ pass
+END
+
+run: branched_review "issue #9" · spent 1s · END
 """,
         "",
     )

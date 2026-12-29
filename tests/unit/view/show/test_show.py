@@ -71,7 +71,15 @@ from tests.util.run_records import (
 from tests.util.terminal import render_view_lines
 from tests.util.workflow_files import write_workflow
 from workgraph.run import RecordError
-from workgraph.view.show import follow_journal, follow_node, read_tone, show_journal, show_node
+from workgraph.view.show import (
+    RunRecord,
+    find_map_node_run_of_kept_outcome,
+    follow_journal,
+    follow_node,
+    read_tone,
+    show_journal,
+    show_node,
+)
 
 PLAN_1_STARTED_EVENTS = PARKED_EVENTS[:2]
 AT_PLAN_2_EVENTS = PARKED_EVENTS[:10]
@@ -3703,3 +3711,55 @@ def test_show_journal_joins_the_failure_lines_of_a_map_node_run_with_semicolons(
         "2026-08-31T12:00:03+02:00  END · spent 3s\n"
     )
     assert stderr_text == ""
+
+
+def build_branch_start_event(node_run_name: str, offset_seconds: int) -> dict[str, Any]:
+    """Build the start event of a node run of the branch of review that its node name names."""
+    first_node = node_run_name.partition("#")[0]
+    return build_start_event(
+        node_run_name, offset_seconds, None, kind="command", map="review", branch=first_node
+    )
+
+
+# review#4 starts a new fan-out, and review#2, review#3, and review#5 go on with a fan-out.
+# review#2 runs the check of spec-review.
+FIVE_MAP_NODE_RUNS_EVENTS = [
+    build_event("run", 0, workflow="budgeted_review", input="issue #9", start="review"),
+    build_start_event("review#1", 0, kind="map"),
+    build_branch_start_event("spec-review#1", 0),
+    build_branch_start_event("test-review#1", 0),
+    build_event("resume", 1),
+    build_start_event("review#2", 1, kind="map", kept_branches={"test-review": "pass"}),
+    build_start_event(
+        "validate-spec-review#1", 1, None, kind="command", map="review", branch="spec-review"
+    ),
+    build_event("resume", 2),
+    build_start_event(
+        "review#3", 2, kind="map", kept_branches={"spec-review": "pass", "test-review": "pass"}
+    ),
+    build_start_event("review#4", 3, kind="map"),
+    build_branch_start_event("spec-review#2", 3),
+    build_branch_start_event("test-review#2", 3),
+    build_event("resume", 4),
+    build_start_event("review#5", 4, kind="map", kept_branches={"test-review": "pass"}),
+]
+
+
+@pytest.mark.parametrize(
+    ("map_node_run_name", "first_node", "expected_map_node_run_name"),
+    [
+        pytest.param("review#2", "test-review", "review#1", id="kept-once"),
+        pytest.param("review#3", "test-review", "review#1", id="kept-twice"),
+        pytest.param("review#3", "spec-review", "review#2", id="outcome-of-a-later-node"),
+        pytest.param("review#5", "test-review", "review#4", id="outcome-in-a-new-fan-out"),
+    ],
+)
+def test_find_map_node_run_of_kept_outcome_returns_the_map_node_run_that_held_the_last_node_run_of_the_branch(
+    project: Path, map_node_run_name: str, first_node: str, expected_map_node_run_name: str
+) -> None:
+    write_record(project, FIVE_MAP_NODE_RUNS_EVENTS, {"review"})
+    record = RunRecord(project)
+    assert (
+        find_map_node_run_of_kept_outcome(record, map_node_run_name, first_node)
+        == expected_map_node_run_name
+    )

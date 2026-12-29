@@ -42,18 +42,22 @@ from tests.util.processes import (
 )
 from tests.util.recorded_journals import (
     AT_CHECKS_2_EVENTS,
+    AT_REVIEW_1_EVENTS,
     CHECKS_2_ENDED_EVENTS,
     ENDED_EVENTS,
     FALLBACK_EVENTS,
     GRAPH_AT_CHECKS_2_OUTPUT,
     GRAPH_CHECKS_2_ENDED_OUTPUT,
     GRAPH_ENDED_OUTPUT,
+    GRAPH_REVIEW_1_ENDED_OUTPUT,
     JOURNAL_ENDED_OUTPUT,
     PARKED_EVENTS,
     PLAN_1_NODE_RUN_OUTPUT,
     PLAN_2_ENDED_EVENTS,
     REDRAWS_WITHOUT_A_READ,
+    REVIEW_1_ENDED_EVENTS,
     TEST_2_ENDED_EVENTS,
+    VALIDATE_SPEC_REVIEW_1_START_EVENT,
 )
 from tests.util.run_records import (
     EMPTY_STATE_ERROR,
@@ -2029,6 +2033,37 @@ def test_graph_follow_leaves_each_row_once_on_the_terminal_and_its_scrollback(
     assert (
         replay_terminal_lines(terminal_output, terminal_height)
         == GRAPH_CHECKS_2_ENDED_OUTPUT.splitlines()
+    )
+    assert capsys.readouterr() == ("", "")
+
+
+@pytest.mark.usefixtures("frozen_clock")
+@pytest.mark.parametrize("terminal_height", [8, 3])
+def test_graph_follow_leaves_each_row_once_on_the_terminal_after_a_group_grew_above_another_group(
+    project: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    queue_actions: Callable[..., None],
+    hold_run_lock: RunLockHolder,
+    terminal_height: int,
+) -> None:
+    monkeypatch.setenv("TERM", "xterm-256color")
+    monkeypatch.setenv("COLUMNS", "120")
+    monkeypatch.setenv("LINES", str(terminal_height))
+    monkeypatch.setenv("NO_COLOR", "1")
+    write_record(project, AT_REVIEW_1_EVENTS, {"review"})
+    hold_run_lock(project)
+    queue_actions(
+        *REDRAWS_WITHOUT_A_READ,
+        lambda: append_events(project, VALIDATE_SPEC_REVIEW_1_START_EVENT),
+        *REDRAWS_WITHOUT_A_READ,
+        lambda: append_events(project, *REVIEW_1_ENDED_EVENTS),
+    )
+    exit_code, terminal_output = run_on_pty(["show-journal", "--graph", "--follow"])
+    assert exit_code == 0
+    assert (
+        replay_terminal_lines(terminal_output, terminal_height)
+        == GRAPH_REVIEW_1_ENDED_OUTPUT.splitlines()
     )
     assert capsys.readouterr() == ("", "")
 

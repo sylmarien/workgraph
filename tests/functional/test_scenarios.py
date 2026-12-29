@@ -92,12 +92,27 @@ def assert_fan_out_call(
     assert mask_times_durations_and_run_ids(completed_process.stderr) == stderr
 
 
-def order_rows_by_start(project: Path, rows: dict[str, str]) -> list[str]:
-    """Return the graph rows, keyed by node run name, in the order of their start events."""
+def order_rows_by_start[Row](project: Path, rows: dict[str, Row]) -> list[Row]:
+    """Return the rows, keyed by node run name, in the order of their start events."""
     return [
         rows[event["node"]]
         for event in read_project_journal(project)
         if event["event"] == "start" and event["node"] in rows
+    ]
+
+
+def draw_groups_by_start(project: Path, groups: dict[str, list[str]]) -> list[str]:
+    """Return the graph rows of the two groups of a fan-out, each row after its connector.
+
+    The key of a group is the name of its first node run, and the groups follow the order of the
+    start events of these node runs.
+    """
+    first_group, last_group = order_rows_by_start(project, groups)
+    return [
+        f"┬ {first_group[0]}",
+        *(f"│ {row}" for row in first_group[1:]),
+        f"└ {last_group[0]}",
+        *(f"  {row}" for row in last_group[1:]),
     ]
 
 
@@ -1715,25 +1730,27 @@ def test_a_resume_after_a_sigkill_in_a_fan_out_starts_no_node_run_of_the_ended_b
             "<time>  END · spent Ns",
         ],
     )
-    # The graph draws the fanned-out rows in the order of their start events.
-    first_fan_out_rows = {
-        "lint#1": "◇ lint#1",
-        "smoke#1": "✓ smoke#1  Ns  pass",
-        "report#1": "✓ report#1  Ns  pass",
-    }
-    first_row, second_row, third_row = order_rows_by_start(project, first_fan_out_rows)
+    # The graph draws the groups of the first map node run in the order of their first starts.
+    first_row, second_row, third_row = draw_groups_by_start(
+        project,
+        {
+            "lint#1": ["◇ lint#1"],
+            "smoke#1": ["✓ smoke#1  Ns  pass", "✓ report#1  Ns  pass"],
+        },
+    )
     assert_cli_call(
         run_workgraph(project, "show-journal", "--graph"),
         0,
         f"""\
 ✓ prepare#1    Ns
 │ pass
-◇ checks#1    ────┬ {first_row}
-                  ├ {second_row}
-                  └ {third_row}
+◇ checks#1    ────{first_row}
+                  {second_row}
+                  {third_row}
 │ resumed
-✓ checks#2     Ns ┬ ✓ lint#2  Ns  pass
-│ pass            └ ✓ typecheck#1  Ns  pass
+✓ checks#2     Ns ┬ ✓ smoke  kept from checks#1  pass
+│ pass            └ ✓ lint#2  Ns  pass
+│                   ✓ typecheck#1  Ns  pass
 END
 
 run: branched_checks "issue #9" · spent Ns · END
@@ -1835,25 +1852,26 @@ def test_a_resume_ends_the_map_node_run_after_the_workflow_file_dropped_the_only
             "<time>  END · spent Ns",
         ],
     )
-    # The graph draws the fanned-out rows in the order of their start events.
-    fan_out_rows = {
-        "lint#1": "◇ lint#1  Ns",
-        "smoke#1": "✓ smoke#1  Ns  pass",
-        "report#1": "✓ report#1  Ns  pass",
-    }
-    first_row, second_row, third_row = order_rows_by_start(project, fan_out_rows)
+    # The graph draws the groups of the first map node run in the order of their first starts.
+    first_row, second_row, third_row = draw_groups_by_start(
+        project,
+        {
+            "lint#1": ["◇ lint#1  Ns"],
+            "smoke#1": ["✓ smoke#1  Ns  pass", "✓ report#1  Ns  pass"],
+        },
+    )
     assert_cli_call(
         run_workgraph(project, "show-journal", "--graph"),
         0,
         f"""\
 ✓ prepare#1  Ns
 │ pass
-◇ checks#1   Ns ┬ {first_row}
-                ├ {second_row}
-                └ {third_row}
+◇ checks#1   Ns {first_row}
+                {second_row}
+                {third_row}
 ⚠ interrupted at checks
 │ resumed
-✓ checks#2   Ns
+✓ checks#2   Ns ─ ✓ smoke  kept from checks#1  pass
 │ pass
 END
 
@@ -3116,16 +3134,19 @@ def test_a_visit_budget_transition_ends_the_loop_of_a_branch_and_the_views_show_
             "<time>  END · spent Ns · $28.00",
         ],
     )
-    fanned_out_rows = order_rows_by_start(
+    fanned_out_rows = draw_groups_by_start(
         project,
         {
-            "spec-review#1": "· spec-review#1  Ns  $0.00  pass",
-            "spec-review#2": "· spec-review#2  Ns  $0.00  pass",
-            "spec-review#3": "· spec-review#3  Ns  $0.00  pass",
-            "validate-spec-review#1": "✗ validate-spec-review#1  Ns  fail",
-            "validate-spec-review#2": "✗ validate-spec-review#2  Ns  fail",
-            "validate-spec-review#3": "✗ validate-spec-review#3  Ns  fail",
-            "test-review#1": "· test-review#1  Ns  $0.00  pass",
+            "spec-review#1": [
+                "· spec-review#1  Ns  $0.00  pass",
+                "✗ validate-spec-review#1  Ns  fail",
+                "· spec-review#2  Ns  $0.00  pass",
+                "✗ validate-spec-review#2  Ns  fail",
+                "· spec-review#3  Ns  $0.00  pass",
+                "✗ validate-spec-review#3  Ns  fail",
+                "┆ validate-spec-review → validate-spec-review.budget.visits",
+            ],
+            "test-review#1": ["· test-review#1  Ns  $0.00  pass"],
         },
     )
     assert_cli_call(
@@ -3134,14 +3155,14 @@ def test_a_visit_budget_transition_ends_the_loop_of_a_branch_and_the_views_show_
         f"""\
 · implement#1             Ns  $28.00
 │ done
-✗ review#1                Ns ───────────────────────────────┬ {fanned_out_rows[0]}
-│ fail                                                      ├ {fanned_out_rows[1]}
-│                                                           ├ {fanned_out_rows[2]}
-│                                                           ├ {fanned_out_rows[3]}
-│                                                           ├ {fanned_out_rows[4]}
-│                                                           ├ {fanned_out_rows[5]}
-│                                                           └ {fanned_out_rows[6]}
-┆ validate-spec-review → validate-spec-review.budget.visits
+✗ review#1                Ns ────────{fanned_out_rows[0]}
+│ fail                               {fanned_out_rows[1]}
+│                                    {fanned_out_rows[2]}
+│                                    {fanned_out_rows[3]}
+│                                    {fanned_out_rows[4]}
+│                                    {fanned_out_rows[5]}
+│                                    {fanned_out_rows[6]}
+│                                    {fanned_out_rows[7]}
 END
 
 run: budgeted_review "issue #9" · spent Ns · $28.00 · END
@@ -3274,16 +3295,20 @@ visit budget validate-spec-review: 3 of 3
             "<time>  budget at review · spent Ns · $28.00",
         ],
     )
-    fanned_out_rows = order_rows_by_start(
+    fanned_out_rows = draw_groups_by_start(
         project,
         {
-            "spec-review#1": "· spec-review#1  Ns  $0.00  pass",
-            "spec-review#2": "· spec-review#2  Ns  $0.00  pass",
-            "spec-review#3": "· spec-review#3  Ns  $0.00  pass",
-            "validate-spec-review#1": "✗ validate-spec-review#1  Ns  fail",
-            "validate-spec-review#2": "✗ validate-spec-review#2  Ns  fail",
-            "validate-spec-review#3": "✗ validate-spec-review#3  Ns  fail",
-            "test-review#1": "· test-review#1  Ns  $0.00  pass",
+            "spec-review#1": [
+                "· spec-review#1  Ns  $0.00  pass",
+                "✗ validate-spec-review#1  Ns  fail",
+                "· spec-review#2  Ns  $0.00  pass",
+                "✗ validate-spec-review#2  Ns  fail",
+                "· spec-review#3  Ns  $0.00  pass",
+                "✗ validate-spec-review#3  Ns  fail",
+                "┆ validate-spec-review → validate-spec-review.budget.visits"
+                "  spec-review not started",
+            ],
+            "test-review#1": ["· test-review#1  Ns  $0.00  pass"],
         },
     )
     assert_cli_call(
@@ -3292,14 +3317,14 @@ visit budget validate-spec-review: 3 of 3
         f"""\
 · implement#1             Ns  $28.00
 │ done
-✗ review#1                Ns ───────────────────────────────┬ {fanned_out_rows[0]}
-│                                                           ├ {fanned_out_rows[1]}
-│                                                           ├ {fanned_out_rows[2]}
-│                                                           ├ {fanned_out_rows[3]}
-│                                                           ├ {fanned_out_rows[4]}
-│                                                           ├ {fanned_out_rows[5]}
-│                                                           └ {fanned_out_rows[6]}
-┆ validate-spec-review → validate-spec-review.budget.visits
+✗ review#1                Ns ────────{fanned_out_rows[0]}
+│                                    {fanned_out_rows[1]}
+│                                    {fanned_out_rows[2]}
+│                                    {fanned_out_rows[3]}
+│                                    {fanned_out_rows[4]}
+│                                    {fanned_out_rows[5]}
+│                                    {fanned_out_rows[6]}
+│                                    {fanned_out_rows[7]}
 ⚠ budget at review
 
 run: budgeted_review "issue #9" · spent Ns · $28.00 · budget at review
@@ -3415,11 +3440,14 @@ visit budget validate-spec-review: 0 of 3
             "<time>  budget at review · spent Ns · $31.00",
         ],
     )
-    fanned_out_rows = order_rows_by_start(
+    fanned_out_rows = draw_groups_by_start(
         project,
         {
-            "spec-review#1": "· spec-review#1  Ns  $3.00  pass",
-            "test-review#1": "· test-review#1  Ns  $0.00  pass",
+            "spec-review#1": [
+                "· spec-review#1  Ns  $3.00  pass",
+                "┆ spec-review → budget.cost  validate-spec-review not started",
+            ],
+            "test-review#1": ["· test-review#1  Ns  $0.00  pass"],
         },
     )
     assert_cli_call(
@@ -3428,9 +3456,9 @@ visit budget validate-spec-review: 0 of 3
         f"""\
 · implement#1             Ns  $28.00
 │ done
-✗ review#1                Ns ────────┬ {fanned_out_rows[0]}
-│                                    └ {fanned_out_rows[1]}
-┆ spec-review → budget.cost
+✗ review#1                Ns ────────{fanned_out_rows[0]}
+│                                    {fanned_out_rows[1]}
+│                                    {fanned_out_rows[2]}
 ⚠ budget at review
 
 run: budgeted_review "issue #9" · spent Ns · $31.00 · budget at review
@@ -3589,17 +3617,24 @@ visit budget test-review: 2 of 2
             "<time>  budget at review · spent Ns · $28.00",
         ],
     )
-    fanned_out_rows = order_rows_by_start(
+    fanned_out_rows = draw_groups_by_start(
         project,
         {
-            "spec-review#1": "· spec-review#1  Ns  $0.00  pass",
-            "spec-review#2": "· spec-review#2  Ns  $0.00  pass",
-            "spec-review#3": "· spec-review#3  Ns  $0.00  pass",
-            "validate-spec-review#1": "✗ validate-spec-review#1  Ns  fail",
-            "validate-spec-review#2": "✗ validate-spec-review#2  Ns  fail",
-            "validate-spec-review#3": "✗ validate-spec-review#3  Ns  fail",
-            "test-review#1": "· test-review#1  Ns  $0.00  fail",
-            "test-review#2": "· test-review#2  Ns  $0.00  fail",
+            "spec-review#1": [
+                "· spec-review#1  Ns  $0.00  pass",
+                "✗ validate-spec-review#1  Ns  fail",
+                "· spec-review#2  Ns  $0.00  pass",
+                "✗ validate-spec-review#2  Ns  fail",
+                "· spec-review#3  Ns  $0.00  pass",
+                "✗ validate-spec-review#3  Ns  fail",
+                "┆ validate-spec-review → validate-spec-review.budget.visits"
+                "  spec-review not started",
+            ],
+            "test-review#1": [
+                "· test-review#1  Ns  $0.00  fail",
+                "· test-review#2  Ns  $0.00  fail",
+                "┆ test-review → test-review.budget.visits  test-review not started",
+            ],
         },
     )
     assert_cli_call(
@@ -3608,16 +3643,16 @@ visit budget test-review: 2 of 2
         f"""\
 · implement#1             Ns  $28.00
 │ done
-✗ review#1                Ns ───────────────────────────────┬ {fanned_out_rows[0]}
-│                                                           ├ {fanned_out_rows[1]}
-│                                                           ├ {fanned_out_rows[2]}
-│                                                           ├ {fanned_out_rows[3]}
-│                                                           ├ {fanned_out_rows[4]}
-│                                                           ├ {fanned_out_rows[5]}
-│                                                           ├ {fanned_out_rows[6]}
-│                                                           └ {fanned_out_rows[7]}
-┆ validate-spec-review → validate-spec-review.budget.visits
-┆ test-review → test-review.budget.visits
+✗ review#1                Ns ────────{fanned_out_rows[0]}
+│                                    {fanned_out_rows[1]}
+│                                    {fanned_out_rows[2]}
+│                                    {fanned_out_rows[3]}
+│                                    {fanned_out_rows[4]}
+│                                    {fanned_out_rows[5]}
+│                                    {fanned_out_rows[6]}
+│                                    {fanned_out_rows[7]}
+│                                    {fanned_out_rows[8]}
+│                                    {fanned_out_rows[9]}
 ⚠ budget at review
 
 run: budgeted_review "issue #9" · spent Ns · $28.00 · budget at review

@@ -3,6 +3,7 @@
 import math
 import time
 import tomllib
+from collections import defaultdict
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -11,12 +12,19 @@ from pathlib import Path
 
 from rich.text import Text
 
-from workgraph.run import GREY, WORKFLOW_FILE_NAME, format_duration, parse_node_name
+from workgraph.run import (
+    GREY,
+    WORKFLOW_FILE_NAME,
+    format_duration,
+    parse_node_name,
+    read_first_node,
+)
 from workgraph.view import show
 from workgraph.view.show import (
     TONE_STYLES,
     Event,
     RunRecord,
+    find_map_node_run_of_kept_outcome,
     format_resumed_suffix,
     read_tone,
     wait_for_run_record,
@@ -41,7 +49,10 @@ _TONE_GLYPHS = {"success": "✓", "attention": "!", "failure": _GLYPH_FAIL, "neu
 
 @dataclass
 class _NodeRun:
-    """One node run read from its start and end events; fanned_out_runs holds its fan-out."""
+    """One node run read from its start and end events.
+
+    kept_branch_rows, waiting_branch_rows, and started_branches hold the fan-out of a map node run.
+    """
 
     node_run_name: str
     node_name: str
@@ -58,7 +69,12 @@ class _NodeRun:
     # A stop or resume event follows the start without an end; cut_time is the stop's time.
     cut: bool = False
     cut_time: datetime | None = None
-    fanned_out_runs: list["_NodeRun"] = field(default_factory=list)
+    # The row of each kept branch, in the order of kept_branches.
+    kept_branch_rows: list[Text] = field(default_factory=list)
+    # The row of each branch that waits by its first node, in the order of the budget events.
+    waiting_branch_rows: dict[str, Text] = field(default_factory=dict)
+    # The node runs and budget rows of each branch by its first node, in the order of first starts.
+    started_branches: dict[str, list["_NodeRun | Text"]] = field(default_factory=dict)
 
     @property
     def in_progress(self) -> bool:
@@ -144,12 +160,17 @@ def _render_graph(record: RunRecord, workflow_name_width: int, pulse: float | No
 def _build_chain(record: RunRecord) -> list[_ChainEntry]:
     """Pair the start and end events into node runs, keeping the journal order.
 
-    A fanned-out node run hangs off its map node run instead of the chain.
+    The map node run holds its fanned-out node runs and the budget events of its branches, and the
+    chain holds none of them.
     A node run that the record's cutting events name is cut.
     """
     chain: list[_ChainEntry] = []
     runs_by_name: dict[str, _NodeRun] = {}
     last_run_of_node: dict[str, _NodeRun] = {}
+    # The last end event of each branch, by its map node and its first node.
+    last_end_events: dict[tuple[str, str], Event] = {}
+    # By map node and first node, the budget row of each branch that stopped in the current fan-out.
+    stopped_branch_rows: defaultdict[str, dict[str, Text]] = defaultdict(dict)
     for event in record.events:
         match event["event"]:
             case "start":
@@ -165,10 +186,29 @@ def _build_chain(record: RunRecord) -> list[_ChainEntry]:
                 if cutting_event is not None and cutting_event["event"] == "stop":
                     node_run.cut_time = datetime.fromisoformat(cutting_event["time"])
                 if event.get("map"):
-                    last_run_of_node[event["map"]].fanned_out_runs.append(node_run)
+                    map_node_run = last_run_of_node[event["map"]]
+                    first_node = read_first_node(event)
+                    map_node_run.started_branches.setdefault(first_node, []).append(node_run)
+                    stopped_branch_rows[event["map"]].pop(first_node, None)
+                    map_node_run.waiting_branch_rows.pop(first_node, None)
                 else:
                     chain.append(node_run)
                     last_run_of_node[node_run.node_name] = node_run
+                    for first_node, outcome in event.get("kept_branches", {}).items():
+                        end_event = last_end_events.get((node_run.node_name, first_node), {})
+                        kept_branch_row = _render_kept_branch(
+                            record,
+                            node_run.node_run_name,
+                            first_node,
+                            outcome,
+                            read_tone(end_event),
+                        )
+                        node_run.kept_branch_rows.append(kept_branch_row)
+                    if "kept_branches" in event:
+                        node_run.waiting_branch_rows = dict(stopped_branch_rows[node_run.node_name])
+                    else:
+                        # Drop the stopped branches of the earlier fan-out.
+                        stopped_branch_rows.pop(node_run.node_name, None)
                 runs_by_name[node_run.node_run_name] = node_run
             case "end":
                 node_run = runs_by_name[event["node"]]
@@ -177,10 +217,20 @@ def _build_chain(record: RunRecord) -> list[_ChainEntry]:
                 node_run.tone = read_tone(event)
                 node_run.failure = event.get("failure")
                 node_run.cost = event["cost"]
+                if event.get("map"):
+                    last_end_events[event["map"], read_first_node(event)] = event
             case "fallback":
                 runs_by_name[event["node"]].fell_back = True
             case "outcome_request":
                 runs_by_name[event["node"]].made_outcome_request = True
+            case "budget" if event.get("map"):
+                first_node = event["branch"]
+                budget_row = _render_budget(event)
+                if event["target"] is None:
+                    next_node = last_end_events[event["map"], first_node]["target"]
+                    budget_row.append(f"  {next_node} not started")
+                    stopped_branch_rows[event["map"]][first_node] = budget_row
+                last_run_of_node[event["map"]].started_branches[first_node].append(budget_row)
             case "budget" | "stop" | "resume":
                 chain.append(event)
     return chain
@@ -272,9 +322,7 @@ def _render_chain(
         if isinstance(entry, _NodeRun):
             rows += _render_node_run(record, entry, now, pulse, name_width)
         elif entry["event"] == "budget":
-            rows.append(
-                _Row(Text(f"{_GLYPH_BUDGET} {entry['node']} → {entry['budget']}", "yellow"))
-            )
+            rows.append(_Row(_render_budget(entry)))
         elif entry["event"] == "stop":
             following_entry = chain[index + 1] if index + 1 < len(chain) else None
             rows.append(_render_stop(entry, following_entry, name_width))
@@ -312,20 +360,52 @@ def _render_node_run(
 def _render_fan_out(
     record: RunRecord, node_run: _NodeRun, now: datetime | None, pulse: float | None
 ) -> list[Text]:
-    fanned_out_runs = node_run.fanned_out_runs
+    """Render one group of rows per branch of a map node run, each row after its connector."""
+    groups = [[kept_branch_row] for kept_branch_row in node_run.kept_branch_rows]
+    if node_run.outcome is None:
+        groups += [[waiting_row] for waiting_row in node_run.waiting_branch_rows.values()]
+    groups += [
+        [
+            branch_item
+            if isinstance(branch_item, Text)
+            else _render_fanned_out_node_run(record, branch_item, now, pulse)
+            for branch_item in branch_items
+        ]
+        for branch_items in node_run.started_branches.values()
+    ]
     rows = []
-    for index, fanned_out_run in enumerate(fanned_out_runs):
-        last_index = len(fanned_out_runs) - 1
-        connector = (
-            ("─" if last_index == 0 else "┬") if index == 0 else "└" if index == last_index else "├"
-        )
-        row = Text().append(connector + " ", GREY)
-        row.append_text(_render_node_row(record, fanned_out_run, now, pulse))
-        outcome_text = "failure" if fanned_out_run.failure is not None else fanned_out_run.outcome
-        if outcome_text:
-            row.append("  " + outcome_text, _pick_outcome_style(fanned_out_run))
-        rows.append(row)
+    for group_index, group in enumerate(groups):
+        is_last_group = group_index == len(groups) - 1
+        first_connector, other_connector = ("└", " ") if is_last_group else ("├", "│")
+        if group_index == 0:
+            first_connector = "─" if is_last_group else "┬"
+        for row_index, group_row in enumerate(group):
+            connector = first_connector if row_index == 0 else other_connector
+            rows.append(Text().append(connector + " ", GREY).append_text(group_row))
     return rows
+
+
+def _render_fanned_out_node_run(
+    record: RunRecord, node_run: _NodeRun, now: datetime | None, pulse: float | None
+) -> Text:
+    """Render the row of a fanned-out node run, which ends on `failure` or on the outcome."""
+    row = _render_node_row(record, node_run, now, pulse)
+    outcome_text = "failure" if node_run.failure is not None else node_run.outcome
+    if outcome_text:
+        row.append("  " + outcome_text, _pick_outcome_style(node_run))
+    return row
+
+
+def _render_kept_branch(
+    record: RunRecord, map_node_run_name: str, first_node: str, outcome: str, tone: str
+) -> Text:
+    """Render the row of a kept branch, in the color of the tone except for `kept from`."""
+    outcome_map_node_run_name = find_map_node_run_of_kept_outcome(
+        record, map_node_run_name, first_node
+    )
+    row = Text().append(f"{_TONE_GLYPHS[tone]} {first_node}", TONE_STYLES[tone])
+    row.append(f"  kept from {outcome_map_node_run_name}", GREY)
+    return row.append(f"  {outcome}", TONE_STYLES[tone])
 
 
 def _render_node_row(
@@ -379,6 +459,11 @@ def _pick_outcome_style(node_run: _NodeRun) -> str:
 
 def _render_edge(label: str, style: str) -> Text:
     return Text().append("│ ", GREY).append(label, style)
+
+
+def _render_budget(event: Event) -> Text:
+    """Render a budget event as `┆ <node> → <budget>` in yellow."""
+    return Text(f"{_GLYPH_BUDGET} {event['node']} → {event['budget']}", "yellow")
 
 
 def _render_stop(event: Event, following_entry: _ChainEntry | None, name_width: int) -> _Row:
