@@ -24,6 +24,7 @@ from workgraph.run import (
     get_run_record,
     is_run_lock_held,
     parse_node_name,
+    read_first_node,
     read_state,
 )
 
@@ -341,6 +342,25 @@ def _render_header(record: RunRecord, node_run_name: str) -> list[Text]:
 def read_tone(event: Event) -> str:
     """Return the tone of an end or resume event; an event without `tone` reads as neutral."""
     return str(event.get("tone", "neutral"))
+
+
+def find_map_node_run_of_kept_outcome(
+    record: RunRecord, map_node_run_name: str, first_node: str
+) -> str:
+    """Return the map node run in which the kept branch of a map node run gave its outcome.
+
+    It is the last map node run that started before the last node run of the branch.
+    """
+    map_name = parse_node_name(map_node_run_name)
+    latest_map_node_run_name = outcome_map_node_run_name = ""
+    for event in record.events[: record.events.index(record.start_events[map_node_run_name])]:
+        if event["event"] != "start":
+            continue
+        if parse_node_name(event["node"]) == map_name:
+            latest_map_node_run_name = event["node"]
+        elif event.get("map") == map_name and read_first_node(event) == first_node:
+            outcome_map_node_run_name = latest_map_node_run_name
+    return outcome_map_node_run_name
 
 
 def format_resumed_suffix(record: RunRecord, node_run_name: str) -> str:

@@ -301,7 +301,16 @@
   `--graph` draws the run's path as a vertical chain instead of the event
   lines: one row per node run in journal order with its glyph, name,
   duration, and `$<cost>` for an agent node run, the outcome on an edge row
-  `│ <outcome>`, and fan-outs to the right, one child per row. Node run rows
+  `│ <outcome>`, and fan-outs to the right, one group of rows per
+  [branch](workflow-files.md#node-runs-of-a-branch), with one row per node run
+  in start order. `┬`, `├`, `└`, or `─` starts the first row of a group, and
+  `│` or a space starts its other rows. The branches that keep their outcome
+  come first, then the branches that wait, then the others in the order of
+  their first start. A branch that keeps its outcome draws
+  `<glyph> <first node>  kept from <map node run>  <outcome>`. A budget that a
+  branch reaches draws `┆ <node> → <budget>` below the node run, with
+  `<next node> not started` after it when the branch stops. A branch that waits
+  draws only that last row. Node run rows
   and park rows pad their name to the name width: the length of the longest
   node name of `workflow.toml` in the run record plus 2. A longer node run
   name of the chain widens the name width to its length. Without
@@ -318,7 +327,8 @@
   its tone too. The other glyphs: `✗` in red for a failure, `◇` for a cut node
   run, `◆` for a node run in progress, `↻` for a cut or in-progress node run
   that resumed an agent session, `⬡` park at a gate node or a steer node,
-  `┆ <node> → <budget>` `budget` event, `⚠` budget or interrupt. After a
+  `┆ <node> → <budget>` `budget` event outside a branch, `⚠` budget or
+  interrupt. After a
   fallback the row draws `◆`, then the glyph of its tone at the node run's end.
   The row of a resumed node run carries
   `resumed <predecessor>`, a row that fell back carries `fallback`, and a row

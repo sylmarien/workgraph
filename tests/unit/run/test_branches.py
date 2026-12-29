@@ -20,7 +20,12 @@ from tests.util.harness_output import (
     read_agent_prompts,
     read_spawn_argv,
 )
-from tests.util.journal_events import build_branch_entry, write_previous_run
+from tests.util.journal_events import (
+    build_branch_entry,
+    build_end_event,
+    build_start_event,
+    write_previous_run,
+)
 from tests.util.paths import FIXTURES_DIR, RUN_STATE_DIR
 from tests.util.processes import (
     build_interrupt_once_command,
@@ -44,7 +49,7 @@ from tests.util.run_records import (
 )
 from tests.util.workflow_files import write_and_load_workflow
 from workgraph.harness.harness import NodeFailure
-from workgraph.run import BudgetStop, Park, resume_run, run_workflow
+from workgraph.run import BudgetStop, Park, read_first_node, resume_run, run_workflow
 
 COPY_STATE_AFTER_THE_END_OF_TEST_COMMAND = shlex.join(
     [
@@ -1890,3 +1895,24 @@ def test_a_resume_of_a_fan_out_delivers_the_instruction_by_branch(
     state = read_project_state()
     assert "instruction" not in state
     assert "fan_out" not in state
+
+
+@pytest.mark.parametrize(
+    ("event", "first_node"),
+    [
+        pytest.param(
+            build_end_event("validate-spec-review#1", 1, map="review", branch="spec-review"),
+            "spec-review",
+            id="with-branch",
+        ),
+        pytest.param(
+            build_start_event("lint#2", 1, kind="command", map="checks"),
+            "lint",
+            id="without-branch",
+        ),
+    ],
+)
+def test_read_first_node_returns_the_branch_of_an_event_and_the_node_name_for_an_event_without_branch(
+    event: dict[str, Any], first_node: str
+) -> None:
+    assert read_first_node(event) == first_node

@@ -677,6 +677,14 @@ def format_stopped_run_line(
     return format_stop_line(state, stop_reason, park_text, state.get("steer", {}).get("sender"))
 
 
+def read_first_node(event: Mapping[str, Any]) -> str:
+    """Return the first node of the branch of a fanned-out node run's start or end event.
+
+    An event without `branch` reads as its node name.
+    """
+    return str(event.get("branch") or parse_node_name(event["node"]))
+
+
 def format_display_name(event: Mapping[str, Any]) -> str:
     """Return the name of the node run of a start or an end event as the views print it.
 
@@ -686,8 +694,8 @@ def format_display_name(event: Mapping[str, Any]) -> str:
     map_name = event.get("map")
     if not map_name:
         return str(event["node"])
-    first_node = event.get("branch")
-    if first_node is None or first_node == parse_node_name(event["node"]):
+    first_node = read_first_node(event)
+    if first_node == parse_node_name(event["node"]):
         return f"{map_name}/{event['node']}"
     return f"{map_name}/{first_node}/{event['node']}"
 
