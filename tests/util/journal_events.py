@@ -43,6 +43,53 @@ def build_end_event(node_run_name: str, offset_seconds: int, **fields: Any) -> d
     )
 
 
+def build_branch_start_event(
+    node_run_name: str, offset_seconds: int, first_node: str | None = None, **fields: Any
+) -> dict[str, Any]:
+    """Build the start event of a node run of a branch of review, by default of its first node.
+
+    It is a command node run unless fields holds another kind.
+    """
+    return build_start_event(
+        node_run_name,
+        offset_seconds,
+        map="review",
+        branch=first_node or node_run_name.partition("#")[0],
+        **{"kind": "command", **fields},
+    )
+
+
+def build_branch_end_event(
+    node_run_name: str, offset_seconds: int, first_node: str | None = None, **fields: Any
+) -> dict[str, Any]:
+    """Build the end event of a node run of a branch of review, by default of its first node."""
+    return build_end_event(
+        node_run_name,
+        offset_seconds,
+        map="review",
+        branch=first_node or node_run_name.partition("#")[0],
+        **fields,
+    )
+
+
+def build_branch_budget_event(
+    node_name: str, offset_seconds: int, target: str | None = None
+) -> dict[str, Any]:
+    """Build the budget event of the cost limit at the first node of a branch of review.
+
+    Without a target, the budget stops the branch.
+    """
+    return build_event(
+        "budget",
+        offset_seconds,
+        node=node_name,
+        budget="budget.cost",
+        target=target,
+        map="review",
+        branch=node_name,
+    )
+
+
 def read_journal_fixture(name: str) -> list[dict[str, Any]]:
     """Read the events of a prepared journal under fixtures/journals."""
     journal_text = (FIXTURES_DIR / "journals" / f"{name}.jsonl").read_text()

@@ -1,6 +1,7 @@
 """Run a workflow of agent, command, map, gate, and steer nodes."""
 
 import collections
+import copy
 import fcntl
 import json
 import os
@@ -685,6 +686,65 @@ def read_first_node(event: Mapping[str, Any]) -> str:
     return str(event.get("branch") or parse_node_name(event["node"]))
 
 
+def group_fan_out_events(
+    journal: Sequence[dict[str, Any]], map_name: str
+) -> dict[str, list[dict[str, Any]]]:
+    """Group the start, end, and budget events of the last fan-out of the map node by first node.
+
+    The fan-out begins at the last start event of the map node without `kept_branches`, else at the
+    first one. The groups follow the order of the first starts.
+    """
+    events_by_first_node: dict[str, list[dict[str, Any]]] = {}
+    for event in journal:
+        if event["event"] == "start" and parse_node_name(event["node"]) == map_name:
+            if "kept_branches" not in event:
+                events_by_first_node = {}
+        elif event["event"] in ("start", "end", "budget") and event.get("map") == map_name:
+            events_by_first_node.setdefault(read_first_node(event), []).append(event)
+    return events_by_first_node
+
+
+def find_branch_ending_event(branch_events: Sequence[dict[str, Any]]) -> dict[str, Any] | None:
+    """Return the event that ended a branch, or None, from its events in journal order.
+
+    After a budget transition to END, it is the end event before the budget event.
+    """
+    if not branch_events:
+        return None
+    last_event = branch_events[-1]
+    if last_event["event"] == "start":
+        return None
+    if last_event["target"] is None:
+        return last_event
+    if last_event["target"] != END:
+        return None
+    return last_event if last_event["event"] == "end" else branch_events[-2]
+
+
+def read_branch_end(
+    branch_events: Sequence[dict[str, Any]], has_map_node_run_ended: bool
+) -> tuple[str | None, str | None]:
+    """Return the reached budget that stopped a branch and its outcome, each None without one.
+
+    The outcome is FAILURE for a failed node run, and for a next node that did not start before
+    the map node run ended. Both are None for a branch that has not ended.
+    """
+    match find_branch_ending_event(branch_events):
+        case {"event": "budget", "budget": budget_name}:
+            return str(budget_name), None
+        case {"outcome": outcome_name}:
+            return None, str(outcome_name)
+        case None if not has_map_node_run_ended:
+            return None, None
+        case _:
+            return None, FAILURE
+
+
+def format_budget_stop(budget_name: str) -> str:
+    """Return how a line of status names a branch that a reached budget stopped."""
+    return f"stopped by {budget_name}"
+
+
 def format_display_name(event: Mapping[str, Any]) -> str:
     """Return the name of the node run of a start or an end event as the views print it.
 
@@ -700,23 +760,95 @@ def format_display_name(event: Mapping[str, Any]) -> str:
     return f"{map_name}/{first_node}/{event['node']}"
 
 
-def format_running_line(state: dict[str, Any], journal: list[dict[str, Any]]) -> Text:
-    """Format the running line of a run in progress from the last start, run, or resume event.
+def find_running_event(journal: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    """Return the last start, run, or resume event, which the running line names.
 
-    `running <node run> <elapsed>… · spent <t>`, with the name of format_display_name.
-    After a run or a resume event, the line names the node of the run state, timed from that event.
+    For the start event of a fanned-out node run, it is the last start event of its map node.
     """
     last_started_event = next(
         event for event in reversed(journal) if event["event"] in ("start", "run", "resume")
     )
-    running_name = (
-        format_display_name(last_started_event)
-        if last_started_event["event"] == "start"
-        else state["node"]
+    map_name = last_started_event.get("map")
+    if not map_name:
+        return last_started_event
+    return next(
+        event
+        for event in reversed(journal)
+        if event["event"] == "start" and parse_node_name(event["node"]) == map_name
     )
-    elapsed = datetime.now(UTC) - datetime.fromisoformat(last_started_event["time"])
+
+
+def format_running_line(state: dict[str, Any], journal: list[dict[str, Any]]) -> Text:
+    """Format the running line of a run in progress.
+
+    `running <node run> <elapsed>… · spent <t>`, from the event of find_running_event.
+    After a run or a resume event, the line names the node of the run state, timed from that event.
+    """
+    running_event = find_running_event(journal)
+    running_name = running_event["node"] if running_event["event"] == "start" else state["node"]
+    elapsed = datetime.now(UTC) - datetime.fromisoformat(running_event["time"])
     text = Text(f"running {running_name} {format_duration(elapsed.total_seconds())}…", "bold")
     return text.append(_format_spent_text(state), GREY)
+
+
+def format_stopped_branch_lines(
+    state: dict[str, Any], journal: Sequence[dict[str, Any]], workflow: WorkflowDefinition
+) -> list[str]:
+    """Return the lines of the branches and the `take-over:` line of a stopped run.
+
+    The list is empty when a resume would enter no map node.
+    """
+    resumed_state = copy.deepcopy(state)
+    try:
+        map_name = _find_node_to_resume(workflow, resumed_state, None, None, "--interactive")
+    except DecisionError:
+        return []
+    node_definition = workflow["nodes"][map_name]
+    if "map" not in node_definition:
+        return []
+    # At every other stop, each branch reads as one without a node run.
+    events_by_first_node = (
+        group_fan_out_events(journal, map_name)
+        if map_name in state.get("fan_out", {}) or state.get("stopped") == "steer"
+        else {}
+    )
+    lines = []
+    branch_entries = _choose_branch_entries(resumed_state, map_name, node_definition, None)
+    for first_node, entry in branch_entries.items():
+        if "outcome" in entry:
+            lines.append(f"branch {first_node}: {entry['outcome']}")
+        else:
+            branch_events = events_by_first_node.get(first_node, [])
+            branch_stop = _describe_branch_stop(journal, map_name, branch_events)
+            lines.append(f"branch {first_node}: {branch_stop}, resume starts {entry['node']}")
+    candidate_nodes = _list_nodes_where_branches_start(resumed_state, map_name, node_definition)
+    take_over_nodes = _collect_take_over_sessions(workflow, resumed_state, candidate_nodes)
+    if take_over_nodes:
+        lines.append(f"take-over: {', '.join(take_over_nodes)}")
+    return lines
+
+
+def _describe_branch_stop(
+    journal: Sequence[dict[str, Any]], map_name: str, branch_events: Sequence[dict[str, Any]]
+) -> str:
+    """Return why the branch stopped, from its events of the fan-out in journal order."""
+    if not branch_events:
+        return "not started"
+    later_events = journal[journal.index(branch_events[-1]) + 1 :]
+    next_map_node_run_event = next(
+        (
+            event
+            for event in later_events
+            if event["event"] in ("start", "end") and parse_node_name(event["node"]) == map_name
+        ),
+        {},
+    )
+    reached_budget, outcome = read_branch_end(
+        branch_events, next_map_node_run_event.get("event") == "end"
+    )
+    if reached_budget is not None:
+        return format_budget_stop(reached_budget)
+    return outcome or "interrupted"
 
 
 def read_journal(run_record: Path) -> list[dict[str, Any]]:
@@ -1016,12 +1148,7 @@ def _choose_take_over_node(
         if "map" in nodes[resumed_node]
         else [resumed_node]
     )
-    sessions = {
-        node_name: session
-        for node_name in candidate_nodes
-        if find_node_kind(nodes[node_name]) == "agent"
-        and (session := _take_session(run_context, node_name, nodes[node_name])) is not None
-    }
+    sessions = _collect_take_over_sessions(run_context.workflow, run_context.state, candidate_nodes)
     chosen_node = named_node
     if chosen_node is None and len(sessions) == 1:
         [chosen_node] = sessions
@@ -1040,6 +1167,18 @@ def _choose_take_over_node(
         else "drop --interactive"
     )
     raise DecisionError(f"{reason}; {next_step}")
+
+
+def _collect_take_over_sessions(
+    workflow: WorkflowDefinition, state: dict[str, Any], candidate_nodes: Sequence[str]
+) -> dict[str, str]:
+    """Return the agent session of each candidate agent node that has one, in candidate order."""
+    return {
+        node_name: session
+        for node_name in candidate_nodes
+        if find_node_kind(workflow["nodes"][node_name]) == "agent"
+        and (session := _take_session(workflow, state, node_name)) is not None
+    }
 
 
 def _write_take_over_command(take_over: _TakeOver) -> list[str | FileArgument]:
@@ -2102,17 +2241,17 @@ def _build_run_state_file_path(directory: Path, node_run_name: str, suffix: str)
 
 
 def _take_session(
-    run_context: _RunContext, node_name: str, node_definition: NodeDefinition
+    workflow: WorkflowDefinition, state: dict[str, Any], node_name: str
 ) -> str | None:
     """Pop and return the stored agent session of the node, else the one a cut node run left."""
-    stored_session = cast(str | None, run_context.state.get("sessions", {}).pop(node_name, None))
-    if stored_session is not None or "agent" not in node_definition:
+    stored_session = cast(str | None, state.get("sessions", {}).pop(node_name, None))
+    if stored_session is not None or "agent" not in workflow["nodes"][node_name]:
         return stored_session
-    return _read_cut_session(run_context, node_name, node_definition)
+    return _read_cut_session(workflow, state, node_name)
 
 
 def _read_cut_session(
-    run_context: _RunContext, node_name: str, node_definition: NodeDefinition
+    workflow: WorkflowDefinition, state: dict[str, Any], node_name: str
 ) -> str | None:
     """Return the session of the node's latest node run when it has no `end` event.
 
@@ -2120,19 +2259,19 @@ def _read_cut_session(
     event, else the one the last `start` event carries when no `fallback` event follows it.
     Only a `start` event session with no later `fallback` event keeps the stored session cost.
     """
-    if node_name not in run_context.state["node_runs"]:
+    if node_name not in state.get("node_runs", {}):
         return None
-    node_run_name = f"{node_name}#{run_context.state['node_runs'][node_name]}"
-    node_run_events = _read_node_run_events(run_context.run_record, node_run_name)
+    node_run_name = f"{node_name}#{state['node_runs'][node_name]}"
+    run_record = get_run_record(state)
+    node_run_events = _read_node_run_events(run_record, node_run_name)
     if node_run_events is None or "end" in [event.get("event") for event in node_run_events]:
         return None
     try:
-        stdout_lines = _read_stdout_lines(run_context.run_record, node_run_name)
+        stdout_lines = _read_stdout_lines(run_record, node_run_name)
     except (OSError, UnicodeDecodeError):
         stdout_lines = []
-    harness = find_harness(
-        resolve_agent_settings(node_definition, run_context.workflow["defaults"])["harness"]
-    )
+    node_definition = workflow["nodes"][node_name]
+    harness = find_harness(resolve_agent_settings(node_definition, workflow["defaults"])["harness"])
     start_session = None
     for event in node_run_events:
         if event.get("event") == "start":
@@ -2145,7 +2284,7 @@ def _read_cut_session(
         or start_session
     )
     if session != start_session:
-        _store_session_cost(run_context.state, node_name, 0.0)
+        _store_session_cost(state, node_name, 0.0)
     return session
 
 
@@ -2209,7 +2348,7 @@ def _take_session_and_start_node_run(
     # _take_session runs before _name_next_node_run saves the state, so the saved state holds
     # no session while the node run is in progress. An interruption stores the session
     # of the node run.
-    resumed_session = _take_session(run_context, node_name, node_definition)
+    resumed_session = _take_session(run_context.workflow, run_context.state, node_name)
     kept_branches = None
     if "map" in node_definition:
         # The save of _name_next_node_run writes the fan-out before the first node run of a branch.

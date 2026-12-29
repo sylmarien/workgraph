@@ -53,6 +53,7 @@ from workgraph.run import (
     NothingToResume,
     Park,
     RunInProgress,
+    find_running_event,
     format_decisions_line,
     format_running_line,
     is_run_lock_held,
@@ -1478,48 +1479,8 @@ def test_directory_resume_reads_target_state_and_invocation_workflow(
                 {"event": "start", "ago": 60, "node": "verify#1", "kind": "map"},
                 {"event": "start", "ago": 7, "node": "lint#1", "kind": "command", "map": "verify"},
             ],
-            "running verify/lint#1 7s… · spent 1m05s",
+            "running verify#1 1m00s… · spent 1m05s",
             id="ends-on-start",
-        ),
-        pytest.param(
-            [
-                {"event": "start", "ago": 60, "node": "verify#1", "kind": "map"},
-                {"event": "start", "ago": 60, "node": "lint#1", "kind": "command", "map": "verify"},
-                {"event": "start", "ago": 50, "node": "test#1", "kind": "command", "map": "verify"},
-                {"event": "end", "ago": 2, "node": "lint#1", "map": "verify"},
-            ],
-            "running verify/test#1 50s… · spent 1m05s",
-            id="ends-on-a-fanned-out-end",
-        ),
-        pytest.param(
-            [
-                {"event": "start", "ago": 60, "node": "verify#1", "kind": "map"},
-                {
-                    "event": "start",
-                    "ago": 7,
-                    "node": "validate#1",
-                    "kind": "command",
-                    "map": "verify",
-                    "branch": "review",
-                },
-            ],
-            "running verify/review/validate#1 7s… · spent 1m05s",
-            id="starts-a-later-node-of-a-branch",
-        ),
-        pytest.param(
-            [
-                {"event": "start", "ago": 20, "node": "verify#1", "kind": "map"},
-                {"event": "end", "ago": 10, "node": "verify#1"},
-                {
-                    "event": "budget",
-                    "ago": 10,
-                    "node": "verify",
-                    "budget": "budget.cost",
-                    "target": "END",
-                },
-            ],
-            "running verify#1 20s… · spent 1m05s",
-            id="ends-on-budget",
         ),
         pytest.param(
             [
@@ -1539,17 +1500,9 @@ def test_directory_resume_reads_target_state_and_invocation_workflow(
             "running verify 3s… · spent 1m05s",
             id="ends-on-resume",
         ),
-        pytest.param(
-            [
-                {"event": "start", "ago": 20, "node": "implement#1", "kind": "agent"},
-                {"event": "resume", "ago": 3, "node": "implement", "outcome": "done"},
-            ],
-            "running verify 3s… · spent 1m05s",
-            id="ends-on-resume-with-an-outcome",
-        ),
     ],
 )
-def test_the_running_line_names_the_node_run_of_the_last_start(
+def test_the_running_line_names_the_running_map_node_run_or_the_resumed_node(
     frozen_clock: None, events: list[dict[str, Any]], expected_line: str
 ) -> None:
     run_event = {"event": "run", "ago": 60, "workflow": "fan", "input": "i", "start": "verify"}
@@ -1560,6 +1513,84 @@ def test_the_running_line_names_the_node_run_of_the_last_start(
         )
     state = {"workflow": "fan", "input": "i", "node": "verify", "spent_time": 65}
     assert format_running_line(state, events).plain == expected_line
+
+
+_MAP_START_EVENT = {"event": "start", "node": "verify#1", "kind": "map"}
+_LINT_START_EVENT = {"event": "start", "node": "lint#1", "kind": "command", "map": "verify"}
+
+
+@pytest.mark.parametrize(
+    ("events", "expected_index"),
+    [
+        pytest.param(
+            [
+                _MAP_START_EVENT,
+                _LINT_START_EVENT,
+                {"event": "start", "node": "test#1", "kind": "command", "map": "verify"},
+                {"event": "end", "node": "lint#1", "map": "verify"},
+            ],
+            0,
+            id="ends-on-a-fanned-out-end",
+        ),
+        pytest.param(
+            [
+                _MAP_START_EVENT,
+                {
+                    "event": "start",
+                    "node": "validate#1",
+                    "kind": "command",
+                    "map": "verify",
+                    "branch": "review",
+                },
+            ],
+            0,
+            id="starts-a-later-node-of-a-branch",
+        ),
+        pytest.param(
+            [
+                _MAP_START_EVENT,
+                {"event": "end", "node": "verify#1"},
+                {"event": "budget", "node": "verify", "budget": "budget.cost", "target": "END"},
+            ],
+            0,
+            id="ends-on-budget",
+        ),
+        pytest.param(
+            [
+                {"event": "start", "node": "implement#1", "kind": "agent"},
+                {"event": "resume", "node": "implement", "outcome": "done"},
+            ],
+            1,
+            id="ends-on-resume-with-an-outcome",
+        ),
+        pytest.param(
+            [
+                _MAP_START_EVENT,
+                _LINT_START_EVENT,
+                {"event": "resume"},
+                {"event": "start", "node": "verify#2", "kind": "map"},
+                {"event": "start", "node": "lint#2", "kind": "command", "map": "verify"},
+            ],
+            3,
+            id="second-map-node-run",
+        ),
+        pytest.param(
+            [
+                _MAP_START_EVENT,
+                _LINT_START_EVENT,
+                {"event": "end", "node": "lint#1", "map": "verify"},
+                {"event": "end", "node": "verify#1"},
+                {"event": "start", "node": "ship#1", "kind": "command"},
+            ],
+            4,
+            id="next-node-run-after-a-fan-out",
+        ),
+    ],
+)
+def test_find_running_event_returns_the_event_that_the_running_line_names(
+    events: list[dict[str, Any]], expected_index: int
+) -> None:
+    assert find_running_event(events) == events[expected_index]
 
 
 def test_read_journal_drops_a_trailing_partial_line() -> None:

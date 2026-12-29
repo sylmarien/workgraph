@@ -116,6 +116,14 @@ def draw_groups_by_start(project: Path, groups: dict[str, list[str]]) -> list[st
     ]
 
 
+def list_groups_by_start(project: Path, groups: dict[str, list[str]]) -> list[str]:
+    """Return the lines of the groups of show-node in the order of their first starts.
+
+    The key of a group is the name of its first node run.
+    """
+    return [line for group_lines in order_rows_by_start(project, groups) for line in group_lines]
+
+
 def read_stdout_through_line(started_process: subprocess.Popen[str], last_line_end: str) -> str:
     """Read stdout line by line through the first line that ends with `last_line_end`, or to EOF."""
     assert started_process.stdout is not None
@@ -954,6 +962,19 @@ def test_two_take_overs_of_a_cut_fan_out_change_no_run_state_and_a_resume_contin
     journal_bytes = journal_path.read_bytes()
 
     assert_cli_call(
+        run_workgraph(project, "status"),
+        0,
+        """\
+interrupted at review · spent Ns
+branch spec-review: interrupted, resume starts spec-review
+branch standards-review: pass
+branch overengineering-review: pass
+branch test-review: interrupted, resume starts test-review
+take-over: spec-review, test-review
+spent time: N s
+""",
+    )
+    assert_cli_call(
         run_workgraph(project, "resume", "--interactive"),
         1,
         "",
@@ -1690,12 +1711,33 @@ def test_a_resume_after_a_sigkill_in_a_fan_out_starts_no_node_run_of_the_ended_b
 
     started_run = start_workgraph(project, "run", "branched_checks", "issue #9")
     poll_until(lint_pid_file.exists)
+    # The branches of the first map node run start in no fixed order.
+    running_branch_lines = order_rows_by_start(
+        project,
+        {"lint#1": "branch lint: running lint#1 Ns…\n", "smoke#1": "branch smoke: pass\n"},
+    )
+    assert_cli_call(
+        run_workgraph(project, "status"),
+        0,
+        "running checks#1 Ns… · spent Ns\n" + "".join(running_branch_lines),
+    )
     started_run.kill()
     assert_fan_out_call(
         finish_started_call(started_run, ""),
         -signal.SIGKILL,
         [(1, 3)],
         ["prepare: pass", "checks/smoke/report: pass", "checks/smoke: pass"],
+    )
+    assert_cli_call(
+        run_workgraph(project, "status"),
+        0,
+        """\
+interrupted at checks · spent Ns
+branch lint: interrupted, resume starts lint
+branch smoke: pass
+spent time: N s
+hard limit: N s
+""",
     )
     (project / "killed").touch()
     assert_fan_out_call(
@@ -1721,7 +1763,7 @@ def test_a_resume_after_a_sigkill_in_a_fan_out_starts_no_node_run_of_the_ended_b
             "<time>  checks/smoke/report#1: pass → END  Ns",
             "<time>  checks/smoke/report#1: started",
             "<time>  resumed",
-            "<time>  checks#2: started",
+            "<time>  checks#2: started  kept smoke=pass",
             "<time>  checks/lint#2: started",
             "<time>  checks/lint#2: pass → typecheck  Ns",
             "<time>  checks/lint/typecheck#1: started",
@@ -1786,8 +1828,10 @@ prepared
 
 ── outcome ──
 pass → END
-  checks/lint#2  pass → typecheck  Ns
-  checks/lint/typecheck#1  pass → END  Ns
+  smoke: pass  kept from checks#1
+  lint: pass
+    lint#2  pass → typecheck  Ns
+    typecheck#1  pass → END  Ns
 
 ── handoff ──
 lint: pass
@@ -1847,7 +1891,7 @@ def test_a_resume_ends_the_map_node_run_after_the_workflow_file_dropped_the_only
             "<time>  checks/smoke/report#1: started",
             "<time>  interrupted at checks · spent Ns",
             "<time>  resumed",
-            "<time>  checks#2: started",
+            "<time>  checks#2: started  kept smoke=pass",
             "<time>  checks#2: pass → END  Ns",
             "<time>  END · spent Ns",
         ],
@@ -1908,6 +1952,7 @@ prepared
 
 ── outcome ──
 pass → END
+  smoke: pass  kept from checks#1
 
 ── handoff ──
 smoke: pass
@@ -3017,41 +3062,53 @@ pass → END
 
 """,
     )
-    # The two first node runs of the branches start in no fixed order.
-    assert_fan_out_call(
+    group_lines = list_groups_by_start(
+        project,
+        {
+            "spec-review#1": [
+                "  spec-review: pass",
+                "    spec-review#1  pass → validate-spec-review  Ns",
+                "    validate-spec-review#1  fail → spec-review  Ns",
+                "    spec-review#2  pass → validate-spec-review  Ns",
+                "    validate-spec-review#2  pass → END  Ns",
+            ],
+            "test-review#1": [
+                "  test-review: pass",
+                "    test-review#1  pass → END  Ns",
+            ],
+        },
+    )
+    joined_group_lines = "\n".join(group_lines)
+    assert_cli_call(
         run_workgraph(project, "show-node", "review"),
         0,
-        [(16, 18)],
-        [
-            "review#1",
-            "started  <time>",
-            "ended    <time>  Ns",
-            "cost     $0.00  spent $0.00",
-            "",
-            "── input ──",
-            "issue #9",
-            "",
-            "── stdout ──",
-            "(none: map node)",
-            "",
-            "── stderr ──",
-            "(none: map node)",
-            "",
-            "── outcome ──",
-            "pass → END",
-            "  review/spec-review#1  pass → validate-spec-review  Ns",
-            "  review/test-review#1  pass → END  Ns",
-            "  review/spec-review/validate-spec-review#1  fail → spec-review  Ns",
-            "  review/spec-review#2  pass → validate-spec-review  Ns",
-            "  review/spec-review/validate-spec-review#2  pass → END  Ns",
-            "",
-            "── handoff ──",
-            "spec-review: pass",
-            "Second review.",
-            "",
-            "test-review: pass",
-            "Tests fine.",
-        ],
+        f"""\
+review#1
+started  <time>
+ended    <time>  Ns
+cost     $0.00  spent $0.00
+
+── input ──
+issue #9
+
+── stdout ──
+(none: map node)
+
+── stderr ──
+(none: map node)
+
+── outcome ──
+pass → END
+{joined_group_lines}
+
+── handoff ──
+spec-review: pass
+Second review.
+
+test-review: pass
+Tests fine.
+
+""",
     )
     assert_fan_out_call(
         run_workgraph(project, "show-journal", "--with-nodes"),
@@ -3168,20 +3225,26 @@ END
 run: budgeted_review "issue #9" · spent Ns · $28.00 · END
 """,
     )
-    outcome_lines = order_rows_by_start(
+    group_lines = list_groups_by_start(
         project,
         {
-            "spec-review#1": "  review/spec-review#1  pass → validate-spec-review  Ns",
-            "spec-review#2": "  review/spec-review#2  pass → validate-spec-review  Ns",
-            "spec-review#3": "  review/spec-review#3  pass → validate-spec-review  Ns",
-            "validate-spec-review#1": f"  {check_name}#1  fail → spec-review  Ns",
-            "validate-spec-review#2": f"  {check_name}#2  fail → spec-review  Ns",
-            "validate-spec-review#3": f"  {check_name}#3  fail → spec-review  Ns",
-            "test-review#1": "  review/test-review#1  pass → END  Ns",
+            "spec-review#1": [
+                "  spec-review: fail",
+                "    spec-review#1  pass → validate-spec-review  Ns",
+                "    validate-spec-review#1  fail → spec-review  Ns",
+                "    spec-review#2  pass → validate-spec-review  Ns",
+                "    validate-spec-review#2  fail → spec-review  Ns",
+                "    spec-review#3  pass → validate-spec-review  Ns",
+                "    validate-spec-review#3  fail → spec-review  Ns",
+            ],
+            "test-review#1": [
+                "  test-review: pass",
+                "    test-review#1  pass → END  Ns",
+            ],
         },
     )
     run_record = f"{home}/.workgraph/run-records/default/<run id>"
-    joined_outcome_lines = "\n".join(outcome_lines)
+    joined_group_lines = "\n".join(group_lines)
     assert_cli_call(
         run_workgraph(project, "show-node", "review"),
         0,
@@ -3202,7 +3265,7 @@ issue #9
 
 ── outcome ──
 fail → END
-{joined_outcome_lines}
+{joined_group_lines}
 
 ── handoff ──
 spec-review: fail
@@ -3259,6 +3322,8 @@ def test_a_visit_budget_stops_a_branch_and_a_resume_with_an_add_keeps_the_result
         f"""\
 budget at review · spent Ns · $28.00
 {stop_message}
+branch spec-review: stopped by validate-spec-review.budget.visits, resume starts spec-review
+branch test-review: pass
 spent time: N s
 spent cost: 28.00 USD
 cost limit: 30 USD
@@ -3330,19 +3395,25 @@ visit budget validate-spec-review: 3 of 3
 run: budgeted_review "issue #9" · spent Ns · $28.00 · budget at review
 """,
     )
-    outcome_lines = order_rows_by_start(
+    group_lines = list_groups_by_start(
         project,
         {
-            "spec-review#1": "  review/spec-review#1  pass → validate-spec-review  Ns",
-            "spec-review#2": "  review/spec-review#2  pass → validate-spec-review  Ns",
-            "spec-review#3": "  review/spec-review#3  pass → validate-spec-review  Ns",
-            "validate-spec-review#1": f"  {check_name}#1  fail → spec-review  Ns",
-            "validate-spec-review#2": f"  {check_name}#2  fail → spec-review  Ns",
-            "validate-spec-review#3": f"  {check_name}#3  fail → spec-review  Ns",
-            "test-review#1": "  review/test-review#1  pass → END  Ns",
+            "spec-review#1": [
+                "  spec-review: validate-spec-review.budget.visits reached, spec-review not started",
+                "    spec-review#1  pass → validate-spec-review  Ns",
+                "    validate-spec-review#1  fail → spec-review  Ns",
+                "    spec-review#2  pass → validate-spec-review  Ns",
+                "    validate-spec-review#2  fail → spec-review  Ns",
+                "    spec-review#3  pass → validate-spec-review  Ns",
+                "    validate-spec-review#3  fail → spec-review  Ns",
+            ],
+            "test-review#1": [
+                "  test-review: pass",
+                "    test-review#1  pass → END  Ns",
+            ],
         },
     )
-    joined_outcome_lines = "\n".join(outcome_lines)
+    joined_group_lines = "\n".join(group_lines)
     assert_cli_call(
         run_workgraph(project, "show-node", "review"),
         0,
@@ -3363,7 +3434,7 @@ issue #9
 
 ── outcome ──
 failure: {stop_message}
-{joined_outcome_lines}
+{joined_group_lines}
 
 ── handoff ──
 (none)
@@ -3416,6 +3487,8 @@ def test_a_cost_limit_stops_a_branch_before_its_check_and_a_resume_with_an_add_s
         f"""\
 budget at review · spent Ns · $31.00
 {stop_message}
+branch spec-review: stopped by budget.cost, resume starts validate-spec-review
+branch test-review: pass
 spent time: N s
 spent cost: 31.00 USD
 cost limit: 30 USD
@@ -3464,14 +3537,20 @@ visit budget validate-spec-review: 0 of 3
 run: budgeted_review "issue #9" · spent Ns · $31.00 · budget at review
 """,
     )
-    outcome_lines = order_rows_by_start(
+    group_lines = list_groups_by_start(
         project,
         {
-            "spec-review#1": "  review/spec-review#1  pass → validate-spec-review  Ns",
-            "test-review#1": "  review/test-review#1  pass → END  Ns",
+            "spec-review#1": [
+                "  spec-review: budget.cost reached, validate-spec-review not started",
+                "    spec-review#1  pass → validate-spec-review  Ns",
+            ],
+            "test-review#1": [
+                "  test-review: pass",
+                "    test-review#1  pass → END  Ns",
+            ],
         },
     )
-    joined_outcome_lines = "\n".join(outcome_lines)
+    joined_group_lines = "\n".join(group_lines)
     assert_cli_call(
         run_workgraph(project, "show-node", "review"),
         0,
@@ -3492,7 +3571,7 @@ issue #9
 
 ── outcome ──
 failure: {stop_message}
-{joined_outcome_lines}
+{joined_group_lines}
 
 ── handoff ──
 (none)
@@ -3576,6 +3655,8 @@ def test_two_branches_stop_at_their_visit_budgets_and_a_resume_needs_a_raise_of_
 budget at review · spent Ns · $28.00
 {check_line}
 {test_review_line}
+branch spec-review: stopped by validate-spec-review.budget.visits, resume starts spec-review
+branch test-review: stopped by test-review.budget.visits, resume starts test-review
 spent time: N s
 spent cost: 28.00 USD
 cost limit: 30 USD
@@ -3658,20 +3739,26 @@ visit budget test-review: 2 of 2
 run: budgeted_review "issue #9" · spent Ns · $28.00 · budget at review
 """,
     )
-    outcome_lines = order_rows_by_start(
+    group_lines = list_groups_by_start(
         project,
         {
-            "spec-review#1": "  review/spec-review#1  pass → validate-spec-review  Ns",
-            "spec-review#2": "  review/spec-review#2  pass → validate-spec-review  Ns",
-            "spec-review#3": "  review/spec-review#3  pass → validate-spec-review  Ns",
-            "validate-spec-review#1": f"  {check_name}#1  fail → spec-review  Ns",
-            "validate-spec-review#2": f"  {check_name}#2  fail → spec-review  Ns",
-            "validate-spec-review#3": f"  {check_name}#3  fail → spec-review  Ns",
-            "test-review#1": "  review/test-review#1  fail → test-review  Ns",
-            "test-review#2": "  review/test-review#2  fail → test-review  Ns",
+            "spec-review#1": [
+                "  spec-review: validate-spec-review.budget.visits reached, spec-review not started",
+                "    spec-review#1  pass → validate-spec-review  Ns",
+                "    validate-spec-review#1  fail → spec-review  Ns",
+                "    spec-review#2  pass → validate-spec-review  Ns",
+                "    validate-spec-review#2  fail → spec-review  Ns",
+                "    spec-review#3  pass → validate-spec-review  Ns",
+                "    validate-spec-review#3  fail → spec-review  Ns",
+            ],
+            "test-review#1": [
+                "  test-review: test-review.budget.visits reached, test-review not started",
+                "    test-review#1  fail → test-review  Ns",
+                "    test-review#2  fail → test-review  Ns",
+            ],
         },
     )
-    joined_outcome_lines = "\n".join(outcome_lines)
+    joined_group_lines = "\n".join(group_lines)
     assert_cli_call(
         run_workgraph(project, "show-node", "review"),
         0,
@@ -3692,7 +3779,7 @@ issue #9
 
 ── outcome ──
 failure: {check_line}; {test_review_line}
-{joined_outcome_lines}
+{joined_group_lines}
 
 ── handoff ──
 (none)

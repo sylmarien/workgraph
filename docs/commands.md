@@ -78,9 +78,11 @@
   - the stop line (see below) when the journal ends on a `stop` event, also
     while a process holds the lock;
   - `running <node run> <elapsed>…` with the spent suffix of the stop line
-    when the journal ends on another event and a process holds the lock; a
-    fanned-out node run reads `<map>/<node run>`, or
-    `<map>/<first node>/<node run>` for a later node of a branch;
+    when the journal ends on another event and a process holds the lock. During
+    a fan-out, `<node run>` is the map node run, and one line per branch follows
+    in the order of the groups of `show-node`: `branch <first node>: `, then
+    `running <node run> <elapsed>…`, `running` between two node runs, the
+    outcome, `FAILURE`, or `stopped by <budget>`;
   - `interrupted at <node> · …` when the journal ends on another event and no
     process holds the lock.
 
@@ -95,6 +97,14 @@
 
   A stopped or interrupted run then prints:
   - the stop message when the run recorded one;
+  - at a stop where `resume` would enter a map node, one line per branch in
+    `map` order: `branch <first node>: <outcome>` for a branch that keeps its
+    outcome, and `branch <first node>: <why>, resume starts <node>` for every
+    other branch. `<why>` is `not started`, `interrupted`, `FAILURE`,
+    `stopped by <budget>`, or the outcome of a branch that runs again;
+  - `take-over: <nodes>` after these lines, when
+    [`resume --interactive <node>`](#take-over) accepts a node: the nodes that
+    it accepts, in `map` order, separated by `, `;
   - `decisions: <decisions>` for a run parked at a gate node: the names of the
     decisions in the order of the outcome entries, separated by `, `, with
     ` (--feedback)` after each decision with `feedback = true`. `status` reads
@@ -151,8 +161,14 @@
     Code 2.1.269 reports the denials of a path rule. Other node runs print no
     such section.
   - `outcome`: `<outcome> → <target>`, then `<name>=<value>` for each value
-    that the transition entry of the node run changed; a map node run lists its
-    children. The section takes the text and the color of the `show-journal`
+    that the transition entry of the node run changed; a map node run adds one
+    group per [branch](workflow-files.md#node-runs-of-a-branch): a first line,
+    then the node runs of the branch in this map node run, in start order. The
+    branches that keep their outcome come first, then the branches that wait,
+    then the others in the order of their first start. The first line is
+    `<first node>: `, then `<outcome>`, `<outcome>  kept from <map node run>`,
+    `<budget> reached, <node> not started`, `FAILURE`, `interrupted`, or
+    `running`. The section takes the text and the color of the `show-journal`
     event line of the node run, and each line of a fanned-out node run takes
     the color of its tone.
   - `handoff`: the emitted handoff.
@@ -200,7 +216,10 @@
   - `variable <variable> of '<entry>' skipped: host variable <source> is not set`
   - `<node run>: started`, then `resumed <predecessor>` when the node run
     resumed an agent session. The predecessor is the node run whose end
-    carried that session, or the session identifier when no end did.
+    carried that session, or the session identifier when no end did. The line of
+    a map node run that goes on with a fan-out ends on `kept` and one
+    `<first node>=<outcome>` per branch that keeps its outcome, or on
+    `kept (none)`.
   - `<node run>: <outcome> → <target>  <duration>`, then `$<cost>` for an
     agent node run; `<node run>: failure: <message>  <duration>`. Both end
     on `<start head>..<end head>`, seven characters each, when the node run's
@@ -239,7 +258,7 @@
   `<map>/<first node>/<node run>`, such as
   `review/spec-review/validate-spec-review#1`. A fanned-out node run whose
   events carry no `branch`, from an older journal, reads as the first node of a
-  branch. The running line, `show-node`, and the origins of `--with-nodes` use
+  branch. The first line of `show-node` and the origins of `--with-nodes` use
   the same names. The `FALLBACK` line and the `OUTCOME REQUEST` line of a
   fanned-out node run read `<node run>`.
 
@@ -250,9 +269,9 @@
   event with a decision and no `tone`, read as `neutral`. The line
   `failure: <message>` is red.
 
-  A run without a stop ends on an untimestamped line:
-  `running <node run> <elapsed>… · spent <t>` while the run is in progress,
-  `interrupted at <node> · …` otherwise.
+  A run without a stop ends on an untimestamped line: the running line of
+  `status`, which names the map node run during a fan-out, while the run is in
+  progress, `interrupted at <node> · …` otherwise.
   `--with-nodes` prints a node run's stdout and stderr before its end line,
   the output of every node run in progress before the untimestamped last
   line, and prefixes every line with its origin, where `<node run>` is the name
