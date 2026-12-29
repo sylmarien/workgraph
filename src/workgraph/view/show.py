@@ -3,6 +3,7 @@
 import json
 import time
 from collections.abc import Callable, Iterator, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -16,17 +17,23 @@ from workgraph.run import (
     JOURNAL_FILE_NAME,
     RecordError,
     build_run_record_file_path,
+    find_branch_ending_event,
+    find_running_event,
+    format_budget_stop,
     format_display_name,
     format_duration,
     format_removed_container,
     format_running_line,
     format_stop_line,
     get_run_record,
+    group_fan_out_events,
     is_run_lock_held,
     parse_node_name,
+    read_branch_end,
     read_first_node,
     read_state,
 )
+from workgraph.workflow import FAILURE
 
 # No node run name ends with '#'.
 _WORKGRAPH_ORIGIN = "workgraph#"
@@ -575,6 +582,7 @@ class _JournalRenderer:
             case "start":
                 resumed_suffix = format_resumed_suffix(record, event["node"])
                 event_text = Text(f"{format_display_name(event)}: started{resumed_suffix}", GREY)
+                event_text.append(_format_kept_branches(event))
             case "end":
                 self.last_end_events[parse_node_name(event["node"])] = event
                 event_text = _render_end_row_text(record, event)
@@ -657,6 +665,15 @@ def _render_resume_row_text(event: Event, stopped_at_node: str) -> Text:
         event_text = Text("resumed", GREY)
     event_text.append(_format_changed_values(event.get("changed_values", {})), GREY)
     return event_text
+
+
+def _format_kept_branches(start_event: Event) -> str:
+    """Return `  kept <branch>=<outcome>` or `  kept (none)`; empty without `kept_branches`."""
+    kept_branches = start_event.get("kept_branches")
+    if kept_branches is None:
+        return ""
+    branch_texts = [f"{first_node}={outcome}" for first_node, outcome in kept_branches.items()]
+    return "  kept " + ("  ".join(branch_texts) or "(none)")
 
 
 def _format_changed_values(changed_values: dict[str, float]) -> str:
@@ -801,34 +818,165 @@ def _render_output_lines(
     return ["\n".join(lines) + "\n"] if lines else []
 
 
+@dataclass(frozen=True)
+class _BranchGroup:
+    """What a map node run shows of one branch.
+
+    events holds the events of the branch in the map node run, and it is empty for a kept branch and
+    for a branch that waits. outcome is None for a branch that a reached budget stopped, and for a
+    branch without an ending event in a map node run without an end. next_node is the node that the
+    reached budget kept from starting.
+    """
+
+    first_node: str
+    events: list[Event]
+    outcome: str | None = None
+    tone: str = "neutral"
+    is_kept: bool = False
+    reached_budget: str | None = None
+    next_node: str | None = None
+
+
+def _list_branch_groups(events: Sequence[Event], map_node_run_name: str) -> list[_BranchGroup]:
+    """Return the groups of the map node run: kept branches, waiting branches, then the others."""
+    map_name = parse_node_name(map_node_run_name)
+    map_node_run_events = {
+        event["event"]: event for event in events if event.get("node") == map_node_run_name
+    }
+    start_event, end_event = map_node_run_events["start"], map_node_run_events.get("end")
+    start_index = events.index(start_event)
+    next_start_index = next(
+        (
+            index
+            for index in range(start_index + 1, len(events))
+            if events[index]["event"] == "start"
+            and parse_node_name(events[index]["node"]) == map_name
+        ),
+        len(events),
+    )
+    earlier_events_by_branch = group_fan_out_events(events[: start_index + 1], map_name)
+    run_events_by_branch = group_fan_out_events(events[start_index:next_start_index], map_name)
+    kept_outcomes = start_event.get("kept_branches", {})
+    kept_groups = []
+    for first_node, outcome in kept_outcomes.items():
+        ending_event = find_branch_ending_event(earlier_events_by_branch.get(first_node, []))
+        tone = read_tone(ending_event or {})
+        kept_groups.append(_BranchGroup(first_node, [], outcome, tone, is_kept=True))
+    waiting_groups = []
+    # The groups of the branches that wait follow the journal order of their budget events.
+    if end_event is None or "outcome" not in end_event:
+        for event in events[:start_index]:
+            first_node = event.get("branch", "")
+            if (
+                event["event"] == "budget"
+                and event["target"] is None
+                and event is earlier_events_by_branch.get(first_node, [None])[-1]
+                and first_node not in kept_outcomes
+                and first_node not in run_events_by_branch
+            ):
+                waiting_group = _BranchGroup(
+                    first_node,
+                    [],
+                    reached_budget=event["budget"],
+                    next_node=earlier_events_by_branch[first_node][-2]["target"],
+                )
+                waiting_groups.append(waiting_group)
+    started_groups = [
+        _build_branch_group(first_node, branch_events, end_event is not None)
+        for first_node, branch_events in run_events_by_branch.items()
+    ]
+    return [*kept_groups, *waiting_groups, *started_groups]
+
+
+def _build_branch_group(
+    first_node: str, branch_events: list[Event], has_map_node_run_ended: bool
+) -> _BranchGroup:
+    """Build the group of a branch from its events, the last of which decides what it shows."""
+    reached_budget, outcome = read_branch_end(branch_events, has_map_node_run_ended)
+    if reached_budget is not None:
+        return _BranchGroup(
+            first_node,
+            branch_events,
+            reached_budget=reached_budget,
+            next_node=branch_events[-2]["target"],
+        )
+    ending_event = find_branch_ending_event(branch_events) or {}
+    tone = "failure" if outcome == FAILURE else read_tone(ending_event)
+    return _BranchGroup(first_node, branch_events, outcome, tone)
+
+
+def format_running_branch_lines(journal: Sequence[Event]) -> list[str]:
+    """Return one line per branch of the map node run that the running line names, else none."""
+    running_event = find_running_event(journal)
+    if running_event.get("kind") != "map":
+        return []
+    now = datetime.now(UTC)
+    return [
+        f"branch {group.first_node}: {_describe_running_branch(group, now)}"
+        for group in _list_branch_groups(journal, running_event["node"])
+    ]
+
+
+def _describe_running_branch(group: _BranchGroup, now: datetime) -> str:
+    """Return what the branch waits for, how it ended, or the node run that it runs."""
+    if group.reached_budget is not None:
+        return format_budget_stop(group.reached_budget)
+    if group.outcome is not None:
+        return group.outcome
+    last_event = group.events[-1]
+    if last_event["event"] == "start":
+        return f"running {last_event['node']} {_format_elapsed(last_event, now)}…"
+    return "running"
+
+
+def _render_group_line(
+    record: RunRecord, map_node_run_name: str, group: _BranchGroup, now: datetime | None
+) -> Text:
+    """Render the first line of a group: the branch, then its outcome, its reached budget, "running",
+    or "interrupted".
+    """
+    group_line = Text(f"  {group.first_node}: ")
+    if group.reached_budget is not None:
+        budget_text = f"{group.reached_budget} reached, {group.next_node} not started"
+        group_line.append(budget_text, "yellow")
+    elif group.outcome is not None:
+        group_line.append(group.outcome, TONE_STYLES[group.tone])
+    elif now is None or map_node_run_name in record.cutting_events:
+        group_line.append("interrupted", "bold")
+    else:
+        group_line.append("running", "bold")
+    if group.is_kept:
+        kept_from = find_map_node_run_of_kept_outcome(record, map_node_run_name, group.first_node)
+        group_line.append(f"  kept from {kept_from}", GREY)
+    return group_line
+
+
+def _render_branch_node_run(record: RunRecord, start_event: Event, now: datetime | None) -> Text:
+    """Render the line of a node run of a group: its name, end text, and duration."""
+    node_run_name = start_event["node"]
+    node_run_line = Text(f"    {node_run_name}  ").append_text(
+        _render_outcome_text(record, node_run_name, now)
+    )
+    if node_run_name in record.end_events:
+        end_event = record.end_events[node_run_name]
+        node_run_line.append(f"  {_format_event_duration(start_event, end_event)}", GREY)
+    return node_run_line
+
+
 def _render_outcome(record: RunRecord, node_run_name: str, now: datetime | None) -> list[Line]:
-    """Render the end text and changed values; a map node run lists its fanned-out node runs."""
+    """Render the end text and changed values; a map node run adds one group per branch."""
     outcome_text = _render_outcome_text(record, node_run_name, now)
     changed_values = record.end_events.get(node_run_name, {}).get("changed_values", {})
     outcome_text.append(_format_changed_values(changed_values), GREY)
     outcome_lines: list[Line] = [outcome_text]
     if record.start_events[node_run_name]["kind"] == "map":
-        # The fanned-out node runs are the ones started between the map node run's start and end.
-        first_index = record.events.index(record.start_events[node_run_name]) + 1
-        # A cut node run ends at its cutting event: the first one after its start.
-        last_index = len(record.events)
-        if node_run_name in record.end_events:
-            last_index = record.events.index(record.end_events[node_run_name])
-        elif node_run_name in record.cutting_events:
-            last_index = record.events.index(record.cutting_events[node_run_name], first_index)
-        fanned_out_starts = (
-            event for event in record.events[first_index:last_index] if event["event"] == "start"
-        )
-        for fanned_out_start in fanned_out_starts:
-            fanned_out_line = Text(f"  {format_display_name(fanned_out_start)}  ").append_text(
-                _render_outcome_text(record, fanned_out_start["node"], now)
+        for group in _list_branch_groups(record.events, node_run_name):
+            outcome_lines.append(_render_group_line(record, node_run_name, group, now))
+            outcome_lines.extend(
+                _render_branch_node_run(record, event, now)
+                for event in group.events
+                if event["event"] == "start"
             )
-            if fanned_out_start["node"] in record.end_events:
-                fanned_out_end = record.end_events[fanned_out_start["node"]]
-                fanned_out_line.append(
-                    f"  {_format_event_duration(fanned_out_start, fanned_out_end)}", GREY
-                )
-            outcome_lines.append(fanned_out_line)
     return outcome_lines
 
 

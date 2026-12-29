@@ -21,8 +21,12 @@ from tests.util.harness_output import (
     read_spawn_argv,
 )
 from tests.util.journal_events import (
+    build_branch_budget_event,
+    build_branch_end_event,
     build_branch_entry,
+    build_branch_start_event,
     build_end_event,
+    build_event,
     build_start_event,
     write_previous_run,
 )
@@ -49,7 +53,15 @@ from tests.util.run_records import (
 )
 from tests.util.workflow_files import write_and_load_workflow
 from workgraph.harness.harness import NodeFailure
-from workgraph.run import BudgetStop, Park, read_first_node, resume_run, run_workflow
+from workgraph.run import (
+    BudgetStop,
+    Park,
+    find_branch_ending_event,
+    group_fan_out_events,
+    read_first_node,
+    resume_run,
+    run_workflow,
+)
 
 COPY_STATE_AFTER_THE_END_OF_TEST_COMMAND = shlex.join(
     [
@@ -1916,3 +1928,154 @@ def test_read_first_node_returns_the_branch_of_an_event_and_the_node_name_for_an
     event: dict[str, Any], first_node: str
 ) -> None:
     assert read_first_node(event) == first_node
+
+
+_END_WITH_A_NEXT_NODE = build_branch_end_event(
+    "spec-review#1", 1, outcome="pass", target="validate-spec-review"
+)
+_END_WITH_THE_TARGET_END = build_branch_end_event("spec-review#1", 1, outcome="pass", target="END")
+_END_WITHOUT_A_TARGET = build_branch_end_event("spec-review#1", 1, outcome="pass")
+_FAILED_END = build_branch_end_event("spec-review#1", 1, failure="boom")
+
+
+@pytest.mark.parametrize(
+    ("branch_events", "ending_event"),
+    [
+        pytest.param([], None, id="no-event"),
+        pytest.param(
+            [build_branch_start_event("spec-review#1", 0)],
+            None,
+            id="node-run-without-an-end",
+        ),
+        pytest.param([_END_WITH_A_NEXT_NODE], None, id="next-node"),
+        pytest.param([_END_WITH_THE_TARGET_END], _END_WITH_THE_TARGET_END, id="end"),
+        pytest.param([_END_WITHOUT_A_TARGET], _END_WITHOUT_A_TARGET, id="no-target"),
+        pytest.param([_FAILED_END], _FAILED_END, id="failure"),
+        pytest.param(
+            [_END_WITH_A_NEXT_NODE, build_branch_budget_event("spec-review", 1, target=None)],
+            build_branch_budget_event("spec-review", 1, target=None),
+            id="budget-that-stops-the-branch",
+        ),
+        pytest.param(
+            [_END_WITH_A_NEXT_NODE, build_branch_budget_event("spec-review", 1, target="END")],
+            _END_WITH_A_NEXT_NODE,
+            id="budget-transition-to-end",
+        ),
+        pytest.param(
+            [
+                _END_WITH_A_NEXT_NODE,
+                build_branch_budget_event("spec-review", 1, target="spec-review"),
+            ],
+            None,
+            id="budget-transition-to-a-node",
+        ),
+    ],
+)
+def test_find_branch_ending_event_returns_the_event_that_ended_the_branch(
+    branch_events: list[dict[str, Any]], ending_event: dict[str, Any] | None
+) -> None:
+    assert find_branch_ending_event(branch_events) == ending_event
+
+
+def build_review_end_event(node_run_name: str) -> dict[str, Any]:
+    """Build the end event of a node run of a branch of review that ends the branch."""
+    return build_branch_end_event(node_run_name, 1, outcome="pass", target="END")
+
+
+@pytest.mark.parametrize(
+    ("journal", "expected_branches"),
+    [
+        pytest.param(
+            [
+                build_start_event("review#1", 0, kind="map"),
+                build_branch_start_event("spec-review#1", 0),
+                build_start_event("test-review#1", 0, kind="command", map="review"),
+                build_review_end_event("spec-review#1"),
+                build_branch_budget_event("spec-review", 1, target="END"),
+                build_end_event("test-review#1", 1, outcome="pass", target="END", map="review"),
+                build_end_event("review#1", 1, outcome="pass", target="END"),
+            ],
+            [
+                (
+                    "spec-review",
+                    [
+                        ("start", "spec-review#1"),
+                        ("end", "spec-review#1"),
+                        ("budget", "spec-review"),
+                    ],
+                ),
+                ("test-review", [("start", "test-review#1"), ("end", "test-review#1")]),
+            ],
+            id="two-branches",
+        ),
+        pytest.param(
+            [
+                build_start_event("review#1", 0, kind="map"),
+                build_branch_start_event("test-review#1", 0),
+                build_branch_start_event("spec-review#1", 0),
+                build_review_end_event("spec-review#1"),
+                build_event("resume", 1),
+                build_start_event("review#2", 0, kind="map", kept_branches={"spec-review": "pass"}),
+                build_branch_start_event("test-review#2", 0),
+                build_review_end_event("test-review#2"),
+            ],
+            [
+                (
+                    "test-review",
+                    [
+                        ("start", "test-review#1"),
+                        ("start", "test-review#2"),
+                        ("end", "test-review#2"),
+                    ],
+                ),
+                ("spec-review", [("start", "spec-review#1"), ("end", "spec-review#1")]),
+            ],
+            id="fan-out-over-two-map-node-runs",
+        ),
+        pytest.param(
+            [
+                build_start_event("review#1", 0, kind="map"),
+                build_branch_start_event("spec-review#1", 0),
+                build_review_end_event("spec-review#1"),
+                build_end_event("review#1", 1, outcome="pass", target="review"),
+                build_start_event("review#2", 0, kind="map"),
+                build_branch_start_event("test-review#2", 0),
+            ],
+            [("test-review", [("start", "test-review#2")])],
+            id="new-fan-out-after-an-ended-one",
+        ),
+        pytest.param(
+            [
+                build_start_event("review#2", 0, kind="map", kept_branches={}),
+                build_branch_start_event("spec-review#2", 0),
+                build_start_event("review#3", 0, kind="map", kept_branches={}),
+                build_branch_start_event("test-review#3", 0),
+            ],
+            [
+                ("spec-review", [("start", "spec-review#2")]),
+                ("test-review", [("start", "test-review#3")]),
+            ],
+            id="kept-branches-on-each-start-event",
+        ),
+        pytest.param(
+            [
+                build_start_event("review#1", 0, kind="map"),
+                build_branch_start_event("spec-review#1", 0),
+                build_start_event("checks#1", 0, kind="map"),
+                build_start_event("lint#1", 0, kind="command", map="checks", branch="lint"),
+            ],
+            [("spec-review", [("start", "spec-review#1")])],
+            id="another-map-node",
+        ),
+        pytest.param([], [], id="empty-journal"),
+    ],
+)
+def test_group_fan_out_events_returns_the_events_of_each_branch_of_the_last_fan_out(
+    journal: list[dict[str, Any]], expected_branches: list[tuple[str, list[tuple[str, str]]]]
+) -> None:
+    branch_events = group_fan_out_events(journal, "review")
+
+    assert [
+        (first_node, [(event["event"], event["node"]) for event in events])
+        for first_node, events in branch_events.items()
+    ] == expected_branches

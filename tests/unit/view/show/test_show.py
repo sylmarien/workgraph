@@ -21,6 +21,9 @@ from tests.util.harness_output import (
 from tests.util.journal_events import (
     append_events,
     append_output,
+    build_branch_budget_event,
+    build_branch_end_event,
+    build_branch_start_event,
     build_end_event,
     build_event,
     build_start_event,
@@ -31,6 +34,7 @@ from tests.util.journal_events import (
 from tests.util.paths import LOCK_FILE, RUN_STATE_DIR, STATE_FILE
 from tests.util.recorded_journals import (
     AT_CHECKS_2_EVENTS,
+    AT_REVIEW_1_EVENTS,
     BUDGET_EVENTS,
     BUDGET_STOP_EVENT,
     CHECKS_2_CUT_BY_RESUME_EVENTS,
@@ -42,6 +46,8 @@ from tests.util.recorded_journals import (
     FALLBACK_EVENT,
     FALLBACK_EVENTS,
     FAN_ESCALATION_EVENTS,
+    FOUR_REVIEWS_CUT_EVENTS,
+    FOUR_REVIEWS_ENDED_EVENTS,
     GATED_EVENTS,
     IN_PROGRESS_EVENTS,
     INTERRUPTED_EVENTS,
@@ -60,6 +66,7 @@ from tests.util.recorded_journals import (
     TEST_2_ENDED_EVENTS,
     TONES_EVENTS,
     UNMATCHED_SESSION_EVENTS,
+    VALIDATE_SPEC_REVIEW_1_START_EVENT,
 )
 from tests.util.run_records import (
     RunLockHolder,
@@ -76,6 +83,7 @@ from workgraph.view.show import (
     find_map_node_run_of_kept_outcome,
     follow_journal,
     follow_node,
+    format_running_branch_lines,
     read_tone,
     show_journal,
     show_node,
@@ -108,8 +116,10 @@ issue #5
 
 ── outcome ──
 pass → END
-  checks/lint#2  pass  1s
-  checks/test#2  pass  1h00m
+  lint: pass
+    lint#2  pass  1s
+  test: pass
+    test#2  pass  1h00m
 
 ── handoff ──
 {CHECKS_HANDOFF}
@@ -130,8 +140,10 @@ issue #5
 
 ── outcome ──
 interrupted  5s
-  checks/lint#2  pass  1s
-  checks/test#2  interrupted  5s
+  lint: pass
+    lint#2  pass  1s
+  test: interrupted
+    test#2  interrupted  5s
 
 ── handoff ──
 (none)
@@ -152,8 +164,10 @@ issue #5
 
 ── outcome ──
 interrupted
-  checks/lint#2  pass  1s
-  checks/test#2  interrupted
+  lint: pass
+    lint#2  pass  1s
+  test: interrupted
+    test#2  interrupted
 
 ── handoff ──
 (none)
@@ -354,8 +368,10 @@ Handoff from plan:
 
 ── outcome ──
 fail → plan
-  checks/lint#1  pass  2s
-  checks/test#1  failure: node 'test': agent reported an error  1m00s
+  lint: pass
+    lint#1  pass  2s
+  test: FAILURE
+    test#1  failure: node 'test': agent reported an error  1m00s
 
 ── handoff ──
 (none)
@@ -476,8 +492,10 @@ issue #5
 
 ── outcome ──
 running 20s…
-  checks/lint#2  pass  1s
-  checks/test#2  running 20s…
+  lint: pass
+    lint#2  pass  1s
+  test: running
+    test#2  running 20s…
 
 ── handoff ──
 (none)
@@ -1402,8 +1420,10 @@ cost     $0.75  spent $1.77
 
 ── outcome ──
 pass → END
-  checks/lint#2  pass  1s
-  checks/test#2  pass  2s
+  lint: pass
+    lint#2  pass  1s
+  test: pass
+    test#2  pass  2s
 
 ── handoff ──
 (none)
@@ -2213,7 +2233,7 @@ def test_a_run_in_progress_ends_on_the_untimestamped_running_line(
     stdout_text, stderr_text = render_view_lines(show_journal(dev_project, False, False))
     assert stdout_text == (
         IN_PROGRESS_JOURNAL_OUTPUT
-        + "                           running checks/test#2 20s… · spent 1m39s · $1.02\n"
+        + "                           running checks#2 20s… · spent 1m39s · $1.02\n"
     )
     assert stderr_text == ""
 
@@ -2620,8 +2640,10 @@ def test_show_node_colors_the_outcome_section_and_each_fanned_out_line_with_the_
         "\n"
         "\x1b[38;5;248m── outcome ──\x1b[0m\n"
         "\x1b[31mfail → fix\x1b[0m\n"
-        "  checks/lint#1  \x1b[32mpass\x1b[0m\x1b[38;5;248m  2s\x1b[0m\n"
-        "  checks/review#1  \x1b[33mstale\x1b[0m\x1b[38;5;248m  10s\x1b[0m\n"
+        "  lint: \x1b[32mpass\x1b[0m\n"
+        "    lint#1  \x1b[32mpass\x1b[0m\x1b[38;5;248m  2s\x1b[0m\n"
+        "  review: \x1b[33mstale\x1b[0m\n"
+        "    review#1  \x1b[33mstale\x1b[0m\x1b[38;5;248m  10s\x1b[0m\n"
         "\n"
         "\x1b[38;5;248m── handoff ──\x1b[0m\n"
         "\x1b[38;5;248m(none)\x1b[0m\n"
@@ -3525,8 +3547,9 @@ issue #5
 
 ── outcome ──
 pass → END
-  review/spec-review#1  pass → validate-spec-review  1s
-  review/spec-review/validate-spec-review#1  pass → END  2s
+  spec-review: pass
+    spec-review#1  pass → validate-spec-review  1s
+    validate-spec-review#1  pass → END  2s
 
 ── handoff ──
 (none)
@@ -3543,56 +3566,6 @@ def test_show_node_names_a_later_node_run_with_its_branch(
     stdout_text, stderr_text = render_view_lines(show_node(project, node_run_identifier, False))
     assert stdout_text == expected_output
     assert stderr_text == ""
-
-
-def test_a_map_node_run_without_a_fanned_out_node_run_shows_its_outcome_alone(
-    dev_project: Path,
-) -> None:
-    events = [
-        build_event("run", 0, workflow="observed", input="issue #5", start="checks"),
-        build_start_event(
-            "checks#2", 1, kind="map", kept_branches={"lint": "pass", "test": "pass"}
-        ),
-        build_end_event(
-            "checks#2",
-            1,
-            outcome="pass",
-            tone="success",
-            handoff="lint: pass\n\ntest: pass",
-            target="END",
-            cost=0.0,
-            spent_time=0,
-            spent_cost=0,
-        ),
-        build_event("stop", 1, reason="end", node="checks", spent_time=0, spent_cost=0),
-    ]
-    write_record(dev_project, events, {"checks"})
-    assert render_view_lines(show_node(dev_project, "checks", False)) == (
-        """checks#2
-started  2026-08-31T12:00:01+02:00
-ended    2026-08-31T12:00:01+02:00  0s
-cost     $0.00  spent $0.00
-
-── input ──
-issue #5
-
-── stdout ──
-(none: map node)
-
-── stderr ──
-(none: map node)
-
-── outcome ──
-pass → END
-
-── handoff ──
-lint: pass
-
-test: pass
-
-""",
-        "",
-    )
 
 
 def build_check_events(
@@ -3713,14 +3686,6 @@ def test_show_journal_joins_the_failure_lines_of_a_map_node_run_with_semicolons(
     assert stderr_text == ""
 
 
-def build_branch_start_event(node_run_name: str, offset_seconds: int) -> dict[str, Any]:
-    """Build the start event of a node run of the branch of review that its node name names."""
-    first_node = node_run_name.partition("#")[0]
-    return build_start_event(
-        node_run_name, offset_seconds, None, kind="command", map="review", branch=first_node
-    )
-
-
 # review#4 starts a new fan-out, and review#2, review#3, and review#5 go on with a fan-out.
 # review#2 runs the check of spec-review.
 FIVE_MAP_NODE_RUNS_EVENTS = [
@@ -3763,3 +3728,563 @@ def test_find_map_node_run_of_kept_outcome_returns_the_map_node_run_that_held_th
         find_map_node_run_of_kept_outcome(record, map_node_run_name, first_node)
         == expected_map_node_run_name
     )
+
+
+@pytest.mark.parametrize(
+    ("events", "node_run_name", "expected_outcome_section"),
+    [
+        pytest.param(
+            FOUR_REVIEWS_CUT_EVENTS,
+            "review#1",
+            """interrupted  2m30s
+  spec-review: interrupted
+    spec-review#1  pass → validate-spec-review  1m40s
+    validate-spec-review#1  fail → spec-review  2s
+    spec-review#2  interrupted  48s
+  standards-review: pass
+    standards-review#1  pass → END  2m00s
+  overengineering-review: FAILURE
+    overengineering-review#1  failure: node 'overengineering-review': agent exited with 1:\
+ API Error: 529 Overloaded  2m10s
+  test-review: pass
+    test-review#1  pass → END  2m25s
+""",
+            id="cut-map-node-run",
+        ),
+        pytest.param(
+            FOUR_REVIEWS_ENDED_EVENTS,
+            "review#2",
+            """pass → pr
+  standards-review: pass  kept from review#1
+  test-review: pass  kept from review#1
+  spec-review: pass
+    spec-review#3  pass → validate-spec-review  50s
+    validate-spec-review#2  pass → END  2s
+  overengineering-review: pass
+    overengineering-review#2  pass → END  1m50s
+""",
+            id="map-node-run-that-keeps-two-branches",
+        ),
+    ],
+)
+def test_show_node_prints_one_group_per_branch_of_a_map_node_run(
+    project: Path,
+    events: list[dict[str, Any]],
+    node_run_name: str,
+    expected_outcome_section: str,
+) -> None:
+    write_record(project, events, {"review"})
+    stdout_text, stderr_text = render_view_lines(show_node(project, node_run_name, False))
+    assert read_section(stdout_text, "outcome") == expected_outcome_section
+    assert stderr_text == ""
+
+
+def test_show_node_prints_one_line_per_kept_branch_for_a_map_node_run_that_starts_no_node_run(
+    project: Path,
+) -> None:
+    write_record(project, FIVE_MAP_NODE_RUNS_EVENTS, {"review"})
+    stdout_text, stderr_text = render_view_lines(show_node(project, "review#3", False))
+    assert read_section(stdout_text, "outcome") == (
+        """interrupted
+  spec-review: pass  kept from review#2
+  test-review: pass  kept from review#1
+"""
+    )
+    assert stderr_text == ""
+
+
+def build_review_events(*events: dict[str, Any]) -> list[dict[str, Any]]:
+    """Return the journal of a run of agent_reviews that starts review#1 and holds the events."""
+    return [
+        build_event("run", 0, workflow="agent_reviews", input="issue #9", start="review"),
+        build_start_event("review#1", 0, kind="map"),
+        *events,
+    ]
+
+
+def build_review_end_event(
+    node_run_name: str, offset_seconds: int, **fields: Any
+) -> dict[str, Any]:
+    """Build the end event of a node run of a branch of review: pass into END by default."""
+    end_fields: dict[str, Any] = (
+        {} if "failure" in fields else {"outcome": "pass", "tone": "success", "target": "END"}
+    )
+    return build_branch_end_event(
+        node_run_name, offset_seconds, cost=0.0, **{**end_fields, **fields}
+    )
+
+
+def build_review_map_end_event(
+    offset_seconds: int, node_run_name: str = "review#1", **fields: Any
+) -> dict[str, Any]:
+    """Build the end event of a map node run of review: a failure without an outcome."""
+    end_fields: dict[str, Any] = (
+        {} if "outcome" in fields else {"failure": "node 'review': budget.cost of 30 USD reached"}
+    )
+    return build_end_event(
+        node_run_name,
+        offset_seconds,
+        cost=0.0,
+        spent_time=offset_seconds,
+        spent_cost=0,
+        **{**end_fields, **fields},
+    )
+
+
+def read_outcome_section(project: Path, events: list[dict[str, Any]], node_run_name: str) -> str:
+    """Return the outcome section that show-node prints for the node run of the record."""
+    write_record(project, events, {"review"})
+    stdout_text, stderr_text = render_view_lines(show_node(project, node_run_name, False))
+    assert stderr_text == ""
+    return read_section(stdout_text, "outcome")
+
+
+def test_show_node_names_the_budget_that_stopped_a_branch_and_the_node_that_did_not_start(
+    project: Path,
+) -> None:
+    events = build_review_events(
+        build_branch_start_event("spec-review#1", 0),
+        build_review_end_event("spec-review#1", 1, target="validate-spec-review"),
+        build_branch_budget_event("spec-review", 1),
+        build_review_map_end_event(2),
+    )
+    assert read_outcome_section(project, events, "review#1") == (
+        """failure: node 'review': budget.cost of 30 USD reached
+  spec-review: budget.cost reached, validate-spec-review not started
+    spec-review#1  pass → validate-spec-review  1s
+"""
+    )
+
+
+def test_show_node_prints_the_kept_branches_then_the_branches_that_wait_then_the_started_branches(
+    project: Path,
+) -> None:
+    events = build_review_events(
+        build_branch_start_event("spec-review#1", 0),
+        build_branch_start_event("standards-review#1", 0),
+        build_branch_start_event("test-review#1", 0),
+        build_branch_start_event("overengineering-review#1", 0),
+        build_review_end_event("test-review#1", 1),
+        build_review_end_event(
+            "overengineering-review#1", 1, outcome="fail", tone="failure", failure="boom"
+        ),
+        build_review_end_event("standards-review#1", 1, target="standards-review"),
+        build_branch_budget_event("standards-review", 1),
+        build_review_end_event("spec-review#1", 2, target="validate-spec-review"),
+        build_branch_budget_event("spec-review", 2),
+        build_review_map_end_event(3),
+        build_event("resume", 4),
+        build_start_event("review#2", 4, kind="map", kept_branches={"test-review": "pass"}),
+        build_branch_start_event("overengineering-review#2", 4),
+    )
+    assert read_outcome_section(project, events, "review#2") == (
+        """interrupted
+  test-review: pass  kept from review#1
+  standards-review: budget.cost reached, standards-review not started
+  spec-review: budget.cost reached, validate-spec-review not started
+  overengineering-review: interrupted
+    overengineering-review#2  interrupted
+"""
+    )
+
+
+# review#1 ends the branch of test-review, and a budget stops the branch of spec-review.
+_STOPPED_REVIEW_1_EVENTS = (
+    build_branch_start_event("spec-review#1", 0),
+    build_branch_start_event("test-review#1", 0),
+    build_review_end_event("test-review#1", 1),
+    build_review_end_event("spec-review#1", 1, target="validate-spec-review"),
+    build_branch_budget_event("spec-review", 1),
+    build_review_map_end_event(2),
+    build_event("resume", 3),
+)
+
+
+@pytest.mark.parametrize(
+    ("review_events", "map_node_run_name", "expected_outcome_section"),
+    [
+        pytest.param(
+            (
+                *_STOPPED_REVIEW_1_EVENTS,
+                build_start_event("review#2", 3, kind="map", kept_branches={"test-review": "pass"}),
+                build_branch_start_event("validate-spec-review#1", 3, "spec-review"),
+            ),
+            "review#2",
+            """interrupted
+  test-review: pass  kept from review#1
+  spec-review: interrupted
+    validate-spec-review#1  interrupted
+""",
+            id="branch-that-starts-a-node-run",
+        ),
+        pytest.param(
+            (
+                *_STOPPED_REVIEW_1_EVENTS,
+                build_start_event("review#2", 3, kind="map"),
+                build_branch_start_event("test-review#2", 3),
+            ),
+            "review#2",
+            """interrupted
+  test-review: interrupted
+    test-review#2  interrupted
+""",
+            id="new-fan-out",
+        ),
+        pytest.param(
+            (
+                *_STOPPED_REVIEW_1_EVENTS,
+                build_start_event("review#2", 3, kind="map", kept_branches={"test-review": "pass"}),
+                build_review_map_end_event(
+                    3, "review#2", outcome="pass", tone="success", target="END"
+                ),
+            ),
+            "review#2",
+            """pass → END
+  test-review: pass  kept from review#1
+""",
+            id="map-node-run-that-ended-with-an-outcome",
+        ),
+        pytest.param(
+            (
+                *_STOPPED_REVIEW_1_EVENTS,
+                build_start_event("review#2", 3, kind="map", kept_branches={"test-review": "pass"}),
+                build_branch_start_event("validate-spec-review#1", 3, "spec-review"),
+                build_event("resume", 4),
+                build_start_event("review#3", 4, kind="map", kept_branches={"test-review": "pass"}),
+            ),
+            "review#3",
+            """interrupted
+  test-review: pass  kept from review#1
+""",
+            id="node-run-after-the-budget-stop",
+        ),
+        pytest.param(
+            (
+                build_branch_start_event("spec-review#1", 0),
+                build_branch_start_event("test-review#1", 0),
+                build_review_end_event("test-review#1", 1),
+                build_review_end_event("spec-review#1", 1, target="validate-spec-review"),
+                build_branch_budget_event("spec-review", 1, target="validate-spec-review"),
+                build_event("resume", 3),
+                build_start_event("review#2", 3, kind="map", kept_branches={"test-review": "pass"}),
+            ),
+            "review#2",
+            """interrupted
+  test-review: pass  kept from review#1
+""",
+            id="budget-transition-to-a-node",
+        ),
+    ],
+)
+def test_show_node_prints_a_group_without_a_node_run_only_for_a_branch_that_waits(
+    project: Path,
+    review_events: tuple[dict[str, Any], ...],
+    map_node_run_name: str,
+    expected_outcome_section: str,
+) -> None:
+    events = build_review_events(*review_events)
+    assert read_outcome_section(project, events, map_node_run_name) == expected_outcome_section
+
+
+def test_show_node_prints_failure_for_the_branches_that_the_hard_limit_ended(
+    project: Path,
+) -> None:
+    events = build_review_events(
+        build_branch_start_event("spec-review#1", 0),
+        build_branch_start_event("test-review#1", 0),
+        build_review_end_event("spec-review#1", 2, target="validate-spec-review"),
+        build_review_end_event(
+            "test-review#1", 2, failure="node 'test-review': budget.time_hard of 2s reached"
+        ),
+        build_review_map_end_event(2, failure="node 'review': budget.time_hard of 2s reached"),
+    )
+    assert read_outcome_section(project, events, "review#1") == (
+        """failure: node 'review': budget.time_hard of 2s reached
+  spec-review: FAILURE
+    spec-review#1  pass → validate-spec-review  2s
+  test-review: FAILURE
+    test-review#1  failure: node 'test-review': budget.time_hard of 2s reached  2s
+"""
+    )
+
+
+@pytest.mark.parametrize(
+    ("later_events", "is_run_in_progress", "expected_outcome_section"),
+    [
+        pytest.param(
+            (),
+            True,
+            """running 2m00s…
+  spec-review: running
+    spec-review#1  pass → validate-spec-review  1m40s
+  test-review: running
+    test-review#1  running 2m00s…
+""",
+            id="run-in-progress",
+        ),
+        pytest.param(
+            (
+                build_event(
+                    "stop",
+                    130,
+                    reason="interrupted",
+                    node="review",
+                    spent_time=130,
+                    spent_cost=2.1,
+                ),
+            ),
+            False,
+            """interrupted  2m10s
+  spec-review: interrupted
+    spec-review#1  pass → validate-spec-review  1m40s
+  test-review: interrupted
+    test-review#1  interrupted  2m10s
+""",
+            id="stop",
+        ),
+        pytest.param(
+            (),
+            False,
+            """interrupted
+  spec-review: interrupted
+    spec-review#1  pass → validate-spec-review  1m40s
+  test-review: interrupted
+    test-review#1  interrupted
+""",
+            id="sigkill",
+        ),
+        pytest.param(
+            (
+                build_event("resume", 110),
+                build_start_event("review#2", 110, kind="map", kept_branches={}),
+            ),
+            True,
+            """interrupted
+  spec-review: interrupted
+    spec-review#1  pass → validate-spec-review  1m40s
+  test-review: interrupted
+    test-review#1  interrupted
+""",
+            id="resume-after-a-sigkill",
+        ),
+    ],
+)
+def test_show_node_prints_whether_an_unfinished_branch_runs_or_was_interrupted(
+    project: Path,
+    frozen_clock: None,
+    hold_run_lock: RunLockHolder,
+    later_events: tuple[dict[str, Any], ...],
+    is_run_in_progress: bool,
+    expected_outcome_section: str,
+) -> None:
+    if is_run_in_progress:
+        hold_run_lock(project)
+    events = [*AT_REVIEW_1_EVENTS, *later_events]
+    assert read_outcome_section(project, events, "review#1") == expected_outcome_section
+
+
+# review#2 keeps two branches, and lint has no end event. standards-review waits, and an interrupt
+# cuts security-review#1.
+_REVIEW_GROUPS_CUT_EVENTS = build_review_events(
+    build_branch_start_event("spec-review#1", 0),
+    build_branch_start_event("lint#1", 0),
+    build_branch_start_event("standards-review#1", 0),
+    build_review_end_event("spec-review#1", 1),
+    build_review_end_event("standards-review#1", 1, target="standards-review"),
+    build_branch_budget_event("standards-review", 1),
+    build_review_map_end_event(2),
+    build_event("resume", 3),
+    build_start_event(
+        "review#2", 4, kind="map", kept_branches={"spec-review": "pass", "lint": "pass"}
+    ),
+    build_branch_start_event("test-review#1", 4),
+    build_branch_start_event("overengineering-review#1", 4),
+    build_branch_start_event("docs-review#1", 4),
+    build_branch_start_event("security-review#1", 4),
+    build_review_end_event("test-review#1", 5, outcome="stale", tone="attention"),
+    build_review_end_event("overengineering-review#1", 5, failure="boom"),
+    build_review_end_event("docs-review#1", 5, target="docs-review"),
+    build_branch_budget_event("docs-review", 5),
+    build_event("stop", 6, reason="interrupted", node="review", spent_time=4, spent_cost=0),
+)
+
+
+@pytest.mark.parametrize(
+    ("events", "is_run_in_progress", "node_run_name", "expected_outcome_section"),
+    [
+        pytest.param(
+            _REVIEW_GROUPS_CUT_EVENTS,
+            False,
+            "review#2",
+            "\x1b[1minterrupted  2s\x1b[0m\n"
+            "  spec-review: \x1b[32mpass\x1b[0m\x1b[38;5;248m  kept from review#1\x1b[0m\n"
+            "  lint: \x1b[37mpass\x1b[0m\x1b[38;5;248m  kept from review#1\x1b[0m\n"
+            "  standards-review: \x1b[33mbudget.cost reached, standards-review not started\x1b[0m\n"
+            "  test-review: \x1b[33mstale\x1b[0m\n"
+            "    test-review#1  \x1b[33mstale → END\x1b[0m\x1b[38;5;248m  1s\x1b[0m\n"
+            "  overengineering-review: \x1b[31mFAILURE\x1b[0m\n"
+            "    overengineering-review#1  \x1b[31mfailure: boom\x1b[0m\x1b[38;5;248m  1s\x1b[0m\n"
+            "  docs-review: \x1b[33mbudget.cost reached, docs-review not started\x1b[0m\n"
+            "    docs-review#1  \x1b[32mpass → docs-review\x1b[0m\x1b[38;5;248m  1s\x1b[0m\n"
+            "  security-review: \x1b[1minterrupted\x1b[0m\n"
+            "    security-review#1  \x1b[1minterrupted  2s\x1b[0m\n",
+            id="cut-map-node-run",
+        ),
+        pytest.param(
+            AT_REVIEW_1_EVENTS,
+            True,
+            "review#1",
+            "\x1b[1mrunning 2m00s…\x1b[0m\n"
+            "  spec-review: \x1b[1mrunning\x1b[0m\n"
+            "    spec-review#1  \x1b[32mpass → validate-spec-review\x1b[0m"
+            "\x1b[38;5;248m  1m40s\x1b[0m\n"
+            "  test-review: \x1b[1mrunning\x1b[0m\n"
+            "    test-review#1  \x1b[1mrunning 2m00s…\x1b[0m\n",
+            id="map-node-run-in-progress",
+        ),
+    ],
+)
+def test_show_node_colors_the_first_line_of_each_group(
+    project: Path,
+    frozen_clock: None,
+    hold_run_lock: RunLockHolder,
+    events: list[dict[str, Any]],
+    is_run_in_progress: bool,
+    node_run_name: str,
+    expected_outcome_section: str,
+) -> None:
+    if is_run_in_progress:
+        hold_run_lock(project)
+    write_record(project, events, {"review"})
+    stdout_text, stderr_text = render_view_lines(
+        show_node(project, node_run_name, False), color=True
+    )
+    outcome_heading = "\x1b[38;5;248m── outcome ──\x1b[0m\n"
+    handoff_heading = "\n\x1b[38;5;248m── handoff ──"
+    assert stdout_text.partition(outcome_heading)[2].partition(handoff_heading)[0] == (
+        expected_outcome_section
+    )
+    assert stderr_text == ""
+
+
+@pytest.mark.parametrize(
+    ("with_nodes", "origin", "run_line"),
+    [
+        pytest.param(False, "", 'run: agent_reviews "issue #9"', id="without-nodes"),
+        pytest.param(
+            True,
+            "\x1b[38;5;248m[workgraph#] \x1b[0m",
+            '\x1b[38;5;248mrun: agent_reviews "issue #9"\x1b[0m',
+            id="with-nodes",
+        ),
+    ],
+)
+def test_show_journal_ends_the_started_line_of_a_map_node_run_on_its_kept_branches(
+    project: Path, with_nodes: bool, origin: str, run_line: str
+) -> None:
+    events = build_review_events(
+        build_event("resume", 1),
+        build_start_event("review#2", 1, kind="map", kept_branches={}),
+        build_event("resume", 2),
+        build_start_event(
+            "review#3",
+            2,
+            kind="map",
+            kept_branches={"standards-review": "pass", "test-review": "pass"},
+        ),
+        build_event("stop", 3, reason="end", node="review", spent_time=3, spent_cost=0),
+    )
+    write_record(project, events, {"review"})
+    stdout_text, stderr_text = render_view_lines(
+        show_journal(project, with_nodes, False), color=True
+    )
+    assert stdout_text == "".join(
+        origin + build_colored_journal_line(time, line)
+        for time, line in (
+            ("0:00", run_line),
+            ("0:00", "\x1b[38;5;248mreview#1: started\x1b[0m"),
+            ("0:01", "\x1b[38;5;248mresumed\x1b[0m"),
+            ("0:01", "\x1b[38;5;248mreview#2: started  kept (none)\x1b[0m"),
+            ("0:02", "\x1b[38;5;248mresumed\x1b[0m"),
+            (
+                "0:02",
+                "\x1b[38;5;248mreview#3: started  kept standards-review=pass  test-review=pass\x1b[0m",
+            ),
+            ("0:03", "\x1b[32mEND\x1b[0m\x1b[38;5;248m · spent 3s\x1b[0m"),
+        )
+    )
+    assert stderr_text == ""
+
+
+def test_format_running_branch_lines_returns_one_line_per_branch_in_the_order_of_the_groups(
+    frozen_clock: None,
+) -> None:
+    journal = build_review_events(
+        build_branch_start_event("spec-review#1", 0),
+        build_branch_start_event("standards-review#1", 0),
+        build_review_end_event("spec-review#1", 1),
+        build_review_end_event("standards-review#1", 1, target="standards-review"),
+        build_branch_budget_event("standards-review", 1),
+        build_review_map_end_event(2),
+        build_event("resume", 3),
+        build_start_event("review#2", 4, kind="map", kept_branches={"spec-review": "pass"}),
+        build_branch_start_event("test-review#1", 90),
+        build_branch_start_event("lint#1", 90),
+        build_branch_start_event("docs-review#1", 90),
+        build_branch_start_event("security-review#1", 90),
+        build_branch_start_event("overengineering-review#1", 90),
+        build_review_end_event("lint#1", 91, target="lint"),
+        build_review_end_event("docs-review#1", 91, outcome="fail", tone="failure"),
+        build_review_end_event("security-review#1", 91, failure="boom"),
+        build_review_end_event("overengineering-review#1", 91, target="overengineering-review"),
+        build_branch_budget_event("overengineering-review", 91),
+    )
+    assert format_running_branch_lines(journal) == [
+        "branch spec-review: pass",
+        "branch standards-review: stopped by budget.cost",
+        "branch test-review: running test-review#1 30s…",
+        "branch lint: running",
+        "branch docs-review: fail",
+        "branch security-review: FAILURE",
+        "branch overengineering-review: stopped by budget.cost",
+    ]
+
+
+def test_format_running_branch_lines_names_the_node_run_that_a_branch_runs_after_its_first_node(
+    frozen_clock: None,
+) -> None:
+    journal = [*AT_REVIEW_1_EVENTS, VALIDATE_SPEC_REVIEW_1_START_EVENT]
+    assert format_running_branch_lines(journal) == [
+        "branch spec-review: running validate-spec-review#1 20s…",
+        "branch test-review: running test-review#1 2m00s…",
+    ]
+
+
+# review#1 ends the branch of spec-review, and the hard limit leaves no time for the check of
+# test-review.
+_ENDED_REVIEW_1_EVENTS = build_review_events(
+    build_branch_start_event("spec-review#1", 0),
+    build_branch_start_event("test-review#1", 0),
+    build_review_end_event("spec-review#1", 1),
+    build_review_end_event("test-review#1", 1, target="validate-test-review"),
+    build_review_map_end_event(2),
+)
+
+
+@pytest.mark.parametrize(
+    ("later_events", "expected_lines"),
+    [
+        pytest.param(
+            (),
+            ["branch spec-review: pass", "branch test-review: FAILURE"],
+            id="ended-map-node-run",
+        ),
+        pytest.param((build_start_event("ship#1", 3, kind="command"),), [], id="next-node-run"),
+        pytest.param((build_event("resume", 3),), [], id="resume-event"),
+    ],
+)
+def test_format_running_branch_lines_returns_the_branches_of_an_ended_map_node_run_until_the_next_start_event(
+    later_events: tuple[dict[str, Any], ...], expected_lines: list[str]
+) -> None:
+    journal = [*_ENDED_REVIEW_1_EVENTS, *later_events]
+    assert format_running_branch_lines(journal) == expected_lines

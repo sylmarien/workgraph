@@ -27,7 +27,11 @@ from tests.util.journal_events import (
     FROZEN_NOW,
     append_events,
     append_output,
+    build_branch_end_event,
+    build_branch_start_event,
     build_end_event,
+    build_event,
+    build_start_event,
     write_previous_run,
     write_record,
     write_state,
@@ -46,6 +50,7 @@ from tests.util.recorded_journals import (
     CHECKS_2_ENDED_EVENTS,
     ENDED_EVENTS,
     FALLBACK_EVENTS,
+    FOUR_REVIEWS_RESUMED_EVENTS,
     GRAPH_AT_CHECKS_2_OUTPUT,
     GRAPH_CHECKS_2_ENDED_OUTPUT,
     GRAPH_ENDED_OUTPUT,
@@ -1189,6 +1194,100 @@ def test_status_reports_a_resumed_run_in_progress_after_an_earlier_stop(
     captured = capsys.readouterr()
     assert captured.out == "running check 3s… · spent 0s\n"
     assert captured.err == ""
+
+
+def test_status_prints_the_branches_of_a_run_in_progress(
+    project: Path,
+    frozen_clock: None,
+    capsys: pytest.CaptureFixture[str],
+    hold_run_lock: RunLockHolder,
+) -> None:
+    write_record(project, FOUR_REVIEWS_RESUMED_EVENTS, {"review"})
+    write_state(
+        project,
+        workflow="agent_reviews",
+        input="issue #9",
+        node="review",
+        spent_time=450,
+        spent_cost=16.0,
+    )
+    hold_run_lock(project)
+    assert main(["status"]) == 0
+    captured = capsys.readouterr()
+    assert captured.out == (
+        "running review#2 30s… · spent 7m30s · $16.00\n"
+        "branch standards-review: pass\n"
+        "branch test-review: pass\n"
+        "branch spec-review: running spec-review#3 30s…\n"
+        "branch overengineering-review: running overengineering-review#2 30s…\n"
+    )
+    assert captured.err == ""
+
+
+def build_stale_review_events() -> list[dict[str, Any]]:
+    """Build the journal of a park after a review that standards-review ends as stale."""
+    events = [
+        build_event("run", -390, workflow="agent_reviews", input="issue #9", start="review"),
+        build_start_event("review#1", -90, kind="map"),
+    ]
+    for node_name, first_node, outcome, target in (
+        ("spec-review", "spec-review", "pass", "validate-spec-review"),
+        ("validate-spec-review", "spec-review", "pass", "END"),
+        ("standards-review", "standards-review", "stale", "END"),
+        ("overengineering-review", "overengineering-review", "pass", "END"),
+        ("test-review", "test-review", "pass", "END"),
+    ):
+        events.append(build_branch_start_event(f"{node_name}#1", -90, first_node, kind="agent"))
+        events.append(
+            build_branch_end_event(
+                f"{node_name}#1", -30, first_node, outcome=outcome, target=target
+            )
+        )
+    events.append(build_end_event("review#1", 0, outcome="stale", target="ask-human"))
+    events.append(build_event("stop", 0, reason="steer", node="ask-human"))
+    return events
+
+
+def test_status_prints_the_branches_of_a_stopped_run_and_changes_no_file(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_workflow(project, "agent_reviews")
+    write_user_configuration(project, "unknown_top_level_key")
+    write_record(project, build_stale_review_events(), {"review"})
+    write_state(
+        project,
+        workflow="agent_reviews",
+        input="issue #9",
+        node="ask-human",
+        stopped="steer",
+        steer={"sender": "review", "handoff": None},
+        handoff=["review", "standards-review: stale"],
+        sessions={
+            "spec-review": "spec-1",
+            "standards-review": "standards-1",
+            "overengineering-review": "over-1",
+            "test-review": "test-1",
+        },
+        spent_time=450,
+        spent_cost=16.0,
+    )
+    files_before = read_run_state_and_run_records_bytes(project)
+    assert main(["status"]) == 0
+    captured = capsys.readouterr()
+    assert captured.out == (
+        "parked at ask-human from review: Remove the cause that the handoff names, then resume."
+        " · spent 7m30s · $16.00\n"
+        "branch spec-review: pass, resume starts spec-review\n"
+        "branch standards-review: stale, resume starts standards-review\n"
+        "branch overengineering-review: pass, resume starts overengineering-review\n"
+        "branch test-review: pass, resume starts test-review\n"
+        "take-over: spec-review, standards-review, overengineering-review, test-review\n"
+        "Review material from review:\n"
+        "standards-review: stale\n"
+        "spent time: 450 s\n"
+    )
+    assert captured.err == ""
+    assert read_run_state_and_run_records_bytes(project) == files_before
 
 
 def test_status_reports_a_run_at_end_without_its_workflow_file(

@@ -1,7 +1,11 @@
 """The prepared journals of the view tests, and the output that the views print for them."""
 
+from typing import Any
+
 from tests.util.harness_output import PLAN_TRANSCRIPT
 from tests.util.journal_events import (
+    build_branch_end_event,
+    build_branch_start_event,
     build_end_event,
     build_event,
     build_start_event,
@@ -672,3 +676,136 @@ END
 
 run: branched_review "issue #9" · spent 2m30s · $4.60 · END
 """
+
+
+_AGENT_FIELDS: dict[str, Any] = {"kind": "agent", "harness": "claude"}
+
+# review#1 of agent_reviews: validate-spec-review#1 sends spec-review back,
+# overengineering-review#1 fails, and an interrupt cuts spec-review#2.
+FOUR_REVIEWS_CUT_EVENTS = [
+    build_event("run", -390, workflow="agent_reviews", input="issue #9", start="implement"),
+    build_start_event("implement#1", -390, kind="agent", harness="claude"),
+    build_end_event(
+        "implement#1",
+        -90,
+        outcome="done",
+        tone="success",
+        target="review",
+        cost=10.0,
+        spent_time=300,
+        spent_cost=10.0,
+    ),
+    build_start_event("review#1", -90, kind="map"),
+    build_branch_start_event("spec-review#1", -90, **_AGENT_FIELDS),
+    build_branch_start_event("standards-review#1", -90, **_AGENT_FIELDS),
+    build_branch_start_event("overengineering-review#1", -90, **_AGENT_FIELDS),
+    build_branch_start_event("test-review#1", -90, **_AGENT_FIELDS),
+    build_branch_end_event(
+        "spec-review#1",
+        10,
+        outcome="pass",
+        tone="success",
+        target="validate-spec-review",
+        cost=2.0,
+    ),
+    build_branch_start_event("validate-spec-review#1", 10, "spec-review"),
+    build_branch_end_event(
+        "validate-spec-review#1",
+        12,
+        "spec-review",
+        outcome="fail",
+        tone="failure",
+        target="spec-review",
+        cost=0,
+    ),
+    build_branch_start_event("spec-review#2", 12, **_AGENT_FIELDS),
+    build_branch_end_event(
+        "standards-review#1",
+        30,
+        outcome="pass",
+        tone="success",
+        target="END",
+        cost=1.0,
+    ),
+    build_branch_end_event(
+        "overengineering-review#1",
+        40,
+        failure="node 'overengineering-review': agent exited with 1: API Error: 529 Overloaded",
+        cost=1.0,
+    ),
+    build_branch_end_event(
+        "test-review#1",
+        55,
+        outcome="pass",
+        tone="success",
+        target="END",
+        cost=2.0,
+    ),
+    build_event(
+        "stop",
+        60,
+        reason="interrupted",
+        node="review",
+        spent_time=450,
+        spent_cost=16.0,
+        message="node 'review': interrupted",
+    ),
+]
+
+
+# The resume of FOUR_REVIEWS_CUT_EVENTS 30 s before FROZEN_NOW runs the two branches without an
+# outcome.
+FOUR_REVIEWS_RESUMED_EVENTS = [
+    *FOUR_REVIEWS_CUT_EVENTS,
+    build_event("resume", 90),
+    build_start_event(
+        "review#2",
+        90,
+        kind="map",
+        kept_branches={"standards-review": "pass", "test-review": "pass"},
+    ),
+    build_branch_start_event("spec-review#3", 90, **_AGENT_FIELDS),
+    build_branch_start_event("overengineering-review#2", 90, **_AGENT_FIELDS),
+]
+
+
+# review#2 of FOUR_REVIEWS_RESUMED_EVENTS ends with pass.
+FOUR_REVIEWS_ENDED_EVENTS = [
+    *FOUR_REVIEWS_RESUMED_EVENTS,
+    build_branch_end_event(
+        "spec-review#3",
+        140,
+        outcome="pass",
+        tone="success",
+        target="validate-spec-review",
+        cost=2.0,
+    ),
+    build_branch_start_event("validate-spec-review#2", 140, "spec-review"),
+    build_branch_end_event(
+        "validate-spec-review#2",
+        142,
+        "spec-review",
+        outcome="pass",
+        tone="success",
+        target="END",
+        cost=0,
+    ),
+    build_branch_end_event(
+        "overengineering-review#2",
+        200,
+        outcome="pass",
+        tone="success",
+        target="END",
+        cost=1.0,
+    ),
+    build_end_event(
+        "review#2",
+        200,
+        outcome="pass",
+        tone="success",
+        target="pr",
+        cost=3.0,
+        spent_time=560,
+        spent_cost=19.0,
+    ),
+]

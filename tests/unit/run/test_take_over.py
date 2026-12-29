@@ -17,7 +17,11 @@ import pytest
 
 from tests.util.harness_output import queue_responses, read_spawn_argv
 from tests.util.journal_events import (
+    build_branch_end_event,
     build_branch_entry,
+    build_branch_start_event,
+    build_end_event,
+    build_start_event,
     write_cut_node_run,
     write_previous_run,
 )
@@ -36,13 +40,19 @@ from tests.util.run_records import (
     read_project_state,
 )
 from tests.util.terminal import PseudoTerminal
-from tests.util.workflow_files import write_agent, write_user_configuration, write_workflow
+from tests.util.workflow_files import (
+    write_agent,
+    write_and_load_workflow,
+    write_user_configuration,
+    write_workflow,
+)
 from workgraph.run import (
     DecisionError,
     NothingToResume,
     RecordError,
     RunInProgress,
     build_take_over_lines,
+    format_stopped_branch_lines,
     run_take_over,
 )
 from workgraph.sandboxing.sandboxing import SandboxingError
@@ -676,6 +686,130 @@ def test_a_take_over_at_a_map_node_refuses_a_node_that_does_not_qualify(
 ) -> None:
     write_fan_out_stop(project, stop)
     assert_refused(DecisionError, message, **options)
+
+
+# The journal of review#1 for each stop whose lines of the branches read it.
+CUT_SPEC_AND_TEST_REVIEW_EVENTS = [
+    build_start_event("review#1", 0, kind="map"),
+    build_branch_start_event("spec-review#1", 0),
+    build_branch_start_event("test-review#1", 0),
+]
+CUT_VALIDATE_SPEC_REVIEW_EVENTS = [
+    build_start_event("review#1", 0, kind="map"),
+    build_branch_start_event("spec-review#1", 0),
+    build_branch_end_event("spec-review#1", 1, outcome="pass", target="validate-spec-review"),
+    build_branch_start_event("validate-spec-review#1", 1, "spec-review"),
+]
+STALE_REVIEW_EVENTS = [
+    build_start_event("review#1", 0, kind="map"),
+    *(
+        event
+        for node_name, outcome in zip(REVIEW_NODES, ("stale", "pass", "pass", "pass"), strict=True)
+        for event in (
+            build_branch_start_event(f"{node_name}#1", 0),
+            build_branch_end_event(f"{node_name}#1", 1, outcome=outcome, target="END"),
+        )
+    ),
+    build_end_event("review#1", 2, outcome="stale", target="ask-human"),
+]
+FAILED_TEST_REVIEW_EVENTS = [
+    build_start_event("review#1", 0, kind="map"),
+    build_branch_start_event("test-review#1", 0),
+    build_branch_end_event("test-review#1", 1, failure="boom"),
+    build_end_event("review#1", 2, outcome="broken", target="ask-human"),
+]
+
+
+@pytest.mark.parametrize(
+    ("stop", "journal", "expected_lines", "accepted_nodes"),
+    [
+        pytest.param(
+            CUT_SPEC_AND_TEST_REVIEW,
+            CUT_SPEC_AND_TEST_REVIEW_EVENTS,
+            [
+                "branch spec-review: interrupted, resume starts spec-review",
+                "branch standards-review: pass",
+                "branch overengineering-review: pass",
+                "branch test-review: interrupted, resume starts test-review",
+                "take-over: spec-review, test-review",
+            ],
+            ["spec-review", "test-review"],
+            id="two-cut-nodes",
+        ),
+        pytest.param(
+            CUT_SPEC_REVIEW_WITHOUT_A_SESSION,
+            CUT_SPEC_AND_TEST_REVIEW_EVENTS,
+            [
+                "branch spec-review: interrupted, resume starts spec-review",
+                "branch standards-review: pass",
+                "branch overengineering-review: pass",
+                "branch test-review: interrupted, resume starts test-review",
+                "take-over: test-review",
+            ],
+            ["test-review"],
+            id="cut-node-without-an-agent-session",
+        ),
+        pytest.param(
+            CUT_VALIDATE_SPEC_REVIEW,
+            CUT_VALIDATE_SPEC_REVIEW_EVENTS,
+            [
+                "branch spec-review: interrupted, resume starts validate-spec-review",
+                "branch standards-review: pass",
+                "branch overengineering-review: pass",
+                "branch test-review: pass",
+            ],
+            [],
+            id="command-node-where-a-branch-starts",
+        ),
+        pytest.param(
+            PARK_AFTER_STALE,
+            STALE_REVIEW_EVENTS,
+            [
+                "branch spec-review: stale, resume starts spec-review",
+                "branch standards-review: pass, resume starts standards-review",
+                "branch overengineering-review: pass, resume starts overengineering-review",
+                "branch test-review: pass, resume starts test-review",
+                "take-over: spec-review, standards-review, overengineering-review, test-review",
+            ],
+            list(REVIEW_NODES),
+            id="park-after-stale",
+        ),
+        pytest.param(
+            PARK_AFTER_A_FAILED_TEST_REVIEW,
+            FAILED_TEST_REVIEW_EVENTS,
+            [
+                "branch spec-review: pass",
+                "branch standards-review: pass",
+                "branch overengineering-review: pass",
+                "branch test-review: FAILURE, resume starts test-review",
+                "take-over: test-review",
+            ],
+            ["test-review"],
+            id="park-after-a-failed-branch",
+        ),
+    ],
+)
+def test_a_take_over_accepts_only_the_nodes_of_the_take_over_line_of_a_stopped_run(
+    project: Path,
+    fake_claude: None,
+    stop: FanOutStop,
+    journal: list[dict[str, Any]],
+    expected_lines: list[str],
+    accepted_nodes: list[str],
+) -> None:
+    write_fan_out_stop(project, stop)
+    workflow = write_and_load_workflow(project, stop.workflow_name)
+    assert format_stopped_branch_lines(read_project_state(project), journal, workflow) == (
+        expected_lines
+    )
+    opened_nodes = []
+    for node_name in ("spec-review", "validate-spec-review", *REVIEW_NODES[1:]):
+        try:
+            build_take_over_lines(Path(), named_node=node_name)
+        except DecisionError:
+            continue
+        opened_nodes.append(node_name)
+    assert opened_nodes == accepted_nodes
 
 
 def test_build_take_over_lines_takes_the_settings_of_the_chosen_node(project: Path) -> None:

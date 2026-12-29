@@ -37,6 +37,7 @@ from workgraph.run import (
     format_review_material,
     format_running_line,
     format_stop_line,
+    format_stopped_branch_lines,
     format_stopped_run_line,
     get_run_record,
     is_run_lock_held,
@@ -55,6 +56,7 @@ from workgraph.view.show import (
     StderrLine,
     follow_journal,
     follow_node,
+    format_running_branch_lines,
     show_journal,
     show_node,
 )
@@ -404,6 +406,8 @@ def _print_status(args: argparse.Namespace) -> int:
         stop_reason = find_stop_reason(journal)
         if stop_reason is None and is_run_lock_held(args.directory):
             echo(format_running_line(state, journal))
+            for branch_line in format_running_branch_lines(journal):
+                print(branch_line)
             return
         if state["node"] == END:
             echo(format_stop_line(state, "end"))
@@ -413,6 +417,8 @@ def _print_status(args: argparse.Namespace) -> int:
         echo(format_stopped_run_line(state, journal, workflow))
         if "reason" in state:
             print(state["reason"])
+        for branch_line in format_stopped_branch_lines(state, journal, workflow):
+            print(branch_line)
         node_definition = workflow["nodes"][state["node"]]
         if stop_reason == "gate" and "gate" in node_definition:
             print(format_decisions_line(node_definition["outcomes"]))
