@@ -7,6 +7,7 @@ from typing import Any
 import pytest
 
 from tests.util.harness_output import (
+    COPILOT_NO_OUTCOME_RESPONSE,
     OUTCOME_REQUEST_MESSAGE,
     build_amp_line,
     build_amp_response,
@@ -356,13 +357,9 @@ def test_an_outcome_request_that_exits_non_zero_fails_the_node_run_with_the_agen
     project: Path, fake_copilot: None, capsys: pytest.CaptureFixture[str]
 ) -> None:
     workflow = write_and_load_workflow(project, "agents", {"defaults.harness": "copilot"})
-    no_outcome_events = [
-        {"type": "assistant.message", "data": {"content": "Still working."}},
-        {"type": "result", "sessionId": "copilot-session-1", "exitCode": 0},
-    ]
     queue_responses(
         project,
-        "\t".join(json.dumps(event) for event in no_outcome_events),
+        COPILOT_NO_OUTCOME_RESPONSE,
         build_copilot_error_response(
             "400 The response was filtered due to the prompt triggering the content management"
             " policy."
@@ -679,10 +676,7 @@ def test_the_outcome_request_starts_with_the_time_of_the_earlier_spawns_spent(
         ),
         pytest.param(
             "copilot",
-            [
-                json.dumps({"type": "assistant.message", "data": {"content": "Still working."}}),
-                json.dumps({"type": "result", "sessionId": "copilot-session-1", "exitCode": 0}),
-            ],
+            [COPILOT_NO_OUTCOME_RESPONSE],
             build_copilot_response("done", "h"),
             "copilot-session-1",
             slice(-1, None),

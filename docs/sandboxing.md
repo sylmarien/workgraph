@@ -139,12 +139,15 @@ The container receives these mounts, each at its destination, in this order:
 4. For a script node, the resolved script file, read-only, at its path.
 5. For a Codex agent node run, the outcome schema file
    `<run state directory>/<node run>.schema.json`, read-only, at its host path.
+   For a Copilot agent node run, the agent directory
+   `<run state directory>/<node run>.agent`, read-write, at its host path.
 6. An empty tmpfs owned by the user at the target directory, under the tmpfs
    rule below.
 
 The container of an agent node run receives the mounts of items 1, 2, and 6, and
-of item 5 for a Codex agent node run. It receives no store directory, no handoff
-file, and no instruction file, because the prompt holds their content.
+of item 5 for a Codex or a Copilot agent node run. It receives no store
+directory, no handoff file, and no instruction file, because the prompt holds
+their content.
 
 The image, or a mount of the access of the node, provides the shebang
 interpreter of a script. The start check does not check it. A script whose
@@ -1067,6 +1070,17 @@ therefore `COPILOT_HOME=~/.workgraph/copilot-home copilot`.
 A node run in a linked worktree needs `git-ro` or `git-rw` in its access.
 Without the mount of the run git directory, Copilot does not treat the linked
 worktree as a part of the trusted repository.
+
+### Copilot with `--sandbox`
+
+A Copilot node with `--sandbox` in its `arguments` also needs `nested` and
+`dev-tun` in its `access`. With a read-only working tree, add this to
+`~/.workgraph/copilot-home/settings.json`, because Copilot otherwise asks for
+write access to the working directory:
+
+```json
+{"sandbox": {"addCurrentWorkingDirectory": false, "userPolicy": {"filesystem": {"readonlyPaths": ["."]}}}}
+```
 
 ### Amp login
 

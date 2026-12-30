@@ -3862,6 +3862,35 @@ def test_list_container_mounts_mounts_the_script_file_read_only_and_no_interpret
     ]
 
 
+def test_list_container_mounts_mounts_the_harness_written_paths_read_write_and_the_other_provided_files_read_only(  # noqa: E501
+    tmp_path: Path, home: Path
+) -> None:
+    handoff_path = tmp_path / "run" / "handoff.md"
+    script_path = tmp_path / "scripts" / "probe.sh"
+    harness_path = tmp_path / "harness" / "agent-directory"
+    target_directory = tmp_path / "target"
+    home_directory = tmp_path / "container-home"
+
+    container_mounts = list_container_mounts(
+        build_user_configuration({}),
+        [],
+        {"WORKGRAPH_HANDOFF": str(handoff_path)},
+        str(script_path),
+        [str(harness_path)],
+        str(target_directory),
+        home_directory,
+        harness_written_paths_read_only=False,
+    )
+
+    assert [astuple(container_mount) for container_mount in container_mounts] == [
+        (str(home_directory), str(home), False),
+        (str(handoff_path), str(handoff_path), True),
+        (str(script_path), str(script_path), True),
+        (str(harness_path), str(harness_path), False),
+        (None, str(target_directory), False),
+    ]
+
+
 def test_find_home_mount_source_returns_the_source_of_the_first_home_mount_of_the_harness() -> None:
     user_configuration = build_user_configuration(
         {

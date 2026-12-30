@@ -3,7 +3,6 @@
 import contextlib
 import errno
 import io
-import itertools
 import json
 import os
 import re
@@ -46,6 +45,8 @@ from tests.util.podman import (
     build_podman_only_path,
     find_logged_hooks_directory,
     list_memfd_descriptors,
+    list_option_values,
+    list_podman_run_calls,
     list_run_containers,
     set_up_agent_container_mounts,
     start_labelled_container,
@@ -1704,15 +1705,11 @@ def test_only_a_copilot_agent_spawn_in_a_container_receives_the_background_wait_
     run_workflow(workflow_name, workflow, "input", Path())
     assert read_masked_output(capsys) == (f"{node_name}: {outcome}\nEND · spent Ns\n", "")
     assert read_node_run_file(f"{node_name}#1", "stderr") == ""
-    [podman_run_arguments] = [
-        podman_call.split()
-        for podman_call in podman_log.read_text().splitlines()
-        if podman_call.startswith("run ")
-    ]
+    [podman_run_arguments] = list_podman_run_calls(podman_log)
     assert [
         value
-        for option, value in itertools.pairwise(podman_run_arguments)
-        if option == "--env" and value.startswith("COPILOT_TASK_WAIT_TIMEOUT_SECONDS")
+        for value in list_option_values(podman_run_arguments, "--env")
+        if value.startswith("COPILOT_TASK_WAIT_TIMEOUT_SECONDS")
     ] == wait_limit_env_values
     assert (project / "wait-limit.txt").read_text() == spawn_wait_limit
 
@@ -2717,16 +2714,10 @@ def test_the_spawn_of_each_node_kind_in_a_container_passes_its_seccomp_profile_b
     workflow = write_and_load_workflow(project, workflow_name, overrides)
     run_workflow(workflow_name, workflow, "input", Path())
     assert read_masked_output(capsys) == (expected_output, "")
-    [podman_run_arguments] = [
-        podman_call.split()
-        for podman_call in podman_log.read_text().splitlines()
-        if podman_call.startswith("run ")
-    ]
-    seccomp_option, *other_security_options = [
-        value
-        for option, value in itertools.pairwise(podman_run_arguments)
-        if option == "--security-opt"
-    ]
+    [podman_run_arguments] = list_podman_run_calls(podman_log)
+    seccomp_option, *other_security_options = list_option_values(
+        podman_run_arguments, "--security-opt"
+    )
     assert re.fullmatch(r"seccomp=/dev/fd/\d+", seccomp_option)
     assert other_security_options == ["label=disable", "unmask=/proc/*"]
 
@@ -2943,9 +2934,7 @@ def test_a_read_only_path_that_is_a_symbolic_link_is_a_spawn_failure_before_the_
         f"node 'check': spawn failure: mount 'data': read-only path linked:"
         f" {source}/linked is a symbolic link",
     )
-    assert not any(
-        podman_call.startswith("run ") for podman_call in podman_log.read_text().splitlines()
-    )
+    assert list_podman_run_calls(podman_log) == []
 
 
 def test_a_host_entry_port_that_is_the_proxy_port_is_a_spawn_failure_and_closes_the_proxy(
