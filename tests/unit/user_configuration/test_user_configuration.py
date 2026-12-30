@@ -28,7 +28,7 @@ def assert_load_refused(target_directory: Path, configuration_path: Path, messag
     assert str(error.value) == f"{configuration_path}: {message}"
 
 
-def test_load_user_configuration_without_a_file_returns_the_harness_names_and_sandboxing_none(
+def test_load_user_configuration_without_a_file_returns_the_default_harness_commands_and_sandboxing_none(
     home: Path, project: Path
 ) -> None:
     assert load_user_configuration(project) == UserConfiguration(
@@ -38,6 +38,7 @@ def test_load_user_configuration_without_a_file_returns_the_harness_names_and_sa
             "pi": ["pi"],
             "copilot": ["copilot"],
             "amp": ["amp"],
+            "antigravity": ["agy"],
         },
         sandboxing="none",
         podman_image=None,
@@ -68,6 +69,7 @@ def test_load_user_configuration_expands_the_tilde_and_defaults_the_destination_
             "pi": ["pi"],
             "copilot": ["copilot"],
             "amp": ["amp"],
+            "antigravity": ["agy"],
         },
         sandboxing="podman",
         podman_image="docker.io/library/debian:bookworm-slim",
@@ -173,6 +175,38 @@ def test_load_user_configuration_reads_an_amp_harness_command_and_an_amp_home_mo
             f"{home}/.local/share/amp",
             read_only=False,
             home="amp",
+        )
+    }
+
+
+def test_load_user_configuration_reads_an_antigravity_harness_command_and_an_antigravity_home_mount_at_the_default_antigravity_home(  # noqa: E501
+    home: Path, project: Path
+) -> None:
+    write_user_configuration(
+        home,
+        "podman_harnesses",
+        {
+            "harnesses": {"antigravity": "~/bin/agy"},
+            "mounts": {
+                "agy-home": {
+                    "source": "~/.workgraph/agy-home",
+                    "destination": "~/.gemini",
+                    "mode": "rw",
+                    "home": "antigravity",
+                }
+            },
+        },
+    )
+
+    user_configuration = load_user_configuration(project)
+
+    assert user_configuration.harness_commands["antigravity"] == [f"{home}/bin/agy"]
+    assert user_configuration.mounts == {
+        "agy-home": Mount(
+            f"{home}/.workgraph/agy-home",
+            f"{home}/.gemini",
+            read_only=False,
+            home="antigravity",
         )
     }
 
@@ -572,6 +606,7 @@ def test_load_user_configuration_merges_sandboxing_podman_and_harnesses_key_by_k
         "pi": ["pi"],
         "copilot": ["copilot"],
         "amp": ["amp"],
+        "antigravity": ["agy"],
     }
 
 
@@ -657,6 +692,7 @@ def test_load_user_configuration_takes_sandboxing_from_the_invocation_configurat
         "pi": ["pi"],
         "copilot": ["copilot"],
         "amp": ["amp"],
+        "antigravity": ["agy"],
     }
 
 
@@ -811,7 +847,7 @@ VARIABLE_VALUE_SHAPE = f"a string without a NUL character or a {{ source }} tabl
 SOURCE_SHAPE = 'an absolute path, ~, a path that starts with ~/, "@tree", a path that starts with @tree/, or "@git"'
 SELINUX_SHAPE = '"confined" or "disabled"'
 MODE_SHAPE = '"ro" or "rw"'
-HOME_SHAPE = '"claude", "codex", "pi", "copilot", or "amp"'
+HOME_SHAPE = '"claude", "codex", "pi", "copilot", "amp", or "antigravity"'
 EXCLUDE_SHAPE = "a non-empty list of relative globs with no empty, '.', or '..' component"
 INCLUDE_SHAPE = (
     "a non-empty list of relative globs with no empty, '.', or '..' component"
@@ -1047,6 +1083,18 @@ INVALID_SANDBOXING_KEY_CASES: dict[str, tuple[dict[str, object], str]] = {
             }
         },
         "'mounts.cache.home' is not allowed when 'mounts.cache.mode' is \"ro\"",
+    ),
+    "antigravity-home-mount-outside-the-default-antigravity-home": (
+        {
+            "mounts.cache": {
+                "source": "/srv/x",
+                "destination": "~/.workgraph/agy-home",
+                "mode": "rw",
+                "home": "antigravity",
+            }
+        },
+        "'mounts.cache.destination' must be \"~/.gemini\""
+        " when 'mounts.cache.home' is \"antigravity\"",
     ),
     "mount-run-source-refusal-before-home-refusal": (
         {
@@ -1784,6 +1832,7 @@ def test_load_user_configuration_loads_a_home_configuration_file_with_prepare(
             "pi": ["pi"],
             "copilot": ["copilot"],
             "amp": ["amp"],
+            "antigravity": ["agy"],
         },
         sandboxing="none",
         podman_image="docker.io/library/debian:bookworm-slim",

@@ -548,3 +548,11 @@ def test_workgraph_reads_no_structured_output_from_a_copilot_message_without_a_d
 ):
     stdout = [json.dumps({"type": "assistant.message", "data": "not an object"}), build_result()]
     assert copilot.read_result(build_invocation(), stdout) == (None, 0.0)
+
+
+def test_workgraph_renders_every_new_copilot_line_in_a_followed_view() -> None:
+    stdout_lines = [
+        build_agent_message("Reading run.py."),
+        build_event("tool.execution_start", toolName="bash", arguments={"command": "ls"}),
+    ]
+    assert copilot.count_followed_lines(stdout_lines) == (2, 2)

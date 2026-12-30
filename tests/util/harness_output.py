@@ -322,12 +322,44 @@ def build_pi_response(outcome: str, handoff: str | None = None, cost: object = N
     return build_pi_message_end(json.dumps(structured_output), cost=cost)
 
 
+def build_antigravity_init(conversation_id: object) -> str:
+    """Build a fake agy init event naming the conversation."""
+    return json.dumps({"event": "init", "conversation_id": conversation_id})
+
+
+def build_antigravity_step(step_index: object, step_type: str, state: str, **data: object) -> str:
+    """Build a fake agy step_update event of the step, carrying the data."""
+    step_update = {"step_index": step_index, "step_type": step_type, "state": state, **data}
+    return json.dumps({"event": "step_update", "step_update": step_update})
+
+
+def build_antigravity_result(status: object = "SUCCESS", **data: object) -> str:
+    """Build a fake agy result event with the status, carrying the data."""
+    return json.dumps({"event": "result", "result": {"status": status, **data}})
+
+
+def build_antigravity_response(outcome: str, handoff: str | None = None) -> str:
+    """Build a fake agy spawn that reports the outcome and an optional handoff."""
+    structured_output = {"outcome": outcome}
+    if handoff is not None:
+        structured_output["handoff"] = handoff
+    lines = [
+        build_antigravity_init("agy-session-1"),
+        build_antigravity_step(
+            1, "agent_response", "DONE", text_delta=json.dumps(structured_output)
+        ),
+        build_antigravity_result(structured_output=structured_output),
+    ]
+    return "\t".join(lines)
+
+
 HARNESS_DONE_RESPONSES = [
     pytest.param("claude", build_outcome_response("done"), id="claude"),
     pytest.param("codex", build_codex_response("done"), id="codex"),
     pytest.param("pi", build_pi_response("done"), id="pi"),
     pytest.param("copilot", build_copilot_response("done"), id="copilot"),
     pytest.param("amp", build_amp_response("done"), id="amp"),
+    pytest.param("antigravity", build_antigravity_response("done"), id="antigravity"),
 ]
 
 
@@ -352,7 +384,9 @@ def _read_spawn_records(project: Path, harness_name: str) -> list[tuple[list[str
 
     A record without a stdin section has an empty stdin.
     """
-    calls_text = (project / f"{harness_name}-calls.txt").read_bytes().decode()
+    # The fake harness names its call log after its executable.
+    executable_name = "agy" if harness_name == "antigravity" else harness_name
+    calls_text = (project / f"{executable_name}-calls.txt").read_bytes().decode()
     records = []
     for call in calls_text.split("\0===\0"):
         if call:

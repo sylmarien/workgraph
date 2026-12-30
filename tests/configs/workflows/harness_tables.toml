@@ -34,6 +34,12 @@ effort = "high"
 arguments = ["--no-ide"]
 resume_arguments = ["--no-ide", "--mcp-config", "{}"]
 
+[defaults.antigravity]
+model = "gemini-4-neon"
+effort = "high"
+arguments = ["--dangerously-skip-permissions"]
+resume_arguments = ["--dangerously-skip-permissions", "--sandbox"]
+
 [nodes.plan]
 agent = "planner"
 outcomes = ["done"]

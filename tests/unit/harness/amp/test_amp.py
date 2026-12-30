@@ -524,3 +524,16 @@ def test_workgraph_stops_reading_an_amp_usage_that_keeps_changing_after_the_last
     cost = amp.read_usage_cost(build_invocation(), command, "T-1", WINDOW_START, WINDOW_END)
     assert cost == pytest.approx(0.06)
     assert (tmp_path / "count.txt").read_text() == "6\n"
+
+
+def test_workgraph_renders_every_new_amp_line_in_a_followed_view() -> None:
+    stdout_lines = [
+        build_assistant_line(
+            [{"type": "text", "text": "Reading run.py."}], parent_tool_use_id=None
+        ),
+        build_assistant_line(
+            [{"type": "tool_use", "id": "toolu_01", "name": "Bash", "input": {"command": "ls"}}],
+            parent_tool_use_id=None,
+        ),
+    ]
+    assert amp.count_followed_lines(stdout_lines) == (2, 2)

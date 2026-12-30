@@ -14,7 +14,7 @@ from typing import Any, Protocol
 from rich.text import Text
 
 # The accepted harness names; find_harness maps each to the module that implements Harness.
-HARNESS_NAMES: tuple[str, ...] = ("claude", "codex", "pi", "copilot", "amp")
+HARNESS_NAMES: tuple[str, ...] = ("claude", "codex", "pi", "copilot", "amp", "antigravity")
 
 # The instruction that makes an agent without a structured output end with the outcome JSON.
 OUTCOME_INSTRUCTION = (
@@ -104,8 +104,12 @@ class InteractiveInvocation:
     model: str
     effort: str
     session: str
-    # The absolute path of the file of the agent prompt, which is the agent directory for Copilot.
+    # The absolute path of the file of the agent prompt, which is the agent directory for Copilot
+    # and Antigravity.
     agent_prompt_path: Path
+    # The harness home that the invocation names, or None with sandboxing "none" and with the
+    # default harness home.
+    harness_home: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -131,7 +135,7 @@ class Harness(Protocol):
     def build_argv(self, invocation: AgentInvocation) -> AbstractContextManager[list[str]]:
         """Yield the argv that runs the agent; a file the argv names exists for the with block.
 
-        The first item of the argv is the harness name, which the spawn replaces with the harness command.
+        The spawn replaces the first item of the argv with the harness command.
         The argv holds no prompt; the spawn delivers `invocation.prompt` on stdin.
         The items of `invocation.spawn_arguments` follow the arguments of workgraph, in list order.
         The `-C . resume <session>` of a resumed Codex spawn and the last argument `-` of Codex
@@ -144,10 +148,14 @@ class Harness(Protocol):
         """Write the file of the agent prompt and return the arguments of the interactive session.
 
         The arguments follow the harness command. An OSError of the write passes to the caller.
+        It can raise NodeFailure before it writes a file.
         """
 
-    def build_interactive_home_variable(self, home: Path) -> tuple[str, str]:
-        """Return the variable and the value that make the harness read the harness home on the host."""
+    def build_interactive_home_variable(self, home: Path) -> tuple[str, str] | None:
+        """Return the variable and the value that make the harness read the harness home on the host.
+
+        None means that no variable names the harness home.
+        """
 
     def read_result(
         self, invocation: AgentInvocation, stdout_lines: Sequence[str]
@@ -181,6 +189,14 @@ class Harness(Protocol):
 
     def render_transcript(self, stdout_lines: Sequence[str]) -> list[Text]:
         """Render agent stdout lines as transcript rows."""
+
+    def count_followed_lines(self, stdout_lines: Sequence[str]) -> tuple[int, int]:
+        """Return how many of the first lines are printable, then how many of them are complete.
+
+        No later line changes the rows of the printable lines or adds a row between them. No later
+        line belongs to a message or a call of the complete lines. A followed view calls it before
+        the output ends.
+        """
 
 
 def iter_jsonl_events(lines: Iterable[str]) -> Iterator[dict[str, Any]]:
@@ -221,7 +237,7 @@ def split_lines(text: str | None) -> list[Text]:
 
 def summarize_tool_input(tool_input: dict[str, Any]) -> str:
     """Return the value of the first well-known key of a tool input, else the input shortened."""
-    for key in ("command", "file_path", "pattern", "url"):
+    for key in ("command", "file_path", "pattern", "url", "CommandLine", "Path"):
         if key in tool_input:
             return str(tool_input[key])
     return textwrap.shorten(json.dumps(tool_input), 100, placeholder="...")
@@ -286,7 +302,7 @@ def resolve_default_home(harness: Harness) -> str:
 def find_harness(harness_name: str) -> Harness:
     """Return the harness module the name selects."""
     # The harness modules import this module, so the import waits for the call.
-    from workgraph.harness import amp, claude, codex, copilot, pi
+    from workgraph.harness import amp, antigravity, claude, codex, copilot, pi
 
     harnesses: dict[str, Harness] = {
         "claude": claude,
@@ -294,5 +310,6 @@ def find_harness(harness_name: str) -> Harness:
         "pi": pi,
         "copilot": copilot,
         "amp": amp,
+        "antigravity": antigravity,
     }
     return harnesses[harness_name]

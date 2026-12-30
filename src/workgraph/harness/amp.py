@@ -197,3 +197,8 @@ def render_transcript(stdout_lines: Sequence[str]) -> list[Text]:
     Each row of a sub-agent starts with two spaces.
     """
     return render_assistant_rows(stdout_lines, lambda text: split_lines(read_narration(text)))
+
+
+def count_followed_lines(stdout_lines: Sequence[str]) -> tuple[int, int]:
+    """Return the count of all lines two times: every line is printable and complete."""
+    return len(stdout_lines), len(stdout_lines)

@@ -24,6 +24,10 @@ effort = "high"
 model = "opus"
 effort = "high"
 
+[defaults.antigravity]
+model = "opus"
+effort = "high"
+
 [nodes.plan]
 agent = "planner"
 outcomes = ["done"]

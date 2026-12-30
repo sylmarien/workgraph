@@ -112,7 +112,8 @@ handoff of the node run names the node's command, not the podman command.
 
 The `podman` process runs with the environment of workgraph, the home
 variables, and the proxy variables. For a Copilot agent node run, it also holds
-`COPILOT_TASK_WAIT_TIMEOUT_SECONDS=1800`. No value of a variable entry reaches
+`COPILOT_TASK_WAIT_TIMEOUT_SECONDS=1800`, and for an Antigravity agent node
+run, `AGY_CLI_DISABLE_AUTO_UPDATE=true`. No value of a variable entry reaches
 it. For a command node run and a script node run, workgraph sets or removes the
 variables `WORKGRAPH_STORE`, `WORKGRAPH_HANDOFF`, and `WORKGRAPH_INSTRUCTION`
 under the rules of a command node run on the host. An agent node run receives
@@ -143,11 +144,13 @@ The container receives these mounts, each at its destination, in this order:
    `<run state directory>/<node run>.schema.json`, read-only, at its host path.
    For a Copilot agent node run, the agent directory
    `<run state directory>/<node run>.agent`, read-write, at its host path.
+   For an Antigravity agent node run, the outcome schema file and the agent
+   directory, read-only, at their host paths.
 6. An empty tmpfs owned by the user at the target directory, under the tmpfs
    rule below.
 
 The container of an agent node run receives the mounts of items 1, 2, and 6, and
-of item 5 for a Codex or a Copilot agent node run. It receives no store
+of item 5 for a Codex, a Copilot, or an Antigravity agent node run. It receives no store
 directory, no handoff file, and no instruction file, because the prompt holds
 their content.
 
@@ -400,8 +403,10 @@ receives only these variables:
   `PI_CODING_AGENT_DIR` for a Pi home mount, and `COPILOT_HOME` for a Copilot
   home mount. A home mount whose destination is the default harness home of its
   harness sets no variable. The default harness homes are `~/.claude`,
-  `~/.codex`, `~/.pi/agent`, `~/.copilot`, and `~/.local/share/amp`. An Amp
-  home mount sets no variable and has the destination `~/.local/share/amp`. A
+  `~/.codex`, `~/.pi/agent`, `~/.copilot`, `~/.local/share/amp`, and
+  `~/.gemini`. An Amp home mount sets no variable and has the destination
+  `~/.local/share/amp`, and an Antigravity home mount sets no variable and has
+  the destination `~/.gemini`. A
   home mount of another harness than the harness of the node sets its variable
   too.
 - Only a node run with hosts receives the proxy variables; see
@@ -411,6 +416,8 @@ receives only these variables:
   - For a Claude agent node run, `CLAUDE_CODE_PROXY_RESOLVES_HOSTS`, set to `1`.
 - For a Copilot agent node run, `COPILOT_TASK_WAIT_TIMEOUT_SECONDS`, set to
   `1800`.
+- For an Antigravity agent node run, `AGY_CLI_DISABLE_AUTO_UPDATE`, set to
+  `true`.
 - For a command node run and a script node run, `WORKGRAPH_STORE`,
   `WORKGRAPH_HANDOFF`, and `WORKGRAPH_INSTRUCTION`, under the rules of a command
   node run on the host. See [Store](workflow-files.md#store). An agent node run
@@ -431,7 +438,8 @@ podman also sets `container` and `HOSTNAME`. No other variable of the
 environment of workgraph reaches the container.
 
 workgraph passes `HOME`, `PATH`, the home variables, the proxy variables, and
-the variables `COPILOT_TASK_WAIT_TIMEOUT_SECONDS`, `WORKGRAPH_STORE`,
+the variables `COPILOT_TASK_WAIT_TIMEOUT_SECONDS`,
+`AGY_CLI_DISABLE_AUTO_UPDATE`, `WORKGRAPH_STORE`,
 `WORKGRAPH_HANDOFF`, and `WORKGRAPH_INSTRUCTION` that the node run receives as
 `--env NAME` with no value. The `podman` process holds their values in its
 environment.
@@ -451,8 +459,9 @@ record.
 
 With sandboxing `"none"`, every spawn inherits the environment of workgraph, and
 a variable entry has no effect. A Copilot spawn receives
-`COPILOT_TASK_WAIT_TIMEOUT_SECONDS=1800`, which replaces a value of the
-environment of workgraph.
+`COPILOT_TASK_WAIT_TIMEOUT_SECONDS=1800`, and an Antigravity spawn receives
+`AGY_CLI_DISABLE_AUTO_UPDATE=true`. Each replaces a value of the environment of
+workgraph.
 
 ## Network
 
@@ -1008,11 +1017,12 @@ file of [nested-podman](nested-podman/), no access, and no other setting.
 ## Documented catalog
 
 [catalog.toml](catalog.toml) defines the catalog entries of the workflows of
-this repository and the entries of the Copilot and Amp harnesses. The workflows
-of this repository list every name of the table except `codex`, `copilot`, and
-`amp` in their `access` settings. No workflow of this repository uses a Copilot
-node or an Amp node. An agent node with `harness = "copilot"` also needs
-`system`, which provides the `node` that the Copilot launcher runs:
+this repository and the entries of the Copilot, Amp, and Antigravity harnesses.
+The workflows of this repository list every name of the table except `codex`,
+`copilot`, `amp`, and `antigravity` in their `access` settings. No workflow of
+this repository uses a Copilot node, an Amp node, or an Antigravity node. An
+agent node with `harness = "copilot"` also needs `system`, which provides the
+`node` that the Copilot launcher runs:
 
 | Name | Entries that it reaches |
 |---|---|
@@ -1022,6 +1032,7 @@ node or an Amp node. An agent node with `harness = "copilot"` also needs
 | `pi` | group: `pi-home` (`~/.workgraph/pi-home`, `rw`, Pi home), `pi-bin` (`~/.pi/agent/bin`, `ro`), `pi-install` (`~/.pi/agent/install`, `ro`), `local-bin` (`~/.local/bin`, `ro`), `pi-hosts` (`api.anthropic.com`, `console.anthropic.com`, `api.deepseek.com`) |
 | `copilot` | group: `copilot-home` (`~/.workgraph/copilot-home`, `rw`, Copilot home), `copilot-install` (`~/.local/lib/node_modules/@github`, `ro`), `local-bin` (`~/.local/bin`, `ro`), `copilot-hosts` (`api.github.com`, `api.individual.githubcopilot.com`, `telemetry.individual.githubcopilot.com`, `exp.individual.githubcopilot.com`, `cafe.github.com`) |
 | `amp` | group: `amp-home` (`~/.workgraph/amp-home/amp` at `~/.local/share/amp`, `rw`, Amp home), `amp-install` (`~/.amp/bin`, `ro`), `amp-hosts` (`ampcode.com`, `authapi.ampcode.com`), `local-bin` (`~/.local/bin`, `ro`) |
+| `antigravity` | group: `agy-home` (`~/.workgraph/agy-home` at `~/.gemini`, `rw`, Antigravity home), `agy-hosts` (`aicode.googleapis.com`, `daily-cloudcode-pa.googleapis.com`, `oauth2.googleapis.com`, `www.googleapis.com`), `local-bin` (`~/.local/bin`, `ro`) |
 | `tree-ro` | mount: `@tree`, `ro` |
 | `tree-rw` | mount: `@tree`, `rw` |
 | `git-ro` | mount: `@git`, `ro` |
@@ -1041,8 +1052,9 @@ To run these workflows under sandboxing `"podman"`:
 2. Set `sandboxing = "podman"` and the `[podman]` table with `image` in a
    configuration file.
 3. Create and log in to each harness home, with the commands in the comment
-   above `claude-home`, `codex-home`, `pi-home`, `copilot-home`, and
-   `amp-home`. The Copilot login and the Amp login are described below.
+   above `claude-home`, `codex-home`, `pi-home`, `copilot-home`, `amp-home`,
+   and `agy-home`. The sections below describe the Copilot login, the Amp login,
+   and the Antigravity login.
 4. Set the host variables `WG_GH_READ_TOKEN`, `WG_GH_ISSUES_TOKEN`, and
    `WG_GH_PR_TOKEN` in the environment of workgraph. Each holds a fine-grained
    GitHub token with these repository permissions:
@@ -1119,25 +1131,42 @@ the entry:
 AMP_API_KEY = { source = "WG_AMP_API_KEY" }
 ```
 
+### Antigravity login
+
+The login is the file `antigravity-cli/antigravity-oauth-token-unified` in the
+harness home. A container cannot read a login that is only in a keyring. In a
+container, `agy` reads the file only when the empty file of the `touch` line
+exists:
+
+```sh
+mkdir -p ~/.workgraph/agy-home
+agy --gemini_dir="$HOME/.workgraph/agy-home" login
+touch ~/.workgraph/agy-home/antigravity-cli/antigravity-oauth-token-unified-session
+```
+
+Afterwards, the everyday `agy` of the host may need one normal `agy login`.
+
 ## Take-over
 
 A [take-over](commands.md#take-over) opens the agent session of a stopped run in
 an interactive harness session. That session runs on the host, so the access of
 the node does not apply. It uses the harness home of the node: the source of the
 home mount of the node's harness. The shell line sets one variable after
-`cd <target> &&`, and the harness that `resume --interactive` starts has the
-same variable in its environment:
+`cd <target> &&`, or passes one argument to `agy`, and the harness that
+`resume --interactive` starts has the same variable in its environment, or
+gets the same argument:
 
-| Harness | Assignment | Default harness home |
+| Harness | Assignment or argument | Default harness home |
 | --- | --- | --- |
 | Claude Code | `CLAUDE_CONFIG_DIR=<source>` | `~/.claude` |
 | Codex | `CODEX_HOME=<source>` | `~/.codex` |
 | Pi | `PI_CODING_AGENT_DIR=<source>` | `~/.pi/agent` |
 | Copilot | `COPILOT_HOME=<source>` | `~/.copilot` |
 | Amp | `XDG_DATA_HOME=<parent directory of the source>` | `~/.local/share/amp` |
+| Antigravity | `--gemini_dir=<source>`, no variable | `~/.gemini` |
 
-- The line holds no assignment when the normalized source is the default harness
-  home.
+- The line holds no assignment and no `--gemini_dir` when the normalized source
+  is the default harness home.
 - The line sets no variable of a [variable entry](configuration.md#variable-entries).
 - The command refuses no home mount. It prints the line also for a prepared home
   mount and for a missing source.

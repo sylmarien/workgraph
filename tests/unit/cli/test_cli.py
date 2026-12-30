@@ -81,6 +81,7 @@ from tests.util.terminal import PseudoTerminal, replay_terminal_lines, run_on_pt
 from tests.util.workflow_files import (
     PASS_AND_FAIL_OUTCOME_ENTRIES,
     remove_agent,
+    write_agent,
     write_sleeping_fan_out_project,
     write_user_configuration,
     write_workflow,
@@ -544,6 +545,36 @@ def test_resume_interactive_exits_with_the_code_of_the_take_over(
         f" --model opus --effort high --resume plan-1\n{stop_line}"
     )
     assert captured.err == error_output
+
+
+@pytest.mark.parametrize(
+    "print_command_options",
+    [pytest.param(["--print-command"], id="print-command"), pytest.param([], id="start")],
+)
+def test_resume_interactive_refuses_a_rule_file_above_the_limit_of_agy(
+    project: Path,
+    capsys: pytest.CaptureFixture[str],
+    fake_agy: None,
+    print_command_options: list[str],
+) -> None:
+    write_workflow(project, "agents", {"defaults.harness": "antigravity"})
+    write_agent(project, "planner", "é" + "a" * 23_971)
+    write_previous_run(
+        project,
+        "agents",
+        "plan",
+        "interrupted",
+        sessions={"plan": "plan-1"},
+        node_runs={"plan": 1},
+    )
+    run_state_entries = read_directory_bytes(project / RUN_STATE_DIR)
+    assert main(["resume", "--interactive", *print_command_options]) == 2
+    assert capsys.readouterr() == (
+        "",
+        "agent 'planner': the rule file has 24001 bytes, and agy reads at most 24000\n",
+    )
+    assert read_directory_bytes(project / RUN_STATE_DIR) == run_state_entries
+    assert not (project / "agy-calls.txt").exists()
 
 
 @pytest.mark.parametrize(

@@ -539,16 +539,17 @@ directory, and that the commands resolve files from first:
   - `state.json`: the run state. Its key `run_record` holds the absolute path
     of the run record.
   - `<node>#<n>.schema.json`: the outcome schema that every spawn of a Codex
-    agent node run reads through `--output-schema`.
+    agent node run reads through `--output-schema`, and every spawn of an
+    Antigravity agent node run through `--json-schema`.
   - `<node>#<n>.agent`, `.home`, `.store`, `.handoff`, and `.instruction`: the
-    agent file of a Copilot node run, the home directory of a node run in a
-    container, and the files that `WORKGRAPH_STORE`, `WORKGRAPH_HANDOFF`, and
+    agent file of a Copilot node run or the rule file of an Antigravity node
+    run, the home directory of a node run in a container, and the files that `WORKGRAPH_STORE`, `WORKGRAPH_HANDOFF`, and
     `WORKGRAPH_INSTRUCTION` name.
   - `mounts/<name>`: the prepared directory of a prepared mount.
   - `<node>.take-over.<harness>`: the file of the agent prompt, and the agent
-    directory for Copilot. The shell line of a [take-over](#take-over) reads
-    it, and so does the harness that `resume --interactive` starts. An Amp
-    node has none.
+    directory for Copilot and Antigravity. The shell line of a
+    [take-over](#take-over) reads it, and so does the harness that
+    `resume --interactive` starts. An Amp node has none.
 - `run` wipes the run state directory when its previous run reached `END`,
   when the directory holds no state, and with `--discard`. Each `run` creates
   a new run record. `resume` appends to the run record that the state names.
@@ -983,14 +984,15 @@ cd <target> && codex resume --no-daemon --model <model> -c 'model_reasoning_effo
 cd <target> && pi --model <model> --thinking <effort> --system-prompt "$(cat <file>)" --session <session>
 cd <target> && copilot --add-dir <agent directory> --agent <agent> --model <model> --reasoning-effort <effort> --resume=<session>
 cd <target> && amp threads continue <session>
+cd <target> && agy --add-dir <agent directory> --model <model> --effort <effort> --conversation <session>
 ```
 
 - `<target>` is the real path of the target directory. `<agent>` is the name of
   the agent of the node. `<file>` and `<agent directory>` are absolute paths of
   the `<node>.take-over.<harness>` entry of the run state directory.
 - The [harness command](configuration.md#harnesses), with its leading
-  arguments, stands in the place of `claude`, `codex`, `pi`, `copilot`, or
-  `amp`.
+  arguments, stands in the place of `claude`, `codex`, `pi`, `copilot`, `amp`,
+  or `agy`.
 - The line quotes each value for a POSIX shell.
 - `$(cat <file>)` drops the newlines at the end of the file.
 - The model and the effort are the values that a resumed spawn passes, from the

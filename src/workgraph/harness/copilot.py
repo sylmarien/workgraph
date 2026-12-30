@@ -249,3 +249,8 @@ def render_transcript(stdout_lines: Sequence[str]) -> list[Text]:
             summary = _summarize_arguments(data.get("arguments", {}))
             transcript_rows.append(Text(f"▸ {data.get('toolName')}: {summary}", "bold"))
     return transcript_rows
+
+
+def count_followed_lines(stdout_lines: Sequence[str]) -> tuple[int, int]:
+    """Return the count of all lines two times: every line is printable and complete."""
+    return len(stdout_lines), len(stdout_lines)

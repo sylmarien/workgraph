@@ -20,8 +20,9 @@ The run input names a GitHub issue. Read it, implement it, write tests.
   `.workgraph/run-state/<node run>.agent/` of the run state directory; Amp
   receives it in the argument `--execute=<message>` of a fresh spawn, where
   `<message>` is
-  the body, a blank line, then the outcome instruction. The run input, plus
-  any handoff,
+  the body, a blank line, then the outcome instruction; Antigravity receives it
+  in the rule file `.agents/rules/agent.md` of the agent directory, which
+  `--add-dir` names. The run input, plus any handoff,
   arrives on stdin as the user message of a fresh session; a resumed session
   receives the handoff alone on stdin. The instruction block, when the run
   holds an instruction, arrives on stdin as the last part of the user message
@@ -153,12 +154,21 @@ The run input names a GitHub issue. Read it, implement it, write tests.
   tools without asking. Amp's permission rules are deprecated and Amp removes
   them on November 29, 2026, so workgraph does not depend on them.
   Sandboxing `"podman"` is the only containment of an Amp node run.
+- `agy` reads at most 24,000 bytes of the Antigravity rule file, which holds
+  the front matter `trigger: always_on` and the body. A node run and a take-over
+  with a larger file fail with
+  `agent '<agent>': the rule file has <size> bytes, and agy reads at most 24000`.
+- Antigravity has these limits:
+  - The cost is an estimate from list prices, without the tokens of sub-agents.
+  - `agy` has no background wait limit. A background command that never ends
+    keeps the node run open until the hard limit.
+  - The transcript shows the call of a sub-agent and none of its messages.
 - The `model` and `effort` of an agent node always apply; frontmatter never
   overrides them. They map to Claude's `--model` and `--effort`, to
   Codex's `--model` and `--effort`, to Pi's `--model` and `--thinking`, to
-  Copilot's `--model` and `--reasoning-effort`, and to Amp's `--mode` and
-  `--effort`. A fresh Amp spawn passes `--effort` only when
-  `model` is a `provider/name` model; under any other mode, the mode decides
+  Copilot's `--model` and `--reasoning-effort`, to Amp's `--mode` and
+  `--effort`, and to Antigravity's `--model` and `--effort`. A fresh Amp spawn
+  passes `--effort` only when `model` is a `provider/name` model; under any other mode, the mode decides
   the effort. A resumed Amp spawn passes neither flag, because the agent
   session keeps its model and effort. Amp accepts a model only when the active
   model provider connection maps it. workgraph checks neither `model`,
@@ -170,10 +180,12 @@ The run input names a GitHub issue. Read it, implement it, write tests.
   `outcomes` via an injected JSON schema. The schema goes to Claude as
   `--json-schema`, to Codex as `--output-schema` with the run state directory
   file `.workgraph/run-state/<node run>.schema.json`, to Pi in the instruction
-  of `--append-system-prompt`, to Copilot in the agent file body, and to Amp in
-  the `--execute` message; the final Codex agent message, the final Pi
-  assistant message, the final Copilot assistant message, and the `result`
-  line of Amp carry the JSON. A malformed outcome report counts as no outcome
+  of `--append-system-prompt`, to Copilot in the agent file body, to Amp in
+  the `--execute` message, and to Antigravity as `--json-schema` with the schema
+  file; the final Codex agent message, the final Pi assistant message, the
+  final Copilot assistant message, the `result` line of Amp, and the
+  `structured_output` of the last `result` event of Antigravity carry the JSON.
+  A malformed outcome report counts as no outcome
   and never routes the run (see
   [Agent sessions](workflow-files.md#agent-sessions)).
 
