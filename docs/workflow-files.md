@@ -1638,7 +1638,8 @@ The journal `journal.jsonl` of the run record holds the facts that
   [Commands](commands.md)). The event has no `repository` when the
   repository folder is `default`.
 - `mount_skipped` carries `mount`, the catalog name of a skipped optional
-  mount, and `source`, its source after `~` expansion, or `@tree` or `@git`.
+  mount, and `source`, its source after `~` expansion, or `@tree`,
+  `@tree/<path>`, or `@git`.
   `run` writes one event per skipped mount after the `run` event, and `resume`
   writes them after the `resume` event. The events follow the order in which
   the start check first meets the mounts. The event prints no progress line.

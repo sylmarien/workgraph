@@ -20,6 +20,7 @@ from tests.util.podman import (
     install_podman_with_info_output,
     set_default_seccomp_profile,
 )
+from tests.util.processes import install_logging_wrapper
 from tests.util.workflow_files import (
     write_and_load_workflow,
     write_script,
@@ -42,6 +43,7 @@ from workgraph.sandboxing.sandboxing import (
     list_home_variables,
     list_proxy_variables,
     merge_network_rules,
+    resolve_run_mount_source,
     run_start_check,
     write_network_hook_file,
 )
@@ -452,6 +454,57 @@ def test_a_destination_at_or_inside_the_run_state_directory_is_provided_by_workg
             os.path.realpath(project),
             run_state_directory=str(run_state_directory),
         )
+    assert str(error.value) == (
+        f"{WORKFLOW_NAME}: node 'check': mount 'cache': "
+        f"destination {destination} is provided by workgraph"
+    )
+
+
+@pytest.mark.parametrize(
+    ("source_template", "destination_template"),
+    [
+        (
+            "@tree/.workgraph/run-state",
+            "{real_project}/.workgraph/run-state",
+        ),
+        ("{cache_source}", "{real_project}/.workgraph/run-state/node-run.store"),
+        ("{cache_source}", "{link}/.workgraph/run-state"),
+    ],
+    ids=[
+        "path-of-the-run-working-tree",
+        "path-source-under-the-real-path",
+        "path-source-under-the-symbolic-link",
+    ],
+)
+def test_a_destination_in_the_run_state_directory_is_provided_by_workgraph_for_a_target_directory_behind_a_symbolic_link(  # noqa: E501
+    project: Path, tmp_path: Path, source_template: str, destination_template: str
+) -> None:
+    init_repository(project)
+    (project / RUN_STATE_DIR).mkdir(parents=True)
+    cache_source = tmp_path / "cache-source"
+    cache_source.mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(project)
+    paths = {
+        "cache_source": cache_source,
+        "link": link,
+        "real_project": os.path.realpath(project),
+    }
+    destination = destination_template.format(**paths)
+    cache_mount = Mount(source_template.format(**paths), destination, read_only=True)
+    workflow = write_and_load_workflow(
+        project, "command_with_access", CACHE_ACCESS, workflow_name=WORKFLOW_NAME
+    )
+
+    with pytest.raises(SandboxingError) as error:
+        run_start_check(
+            WORKFLOW_NAME,
+            workflow,
+            build_user_configuration({"cache": cache_mount}),
+            os.path.realpath(project),
+            str(link / RUN_STATE_DIR),
+        )
+
     assert str(error.value) == (
         f"{WORKFLOW_NAME}: node 'check': mount 'cache': "
         f"destination {destination} is provided by workgraph"
@@ -1523,7 +1576,7 @@ def set_up_path_without_git(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
     return target_directory
 
 
-@pytest.mark.parametrize("source", ["@tree", "@git"])
+@pytest.mark.parametrize("source", ["@tree", "@git", "@tree/.."])
 @pytest.mark.parametrize(
     "set_up",
     [set_up_no_repository, set_up_path_without_git],
@@ -1562,7 +1615,7 @@ def test_a_run_git_source_outside_a_git_working_tree_or_without_git_is_missing(
     )
 
 
-@pytest.mark.parametrize("source", ["@tree", "@git"])
+@pytest.mark.parametrize("source", ["@tree", "@git", "@tree/.."])
 def test_an_optional_run_git_source_outside_a_git_working_tree_is_skipped(
     project: Path, tmp_path: Path, source: str
 ) -> None:
@@ -1587,6 +1640,295 @@ def test_an_optional_run_git_source_outside_a_git_working_tree_is_skipped(
 
     assert start_check_mounts.skipped_mounts == {"run-source": run_source_mount}
     assert start_check_mounts.resolved_mounts == {}
+
+
+def build_run_mount(source: str, *, optional: bool = False) -> Mount:
+    """Build a read-only mount of a run source, as the configuration files give it."""
+    return Mount(source, source, read_only=True, optional=optional)
+
+
+def run_start_check_of_access(
+    project: Path, mounts: dict[str, Mount], access: list[str]
+) -> dict[str, Mount]:
+    """Run the start check of a command node in the project and return the resolved mounts."""
+    return resolve_user_configuration(project, build_user_configuration(mounts), access).mounts
+
+
+@pytest.mark.parametrize(
+    "target_directory_name", ["project", "project/sub"], ids=["top-level", "subdirectory"]
+)
+def test_a_path_of_the_run_working_tree_resolves_below_the_run_working_tree(
+    project: Path, tmp_path: Path, target_directory_name: str
+) -> None:
+    init_repository(project)
+    (project / "sub").mkdir()
+    (project / ".claude-home").mkdir()
+    (project / "file.txt").write_text("text")
+    (tmp_path / "outside" / "nested").mkdir(parents=True)
+    (project / "link").symlink_to(tmp_path / "outside" / "nested")
+    mounts = {
+        "parent": build_run_mount("@tree/.."),
+        "tree": build_run_mount("@tree/"),
+        "workgraph": Mount(
+            "@tree/.workgraph",
+            "@tree/.workgraph",
+            read_only=False,
+            read_only_paths=("workflows",),
+        ),
+        "claude-home": Mount(
+            "@tree/.claude-home", "@tree/.claude-home", read_only=False, home="claude"
+        ),
+        "file": build_run_mount("@tree/file.txt"),
+        "linked-sub": build_run_mount("@tree/link/../sub"),
+    }
+    workflow = write_and_load_workflow(
+        project,
+        "command_with_access",
+        {"nodes.check.access": list(mounts)},
+        workflow_name=WORKFLOW_NAME,
+    )
+    target_directory = tmp_path / target_directory_name
+
+    start_check_mounts = run_start_check(
+        WORKFLOW_NAME,
+        workflow,
+        build_user_configuration(mounts),
+        os.path.realpath(target_directory),
+        str(target_directory / RUN_STATE_DIR),
+    )
+
+    parent_directory = os.path.realpath(tmp_path)
+    run_working_tree = os.path.realpath(project)
+    assert start_check_mounts.resolved_mounts == {
+        "parent": Mount(parent_directory, parent_directory, read_only=True),
+        "tree": Mount(run_working_tree, run_working_tree, read_only=True),
+        "workgraph": Mount(
+            f"{run_working_tree}/.workgraph",
+            f"{run_working_tree}/.workgraph",
+            read_only=False,
+            read_only_paths=("workflows",),
+        ),
+        "claude-home": Mount(
+            f"{run_working_tree}/.claude-home",
+            f"{run_working_tree}/.claude-home",
+            read_only=False,
+            home="claude",
+        ),
+        "file": Mount(
+            f"{run_working_tree}/file.txt", f"{run_working_tree}/file.txt", read_only=True
+        ),
+        "linked-sub": Mount(f"{run_working_tree}/sub", f"{run_working_tree}/sub", read_only=True),
+    }
+    assert start_check_mounts.skipped_mounts == {}
+
+
+def test_a_missing_path_of_the_run_working_tree_fails_with_its_resolved_source(
+    project: Path,
+) -> None:
+    init_repository(project)
+
+    with pytest.raises(SandboxingError) as error:
+        run_start_check_of_access(project, {"absent": build_run_mount("@tree/absent")}, ["absent"])
+
+    assert str(error.value) == (
+        f"{WORKFLOW_NAME}: node 'check': mount 'absent': "
+        f"source {os.path.realpath(project)}/absent is missing"
+    )
+
+
+def test_an_optional_missing_path_of_the_run_working_tree_is_skipped_with_its_source_as_written(
+    project: Path,
+) -> None:
+    init_repository(project)
+    absent_mount = build_run_mount("@tree/absent", optional=True)
+    workflow = write_and_load_workflow(
+        project,
+        "command_with_access",
+        {"nodes.check.access": ["absent"]},
+        workflow_name=WORKFLOW_NAME,
+    )
+
+    start_check_mounts = run_start_check(
+        WORKFLOW_NAME,
+        workflow,
+        build_user_configuration({"absent": absent_mount}),
+        os.path.realpath(project),
+        str(project / RUN_STATE_DIR),
+    )
+
+    assert start_check_mounts.skipped_mounts == {"absent": absent_mount}
+    assert start_check_mounts.resolved_mounts == {}
+
+
+@pytest.mark.parametrize(
+    "source", ["@tree/.workgraph/run-state", "@tree/.workgraph/../.workgraph/run-state/"]
+)
+def test_a_path_of_the_run_working_tree_at_the_run_state_directory_is_provided_by_workgraph(
+    project: Path, source: str
+) -> None:
+    init_repository(project)
+    (project / RUN_STATE_DIR).mkdir(parents=True)
+
+    with pytest.raises(SandboxingError) as error:
+        run_start_check_of_access(project, {"state": build_run_mount(source)}, ["state"])
+
+    assert str(error.value) == (
+        f"{WORKFLOW_NAME}: node 'check': mount 'state': "
+        f"destination {os.path.realpath(project)}/.workgraph/run-state is provided by workgraph"
+    )
+
+
+def test_two_sources_that_name_one_path_of_the_run_working_tree_have_the_same_destination(
+    project: Path,
+) -> None:
+    init_repository(project)
+    (project / "sub").mkdir()
+    mounts = {
+        "first": build_run_mount("@tree//sub/"),
+        "second": build_run_mount("@tree/sub/../sub"),
+    }
+
+    with pytest.raises(SandboxingError) as error:
+        run_start_check_of_access(project, mounts, ["first", "second"])
+
+    assert str(error.value) == (
+        f"{WORKFLOW_NAME}: node 'check': mounts 'first' and 'second' "
+        f"have the same destination {os.path.realpath(project)}/sub"
+    )
+
+
+@pytest.mark.parametrize(
+    ("include", "exclude"),
+    [(None, ("secret.txt",)), (("kept.txt",), None)],
+    ids=["exclude", "include"],
+)
+def test_a_prepared_mount_of_a_path_of_the_run_working_tree_takes_its_entries_from_the_resolved_source(  # noqa: E501
+    project: Path, include: tuple[str, ...] | None, exclude: tuple[str, ...] | None
+) -> None:
+    init_repository(project)
+    (project / "data").mkdir()
+    (project / "data" / "kept.txt").write_text("kept")
+    (project / "data" / "secret.txt").write_text("secret")
+    data_mount = Mount(
+        "@tree/data", "@tree/data", read_only=False, include=include, exclude=exclude, copy=True
+    )
+    workflow = write_and_load_workflow(
+        project,
+        "command_with_access",
+        {"nodes.check.access": ["data"]},
+        workflow_name=WORKFLOW_NAME,
+    )
+
+    start_check_mounts = run_start_check(
+        WORKFLOW_NAME,
+        workflow,
+        build_user_configuration({"data": data_mount}),
+        os.path.realpath(project),
+        str(project / RUN_STATE_DIR),
+    )
+
+    assert list(start_check_mounts.resolved_mounts) == ["data"]
+    assert start_check_mounts.skipped_mounts == {}
+    resolved_mount = start_check_mounts.resolved_mounts["data"]
+    data_directory = f"{os.path.realpath(project)}/data"
+    assert resolved_mount.source == data_directory
+    assert resolved_mount.destination == data_directory
+    prepared_directory = resolved_mount.prepared_directory
+    assert prepared_directory is not None
+    assert prepared_directory.path == str(project / RUN_STATE_DIR / "mounts" / "data")
+    assert prepared_directory.entries == (("kept.txt", True),)
+    assert prepared_directory.created_directories == ()
+
+
+def test_the_start_check_runs_two_git_commands_for_several_run_git_sources_in_two_nodes(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    init_repository(project)
+    (project / "sub").mkdir()
+    mounts = {
+        "tree": build_run_mount("@tree"),
+        "sub": build_run_mount("@tree/sub"),
+        "git": build_run_mount("@git"),
+    }
+    workflow = write_and_load_workflow(
+        project,
+        "chain",
+        {"nodes.first.access": ["tree", "sub"], "nodes.second.access": ["sub", "git"]},
+        workflow_name=WORKFLOW_NAME,
+    )
+    git_log = install_logging_wrapper(tmp_path, monkeypatch, "git")
+
+    start_check_mounts = run_start_check(
+        WORKFLOW_NAME,
+        workflow,
+        build_user_configuration(mounts),
+        os.path.realpath(project),
+        str(project / RUN_STATE_DIR),
+    )
+
+    assert git_log.read_text().splitlines() == [
+        "rev-parse --show-toplevel",
+        "rev-parse --path-format=absolute --git-common-dir",
+    ]
+    run_working_tree = os.path.realpath(project)
+    assert start_check_mounts.resolved_mounts == {
+        "tree": Mount(run_working_tree, run_working_tree, read_only=True),
+        "sub": Mount(f"{run_working_tree}/sub", f"{run_working_tree}/sub", read_only=True),
+        "git": Mount(f"{run_working_tree}/.git", f"{run_working_tree}/.git", read_only=True),
+    }
+    assert start_check_mounts.skipped_mounts == {}
+
+
+@pytest.mark.parametrize(
+    ("source", "expected_path"),
+    [
+        ("@tree", "{run_working_tree}"),
+        ("@tree/", "{run_working_tree}"),
+        ("@tree/..", "{parent_directory}"),
+        ("@tree//sub/", "{run_working_tree}/sub"),
+        ("@git", "{run_working_tree}/.git"),
+    ],
+)
+def test_resolve_run_mount_source_returns_the_path_that_a_run_git_source_names(
+    project: Path, tmp_path: Path, source: str, expected_path: str
+) -> None:
+    init_repository(project)
+    (project / "sub").mkdir()
+
+    resolved_source = resolve_run_mount_source(source, os.path.realpath(project / "sub"))
+
+    assert resolved_source == expected_path.format(
+        run_working_tree=os.path.realpath(project), parent_directory=os.path.realpath(tmp_path)
+    )
+
+
+def test_resolve_run_mount_source_returns_a_path_source_unchanged_and_runs_no_git_command(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    init_repository(project)
+    git_log = install_logging_wrapper(tmp_path, monkeypatch, "git")
+
+    resolved_source = resolve_run_mount_source("/srv/x/../home/", os.path.realpath(project))
+
+    assert resolved_source == "/srv/x/../home/"
+    assert not git_log.exists()
+
+
+@pytest.mark.parametrize("source", ["@tree", "@git", "@tree/sub"])
+@pytest.mark.parametrize(
+    "set_up",
+    [set_up_no_repository, set_up_path_without_git],
+    ids=["no-repository", "path-without-git"],
+)
+def test_resolve_run_mount_source_returns_none_outside_a_git_working_tree_or_without_git(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    source: str,
+    set_up: Callable[[Path, pytest.MonkeyPatch], Path],
+) -> None:
+    target_directory = set_up(tmp_path, monkeypatch)
+
+    assert resolve_run_mount_source(source, os.path.realpath(target_directory)) is None
 
 
 def test_optional_mounts_with_a_missing_source_are_skipped_once_in_the_order_the_check_meets_them(
@@ -2249,6 +2591,35 @@ def test_the_prepared_mount_rules_run_after_the_source_rule_and_before_the_same_
         f"{WORKFLOW_NAME}: node 'check': mount 'second': "
         f"{expected_reason.format(second_source=second_source)}"
     )
+
+
+@pytest.mark.parametrize(
+    ("guarded_source", "expected_reason"),
+    [
+        (
+            "@tree/file.txt",
+            "readonly needs a directory source; {tree}/file.txt is a file; "
+            'for a file, use mode = "ro"',
+        ),
+        ("@tree/absent", "source {tree}/absent is missing"),
+    ],
+    ids=["file-source-at-an-earlier-destination", "missing-source"],
+)
+def test_the_directory_rule_of_readonly_runs_after_the_source_rule_and_before_the_same_destination_rule(  # noqa: E501
+    project: Path, guarded_source: str, expected_reason: str
+) -> None:
+    init_repository(project)
+    (project / "file.txt").write_text("text")
+    mounts = {
+        "first": build_run_mount("@tree/file.txt"),
+        "guarded": Mount(guarded_source, guarded_source, read_only=False, read_only_paths=("a",)),
+    }
+
+    with pytest.raises(SandboxingError) as error:
+        run_start_check_of_access(project, mounts, ["first", "guarded"])
+
+    expected_reason = expected_reason.format(tree=os.path.realpath(project))
+    assert str(error.value) == f"{WORKFLOW_NAME}: node 'check': mount 'guarded': {expected_reason}"
 
 
 def test_a_wildcard_include_and_an_exclude_that_match_nothing_pass(

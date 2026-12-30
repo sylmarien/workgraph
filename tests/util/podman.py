@@ -69,30 +69,6 @@ def build_podman_only_path(tmp_path: Path) -> str:
     return str(podman_only_directory)
 
 
-def write_logging_podman_wrapper(directory: Path, podman_path: str, log_file: Path) -> None:
-    """Write a `podman` wrapper in the directory that logs its arguments to the file, then runs podman."""
-    directory.mkdir()
-    podman_wrapper = directory / "podman"
-    podman_wrapper.write_text(
-        f'#!/bin/sh\nprintf \'%s\\n\' "$*" >> {log_file}\nexec {podman_path} "$@"\n'
-    )
-    podman_wrapper.chmod(0o755)
-
-
-def install_logging_podman_wrapper(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """Put a logging `podman` wrapper first on PATH and return the log file of its calls.
-
-    The directory of the wrapper is `tmp_path / "podman-wrapper"`.
-    """
-    podman_path = shutil.which("podman")
-    assert podman_path is not None
-    podman_log = tmp_path / "podman.log"
-    wrapper_directory = tmp_path / "podman-wrapper"
-    write_logging_podman_wrapper(wrapper_directory, podman_path, podman_log)
-    monkeypatch.setenv("PATH", f"{wrapper_directory}{os.pathsep}{os.environ['PATH']}")
-    return podman_log
-
-
 def find_logged_hooks_directory(podman_log: Path) -> Path:
     """Return the value after `--hooks-dir` in the logged podman call that holds it."""
     [spawn_arguments] = [

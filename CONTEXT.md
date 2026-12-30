@@ -204,7 +204,7 @@ A path below the source of a read-write bound mount that the mount lists in `rea
 A mount with `home` that holds the harness home of one harness.
 
 **Run working tree**:
-The top level of the git working tree that holds the target directory. A mount names it with the source `@tree`.
+The top level of the git working tree that holds the target directory. A mount names it with the source `@tree`, and a path relative to it with the source `@tree/<path>`.
 _Avoid_: Workspace, checkout
 
 **Run git directory**:

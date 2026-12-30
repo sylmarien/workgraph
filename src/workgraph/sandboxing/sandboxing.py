@@ -24,6 +24,7 @@ from workgraph.user_configuration import (
     UserConfiguration,
     VariableEntry,
 )
+from workgraph.validation import is_run_mount_source
 from workgraph.workflow import (
     NodeDefinition,
     WorkflowDefinition,
@@ -91,13 +92,6 @@ class _ReadOnlyPathComponent(NamedTuple):
     host_path: str
     destination: str
     is_ancestor: bool
-
-
-class _RunGitSource(NamedTuple):
-    """The path that "@tree" or "@git" resolves to, or the description of its missing source."""
-
-    path: str | None
-    missing_source_description: str | None
 
 
 class SkippedVariable(NamedTuple):
@@ -223,6 +217,8 @@ def run_start_check(
 
     It returns the resolved mounts, the skipped mounts, the resolved harness commands, the resolved
     variable entries, the skipped variables, and the seccomp profile of the node runs.
+    target_directory is a real path, and run_state_directory is .workgraph/run-state below the
+    absolute path of the target directory.
     """
     image = cast(str, user_configuration.podman_image)
     if _run_podman("image", "exists", image).returncode != 0:
@@ -303,7 +299,7 @@ def _check_node_access(
     nodes, the resolved harness command of each harness that an agent node uses, and the resolved
     variable entries of those nodes. The result also holds the seccomp profile.
     """
-    run_git_sources = _resolve_run_git_sources(target_directory)
+    run_git_paths = _read_run_git_paths(target_directory)
     resolved_mounts: dict[str, Mount] = {}
     skipped_mounts: dict[str, Mount] = {}
     resolved_harness_commands: dict[str, list[str]] = {}
@@ -320,7 +316,8 @@ def _check_node_access(
                 message_prefix,
                 access_names,
                 user_configuration,
-                run_git_sources,
+                run_git_paths,
+                target_directory,
                 _get_script_node_paths(node_definition),
                 run_state_directory,
             )
@@ -461,28 +458,40 @@ def _expand_groups(access_names: list[str], groups: dict[str, list[str]]) -> lis
     return list(dict.fromkeys(expanded_names))
 
 
-def _resolve_run_git_sources(target_directory: str) -> dict[str, _RunGitSource]:
-    """Map "@tree" to the run working tree and "@git" to the run git directory."""
+def _read_run_git_paths(target_directory: str) -> dict[str, str | Path | None]:
+    """Map "@tree" to the run working tree and "@git" to the run git directory, or None on failure."""
     directory = Path(target_directory)
-    run_git_paths = {
+    return {
         "@tree": read_git_output(directory, "rev-parse", "--show-toplevel"),
         "@git": read_run_git_directory(directory),
     }
-    return {
-        source: _RunGitSource(
-            None, f"source {source}: {target_directory} is in no git working tree"
-        )
-        if run_git_path is None
-        else _RunGitSource(os.path.normpath(run_git_path), None)
-        for source, run_git_path in run_git_paths.items()
-    }
+
+
+def _resolve_run_git_path(source: str, run_git_paths: dict[str, str | Path | None]) -> str | None:
+    """Return the normalized path of "@tree", "@git", or "@tree/<path>", or None without its git path."""
+    run_git_source, _, relative_path = source.partition("/")
+    run_git_path = run_git_paths[run_git_source]
+    if run_git_path is None:
+        return None
+    return os.path.normpath(os.path.join(run_git_path, relative_path.lstrip("/")))
+
+
+def resolve_run_mount_source(source: str, target_directory: str) -> str | None:
+    """Return the path that a run mount source names in the target directory, or a path source unchanged.
+
+    It returns None when a run mount source has no git working tree or no git to resolve with.
+    """
+    if not is_run_mount_source(source):
+        return source
+    return _resolve_run_git_path(source, _read_run_git_paths(target_directory))
 
 
 def _check_node_mounts(
     message_prefix: str,
     access_names: list[str],
     user_configuration: UserConfiguration,
-    run_git_sources: dict[str, _RunGitSource],
+    run_git_paths: dict[str, str | Path | None],
+    target_directory: str,
     script_node_paths: set[str],
     run_state_directory: str,
 ) -> dict[str, Mount]:
@@ -491,6 +500,10 @@ def _check_node_mounts(
     Each mount must be able to mount. It returns the resolved mounts of the access in access
     order, without the skipped mounts.
     """
+    run_state_directories = (
+        run_state_directory,
+        os.path.join(target_directory, *Path(run_state_directory).parts[-2:]),
+    )
     access_name_by_destination: dict[str, str] = {}
     access_name_by_home: dict[str, str] = {}
     checked_mounts: dict[str, Mount] = {}
@@ -507,10 +520,14 @@ def _check_node_mounts(
                 f"{message_prefix}access name '{access_name}' is not in the catalog"
             )
         missing_source_description = None
-        if mount.source in run_git_sources:
-            run_git_path, missing_source_description = run_git_sources[mount.source]
-            if run_git_path is not None:
-                mount = replace(mount, source=run_git_path, destination=run_git_path)
+        if is_run_mount_source(mount.source):
+            resolved_source = _resolve_run_git_path(mount.source, run_git_paths)
+            if resolved_source is None:
+                missing_source_description = (
+                    f"source {mount.source}: {target_directory} is in no git working tree"
+                )
+            else:
+                mount = replace(mount, source=resolved_source, destination=resolved_source)
         if missing_source_description is None and not os.path.exists(mount.source):
             missing_source_description = f"source {mount.source} is missing"
         if missing_source_description is not None:
@@ -519,6 +536,12 @@ def _check_node_mounts(
                     f"{message_prefix}mount '{access_name}': {missing_source_description}"
                 )
             continue
+        if mount.read_only_paths and not os.path.isdir(mount.source):
+            raise SandboxingError(
+                f"{message_prefix}mount '{access_name}': "
+                f"readonly needs a directory source; {mount.source} is a file; "
+                'for a file, use mode = "ro"'
+            )
         if any(value is not None for value in (mount.include, mount.exclude, mount.copy)):
             if (mount.include is not None or mount.exclude is not None) and not os.path.isdir(
                 mount.source
@@ -546,7 +569,9 @@ def _check_node_mounts(
                 f"and '{access_name}' have the same destination {destination}"
             )
         access_name_by_destination[destination] = access_name
-        if destination in script_node_paths or _is_at_or_inside(destination, run_state_directory):
+        if destination in script_node_paths or any(
+            _is_at_or_inside(destination, directory) for directory in run_state_directories
+        ):
             raise SandboxingError(
                 f"{message_prefix}mount '{access_name}': "
                 f"destination {destination} is provided by workgraph"
