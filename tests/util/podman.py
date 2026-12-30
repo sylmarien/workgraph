@@ -1,5 +1,6 @@
 """Helpers of the tests that run podman."""
 
+import itertools
 import json
 import os
 import secrets
@@ -67,6 +68,21 @@ def build_podman_only_path(tmp_path: Path) -> str:
         f'#!/bin/sh\nPATH={shlex.quote(os.environ["PATH"])} exec {shlex.quote(podman_path)} "$@"\n',
     )
     return str(podman_only_directory)
+
+
+def list_podman_run_calls(podman_log: Path) -> list[list[str]]:
+    """Return the arguments of each `podman run` call of the log, with or without `--hooks-dir`."""
+    logged_calls = [podman_call.split() for podman_call in podman_log.read_text().splitlines()]
+    return [
+        arguments
+        for arguments in logged_calls
+        if arguments[0] == "run" or (arguments[0] == "--hooks-dir" and arguments[2] == "run")
+    ]
+
+
+def list_option_values(arguments: list[str], option: str) -> list[str]:
+    """Return the value that follows each occurrence of the option in the arguments."""
+    return [value for name, value in itertools.pairwise(arguments) if name == option]
 
 
 def find_logged_hooks_directory(podman_log: Path) -> Path:

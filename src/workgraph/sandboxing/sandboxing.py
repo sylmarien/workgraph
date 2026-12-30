@@ -918,6 +918,7 @@ def list_container_mounts(
     harness_written_paths: list[str],
     target_directory: str,
     home_directory: Path,
+    harness_written_paths_read_only: bool = True,
 ) -> list[_ContainerMount]:
     """Return the mounts of the access, the home directory, the provided files, then the empty tmpfs.
 
@@ -929,9 +930,9 @@ def list_container_mounts(
     that workgraph provides.
     It leaves out an expanded name that the configuration files have no mount for, a skipped mount.
     The home directory is read-write at the host home path unless a mount of the access has that
-    destination. The provided files are the files that workgraph provides read-only: the paths
-    that the node run file variables of env name, the script path of a script node, then the
-    harness written paths.
+    destination. The provided files are the paths that the node run file variables of env name
+    and the script path of a script node, all read-only, then the harness written paths, in the
+    mode that harness_written_paths_read_only gives.
     The tmpfs is at the target directory unless a mount of the access has it or an ancestor as
     destination, or it is the host home path.
     """
@@ -944,13 +945,14 @@ def list_container_mounts(
         if normalized_host_home_path in access_destinations
         else [_ContainerMount(str(home_directory), host_home_path, False)]
     )
-    provided_file_paths = [env[name] for name in _list_node_run_file_variables(env)]
+    provided_read_only_file_paths = [env[name] for name in _list_node_run_file_variables(env)]
     if script_path is not None:
-        provided_file_paths.append(script_path)
-    provided_file_paths += harness_written_paths
+        provided_read_only_file_paths.append(script_path)
     provided_destinations = [
         os.path.normpath(container_mount.destination) for container_mount in home_container_mounts
-    ] + [os.path.normpath(path) for path in provided_file_paths]
+    ] + [
+        os.path.normpath(path) for path in [*provided_read_only_file_paths, *harness_written_paths]
+    ]
     access_container_mounts = [
         container_mount
         for mount in access_mounts
@@ -970,7 +972,11 @@ def list_container_mounts(
     return [
         *access_container_mounts,
         *home_container_mounts,
-        *(_ContainerMount(path, path, True) for path in provided_file_paths),
+        *(_ContainerMount(path, path, True) for path in provided_read_only_file_paths),
+        *(
+            _ContainerMount(path, path, harness_written_paths_read_only)
+            for path in harness_written_paths
+        ),
         *tmpfs_container_mounts,
     ]
 

@@ -2917,8 +2917,9 @@ def _spawn_in_container(
     """Run the command in a podman container that holds the access of the node; see _spawn.
 
     A command text splits with shlex.split. The container reads the prompt on stdin when
-    _spawn_in_container receives one. The container mounts the harness written paths, the files
-    the harness wrote for the spawn, read-only. The container receives the harness variables.
+    _spawn_in_container receives one. The container mounts the harness written paths, the paths
+    the harness wrote for the spawn, read-write for the harness "copilot" and read-only for every
+    other harness. The container receives the harness variables.
     podman reads the seccomp profile of the container from a memfd of the spawn.
     A node run with hosts and no open rule gets the network of
     _start_network_of_node_run_with_hosts, and the harness name selects its proxy variables.
@@ -2946,6 +2947,7 @@ def _spawn_in_container(
         harness_written_paths or [],
         target_directory,
         home_directory,
+        harness_written_paths_read_only=harness_name != "copilot",
     )
     home_variables = list_home_variables(run_context.user_configuration, access)
     entry_variables = list_entry_variables(run_context.user_configuration, access)
@@ -3831,12 +3833,20 @@ def _add_cost_and_session_to_failure(
 
 
 def _read_harness_written_paths(invocation: AgentInvocation, harness_name: str) -> list[str]:
-    """Return the files the harness wrote for the spawn, which the container mounts read-only."""
+    """Return the paths that the harness wrote for the spawn, which the container mounts."""
     written_paths = {
         "codex": invocation.outcome_schema_path,
         "copilot": invocation.agent_directory,
     }
     return [str(written_paths[harness_name])] if harness_name in written_paths else []
+
+
+def _remove_agent_directory(agent_directory: Path) -> None:
+    """Remove the entry at the path of the agent directory and follow no symbolic link."""
+    if agent_directory.is_dir() and not agent_directory.is_symlink():
+        shutil.rmtree(agent_directory)
+    else:
+        agent_directory.unlink(missing_ok=True)
 
 
 def _spawn_agent(
@@ -3850,13 +3860,19 @@ def _spawn_agent(
     """Spawn the agent once with the harness command and return the exit code of the spawn.
 
     With sandboxing "podman", the spawn runs in a container that receives no
-    NODE_RUN_FILE_VARIABLES.
+    NODE_RUN_FILE_VARIABLES, and a Copilot spawn starts after the removal of its agent directory.
     """
     harness_command = run_context.user_configuration.harness_commands[harness_name]
     harness = find_harness(harness_name)
+    in_container = run_context.user_configuration.sandboxing == "podman"
+    if in_container and harness_name == "copilot":
+        try:
+            _remove_agent_directory(invocation.agent_directory)
+        except OSError as error:
+            raise _build_spawn_failure(node_run_name, error) from error
     with harness.build_argv(invocation) as argv:
         command = [*harness_command, *argv[1:]]
-        if run_context.user_configuration.sandboxing == "podman":
+        if in_container:
             process = _spawn_in_container(
                 run_context,
                 node_run_name,

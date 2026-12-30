@@ -295,6 +295,15 @@ def build_copilot_response(outcome: str, handoff: str | None = None, nano_aiu: i
     return "\t".join(json.dumps(event) for event in events)
 
 
+# A fake Copilot spawn that names the session copilot-session-1, exits 0, and reports no outcome.
+COPILOT_NO_OUTCOME_RESPONSE = "\t".join(
+    [
+        json.dumps({"type": "assistant.message", "data": {"content": "Still working."}}),
+        json.dumps({"type": "result", "sessionId": "copilot-session-1", "exitCode": 0}),
+    ]
+)
+
+
 def build_copilot_error_response(message: str, nano_aiu: int = 0) -> str:
     """Build a fake Copilot spawn that checkpoints the nano AI units, reports the error, and exits 1."""
     events = [
