@@ -31,6 +31,7 @@ from workgraph.validation import (
     VARIABLE_NAME_SHAPE,
     VARIABLE_VALUE_SHAPE,
     is_ascii_name,
+    is_run_mount_source,
     is_variable_name,
     parse_host_entry,
     validate_table,
@@ -230,8 +231,8 @@ SHAPE_ROWS: list[ShapeRow] = [
     ShapeRow(
         "mount-source",
         MOUNT_SOURCE_SHAPE,
-        'an absolute path, ~, a path that starts with ~/, "@tree", or "@git"',
-        ["/srv/x", "~", "~/x", "@tree", "@git"],
+        'an absolute path, ~, a path that starts with ~/, "@tree", a path that starts with @tree/, or "@git"',
+        ["/srv/x", "~", "~/x", "@tree", "@git", "@tree/.."],
         ["records", "~user/records", "@home", 3],
     ),
     ShapeRow(
@@ -391,6 +392,18 @@ def test_validate_table_raises_for_the_first_unknown_key_or_refused_value(
     expected_message: str,
 ) -> None:
     assert get_refusal_message(table, field_shapes, *path_prefix_arguments) == expected_message
+
+
+@pytest.mark.parametrize("value", ["@tree", "@git", "@tree/", "@tree/..", "@tree//sub/"])
+def test_is_run_mount_source_returns_true_for_a_run_git_source_and_a_path_of_the_run_working_tree(
+    value: str,
+) -> None:
+    assert is_run_mount_source(value) is True
+
+
+@pytest.mark.parametrize("value", ["@tree..", "@treefoo", "@git/hooks", "tree/sub", "/srv/x", 3])
+def test_is_run_mount_source_returns_false_for_any_other_value(value: object) -> None:
+    assert is_run_mount_source(value) is False
 
 
 @pytest.mark.parametrize("value", ["a-B_9"])

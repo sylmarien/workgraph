@@ -280,6 +280,16 @@ def test_load_user_configuration_reads_the_read_only_paths_of_a_mount_once_in_li
     }
 
 
+def test_load_user_configuration_keeps_a_path_of_the_run_working_tree_as_written(
+    home: Path, project: Path
+) -> None:
+    write_user_configuration(
+        home, "podman", {"mounts": {"sub": {"source": "@tree//sub/", "mode": "ro"}}}
+    )
+
+    assert load_user_configuration(project).mounts["sub"].source == "@tree//sub/"
+
+
 @pytest.mark.parametrize("sandboxing_mode", ["none", "podman"])
 @pytest.mark.parametrize("source_kind", ["absolute-file", "home-file", "link-to-a-file"])
 def test_load_user_configuration_refuses_readonly_on_a_mount_whose_source_is_a_file(
@@ -305,14 +315,16 @@ def test_load_user_configuration_refuses_readonly_on_a_mount_whose_source_is_a_f
     assert_load_refused(
         project,
         configuration_path,
-        f"'mounts.cache.readonly' needs a directory source; {expected_source} is a file",
+        f"'mounts.cache.readonly' needs a directory source; {expected_source} is a file; "
+        'for a file, use mode = "ro"',
     )
 
 
-@pytest.mark.parametrize("run_source", ["@tree", "@git"])
+@pytest.mark.parametrize("run_source", ["@tree", "@git", "@tree/sub"])
 def test_load_user_configuration_loads_readonly_on_a_run_source_when_the_current_directory_holds_a_file_of_its_name(
     home: Path, project: Path, run_source: str
 ) -> None:
+    (project / run_source).parent.mkdir(exist_ok=True)
     (project / run_source).write_text("text")
     write_user_configuration(
         home,
@@ -771,7 +783,7 @@ VARIABLE_NAME_SHAPE = (
     "a non-empty string of ASCII letters, digits, and '_' that does not start with a digit"
 )
 VARIABLE_VALUE_SHAPE = f"a string without a NUL character or a {{ source }} table whose source is {VARIABLE_NAME_SHAPE}"
-SOURCE_SHAPE = 'an absolute path, ~, a path that starts with ~/, "@tree", or "@git"'
+SOURCE_SHAPE = 'an absolute path, ~, a path that starts with ~/, "@tree", a path that starts with @tree/, or "@git"'
 SELINUX_SHAPE = '"confined" or "disabled"'
 MODE_SHAPE = '"ro" or "rw"'
 HOME_SHAPE = '"claude", "codex", "pi", "copilot", or "amp"'
@@ -876,6 +888,10 @@ INVALID_SANDBOXING_KEY_CASES: dict[str, tuple[dict[str, object], str]] = {
     "mount-destination-on-git": (
         {"mounts.cache.source": "@git"},
         "'mounts.cache.destination' is not allowed when 'mounts.cache.source' is \"@git\"",
+    ),
+    "mount-destination-on-a-path-of-the-run-working-tree": (
+        {"mounts.cache.source": "@tree/.."},
+        "'mounts.cache.destination' is not allowed when 'mounts.cache.source' is \"@tree/..\"",
     ),
     "mount-optional-string": (
         {"mounts.cache": {**VALID_MOUNT, "optional": "yes"}},
@@ -987,6 +1003,10 @@ INVALID_SANDBOXING_KEY_CASES: dict[str, tuple[dict[str, object], str]] = {
     ),
     "amp-home-mount-without-destination-outside-the-default-amp-home": (
         {"mounts.cache": {"source": "/srv/x", "mode": "rw", "home": "amp"}},
+        AMP_HOME_DESTINATION_MESSAGE,
+    ),
+    "amp-home-mount-on-a-path-of-the-run-working-tree": (
+        {"mounts.cache": {"source": "@tree/.local/share/amp", "mode": "rw", "home": "amp"}},
         AMP_HOME_DESTINATION_MESSAGE,
     ),
     "amp-home-on-read-only-before-the-destination-message": (

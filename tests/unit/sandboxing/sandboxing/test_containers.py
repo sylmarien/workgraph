@@ -4,7 +4,6 @@ import json
 import os
 import secrets
 import shlex
-import shutil
 import stat
 import subprocess
 from collections.abc import Callable, Iterator
@@ -29,8 +28,8 @@ from tests.util.podman import (
     parse_environment,
     set_default_seccomp_profile,
     start_labelled_container,
-    write_logging_podman_wrapper,
 )
+from tests.util.processes import write_logging_wrapper
 from tests.util.workflow_files import write_and_load_workflow, write_user_configuration
 from workgraph.sandboxing.sandboxing import (
     SandboxingError,
@@ -151,14 +150,12 @@ def test_remove_container_runs_podman_in_the_given_environment(
     project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     container_name = start_labelled_container(os.path.realpath(project))
-    podman_path = shutil.which("podman")
-    assert podman_path is not None
     environment_podman_log = tmp_path / "environment-podman.log"
     environment_podman_directory = tmp_path / "environment-podman"
-    write_logging_podman_wrapper(environment_podman_directory, podman_path, environment_podman_log)
+    write_logging_wrapper(environment_podman_directory, "podman", environment_podman_log)
     process_podman_log = tmp_path / "process-podman.log"
     process_podman_directory = tmp_path / "process-podman"
-    write_logging_podman_wrapper(process_podman_directory, podman_path, process_podman_log)
+    write_logging_wrapper(process_podman_directory, "podman", process_podman_log)
     environment = {
         **os.environ,
         "PATH": f"{environment_podman_directory}{os.pathsep}{os.environ['PATH']}",

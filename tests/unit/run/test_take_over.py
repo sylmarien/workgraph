@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 
+from tests.util.git_repositories import init_repository
 from tests.util.harness_output import queue_responses, read_spawn_argv
 from tests.util.journal_events import (
     build_branch_end_event,
@@ -28,10 +29,9 @@ from tests.util.journal_events import (
 from tests.util.paths import FIXTURES_DIR, LOCK_FILE, RUN_STATE_DIR, STATE_FILE
 from tests.util.podman import (
     install_failing_podman,
-    install_logging_podman_wrapper,
     start_labelled_container,
 )
-from tests.util.processes import install_script
+from tests.util.processes import install_logging_wrapper, install_script
 from tests.util.run_records import (
     RunLockHolder,
     build_default_run_records_directory,
@@ -1504,6 +1504,42 @@ def test_build_take_over_lines_sets_no_harness_home_for_a_home_mount_of_the_defa
     ]
 
 
+def test_build_take_over_lines_sets_the_harness_home_to_the_resolved_source_of_the_home_mount(
+    project: Path,
+) -> None:
+    init_repository(project)
+    write_podman_interrupted_plan(
+        project, {"source": "@tree/.claude-home", "mode": "rw", "home": "claude"}
+    )
+    assignment = f"CLAUDE_CONFIG_DIR={project}/.claude-home "
+    assert build_take_over_lines(Path()) == [
+        HOST_LINE,
+        build_claude_line(project, "plan", "planner", "plan-1", assignment),
+    ]
+
+
+def test_build_take_over_lines_sets_no_harness_home_for_a_resolved_source_at_the_default_harness_home(
+    project: Path, tmp_path: Path
+) -> None:
+    init_repository(tmp_path)
+    write_podman_interrupted_plan(
+        project, {"source": "@tree/home/.claude", "mode": "rw", "home": "claude"}
+    )
+    assert build_take_over_lines(Path()) == [
+        HOST_LINE,
+        build_claude_line(project, "plan", "planner", "plan-1"),
+    ]
+
+
+def test_a_take_over_refuses_a_home_mount_of_the_run_working_tree_outside_a_git_working_tree(
+    project: Path, assert_refused: Callable[..., None]
+) -> None:
+    write_podman_interrupted_plan(
+        project, {"source": "@tree/.claude-home", "mode": "rw", "home": "claude"}
+    )
+    assert_refused(SandboxingError, "agents: node 'plan': harness claude has no home mount")
+
+
 def test_a_take_over_refuses_an_access_without_a_home_mount_of_the_harness(
     project: Path, assert_refused: Callable[..., None], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2167,7 +2203,7 @@ def test_run_take_over_runs_no_podman_command_without_sandboxing(
     fake_claude: None,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    podman_log = install_logging_podman_wrapper(tmp_path, monkeypatch)
+    podman_log = install_logging_wrapper(tmp_path, monkeypatch, "podman")
     write_interrupted_plan(project)
     queue_responses(project, "")
     assert run_take_over(Path()) is True

@@ -71,6 +71,7 @@ from workgraph.sandboxing.sandboxing import (
     merge_network_rules,
     remove_container,
     remove_leftover_containers,
+    resolve_run_mount_source,
     run_start_check,
     write_network_hook_file,
 )
@@ -1337,7 +1338,8 @@ def _read_take_over_home_variable(
 ) -> tuple[str, str] | None:
     """Return the variable that names the harness home of the node; None for the default harness home.
 
-    It raises SandboxingError for an access without a home mount of the harness.
+    It raises SandboxingError for an access without a home mount of the harness, and for a home
+    mount source that does not resolve in the target directory.
     """
     workflow = run_context.workflow
     home_mount_source = find_home_mount_source(
@@ -1345,13 +1347,20 @@ def _read_take_over_home_variable(
         resolve_access(workflow["nodes"][node_name], workflow["defaults"]),
         harness_name,
     )
-    if home_mount_source is None:
+    resolved_source = (
+        None
+        if home_mount_source is None
+        else resolve_run_mount_source(
+            str(home_mount_source), os.path.realpath(run_context.directory)
+        )
+    )
+    if resolved_source is None:
         raise SandboxingError(
             f"{run_context.state['workflow']}: node '{node_name}':"
             f" harness {harness_name} has no home mount"
         )
     harness = find_harness(harness_name)
-    home = os.path.normpath(home_mount_source)
+    home = os.path.normpath(resolved_source)
     if home == resolve_default_home(harness):
         return None
     return harness.build_interactive_home_variable(Path(home))

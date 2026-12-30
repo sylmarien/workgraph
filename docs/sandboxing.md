@@ -766,11 +766,12 @@ is the order of the expanded access.
 The check visits the nodes in file order and the names of each expanded access
 in list order. Each message starts with `<workflow>: node '<node>': `.
 
-A mount with the source `@tree` or `@git` resolves before the rules apply. The
-check runs two git commands in the real path of the target directory, once per
-`run` or `resume`:
+A mount with the source `@tree`, `@tree/<path>`, or `@git` resolves before the
+rules apply. The check runs two git commands in the real path of the target
+directory, once per `run` or `resume`:
 
 - `@tree`, the run working tree, is the output of `git rev-parse --show-toplevel`.
+  `@tree/<path>` is `<path>` relative to it.
 - `@git`, the run git directory, is the output of
   `git rev-parse --path-format=absolute --git-common-dir`.
 
@@ -789,7 +790,10 @@ The rules and messages are:
   target counts as missing.
 - A missing source `@tree` fails with
   `mount '<name>': source @tree: <real path of the target directory> is in no git working tree`.
-  A missing source `@git` fails with the same message and `source @git`.
+  A missing source `@git` fails with the same message and `source @git`. A
+  missing source `@tree/<path>` fails with the same message and
+  `source @tree/<path>`. A resolved path of `@tree/<path>` that does not exist
+  fails with `mount '<name>': source <resolved path> is missing`.
 - A missing source of a mount with `optional = true` skips the mount instead of
   failing. No container of the `run` or `resume` receives a skipped mount, and
   the rules below ignore it. A skipped mount counts once across all nodes. The
@@ -799,6 +803,10 @@ The rules and messages are:
   directory fails with
   `mount '<name>': include and exclude need a directory source; <path> is a file`.
   `<path>` is the source.
+- A kept mount with `readonly` whose source is not a directory fails with
+  `mount '<name>': readonly needs a directory source; <path> is a file; for a file, use mode = "ro"`.
+  `<path>` is the source. The rule has the place of the rule above in the order
+  of the rules.
 - An `include` pattern with no `*`, `?`, or `[` whose path under the source does
   not exist fails with
   `mount '<name>': include entry <pattern> is missing in <source>`. A symbolic

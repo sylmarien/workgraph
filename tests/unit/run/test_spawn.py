@@ -45,13 +45,13 @@ from tests.util.podman import (
     VARIABLE_ENTRY_WITH_A_LITERAL_AND_A_RENAMED_HOST_VARIABLE,
     build_podman_only_path,
     find_logged_hooks_directory,
-    install_logging_podman_wrapper,
     list_memfd_descriptors,
     list_run_containers,
     set_up_agent_container_mounts,
     start_labelled_container,
 )
 from tests.util.processes import (
+    install_logging_wrapper,
     mask_durations,
     poll_until,
     read_masked_output,
@@ -1688,7 +1688,7 @@ def test_only_a_copilot_agent_spawn_in_a_container_receives_the_background_wait_
     spawn_wait_limit: str,
 ) -> None:
     monkeypatch.setenv("COPILOT_TASK_WAIT_TIMEOUT_SECONDS", "600")
-    podman_log = install_logging_podman_wrapper(tmp_path, monkeypatch)
+    podman_log = install_logging_wrapper(tmp_path, monkeypatch, "podman")
     init_repository(project)
     harness_script = f'{RECORD_WAIT_LIMIT_SHELL_COMMAND}; exec {configured_harness} "$@"'
     write_user_configuration(
@@ -1741,6 +1741,20 @@ def test_a_mount_with_read_only_paths_changes_no_node_run_under_sandboxing_none(
     assert not (project / "absent").exists()
 
 
+def test_a_missing_path_of_the_run_working_tree_has_no_effect_under_sandboxing_none(
+    project: Path, home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_user_configuration(
+        home,
+        "podman",
+        {"sandboxing": "none", "mounts": {"absent": {"source": "@tree/absent", "mode": "ro"}}},
+    )
+    workflow = load_command_workflow(project, "true", ["absent"])
+    run_workflow("command_with_access", workflow, "input", Path())
+    assert read_masked_output(capsys) == ("check: pass\nEND · spent Ns\n", "")
+    assert [event["event"] for event in read_journal_events()] == ["run", "start", "end", "stop"]
+
+
 def test_a_run_calls_no_podman_under_sandboxing_none(
     project: Path,
     home: Path,
@@ -1748,7 +1762,7 @@ def test_a_run_calls_no_podman_under_sandboxing_none(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    podman_log = install_logging_podman_wrapper(tmp_path, monkeypatch)
+    podman_log = install_logging_wrapper(tmp_path, monkeypatch, "podman")
     write_user_configuration(home, "podman", {"sandboxing": "none"})
     workflow = load_command_workflow(project, "true", [])
     run_workflow("command_with_access", workflow, "input", Path())
@@ -2687,7 +2701,7 @@ def test_the_spawn_of_each_node_kind_in_a_container_passes_its_seccomp_profile_b
     overrides: dict[str, object],
     expected_output: str,
 ) -> None:
-    podman_log = install_logging_podman_wrapper(tmp_path, monkeypatch)
+    podman_log = install_logging_wrapper(tmp_path, monkeypatch, "podman")
     init_repository(project)
     write_user_configuration(
         home,
@@ -2804,7 +2818,7 @@ def test_a_node_run_with_hosts_gets_a_proxy_that_journals_a_denial_and_closes_wi
     remove_project_containers: None,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    podman_log = install_logging_podman_wrapper(tmp_path, monkeypatch)
+    podman_log = install_logging_wrapper(tmp_path, monkeypatch, "podman")
     write_user_configuration(home, "podman", {"networks": {"web": {"hosts": ["pinned.invalid"]}}})
     # The command prints the proxy URL, then the status line of a CONNECT to a host outside the rule.
     workflow = load_command_workflow(
@@ -2906,7 +2920,7 @@ def test_a_read_only_path_that_is_a_symbolic_link_is_a_spawn_failure_before_the_
     source = tmp_path / "source"
     (source / "directory").mkdir(parents=True)
     (source / "linked").symlink_to(source / "directory")
-    podman_log = install_logging_podman_wrapper(tmp_path, monkeypatch)
+    podman_log = install_logging_wrapper(tmp_path, monkeypatch, "podman")
     write_user_configuration(
         home,
         "podman",

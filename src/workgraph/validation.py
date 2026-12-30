@@ -23,8 +23,11 @@ SELINUX_SHAPE = '"confined" or "disabled"'
 MOUNT_MODE_SHAPE = '"ro" or "rw"'
 HOME_SHAPE = ", ".join(f'"{name}"' for name in HARNESS_NAMES[:-1]) + f', or "{HARNESS_NAMES[-1]}"'
 MOUNT_PATH_SHAPE = "an absolute path, ~, or a path that starts with ~/"
-RUN_MOUNT_SOURCES = ("@tree", "@git")
-MOUNT_SOURCE_SHAPE = 'an absolute path, ~, a path that starts with ~/, "@tree", or "@git"'
+_RUN_MOUNT_SOURCES = ("@tree", "@git")
+MOUNT_SOURCE_SHAPE = (
+    'an absolute path, ~, a path that starts with ~/, "@tree", '
+    'a path that starts with @tree/, or "@git"'
+)
 EXCLUDE_SHAPE = "a non-empty list of relative globs with no empty, '.', or '..' component"
 INCLUDE_SHAPE = (
     f"{EXCLUDE_SHAPE} and of {{ pattern, copy }} tables that hold such a glob and a boolean"
@@ -129,6 +132,11 @@ def _is_mount_path(value: object) -> bool:
     return isinstance(value, str) and (value == "~" or value.startswith(("/", "~/")))
 
 
+def is_run_mount_source(source: object) -> bool:
+    """Return whether the source of a mount is "@tree", "@git", or a path that starts with @tree/."""
+    return source in _RUN_MOUNT_SOURCES or (isinstance(source, str) and source.startswith("@tree/"))
+
+
 def _has_only_named_components(value: object) -> bool:
     return isinstance(value, str) and all(
         component not in ("", ".", "..") for component in value.split("/")
@@ -220,7 +228,7 @@ _SHAPE_CHECKS: dict[str, Callable[[object], bool]] = {
     MOUNT_MODE_SHAPE: lambda value: value in ("ro", "rw"),
     HOME_SHAPE: lambda value: value in HARNESS_NAMES,
     MOUNT_PATH_SHAPE: _is_mount_path,
-    MOUNT_SOURCE_SHAPE: lambda value: _is_mount_path(value) or value in RUN_MOUNT_SOURCES,
+    MOUNT_SOURCE_SHAPE: lambda value: _is_mount_path(value) or is_run_mount_source(value),
     INCLUDE_SHAPE: _is_include_list,
     EXCLUDE_SHAPE: _is_exclude_list,
     READ_ONLY_PATHS_SHAPE: _is_read_only_path_list,

@@ -1,0 +1,37 @@
+start = "write"
+
+[nodes.write]
+command = "sh -c 'touch .workgraph/probe && : >> .workgraph/run.lock && ! touch probe'"
+outcomes = [
+  { name = "pass", exit = 0 },
+  { name = "fail", exit = "catchall" },
+]
+access = ["tree-ro", "tree-workgraph-rw"]
+
+[nodes.write.transitions]
+pass = "tamper"
+fail = "tamper"
+
+[nodes.tamper]
+command = "sh -c 'touch .workgraph/workflows/new || rm .workgraph/workflows/tree_paths.toml || touch .workgraph/agents/new || rm .workgraph/agents/planner.md || echo >> .workgraph/config.toml || rm .workgraph/config.toml'"
+outcomes = [
+  { name = "pass", exit = 0 },
+  { name = "fail", exit = "catchall" },
+]
+access = ["tree-ro", "tree-workgraph-rw"]
+
+[nodes.tamper.transitions]
+pass = "compare"
+fail = "compare"
+
+[nodes.compare]
+command = "sh -c 'cat ../sibling/kept.txt && ! touch ../sibling/probe && touch compared'"
+outcomes = [
+  { name = "pass", exit = 0 },
+  { name = "fail", exit = "catchall" },
+]
+access = ["worktrees-ro", "tree-rw"]
+
+[nodes.compare.transitions]
+pass = "END"
+fail = "END"

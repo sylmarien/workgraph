@@ -23,13 +23,13 @@ from workgraph.validation import (
     NON_EMPTY_TABLE_SHAPE,
     OPEN_SHAPE,
     READ_ONLY_PATHS_SHAPE,
-    RUN_MOUNT_SOURCES,
     SANDBOXING_SHAPE,
     SELINUX_SHAPE,
     STRING_OR_STRING_LIST_SHAPE,
     VARIABLE_NAME_SHAPE,
     VARIABLE_VALUE_SHAPE,
     is_ascii_name,
+    is_run_mount_source,
     is_variable_name,
     parse_host_entry,
     validate_table,
@@ -200,7 +200,7 @@ def _validate_mount(message_prefix: str, name: str, configured_mount: dict[str, 
                 f"{message_prefix}'mounts.{name}.{required_key}' is required"
             )
     source = configured_mount["source"]
-    if source in RUN_MOUNT_SOURCES and "destination" in configured_mount:
+    if is_run_mount_source(source) and "destination" in configured_mount:
         raise UserConfigurationError(
             f"{message_prefix}'mounts.{name}.destination' is not allowed"
             f" when 'mounts.{name}.source' is \"{source}\""
@@ -238,9 +238,10 @@ def _validate_read_only_paths(
                 f"{refusal_prefix} is not allowed when 'mounts.{name}.{prepared_key}' is set"
             )
     source = os.path.expanduser(configured_mount["source"])
-    if source not in RUN_MOUNT_SOURCES and os.path.exists(source) and not os.path.isdir(source):
+    if not is_run_mount_source(source) and os.path.exists(source) and not os.path.isdir(source):
         raise UserConfigurationError(
-            f"{refusal_prefix} needs a directory source; {source} is a file"
+            f"{refusal_prefix} needs a directory source; {source} is a file; "
+            'for a file, use mode = "ro"'
         )
 
 

@@ -1,7 +1,7 @@
 """The functional scenarios of the CLI boundary.
 
 Each test runs one scenario of #554, #608, #713, #744, #745, #746, #748, #755, #767, #773, #774,
-#775, #776, #777, or #778 through the `workgraph` executable, one subprocess per CLI call.
+#775, #776, #777, #778, or #794 through the `workgraph` executable, one subprocess per CLI call.
 """
 
 import os
@@ -50,11 +50,18 @@ from tests.util.processes import (
 from tests.util.run_records import (
     find_run_record,
     list_start_handoffs_after_the_resume,
+    read_directory_bytes,
     read_project_journal,
     read_project_state,
     read_run_state_and_run_records_bytes,
 )
-from tests.util.workflow_files import write_script, write_user_configuration, write_workflow
+from tests.util.workflow_files import (
+    PLANNER_DEFINITION,
+    write_agent,
+    write_script,
+    write_user_configuration,
+    write_workflow,
+)
 
 
 def mask_times_durations_and_run_ids(output: str) -> str:
@@ -2959,6 +2966,97 @@ pass → END
 
 """,
     )
+
+
+def read_tree_workgraph_bytes(
+    project: Path,
+) -> tuple[bytes, dict[str, bytes | None], dict[str, bytes | None]]:
+    """Read config.toml and the entries of workflows and agents of the target level."""
+    workgraph_directory = project / ".workgraph"
+    return (
+        (workgraph_directory / "config.toml").read_bytes(),
+        read_directory_bytes(workgraph_directory / "workflows"),
+        read_directory_bytes(workgraph_directory / "agents"),
+    )
+
+
+def test_a_run_writes_workgraph_files_in_a_read_only_run_working_tree_and_reads_a_sibling_directory(
+    project: Path, home: Path, tmp_path: Path, remove_project_containers: None
+) -> None:
+    """`write` and `tamper` write only in `.workgraph`, and `compare` reads the parent directory."""
+    init_repository(project)
+    write_user_configuration(
+        project,
+        "podman",
+        {
+            "mounts": {
+                "tree-ro": {"source": "@tree", "mode": "ro"},
+                "tree-rw": {"source": "@tree", "mode": "rw"},
+                "tree-workgraph-rw": {
+                    "source": "@tree/.workgraph",
+                    "mode": "rw",
+                    "readonly": ["workflows", "agents", "config.toml"],
+                },
+                "worktrees-ro": {"source": "@tree/..", "mode": "ro"},
+            }
+        },
+    )
+    write_workflow(project, "tree_paths")
+    write_agent(project, "planner", PLANNER_DEFINITION)
+    (tmp_path / "sibling").mkdir()
+    (tmp_path / "sibling" / "kept.txt").write_text("kept")
+    bytes_before_the_run = read_tree_workgraph_bytes(project)
+
+    assert_cli_call(
+        run_workgraph(project, "run", "tree_paths", "issue #9"),
+        0,
+        """\
+write: pass
+tamper: fail
+compare: pass
+END · spent Ns
+""",
+    )
+    run_record = f"{home}/.workgraph/run-records/default/<run id>"
+    assert_cli_call(
+        run_workgraph(project, "show-node", "write"),
+        0,
+        f"""\
+write#1
+started  <time>
+ended    <time>  Ns
+cost     $0.00  spent $0.00
+
+── input ──
+issue #9
+
+── stdout ──
+(empty)
+
+── stderr ──
+touch: cannot touch 'probe': Read-only file system
+
+── outcome ──
+pass → tamper
+
+── handoff ──
+sh -c 'touch .workgraph/probe && : >> .workgraph/run.lock && ! touch probe'
+exit 0 -> pass
+{run_record}/write#1.stdout
+{run_record}/write#1.stderr
+
+stderr:
+touch: cannot touch 'probe': Read-only file system
+
+""",
+    )
+    assert read_tree_workgraph_bytes(project) == bytes_before_the_run
+    assert (find_run_record(project) / "compare#1.stdout").read_text() == "kept"
+    assert (project / ".workgraph" / "probe").is_file()
+    assert (project / ".workgraph" / "probe").stat().st_uid == os.getuid()
+    assert (project / "compared").exists()
+    assert not (project / "probe").exists()
+    assert not (tmp_path / "sibling" / "probe").exists()
 
 
 def test_a_check_sends_a_review_back_in_its_branch_and_the_views_show_each_node_run(

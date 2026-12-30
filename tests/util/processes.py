@@ -1,9 +1,10 @@
-"""Helpers that run workgraph, mask its output, and wait for processes."""
+"""Helpers that run workgraph, mask its output, wait for processes, and log the calls of an executable."""
 
 import itertools
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import threading
@@ -54,6 +55,32 @@ def write_executable(path: Path, text: str) -> None:
     """Write the text to the path as an executable file."""
     path.write_text(text)
     path.chmod(0o755)
+
+
+def write_logging_wrapper(directory: Path, executable_name: str, log_file: Path) -> None:
+    """Write a wrapper of the executable in the directory that logs its arguments, then runs it."""
+    executable_path = shutil.which(executable_name)
+    assert executable_path is not None
+    directory.mkdir()
+    write_executable(
+        directory / executable_name,
+        f"#!/bin/sh\nprintf '%s\\n' \"$*\" >> {shlex.quote(str(log_file))}\n"
+        f'exec {shlex.quote(executable_path)} "$@"\n',
+    )
+
+
+def install_logging_wrapper(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, executable_name: str
+) -> Path:
+    """Put a logging wrapper of the executable first on PATH and return the log file of its calls.
+
+    The directory of the wrapper is `tmp_path / "<executable_name>-wrapper"`.
+    """
+    log_file = tmp_path / f"{executable_name}.log"
+    wrapper_directory = tmp_path / f"{executable_name}-wrapper"
+    write_logging_wrapper(wrapper_directory, executable_name, log_file)
+    monkeypatch.setenv("PATH", f"{wrapper_directory}{os.pathsep}{os.environ['PATH']}")
+    return log_file
 
 
 def sort_fan_out_lines(output: str, first: int, end: int) -> list[str]:
