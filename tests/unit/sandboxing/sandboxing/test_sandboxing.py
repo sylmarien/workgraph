@@ -1226,6 +1226,26 @@ def test_a_value_with_a_line_break_and_a_long_line_fails_with_the_line_break_mes
             ["internet", "web"],
             NetworkRule(frozenset({("example.com", 443)}), open=True),
         ),
+        (
+            ["internet-without-example", "restricted-internet"],
+            NetworkRule(
+                frozenset(),
+                open=True,
+                blocked_hosts=frozenset({"example.com", "www.example.com"}),
+            ),
+        ),
+        (
+            ["internet-without-example", "web"],
+            NetworkRule(
+                frozenset({("example.com", 443)}),
+                open=True,
+                blocked_hosts=frozenset({"example.com"}),
+            ),
+        ),
+        (
+            ["internet-without-example", "internet"],
+            NetworkRule(frozenset(), open=True, blocked_hosts=frozenset({"example.com"})),
+        ),
     ],
     ids=[
         "one-rule",
@@ -1234,6 +1254,9 @@ def test_a_value_with_a_line_break_and_a_long_line_fails_with_the_line_break_mes
         "a-mount-only",
         "an-empty-access",
         "an-open-rule-and-a-rule-with-hosts",
+        "blocked-hosts-of-two-open-rules-one-through-a-group",
+        "a-blocked-host-that-another-rule-lists-in-hosts",
+        "a-blocked-host-and-an-open-rule-without-blocked-hosts",
     ],
 )
 def test_merge_network_rules_unions_the_rules_of_the_expanded_access(
@@ -1248,8 +1271,17 @@ def test_merge_network_rules_unions_the_rules_of_the_expanded_access(
             "ollama": NetworkRule(frozenset(), frozenset({11434})),
             "dev": NetworkRule(frozenset({("example.com", 443)}), frozenset({8080, 11434})),
             "internet": NetworkRule(frozenset(), open=True),
+            "internet-without-example": NetworkRule(
+                frozenset(), open=True, blocked_hosts=frozenset({"example.com"})
+            ),
+            "internet-without-www-example": NetworkRule(
+                frozenset(), open=True, blocked_hosts=frozenset({"www.example.com"})
+            ),
         },
-        groups={"online": ["web", "api", "cache"]},
+        groups={
+            "online": ["web", "api", "cache"],
+            "restricted-internet": ["internet-without-www-example"],
+        },
     )
 
     assert merge_network_rules(user_configuration, access) == expected_rule
@@ -3742,6 +3774,61 @@ def test_build_podman_argv_passes_the_hooks_directory_before_run_and_one_add_hos
         "PATH",
         "docker.io/library/debian:bookworm-slim",
         "true",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("pinned_addresses", "expected_pinned_options"),
+    [
+        ({}, []),
+        ({"smtp.example": "192.0.2.10"}, ["--add-host", "smtp.example:192.0.2.10"]),
+    ],
+    ids=["no-pinned-host", "a-pinned-host-that-sorts-between-the-blocked-hosts"],
+)
+def test_build_podman_argv_passes_an_ipv4_and_an_ipv6_add_host_per_blocked_host_between_the_http_proxy_option_and_the_workdir(  # noqa: E501
+    pinned_addresses: dict[str, str], expected_pinned_options: list[str]
+) -> None:
+    argv = build_podman_argv(
+        "container",
+        "node#1",
+        build_user_configuration({}),
+        "/work",
+        [],
+        {},
+        {},
+        ["true"],
+        interactive=False,
+        network_rule=NetworkRule(
+            frozenset(),
+            open=True,
+            blocked_hosts=frozenset({"www.example.com", "example.com"}),
+        ),
+        proxy_port=None,
+        proxy_variables={},
+        harness_variables={},
+        entry_variables={},
+        env_file_descriptor=None,
+        unmask_proc=False,
+        hooks_directory=None,
+        pinned_addresses=pinned_addresses,
+        seccomp_profile_descriptor=9,
+    )
+
+    assert argv[argv.index("--network") : argv.index("--workdir") + 2] == [
+        "--network",
+        "pasta",
+        "--http-proxy=false",
+        *expected_pinned_options,
+        "--add-host",
+        "example.com:0.0.0.0",
+        "--add-host",
+        "example.com:::",
+        "--add-host",
+        "www.example.com:0.0.0.0",
+        "--add-host",
+        "www.example.com:::",
+        "--workdir",
+        "/work",
     ]
 
 

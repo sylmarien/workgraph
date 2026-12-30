@@ -4,6 +4,7 @@ import json
 import os
 import secrets
 import shlex
+import socket
 import stat
 import subprocess
 from collections.abc import Callable, Iterator
@@ -1090,6 +1091,60 @@ def test_a_mount_at_the_target_directory_replaces_the_tmpfs(
     assert completed_process.stdout == "marker.txt\n"
     assert completed_process.stderr == ""
     assert sorted(path.name for path in source.iterdir()) == ["marker.txt"]
+
+
+def test_a_command_node_run_finds_a_blocked_host_in_etc_hosts_at_the_unspecified_ipv4_and_ipv6_addresses(  # noqa: E501
+    project: Path, home: Path
+) -> None:
+    write_user_configuration(
+        home,
+        "podman",
+        {"networks": {"internet": {"open": True, "blocked_hosts": ["example.com"]}}},
+    )
+
+    completed_process = run_command_in_container(
+        load_user_configuration(project),
+        ["internet"],
+        "cat /etc/hosts",
+        project,
+        project / RUN_STATE_DIR,
+    )
+
+    assert completed_process.returncode == 0
+    assert completed_process.stderr == ""
+    assert [
+        fields
+        for fields in map(str.split, completed_process.stdout.splitlines())
+        if fields.count("example.com")
+    ] == [["0.0.0.0", "example.com"], ["::", "example.com"]]
+
+
+def test_a_command_node_run_connects_to_host_containers_internal_and_is_refused_at_a_blocked_host(
+    project: Path, home: Path
+) -> None:
+    write_user_configuration(
+        home,
+        "podman",
+        {"networks": {"internet": {"open": True, "blocked_hosts": ["example.com"]}}},
+    )
+
+    with socket.create_server(("0.0.0.0", 0)) as host_listener:
+        port = host_listener.getsockname()[1]
+        completed_process = run_command_in_container(
+            load_user_configuration(project),
+            ["internet"],
+            f"bash -c 'exec 3<>/dev/tcp/host.containers.internal/{port} && echo connected;"
+            f" exec 3<>/dev/tcp/example.com/{port}'",
+            project,
+            project / RUN_STATE_DIR,
+        )
+
+    assert completed_process.returncode == 1
+    assert completed_process.stdout == "connected\n"
+    assert completed_process.stderr == (
+        "bash: connect: Connection refused\n"
+        f"bash: line 1: /dev/tcp/example.com/{port}: Connection refused\n"
+    )
 
 
 def test_the_container_shows_its_labels_network_working_directory_and_create_command(

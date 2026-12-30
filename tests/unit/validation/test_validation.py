@@ -7,6 +7,7 @@ import pytest
 from workgraph.validation import (
     ACCESS_SHAPE,
     ASCII_NAME_SHAPE,
+    BLOCKED_HOSTS_SHAPE,
     EXCLUDE_SHAPE,
     EXIT_SHAPE,
     GROUP_SHAPE,
@@ -157,6 +158,20 @@ SHAPE_ROWS: list[ShapeRow] = [
             ["example.com:65536"],
             ["exa mple.com"],
             [3],
+        ],
+    ),
+    ShapeRow(
+        "blocked-hosts",
+        BLOCKED_HOSTS_SHAPE,
+        "a non-empty list of non-empty strings of ASCII letters, digits, '.', and '-'",
+        [["example.com"], ["Example.COM", "10.0.0.1"]],
+        [
+            [],
+            "example.com",
+            ["example.com", 443],
+            ["example.com", ""],
+            ["example.com:443"],
+            ["exa mple.com"],
         ],
     ),
     ShapeRow(

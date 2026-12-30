@@ -331,10 +331,12 @@ loopback_ports = [11434]
 
 [networks.internet]
 open = true
+blocked_hosts = ["example.com", "www.example.com"]
 ```
 
 A network rule holds `hosts`, `loopback_ports`, `open`, or a combination. It
-holds at least one of the three keys.
+holds at least one of these three keys. Only a network rule with `open` may also
+hold `blocked_hosts`.
 
 - `hosts` is a non-empty list of host entries. A host entry is `host` or
   `host:port`.
@@ -348,9 +350,13 @@ holds at least one of the three keys.
   no integer. A port listed twice counts once.
 - `open` is `true`. No other value is valid.
 - `open` and `hosts` do not appear in the same network rule.
+- `blocked_hosts` lists the hosts that a node run on the open network cannot
+  reach by name; see [Network](sandboxing.md#network). It is a non-empty list of
+  non-empty strings of ASCII letters, digits, `.`, and `-`, and workgraph stores
+  them in lowercase.
 
-With sandboxing `"none"`, `loopback_ports` and `open` get the checks of the
-configuration files and have no effect.
+With sandboxing `"none"`, `loopback_ports`, `open`, and `blocked_hosts` get the
+checks of the configuration files and have no effect.
 
 ## Variable entries
 
@@ -545,17 +551,21 @@ group members. A message names the file that holds the key. The messages are:
 - `<path>: 'networks.<name>' must be a table` for a network rule value that is
   not a table.
 - `<path>: unknown key 'networks.<name>.<key>'` for a key of a network rule
-  other than `hosts`, `loopback_ports`, and `open`.
+  other than `hosts`, `loopback_ports`, `open`, and `blocked_hosts`.
 - `<path>: 'networks.<name>' must hold 'hosts', 'loopback_ports', or 'open'` for
-  a network rule with none of the three keys.
+  a network rule with no key.
 - `<path>: 'networks.<name>.hosts' must be a non-empty list of host or host:port strings, with host of ASCII letters, digits, '.', and '-', and port from 1 to 65535`
   for a `hosts` value of another shape.
 - `<path>: 'networks.<name>.loopback_ports' must be a non-empty list of integers from 1 to 65535`
   for a `loopback_ports` value of another shape.
 - `<path>: 'networks.<name>.open' must be true` for an `open` value other than
   `true`.
+- `<path>: 'networks.<name>.blocked_hosts' must be a non-empty list of non-empty strings of ASCII letters, digits, '.', and '-'`
+  for a `blocked_hosts` value of another shape.
 - `<path>: 'networks.<name>.open' is not allowed when 'networks.<name>.hosts' is set`
   for a network rule with both keys.
+- `<path>: 'networks.<name>.blocked_hosts' is not allowed when 'networks.<name>.open' is not set`
+  for a network rule with `blocked_hosts` and without `open`.
 - `<path>: 'networks.<name>.hosts' must not list localhost or 127.0.0.1` for a
   `hosts` value that lists either host.
 - `<path>: 'variables' must be a table` for a `variables` value that is not a
@@ -608,9 +618,10 @@ checks the following in this order:
 1. the name
 2. the value
 3. the keys and their shapes in table order
-4. the presence of one of the three keys
+4. the presence of a key
 5. `open` with `hosts`
-6. the refusal of `localhost` and `127.0.0.1`
+6. `blocked_hosts` without `open`
+7. the refusal of `localhost` and `127.0.0.1`
 
 It reports the network rule messages after the messages of `[mounts]` and before
 the messages of `[variables]`.

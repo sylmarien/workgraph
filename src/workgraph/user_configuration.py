@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 from workgraph.harness.harness import HARNESS_NAMES, find_harness, resolve_default_home
 from workgraph.validation import (
     ASCII_NAME_SHAPE,
+    BLOCKED_HOSTS_SHAPE,
     EXCLUDE_SHAPE,
     GROUP_SHAPE,
     HOME_SHAPE,
@@ -61,6 +62,12 @@ _MOUNT_SHAPES = {
     "copy": "a boolean",
     "readonly": READ_ONLY_PATHS_SHAPE,
 }
+_NETWORK_RULE_SHAPES = {
+    "hosts": HOSTS_SHAPE,
+    "loopback_ports": LOOPBACK_PORTS_SHAPE,
+    "open": OPEN_SHAPE,
+    "blocked_hosts": BLOCKED_HOSTS_SHAPE,
+}
 _VARIABLE_ENTRY_SHAPES = {"set": NON_EMPTY_TABLE_SHAPE, "optional": "a boolean"}
 _RESERVED_VARIABLE_NAMES = (
     "HOME",
@@ -107,11 +114,15 @@ class Mount:
 
 @dataclass(frozen=True)
 class NetworkRule:
-    """A network rule of the catalog: host entries as lowercase host and port, loopback ports, and open."""
+    """A network rule of the catalog: host entries, loopback ports, open, and blocked hosts.
+
+    A host entry is a lowercase host and a port. A blocked host is a lowercase name.
+    """
 
     hosts: frozenset[tuple[str, int]]
     loopback_ports: frozenset[int] = frozenset()
     open: bool = False
+    blocked_hosts: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -303,6 +314,7 @@ def _convert_network_rule(configured_rule: dict[str, Any]) -> NetworkRule:
         frozenset(filter(None, map(parse_host_entry, configured_rule.get("hosts", [])))),
         frozenset(configured_rule.get("loopback_ports", ())),
         "open" in configured_rule,
+        frozenset(map(str.lower, configured_rule.get("blocked_hosts", []))),
     )
 
 
@@ -314,7 +326,7 @@ def _validate_network_rule(message_prefix: str, name: str, configured_rule: dict
     validate_table(
         message_prefix,
         configured_rule,
-        {"hosts": HOSTS_SHAPE, "loopback_ports": LOOPBACK_PORTS_SHAPE, "open": OPEN_SHAPE},
+        _NETWORK_RULE_SHAPES,
         f"networks.{name}.",
         error_type=UserConfigurationError,
     )
@@ -326,6 +338,11 @@ def _validate_network_rule(message_prefix: str, name: str, configured_rule: dict
         raise UserConfigurationError(
             f"{message_prefix}'networks.{name}.open' is not allowed"
             f" when 'networks.{name}.hosts' is set"
+        )
+    if "blocked_hosts" in configured_rule and "open" not in configured_rule:
+        raise UserConfigurationError(
+            f"{message_prefix}'networks.{name}.blocked_hosts' is not allowed"
+            f" when 'networks.{name}.open' is not set"
         )
     if any(
         host in ("localhost", "127.0.0.1")

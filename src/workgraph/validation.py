@@ -35,11 +35,14 @@ INCLUDE_SHAPE = (
 READ_ONLY_PATHS_SHAPE = (
     "a non-empty list of relative paths with no NUL character and no empty, '.', or '..' component"
 )
-_HOST_ENTRY_PATTERN = re.compile(r"(?P<host>[A-Za-z0-9.-]+)(?::(?P<port>[0-9]{1,5}))?")
+_HOST_PATTERN = re.compile(r"[A-Za-z0-9.-]+")
+_HOST_ENTRY_PATTERN = re.compile(rf"(?P<host>{_HOST_PATTERN.pattern})(?::(?P<port>[0-9]{{1,5}}))?")
+_HOST_CHARACTERS = "ASCII letters, digits, '.', and '-'"
 HOSTS_SHAPE = (
     "a non-empty list of host or host:port strings,"
-    " with host of ASCII letters, digits, '.', and '-', and port from 1 to 65535"
+    f" with host of {_HOST_CHARACTERS}, and port from 1 to 65535"
 )
+BLOCKED_HOSTS_SHAPE = f"a non-empty list of non-empty strings of {_HOST_CHARACTERS}"
 LOOPBACK_PORTS_SHAPE = "a non-empty list of integers from 1 to 65535"
 OPEN_SHAPE = "true"
 _VARIABLE_NAME_PATTERN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -188,6 +191,10 @@ def _is_hosts_list(value: object) -> bool:
     return isinstance(value, list) and len(value) > 0 and all(map(parse_host_entry, value))
 
 
+def _is_blocked_host_list(value: object) -> bool:
+    return _is_non_empty_string_list(value) and all(map(_HOST_PATTERN.fullmatch, value))
+
+
 def _is_positive_integer(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value >= 1
 
@@ -217,6 +224,7 @@ _SHAPE_CHECKS: dict[str, Callable[[object], bool]] = {
     ACCESS_SHAPE: _is_access_list,
     GROUP_SHAPE: _is_group_list,
     HOSTS_SHAPE: _is_hosts_list,
+    BLOCKED_HOSTS_SHAPE: _is_blocked_host_list,
     LOOPBACK_PORTS_SHAPE: _is_loopback_port_list,
     OPEN_SHAPE: lambda value: value is True,
     VARIABLE_NAME_SHAPE: is_variable_name,

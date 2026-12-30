@@ -217,6 +217,9 @@ The git directory of the run working tree. It equals the run git directory in a 
 A catalog entry that gives a node network destinations: hosts through workgraph's proxy, host loopback ports, or the open network.
 _Avoid_: Allowlist, firewall rule
 
+**Blocked host**:
+A host that a network rule with `open` lists in `blocked_hosts`. A node run cannot connect to it by its name.
+
 **Pinned address**:
 The IPv4 address that workgraph resolves at the spawn for a host of a node run with hosts. The container finds it in `/etc/hosts`.
 

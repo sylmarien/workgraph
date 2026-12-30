@@ -808,6 +808,7 @@ def merge_network_rules(user_configuration: UserConfiguration, access: list[str]
         frozenset(host for network_rule in network_rules for host in network_rule.hosts),
         frozenset(port for network_rule in network_rules for port in network_rule.loopback_ports),
         any(network_rule.open for network_rule in network_rules),
+        frozenset(host for network_rule in network_rules for host in network_rule.blocked_hosts),
     )
 
 
@@ -1126,6 +1127,8 @@ def build_podman_argv(
     hooks_directory is None.
     It passes --add-host <host>:<address> for each host of pinned_addresses, in ascending host
     order, after --http-proxy=false.
+    It then passes --add-host <host>:0.0.0.0 and --add-host <host>::: for each blocked host of
+    network_rule, in ascending host order.
     An interactive container passes the stdin of the podman process to command_argv.
     The proxy port and the loopback ports of network_rule forward the loopback ports of the
     container to the same ports of the host.
@@ -1170,6 +1173,14 @@ def build_podman_argv(
         *_list_option_arguments(
             "--add-host",
             (f"{host}:{address}" for host, address in sorted(pinned_addresses.items())),
+        ),
+        *_list_option_arguments(
+            "--add-host",
+            (
+                f"{host}:{unspecified_address}"
+                for host in sorted(network_rule.blocked_hosts)
+                for unspecified_address in ("0.0.0.0", "::")
+            ),
         ),
         "--workdir",
         target_directory,
