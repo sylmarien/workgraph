@@ -1,12 +1,14 @@
 """The functional scenarios of the CLI boundary.
 
 Each test runs one scenario of #554, #608, #713, #744, #745, #746, #748, #755, #767, #773, #774,
-#775, #776, #777, #778, or #794 through the `workgraph` executable, one subprocess per CLI call.
+#775, #776, #777, #778, #794, or #796 through the `workgraph` executable, one subprocess per CLI
+call.
 """
 
 import os
 import re
 import shlex
+import shutil
 import signal
 import subprocess
 import time
@@ -39,6 +41,7 @@ from tests.util.podman import (
     list_run_containers,
     set_up_agent_container_mounts,
 )
+from tests.util.prepare_commands import build_log_command, install_prepare_command
 from tests.util.processes import (
     build_journal_wait,
     mask_durations,
@@ -46,9 +49,11 @@ from tests.util.processes import (
     run_workgraph,
     sort_fan_out_lines,
     start_workgraph,
+    wait_until_process_group_ends,
 )
 from tests.util.run_records import (
     find_run_record,
+    list_run_records,
     list_start_handoffs_after_the_resume,
     read_directory_bytes,
     read_project_journal,
@@ -3913,3 +3918,267 @@ failure: {check_line}; {test_review_line}
             "END · spent Ns · $28.00",
         ],
     )
+
+
+def test_a_run_and_a_resume_in_podman_mount_what_the_prepare_command_prepares(
+    project: Path, home: Path, tmp_path: Path, remove_project_containers: None
+) -> None:
+    """#796: A run and a resume in podman read the mount that the prepare command prepares."""
+    write_workflow(project, "gated_mount")
+    prepared_directory = tmp_path / "prepared"
+    prepared_configuration = write_user_configuration(
+        tmp_path / "prepared-level",
+        "podman",
+        {
+            "mounts": {
+                "prepared": {
+                    "source": str(prepared_directory),
+                    "mode": "ro",
+                    "destination": "/srv/prepared",
+                }
+            }
+        },
+    )
+    target_configuration = project / ".workgraph" / "config.toml"
+
+    def install_prepare_command_that_writes(value: str) -> None:
+        install_prepare_command(
+            home,
+            f"mkdir -p {shlex.quote(str(prepared_directory))}\n"
+            f"echo {value} > {shlex.quote(str(prepared_directory / 'value'))}\n"
+            f"cp {shlex.quote(str(prepared_configuration))} "
+            f"{shlex.quote(str(target_configuration))}",
+            overrides={"sandboxing": "podman"},
+        )
+
+    install_prepare_command_that_writes("first")
+    assert_cli_call(
+        run_workgraph(project, "run", "gated_mount", "issue #9"),
+        4,
+        """\
+probe: pass
+approve: parked
+parked at approve: Ship it? · spent Ns
+decisions: accept, reject (--feedback)
+No review material.
+""",
+    )
+    assert (find_run_record(project) / "probe#1.stdout").read_text() == "first\n"
+    target_configuration.unlink()
+    shutil.rmtree(prepared_directory)
+    install_prepare_command_that_writes("second")
+    assert_cli_call(
+        run_workgraph(project, "resume", "--decision", "accept"),
+        0,
+        """\
+approve: accept
+probe-again: pass
+END · spent Ns
+""",
+    )
+    assert (find_run_record(project) / "probe-again#1.stdout").read_text() == "second\n"
+
+
+def test_a_resume_after_a_failing_prepare_command_ends_the_parked_run_once_the_command_is_fixed(
+    project: Path, home: Path
+) -> None:
+    """#796: A failing prepare command keeps the parked run, and a resume ends the run once the command exits 0."""
+    write_workflow(project, "gated")
+    install_prepare_command(home, "exit 0")
+
+    assert_cli_call(
+        run_workgraph(project, "run", "gated", "issue #9"),
+        4,
+        """\
+check: pass
+approve: parked
+parked at approve: Ship it? · spent Ns
+decisions: accept, reject (--feedback)
+No review material.
+""",
+    )
+    script = install_prepare_command(home, "exit 3")
+    entries_before = read_run_state_and_run_records_bytes(project)
+    assert_cli_call(
+        run_workgraph(project, "resume", "--decision", "accept"),
+        1,
+        "",
+        f"the prepare command {script} exited with code 3\n",
+    )
+    assert read_run_state_and_run_records_bytes(project) == entries_before
+    install_prepare_command(home, "exit 0")
+    assert_cli_call(
+        run_workgraph(project, "resume", "--decision", "accept"),
+        0,
+        """\
+approve: accept
+END · spent Ns
+""",
+    )
+
+
+def test_a_sigterm_during_the_prepare_command_leaves_no_run_record_and_the_next_run_ends(
+    project: Path, home: Path, pid_files_to_kill: list[Path]
+) -> None:
+    """#796: SIGTERM during the prepare command ends its processes, and the next run ends."""
+    write_workflow(project, "minimal")
+    install_prepare_command(
+        home,
+        "[ -f prepare.pid ] && exit 0\n"
+        "sleep 300 &\n"
+        "echo $$ > prepare.part\n"
+        "mv prepare.part prepare.pid\n"
+        "wait",
+    )
+    prepare_pid_file = project / "prepare.pid"
+    pid_files_to_kill.append(prepare_pid_file)
+
+    started_run = start_workgraph(project, "run", "minimal", "issue #9")
+    poll_until(prepare_pid_file.exists)
+    assert_cli_call(
+        run_workgraph(project, "run", "minimal", "issue #9"),
+        1,
+        "",
+        "a run is already in progress in .\n",
+    )
+    started_run.send_signal(signal.SIGTERM)
+    assert_cli_call(finish_started_call(started_run, ""), 130, "")
+    wait_until_process_group_ends(int(prepare_pid_file.read_text()))
+    assert list_run_records() == []
+    assert_cli_call(
+        run_workgraph(project, "run", "minimal", "issue #9"),
+        0,
+        """\
+check: pass
+END · spent Ns
+""",
+    )
+    assert len(list_run_records()) == 1
+
+
+def test_a_take_over_of_a_stopped_run_runs_the_prepare_command_and_the_views_do_not(
+    project: Path, home: Path, tmp_path: Path, fake_claude: None
+) -> None:
+    """#796: A take-over runs the prepare command, and the other commands of a stopped run do not."""
+    write_workflow(project, "rework")
+    queue_responses(project, build_outcome_response("done", cost=0.5, session="plan-1") + "\tEXIT1")
+    assert_cli_call(
+        run_workgraph(project, "run", "rework", "issue #9"),
+        2,
+        """\
+plan: failure
+failure at plan · spent Ns · $0.50
+""",
+        "node 'plan': agent exited with code 1\n",
+    )
+    log_file = tmp_path / "prepare.log"
+    prepared_configuration = write_user_configuration(
+        tmp_path / "prepared-level", "every_key", {"harnesses.claude": ["claude", "--prepared"]}
+    )
+    install_prepare_command(
+        home,
+        f"{build_log_command(log_file)}\n"
+        f"cp {shlex.quote(str(prepared_configuration))} "
+        f"{shlex.quote(str(project / '.workgraph' / 'config.toml'))}",
+    )
+    agents_path = project / ".workgraph" / "run-state" / "plan.take-over.claude"
+
+    assert_cli_call(
+        run_workgraph(project, "status"),
+        0,
+        """\
+failure at plan · spent Ns · $0.50
+node 'plan': agent exited with code 1
+spent time: N s
+""",
+    )
+    assert_cli_call(
+        run_workgraph(project, "show-journal"),
+        0,
+        """\
+<time>  run: rework "issue #9"
+<time>  plan#1: started
+<time>  plan#1: failure: node 'plan': agent exited with code 1  Ns
+<time>  failure at plan · spent Ns · $0.50
+""",
+    )
+    assert_cli_call(
+        run_workgraph(project, "show-node", "plan"),
+        0,
+        """\
+plan#1
+started  <time>
+ended    <time>  Ns
+cost     $0.50  spent $0.50
+session  plan-1
+
+── input ──
+issue #9
+
+── stdout ──
+(none)
+
+── stderr ──
+(empty)
+
+── permission denials ──
+(none)
+
+── outcome ──
+failure: node 'plan': agent exited with code 1
+
+── handoff ──
+(none)
+
+""",
+    )
+    assert_cli_call(
+        run_workgraph(project, "viz", "rework"),
+        0,
+        """\
+╭────────────────────┬──╮
+(        plan rework )◄─╯
+╰──────────┬─────────╯
+           │
+           │
+           │
+       done│
+           ▼
+┌────────────────────┐
+│        END         │
+└────────────────────┘
+""",
+    )
+    assert_cli_call(
+        run_workgraph(project, "list-workflows"),
+        0,
+        f"rework  target  {project}/.workgraph/workflows/rework.toml\n",
+    )
+    assert_cli_call(
+        run_workgraph(project, "remove-run-records", "--older-than", "1d", "--dry-run"), 0, ""
+    )
+    assert_cli_call(
+        run_workgraph(project, "resume", "--interactive", "--print-command"),
+        0,
+        f'cd {project} && claude --agents "$(cat {agents_path})" --agent planner'
+        " --model opus --effort high --resume plan-1\n",
+    )
+    assert_cli_call(
+        run_workgraph(project, "run", "absent", "x"),
+        1,
+        "",
+        "workflow 'absent' not found in a .workgraph/workflows directory of the target directory,"
+        " the invocation directory, or the home directory\n",
+    )
+    assert not log_file.exists()
+
+    queue_responses(project, "")
+    assert_cli_call(
+        run_workgraph(project, "resume", "--interactive"),
+        0,
+        f'cd {project} && claude --prepared --agents "$(cat {agents_path})" --agent planner'
+        " --model opus --effort high --resume plan-1\n"
+        "failure at plan · spent Ns · $0.50\n",
+    )
+    assert read_spawn_argv(project)[1][0] == "--prepared"
+    assert log_file.read_text().splitlines() == [str(project), str(project)]

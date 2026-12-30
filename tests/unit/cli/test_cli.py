@@ -38,6 +38,7 @@ from tests.util.journal_events import (
 )
 from tests.util.paths import LOCK_FILE, RUN_STATE_DIR, STATE_FILE
 from tests.util.podman import install_failing_podman
+from tests.util.prepare_commands import install_prepare_command
 from tests.util.processes import (
     mask_durations,
     read_masked_output,
@@ -1826,7 +1827,46 @@ def test_run_with_an_invalid_configuration_file_exits_with_an_error(
     assert captured.out == ""
     assert captured.err == f"{configuration_path}: unknown key 'editor'\n"
     assert not RUN_STATE_DIR.exists()
-    assert not LOCK_FILE.exists()
+    assert LOCK_FILE.exists()
+    assert list_run_records() == []
+
+
+def test_run_with_a_failing_prepare_command_exits_with_an_error(
+    home: Path, minimal_project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    script = install_prepare_command(home, "exit 3")
+    assert main(["run", "minimal", "input"]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == f"the prepare command {script} exited with code 3\n"
+    assert list_run_records() == []
+
+
+@pytest.mark.parametrize("signal_name", ["INT", "TERM", "HUP"])
+def test_a_signal_during_the_prepare_command_ends_its_processes_and_releases_the_lock(
+    home: Path,
+    minimal_project: Path,
+    capsys: pytest.CaptureFixture[str],
+    pid_files_to_kill: list[Path],
+    signal_name: str,
+) -> None:
+    install_prepare_command(
+        home,
+        "setsid sh -c 'echo $$ > child.part; mv child.part child.pid; exec sleep 60' &\n"
+        "while [ ! -f child.pid ]; do sleep 0.01; done\n"
+        f"echo $$ > prepare.pid\nkill -{signal_name} $PPID\nwait",
+    )
+    pid_files = [minimal_project / "prepare.pid", minimal_project / "child.pid"]
+    pid_files_to_kill.extend(pid_files)
+    signal.signal(signal.SIGHUP, signal.SIG_DFL)
+
+    exit_code = main(["run", "minimal", "input"])
+
+    assert exit_code == 130
+    assert capsys.readouterr() == ("", "")
+    for pid_file in pid_files:
+        wait_until_process_group_ends(int(pid_file.read_text()))
+    assert not is_run_lock_held(minimal_project)
     assert list_run_records() == []
 
 

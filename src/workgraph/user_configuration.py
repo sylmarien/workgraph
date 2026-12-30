@@ -1,5 +1,6 @@
 """The configuration files of the target, invocation, and home levels: the settings of a run."""
 
+import contextlib
 import os
 import tomllib
 from collections import ChainMap
@@ -41,6 +42,7 @@ if TYPE_CHECKING:
 
 _CATALOG_TABLE_NAMES = ("mounts", "networks", "variables", "containers", "groups")
 _TOP_LEVEL_KEYS = (
+    "prepare",
     "harnesses",
     "sandboxing",
     "podman",
@@ -486,20 +488,57 @@ def _check_group_cycle(configuration_paths: list[Path], merged_groups: _MergedTa
         )
 
 
-def _read_configuration_file(path: Path) -> dict[str, Any]:
-    """Return the table of a configuration file, or {} when it is missing.
+def _list_configuration_paths(target_directory: Path) -> list[Path]:
+    """Return the configuration file of each level, strongest first."""
+    return [
+        level_directory / "config.toml" for _label, level_directory in list_levels(target_directory)
+    ]
 
-    Raises UserConfigurationError on the first error of the file.
+
+def _expand_executable(configured_command: str | list[str]) -> list[str]:
+    """Return the command as a list with a leading ~ of the executable expanded.
+
+    The executable stays unexpanded when its user name holds a NUL character.
+    """
+    executable, *leading_arguments = (
+        [configured_command] if isinstance(configured_command, str) else configured_command
+    )
+    with contextlib.suppress(ValueError):
+        executable = os.path.expanduser(executable)
+    return [executable, *leading_arguments]
+
+
+def _check_prepare_level(path: Path, configuration: dict[str, Any]) -> None:
+    """Raise UserConfigurationError when a file other than the home one sets prepare."""
+    home_level_directory = Path.home() / ".workgraph"
+    if "prepare" in configuration and path.parent.resolve() != home_level_directory.resolve():
+        raise UserConfigurationError(
+            f"{path}: 'prepare' is allowed only in ~/.workgraph/config.toml"
+        )
+
+
+def _parse_configuration_file(path: Path) -> dict[str, Any]:
+    """Return the table of a TOML file, or {} when it is missing.
+
+    Raises UserConfigurationError when it cannot read or parse the file.
     """
     try:
         with path.open("rb") as file:
-            configuration = tomllib.load(file)
+            return tomllib.load(file)
     except FileNotFoundError:
         return {}
     except OSError as error:
         raise UserConfigurationError(f"{path}: {error.strerror}") from error
     except (tomllib.TOMLDecodeError, UnicodeDecodeError) as error:
         raise UserConfigurationError(f"{path}: invalid TOML: {error}") from error
+
+
+def _read_configuration_file(path: Path) -> dict[str, Any]:
+    """Return the table of a configuration file, or {} when it is missing.
+
+    Raises UserConfigurationError on the first error of the file.
+    """
+    configuration = _parse_configuration_file(path)
     message_prefix = f"{path}: "
     validate_table(
         message_prefix,
@@ -507,11 +546,13 @@ def _read_configuration_file(path: Path) -> dict[str, Any]:
         dict.fromkeys(_TOP_LEVEL_KEYS, "any value"),
         error_type=UserConfigurationError,
     )
+    _check_prepare_level(path, configuration)
     validate_table(
         message_prefix,
         configuration,
         {
             **dict.fromkeys(_TOP_LEVEL_KEYS, "a table"),
+            "prepare": STRING_OR_STRING_LIST_SHAPE,
             "sandboxing": SANDBOXING_SHAPE,
             "run_records_directory": MOUNT_PATH_SHAPE,
         },
@@ -564,15 +605,34 @@ def _convert_entries[Converted](
     return {name: convert_entry(entry) for name, (_level_index, entry) in merged_table.items()}
 
 
+def read_prepare_command(target_directory: Path) -> list[str] | None:
+    """Return the prepare command of the home configuration file, or None without the key.
+
+    Raises UserConfigurationError on the first file that it cannot read or parse, that may not set
+    prepare, or whose prepare has another shape, strongest level first.
+    """
+    prepare_command = None
+    for path in _list_configuration_paths(target_directory):
+        configuration = _parse_configuration_file(path)
+        _check_prepare_level(path, configuration)
+        if "prepare" in configuration:
+            validate_table(
+                f"{path}: ",
+                {"prepare": configuration["prepare"]},
+                {"prepare": STRING_OR_STRING_LIST_SHAPE},
+                error_type=UserConfigurationError,
+            )
+            prepare_command = _expand_executable(configuration["prepare"])
+    return prepare_command
+
+
 def load_user_configuration(target_directory: Path) -> UserConfiguration:
     """Read config.toml of the target, invocation, and home levels and return the merged configuration.
 
     A missing file sets no key. Raises UserConfigurationError on the first error of the files,
     strongest level first, or else on the first error of the merged result.
     """
-    configuration_paths = [
-        level_directory / "config.toml" for _label, level_directory in list_levels(target_directory)
-    ]
+    configuration_paths = _list_configuration_paths(target_directory)
     configurations = [_read_configuration_file(path) for path in configuration_paths]
     merged_tables = {
         table_name: _merge_tables(configurations, table_name) for table_name in _CATALOG_TABLE_NAMES
@@ -593,13 +653,9 @@ def load_user_configuration(target_directory: Path) -> UserConfiguration:
             f"{sandboxing_path}: 'podman.image' is required when 'sandboxing' is \"podman\""
         )
     configured_commands = _merge_keys(configurations, "harnesses")
-    harness_commands = {}
-    for name in HARNESS_NAMES:
-        configured_command = configured_commands.get(name, name)
-        executable, *leading_arguments = (
-            [configured_command] if isinstance(configured_command, str) else configured_command
-        )
-        harness_commands[name] = [os.path.expanduser(executable), *leading_arguments]
+    harness_commands = {
+        name: _expand_executable(configured_commands.get(name, name)) for name in HARNESS_NAMES
+    }
     return UserConfiguration(
         harness_commands=harness_commands,
         sandboxing=sandboxing,

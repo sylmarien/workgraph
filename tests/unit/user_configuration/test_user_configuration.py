@@ -17,6 +17,7 @@ from workgraph.user_configuration import (
     UserConfigurationError,
     VariableEntry,
     load_user_configuration,
+    read_prepare_command,
 )
 
 
@@ -584,8 +585,9 @@ def test_load_user_configuration_expands_the_tilde_of_the_run_records_directory(
     [
         ("~/bin/pi", ["{home}/bin/pi"]),
         (["~/bin/pi", "~/unexpanded"], ["{home}/bin/pi", "~/unexpanded"]),
+        ("~a\0", ["~a\0"]),
     ],
-    ids=["string", "list"],
+    ids=["string", "list", "nul-character-in-the-user-name"],
 )
 def test_load_user_configuration_expands_a_leading_tilde_only_in_the_executable(
     home: Path, project: Path, configured_command: str | list[str], expected_command: list[str]
@@ -692,6 +694,10 @@ CaseConfiguration = tuple[str, dict[str, object]] | str | bytes
 # The pytest id of each case maps to the configuration and the message after `<path>: `.
 INVALID_CONFIGURATION_CASES: dict[str, tuple[CaseConfiguration, str]] = {
     "unknown-top-level-key": (("unknown_top_level_key", {}), "unknown key 'editor'"),
+    "prepare-integer": (
+        ("prepare", {"prepare": 1}),
+        "'prepare' must be a non-empty string or a non-empty list of non-empty strings",
+    ),
     "unknown-harness": (
         ("every_key", {"harnesses": {"gemini": "x"}}),
         "unknown key 'harnesses.gemini'",
@@ -1581,3 +1587,214 @@ def test_load_user_configuration_names_the_configuration_file_of_the_level_that_
     }
 
     assert_load_refused(target_directory, configuration_paths[named_level], message)
+
+
+@pytest.mark.parametrize(
+    "configuration_names",
+    [{}, {"home": "every_key", "target": "target_level"}],
+    ids=["no-file", "files-with-other-keys"],
+)
+def test_read_prepare_command_returns_none_without_the_key(
+    home: Path, project: Path, target_directory: Path, configuration_names: dict[str, str]
+) -> None:
+    level_directories = map_levels_to_base_directories(target_directory, project, home)
+    for level, configuration_name in configuration_names.items():
+        write_user_configuration(level_directories[level], configuration_name)
+
+    assert read_prepare_command(target_directory) is None
+
+
+@pytest.mark.parametrize(
+    ("configured_command", "expected_command"),
+    [
+        ("~/bin/prepare", ["{home}/bin/prepare"]),
+        (
+            ["~/bin/prepare", "--flag", "two words", "~/kept"],
+            ["{home}/bin/prepare", "--flag", "two words", "~/kept"],
+        ),
+        ("~a\0", ["~a\0"]),
+    ],
+    ids=["string", "list", "user-name-with-a-nul-character"],
+)
+def test_read_prepare_command_expands_a_leading_tilde_only_in_the_executable(
+    home: Path,
+    project: Path,
+    configured_command: str | list[str],
+    expected_command: list[str],
+) -> None:
+    write_user_configuration(home, "prepare", {"prepare": configured_command})
+
+    assert read_prepare_command(project) == [item.format(home=home) for item in expected_command]
+
+
+def test_read_prepare_command_refuses_a_value_of_another_shape(home: Path, project: Path) -> None:
+    configuration_path = write_user_configuration(home, "prepare", {"prepare": 1})
+
+    with pytest.raises(UserConfigurationError) as error:
+        read_prepare_command(project)
+
+    assert str(error.value) == (
+        f"{configuration_path}: 'prepare' must be a non-empty string"
+        " or a non-empty list of non-empty strings"
+    )
+
+
+@pytest.mark.parametrize("home_has_prepare", [True, False], ids=["home-prepare", "no-home-prepare"])
+@pytest.mark.parametrize("level", ["target", "invocation"])
+def test_read_prepare_command_refuses_the_key_in_the_file_of_another_level(
+    home: Path, project: Path, target_directory: Path, level: str, home_has_prepare: bool
+) -> None:
+    if home_has_prepare:
+        write_user_configuration(home, "prepare")
+    level_directories = map_levels_to_base_directories(target_directory, project, home)
+    configuration_path = write_user_configuration(level_directories[level], "prepare")
+
+    with pytest.raises(UserConfigurationError) as error:
+        read_prepare_command(target_directory)
+
+    assert str(error.value) == (
+        f"{configuration_path}: 'prepare' is allowed only in ~/.workgraph/config.toml"
+    )
+
+
+@pytest.mark.parametrize(
+    "target_is_home", [True, False], ids=["home-as-target", "link-to-the-home-level"]
+)
+def test_read_prepare_command_reads_the_home_level_that_is_also_the_target_level(
+    home: Path, project: Path, target_directory: Path, target_is_home: bool
+) -> None:
+    write_user_configuration(home, "prepare")
+    (target_directory / ".workgraph").symlink_to(home / ".workgraph")
+
+    prepare_command = read_prepare_command(home if target_is_home else target_directory)
+
+    assert prepare_command == [f"{home}/bin/prepare"]
+
+
+@pytest.mark.parametrize(
+    ("configuration_text", "message"),
+    [
+        (None, "Is a directory"),
+        (
+            "[harnesses",
+            "invalid TOML: Expected ']' at the end of a table declaration (at end of document)",
+        ),
+    ],
+    ids=["directory", "invalid-toml"],
+)
+def test_read_prepare_command_reports_a_file_that_it_cannot_read_or_parse(
+    project: Path, target_directory: Path, configuration_text: str | None, message: str
+) -> None:
+    configuration_path = target_directory / ".workgraph" / "config.toml"
+    if configuration_text is None:
+        configuration_path.mkdir(parents=True)
+    else:
+        write_user_configuration_text(target_directory, configuration_text)
+
+    with pytest.raises(UserConfigurationError) as error:
+        read_prepare_command(target_directory)
+
+    assert str(error.value) == f"{configuration_path}: {message}"
+
+
+def test_read_prepare_command_reports_no_other_error_of_a_configuration_file(
+    home: Path, project: Path, target_directory: Path
+) -> None:
+    write_user_configuration(home, "prepare_and_unknown_key")
+    write_user_configuration(target_directory, "unknown_top_level_key")
+
+    assert read_prepare_command(target_directory) == [f"{home}/bin/prepare"]
+
+
+def test_read_prepare_command_reports_the_error_of_the_strongest_file(
+    home: Path, project: Path, target_directory: Path
+) -> None:
+    write_user_configuration(home, "prepare", {"prepare": 1})
+    configuration_path = write_user_configuration_text(target_directory, "[harnesses")
+
+    with pytest.raises(UserConfigurationError) as error:
+        read_prepare_command(target_directory)
+
+    assert str(error.value) == (
+        f"{configuration_path}: invalid TOML: Expected ']' at the end of a table declaration"
+        " (at end of document)"
+    )
+
+
+@pytest.mark.parametrize(
+    "level_of_target_directory",
+    ["invocation", "home", "target"],
+    ids=["project-as-target", "home-as-target", "link-to-the-home-level"],
+)
+def test_load_user_configuration_loads_a_home_configuration_file_with_prepare(
+    home: Path, project: Path, target_directory: Path, level_of_target_directory: str
+) -> None:
+    write_user_configuration(home, "prepare")
+    (target_directory / ".workgraph").symlink_to(home / ".workgraph")
+    level_directories = map_levels_to_base_directories(target_directory, project, home)
+
+    assert load_user_configuration(
+        level_directories[level_of_target_directory]
+    ) == UserConfiguration(
+        harness_commands={
+            "claude": ["claude"],
+            "codex": ["codex"],
+            "pi": ["pi"],
+            "copilot": ["copilot"],
+            "amp": ["amp"],
+        },
+        sandboxing="none",
+        podman_image="docker.io/library/debian:bookworm-slim",
+        podman_selinux="confined",
+        mounts={},
+        run_records_directory=f"{home}/.workgraph/run-records",
+    )
+
+
+@pytest.mark.parametrize(
+    ("level", "configured_command"),
+    [("target", "~/bin/prepare"), ("invocation", 1)],
+    ids=["target-valid-value", "invocation-other-shape"],
+)
+def test_load_user_configuration_refuses_prepare_in_the_file_of_another_level(
+    project: Path,
+    target_directory: Path,
+    home: Path,
+    level: str,
+    configured_command: object,
+) -> None:
+    level_directories = map_levels_to_base_directories(target_directory, project, home)
+    configuration_path = write_user_configuration(
+        level_directories[level], "prepare", {"prepare": configured_command}
+    )
+
+    assert_load_refused(
+        target_directory,
+        configuration_path,
+        "'prepare' is allowed only in ~/.workgraph/config.toml",
+    )
+
+
+@pytest.mark.parametrize(
+    ("overrides", "message"),
+    [
+        ({}, "unknown key 'editor'"),
+        (
+            {"editor": None, "sandboxing": "docker"},
+            "'prepare' is allowed only in ~/.workgraph/config.toml",
+        ),
+    ],
+    ids=["unknown-key-first", "level-before-shapes"],
+)
+def test_load_user_configuration_reports_the_level_of_prepare_after_the_unknown_keys_and_before_the_shapes(
+    home: Path,
+    project: Path,
+    target_directory: Path,
+    overrides: dict[str, object],
+    message: str,
+) -> None:
+    configuration_path = write_user_configuration(
+        target_directory, "prepare_and_unknown_key", overrides
+    )
+
+    assert_load_refused(target_directory, configuration_path, message)

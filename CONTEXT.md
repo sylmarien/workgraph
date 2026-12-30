@@ -145,6 +145,9 @@ _Avoid_: Global config, user install, home installation
 The `config.toml` of a level. The target configuration file, the invocation configuration file, and the home configuration file hold the settings of a run. `run` and `resume` read, merge, and validate the configuration files before the first node run.
 _Avoid_: Global config, settings file
 
+**Prepare command**:
+The command that `prepare` of the home configuration file names, which `run` and `resume` run on the host before they read the configuration files.
+
 **Harness**:
 The runtime that executes an agent: `claude` (Claude Code), `codex` (the Codex CLI), `pi` (Pi), `copilot` (the GitHub Copilot CLI), or `amp` (the Amp CLI), selected by the `harness` setting. Claude reports the cost of a node run; Codex reports token usage, from which workgraph estimates the cost. Pi reports the cost of each model call, and workgraph sums them. Copilot reports the session cost in AI credits, and workgraph converts it to USD. Amp reports no cost in its output, so workgraph adds the Amp credits and the list-price estimate that `amp threads usage` reports for each spawn's time window.
 
