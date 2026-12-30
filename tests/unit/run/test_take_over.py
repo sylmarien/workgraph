@@ -1457,10 +1457,15 @@ HOST_LINE = "the interactive session runs on the host: the access of node 'plan'
 
 
 def write_podman_interrupted_plan(
-    project: Path, mount: Mapping[str, object], overrides: dict[str, object] | None = None
+    project: Path,
+    mount: Mapping[str, object],
+    overrides: dict[str, object] | None = None,
+    harness_name: str = "claude",
 ) -> None:
     """Write an interrupted run with sandboxing "podman" whose node reaches the mount through a group."""
-    write_interrupted_plan(project, {"defaults.access": ["agent"]})
+    write_interrupted_plan(
+        project, {"defaults.harness": harness_name, "defaults.access": ["agent"]}
+    )
     write_user_configuration(
         project,
         "podman",
@@ -1545,6 +1550,72 @@ def test_build_take_over_lines_sets_no_harness_home_for_a_resolved_source_at_the
         HOST_LINE,
         build_claude_line(project, "plan", "planner", "plan-1"),
     ]
+
+
+def build_antigravity_line(project: Path, harness_home_argument: str = "") -> str:
+    """Return the take-over line of the node plan with the harness antigravity.
+
+    The argument of the harness home follows the harness command.
+    """
+    agent_directory = project / RUN_STATE_DIR / "plan.take-over.antigravity"
+    return (
+        f"cd {project} && agy{harness_home_argument} --add-dir {agent_directory}"
+        " --model opus --effort high --conversation plan-1"
+    )
+
+
+def test_build_take_over_lines_passes_the_home_mount_source_to_agy_as_an_argument_and_sets_no_variable(
+    tmp_path: Path, project: Path
+) -> None:
+    source = tmp_path / "agy home"
+    source.mkdir()
+    mount = {"source": str(source), "destination": "~/.gemini", "mode": "rw", "home": "antigravity"}
+    write_podman_interrupted_plan(project, mount, harness_name="antigravity")
+    assert build_take_over_lines(Path()) == [
+        HOST_LINE,
+        build_antigravity_line(project, f" '--gemini_dir={source}'"),
+    ]
+
+
+def test_build_take_over_lines_passes_no_harness_home_to_agy_for_the_default_harness_home(
+    project: Path,
+) -> None:
+    mount = {"source": "~/.gemini", "mode": "rw", "home": "antigravity"}
+    write_podman_interrupted_plan(project, mount, harness_name="antigravity")
+    assert build_take_over_lines(Path()) == [HOST_LINE, build_antigravity_line(project)]
+
+
+@pytest.mark.usefixtures("podman_image_store")
+def test_run_take_over_passes_the_home_mount_source_to_agy_and_keeps_the_environment_of_workgraph(
+    tmp_path: Path, project: Path, capsys: pytest.CaptureFixture[str], fake_agy: None
+) -> None:
+    source = tmp_path / "agy-home"
+    source.mkdir()
+    mount = {"source": str(source), "destination": "~/.gemini", "mode": "rw", "home": "antigravity"}
+    write_podman_interrupted_plan(project, mount, harness_name="antigravity")
+    queue_responses(project, "RUNcat /proc/$$/environ > environ.bin")
+    assert run_take_over(Path()) is True
+    assert capsys.readouterr() == (
+        f"{HOST_LINE}\n"
+        f"{build_antigravity_line(project, f' --gemini_dir={source}')}\n"
+        "interrupted at plan · spent 0s\n",
+        "",
+    )
+    assert read_spawn_argv(project, "antigravity") == [
+        [
+            f"--gemini_dir={source}",
+            "--add-dir",
+            str(project / RUN_STATE_DIR / "plan.take-over.antigravity"),
+            "--model",
+            "opus",
+            "--effort",
+            "high",
+            "--conversation",
+            "plan-1",
+        ]
+    ]
+    environment_entries = (project / "environ.bin").read_bytes().split(b"\0")[:-1]
+    assert dict(entry.split(b"=", 1) for entry in environment_entries) == dict(os.environb)
 
 
 def test_a_take_over_refuses_a_home_mount_of_the_run_working_tree_outside_a_git_working_tree(
@@ -1669,6 +1740,22 @@ def test_run_take_over_starts_the_harness_when_the_lock_is_released_within_the_r
             id="copilot",
         ),
         pytest.param("amp", 2, str, ["threads", "continue", "plan-1"], id="amp"),
+        pytest.param(
+            "antigravity",
+            1,
+            str,
+            [
+                "--add-dir",
+                "{target}/.workgraph/run-state/plan.take-over.antigravity",
+                "--model",
+                "opus",
+                "--effort",
+                "high",
+                "--conversation",
+                "plan-1",
+            ],
+            id="antigravity",
+        ),
     ],
 )
 def test_run_take_over_passes_the_arguments_that_a_shell_passes_for_the_printed_line(
@@ -1679,6 +1766,7 @@ def test_run_take_over_passes_the_arguments_that_a_shell_passes_for_the_printed_
     fake_pi: None,
     fake_copilot: None,
     fake_amp: None,
+    fake_agy: None,
     harness_name: str,
     prompt_index: int,
     read_prompt: Callable[[str], object],

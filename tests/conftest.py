@@ -324,6 +324,14 @@ def fake_amp(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
+def fake_agy(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Put a fake agy on PATH that logs its argv and its stdin and replays queued responses."""
+    install_fake_executable(
+        project, monkeypatch, FIXTURES_DIR / "harness" / "fake_harness.sh", "agy"
+    )
+
+
+@pytest.fixture
 def report_delivery(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Put a report-delivery command on PATH that records what a command node run received."""
     install_fake_executable(

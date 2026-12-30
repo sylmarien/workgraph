@@ -137,6 +137,7 @@ class _Defaults(TypedDict, total=False):
     pi: _HarnessTable
     copilot: _HarnessTable
     amp: _HarnessTable
+    antigravity: _HarnessTable
 
 
 class _AgentSettings(_HarnessTable, total=False):

@@ -125,13 +125,14 @@ version installed from Git needs `uv tool uninstall workgraph` first.
 Requires Python 3.12+. An agent node additionally requires the CLI of its
 harness on `PATH`: `claude` for `harness = "claude"`, `codex` for
 `harness = "codex"`, `pi` for `harness = "pi"`, `copilot` for
-`harness = "copilot"`, `amp` for `harness = "amp"`. Alternatively, it
+`harness = "copilot"`, `amp` for `harness = "amp"`, `agy` for
+`harness = "antigravity"`. Alternatively, it
 requires the harness command that a
 [configuration file](docs/configuration.md) sets.
 
 workgraph requires Claude Code 2.1.280 or later, Codex CLI 0.180.0 or
-later, Pi 0.84.3 or later, GitHub Copilot CLI 1.0.114 or later, and Amp CLI
-0.0.1795478457 or later.
+later, Pi 0.84.3 or later, GitHub Copilot CLI 1.0.114 or later, Amp CLI
+0.0.1795478457 or later, and Antigravity CLI (`agy`) 1.6.6 or later.
 
 `sandboxing = "podman"` in a [configuration file](docs/configuration.md)
 additionally requires rootless podman on `PATH`. The tests ran on podman 5.7.0.

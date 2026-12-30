@@ -67,6 +67,9 @@ class _LineReader:
     def __init__(self, path: Path) -> None:
         self.file = path.open("rb")
         self.partial_line = b""
+        # The lines whose steps can gain an event, and the count of their rows that a follow printed.
+        self.held_lines: list[str] = []
+        self.held_row_count = 0
 
     def read_lines(self, include_partial: bool = False) -> list[str]:
         """Return the lines completed since the last call. Bytes that are not UTF-8 read as `�`.
@@ -78,6 +81,27 @@ class _LineReader:
             lines.append(self.partial_line)
             self.partial_line = b""
         return [line.decode(errors="replace") for line in lines]
+
+    def read_transcript_rows(
+        self, transcript_harness: Harness, include_partial: bool
+    ) -> list[Text]:
+        """Return the printable transcript rows that no earlier call returned.
+
+        With include_partial, every row is printable: the writer has exited.
+        """
+        lines = self.held_lines + self.read_lines(include_partial)
+        printable_line_count = complete_line_count = len(lines)
+        if not include_partial:
+            printable_line_count, complete_line_count = transcript_harness.count_followed_lines(
+                lines
+            )
+        rows = transcript_harness.render_transcript(lines[:printable_line_count])
+        new_rows = rows[self.held_row_count :]
+        self.held_lines = lines[complete_line_count:]
+        self.held_row_count = len(
+            transcript_harness.render_transcript(lines[complete_line_count:printable_line_count])
+        )
+        return new_rows
 
 
 class RunRecord:
@@ -308,7 +332,10 @@ def _render_new_output(
 ) -> Iterator[Line]:
     """Yield the new stdout lines rendered, then the new stderr lines as one StderrLine."""
     stdout_reader, stderr_reader = output_readers
-    yield from _render_output_lines(stdout_reader.read_lines(include_partial), transcript_harness)
+    if transcript_harness is not None:
+        yield from stdout_reader.read_transcript_rows(transcript_harness, include_partial)
+    else:
+        yield from _render_output_lines(stdout_reader.read_lines(include_partial), None)
     stderr_lines = stderr_reader.read_lines(include_partial)
     if stderr_lines:
         yield StderrLine("\n".join(stderr_lines) + "\n")
@@ -562,13 +589,14 @@ class _JournalRenderer:
         """
         stdout_reader, stderr_reader = output_readers
         origin = format_display_name(self.record.start_events[node_run_name])
-        stdout_lines = stdout_reader.read_lines(include_partial)
         transcript_harness = self.record.find_transcript_harness(node_run_name, self.raw)
         if transcript_harness is not None:
-            for transcript_row in transcript_harness.render_transcript(stdout_lines):
+            for transcript_row in stdout_reader.read_transcript_rows(
+                transcript_harness, include_partial
+            ):
                 yield _render_origin(origin).append_text(transcript_row)
         else:
-            for stdout_line in stdout_lines:
+            for stdout_line in stdout_reader.read_lines(include_partial):
                 yield _render_origin(origin).append(stdout_line)
         for stderr_line in stderr_reader.read_lines(include_partial):
             yield _render_origin(f"{origin} stderr").append(stderr_line)

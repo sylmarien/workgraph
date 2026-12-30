@@ -185,9 +185,20 @@ def test_split_lines_returns_one_row_per_line(text: str | None, expected_rows: l
         ({"file_path": "a.py", "command": "ls"}, "ls"),
         ({"pattern": "def", "url": "https://example.com"}, "def"),
         ({"url": 5}, "5"),
+        ({"Path": "a.py", "CommandLine": "ls"}, "ls"),
+        ({"Path": "a.py"}, "a.py"),
+        ({"CommandLine": "ls", "url": "https://example.com"}, "https://example.com"),
         ({"path": "a.py"}, '{"path": "a.py"}'),
     ],
-    ids=["command first", "pattern before url", "non-string value", "no well-known key"],
+    ids=[
+        "command first",
+        "pattern before url",
+        "non-string value",
+        "CommandLine before Path",
+        "Path",
+        "url before CommandLine",
+        "no well-known key",
+    ],
 )
 def test_summarize_tool_input_returns_the_first_well_known_value_else_the_json(
     tool_input: dict[str, Any], expected_summary: str
@@ -252,6 +263,7 @@ def test_render_assistant_rows_returns_the_rendered_text_and_the_tool_calls_that
         ("pi", "PI_CODING_AGENT_DIR", "~/.pi/agent"),
         ("copilot", "COPILOT_HOME", "~/.copilot"),
         ("amp", None, "~/.local/share/amp"),
+        ("antigravity", None, "~/.gemini"),
     ],
 )
 def test_find_harness_returns_the_module_that_the_harness_name_selects(
@@ -269,6 +281,7 @@ def test_find_harness_returns_the_module_that_the_harness_name_selects(
         ("pi", ".pi/agent"),
         ("copilot", ".copilot"),
         ("amp", ".local/share/amp"),
+        ("antigravity", ".gemini"),
     ],
 )
 def test_the_default_home_of_a_harness_resolves_under_the_home_directory(

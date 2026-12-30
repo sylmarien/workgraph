@@ -1174,10 +1174,13 @@ def _find_take_over(
     node_definition = workflow["nodes"][node_name]
     settings = resolve_agent_settings(node_definition, workflow["defaults"])
     harness_name = settings["harness"]
+    harness = find_harness(harness_name)
     preceding_lines: list[str] = []
-    home_variable = None
+    harness_home = home_variable = None
     if user_configuration.sandboxing == "podman":
-        home_variable = _read_take_over_home_variable(run_context, node_name, harness_name)
+        harness_home = _read_take_over_harness_home(run_context, node_name, harness_name)
+        if harness_home is not None:
+            home_variable = harness.build_interactive_home_variable(harness_home)
         preceding_lines.append(
             f"the interactive session runs on the host: the access of node '{node_name}'"
             " does not apply"
@@ -1192,13 +1195,14 @@ def _find_take_over(
         agent_prompt_path=(
             Path(target_directory) / _RUN_STATE_DIR / f"{node_name}.take-over.{harness_name}"
         ),
+        harness_home=harness_home,
     )
     return _TakeOver(
         preceding_lines,
         target_directory,
         home_variable,
         user_configuration.harness_commands[harness_name],
-        find_harness(harness_name),
+        harness,
         invocation,
     )
 
@@ -1400,10 +1404,10 @@ def _find_node_to_resume(
     return node_name
 
 
-def _read_take_over_home_variable(
+def _read_take_over_harness_home(
     run_context: _RunContext, node_name: str, harness_name: str
-) -> tuple[str, str] | None:
-    """Return the variable that names the harness home of the node; None for the default harness home.
+) -> Path | None:
+    """Return the harness home of the node; None for the default harness home.
 
     It raises SandboxingError for an access without a home mount of the harness, and for a home
     mount source that does not resolve in the target directory.
@@ -1426,11 +1430,10 @@ def _read_take_over_home_variable(
             f"{run_context.state['workflow']}: node '{node_name}':"
             f" harness {harness_name} has no home mount"
         )
-    harness = find_harness(harness_name)
     home = os.path.normpath(resolved_source)
-    if home == resolve_default_home(harness):
+    if home == resolve_default_home(find_harness(harness_name)):
         return None
-    return harness.build_interactive_home_variable(Path(home))
+    return Path(home)
 
 
 def _build_shell_line(
@@ -3939,10 +3942,11 @@ def _add_cost_and_session_to_failure(
 def _read_harness_written_paths(invocation: AgentInvocation, harness_name: str) -> list[str]:
     """Return the paths that the harness wrote for the spawn, which the container mounts."""
     written_paths = {
-        "codex": invocation.outcome_schema_path,
-        "copilot": invocation.agent_directory,
+        "codex": [invocation.outcome_schema_path],
+        "copilot": [invocation.agent_directory],
+        "antigravity": [invocation.outcome_schema_path, invocation.agent_directory],
     }
-    return [str(written_paths[harness_name])] if harness_name in written_paths else []
+    return [str(path) for path in written_paths.get(harness_name, [])]
 
 
 def _remove_agent_directory(agent_directory: Path) -> None:

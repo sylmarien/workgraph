@@ -232,8 +232,8 @@ SHAPE_ROWS: list[ShapeRow] = [
     ShapeRow(
         "home",
         HOME_SHAPE,
-        '"claude", "codex", "pi", "copilot", or "amp"',
-        ["claude", "codex", "pi", "copilot", "amp"],
+        '"claude", "codex", "pi", "copilot", "amp", or "antigravity"',
+        ["claude", "codex", "pi", "copilot", "amp", "antigravity"],
         ["gemini", 3],
     ),
     ShapeRow(

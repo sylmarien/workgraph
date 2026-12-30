@@ -23,6 +23,10 @@ effort = "high"
 model = "opus"
 effort = "high"
 
+[defaults.antigravity]
+model = "opus"
+effort = "high"
+
 [nodes.plan]
 agent = "planner"
 outcomes = ["done"]
@@ -60,4 +64,12 @@ harness = "amp"
 outcomes = ["done"]
 
 [nodes.ship.transitions]
+done = "publish"
+
+[nodes.publish]
+agent = "publisher"
+harness = "antigravity"
+outcomes = ["done"]
+
+[nodes.publish.transitions]
 done = "END"

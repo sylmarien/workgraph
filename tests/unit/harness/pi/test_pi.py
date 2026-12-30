@@ -452,3 +452,11 @@ def test_workgraph_renders_the_rows_of_a_pi_stream_one_line_at_a_time() -> None:
         for row in read_row_texts_and_styles(pi.render_transcript([line]))
     ]
     assert rows == PLAN_ROWS
+
+
+def test_workgraph_renders_every_new_pi_line_in_a_followed_view() -> None:
+    stdout_lines = [
+        build_pi_message_end("Reading run.py."),
+        build_pi_tool_event("bash", command="ls"),
+    ]
+    assert pi.count_followed_lines(stdout_lines) == (2, 2)

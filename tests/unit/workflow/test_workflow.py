@@ -90,7 +90,7 @@ def test_valid_workflow_renders_expected_mermaid(project: Path) -> None:
     assert render_mermaid(load_workflow("valid", Path())) == VALID_MERMAID
 
 
-@pytest.mark.parametrize("harness_name", ["claude", "codex", "pi", "copilot", "amp"])
+@pytest.mark.parametrize("harness_name", ["claude", "codex", "pi", "copilot", "amp", "antigravity"])
 def test_every_accepted_harness_loads(project: Path, harness_name: str) -> None:
     write_workflow(project, "valid", {"defaults.harness": harness_name})
     assert load_workflow("valid", Path())["defaults"]["harness"] == harness_name
@@ -132,6 +132,12 @@ def test_a_workflow_loads_with_a_harness_table_for_each_harness(project: Path) -
             "arguments": ["--no-ide"],
             "resume_arguments": ["--no-ide", "--mcp-config", "{}"],
         },
+        "antigravity": {
+            "model": "gemini-4-neon",
+            "effort": "high",
+            "arguments": ["--dangerously-skip-permissions"],
+            "resume_arguments": ["--dangerously-skip-permissions", "--sandbox"],
+        },
     }
     assert workflow["nodes"]["build"]["arguments"] == ["", '{"b": 2}']
     assert workflow["nodes"]["build"]["resume_arguments"] == []
@@ -144,7 +150,14 @@ def test_a_node_selects_a_harness_over_the_default(project: Path) -> None:
     assert {
         node_name: node_definition.get("harness")
         for node_name, node_definition in workflow["nodes"].items()
-    } == {"plan": None, "build": "codex", "review": "pi", "document": "copilot", "ship": "amp"}
+    } == {
+        "plan": None,
+        "build": "codex",
+        "review": "pi",
+        "document": "copilot",
+        "ship": "amp",
+        "publish": "antigravity",
+    }
 
 
 FAN_MERMAID = """\
@@ -869,7 +882,7 @@ AGENTS_WORKFLOW_TABLES: dict[str, tuple[str, dict[str, Any]]] = {
             f"defaults.{harness_name}",
             {"model": "opus", "effort": "high"},
         )
-        for harness_name in ("claude", "codex", "pi", "copilot", "amp")
+        for harness_name in ("claude", "codex", "pi", "copilot", "amp", "antigravity")
     },
     "node 'plan'": (
         "nodes.plan",
@@ -2478,14 +2491,14 @@ INVALID_WORKFLOWS = [
         "agents",
         {"defaults.harness": "bogus"},
         "node 'plan': harness 'bogus' is not supported; accepted: "
-        "'claude', 'codex', 'pi', 'copilot', 'amp'",
+        "'claude', 'codex', 'pi', 'copilot', 'amp', 'antigravity'",
         id="unsupported-harness",
     ),
     pytest.param(
         "agents",
         {"defaults.harness": "access"},
         "node 'plan': harness 'access' is not supported; accepted: "
-        "'claude', 'codex', 'pi', 'copilot', 'amp'",
+        "'claude', 'codex', 'pi', 'copilot', 'amp', 'antigravity'",
         id="harness-named-like-a-defaults-key",
     ),
     pytest.param(

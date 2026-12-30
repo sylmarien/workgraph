@@ -15,9 +15,12 @@ from tests.util.harness_output import (
     WINDOW_END,
     WINDOW_START,
     build_agent_invocation,
+    build_assistant_event,
     build_claude_session_event,
     build_interactive_invocation,
     build_permission_denials_event,
+    build_text_block,
+    build_tool_use_block,
     find_flag_value,
     read_row_texts_and_styles,
     read_transcript,
@@ -673,3 +676,11 @@ def test_workgraph_lists_every_permission_denial_of_one_claude_result_event_in_l
         "Bash: git push",
         "Read: secret.txt",
     ]
+
+
+def test_workgraph_renders_every_new_claude_line_in_a_followed_view() -> None:
+    stdout_lines = [
+        build_assistant_event(build_text_block("Reading run.py.")),
+        build_assistant_event(build_tool_use_block("Read", file_path="run.py")),
+    ]
+    assert claude.count_followed_lines(stdout_lines) == (2, 2)

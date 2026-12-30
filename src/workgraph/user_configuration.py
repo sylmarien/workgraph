@@ -51,6 +51,8 @@ _TOP_LEVEL_KEYS = (
     *_CATALOG_TABLE_NAMES,
 )
 _DEFAULT_RUN_RECORDS_DIRECTORY = "~/.workgraph/run-records"
+# The default harness command of a harness whose executable does not have the harness name.
+_DEFAULT_HARNESS_COMMANDS: dict[str, str] = {"antigravity": "agy"}
 _MergedTable = dict[str, tuple[int, Any]]
 _PODMAN_SHAPES = {"image": "a non-empty string", "selinux": SELINUX_SHAPE}
 _MOUNT_SHAPES = {
@@ -671,7 +673,10 @@ def load_user_configuration(target_directory: Path) -> UserConfiguration:
         )
     configured_commands = _merge_keys(configurations, "harnesses")
     harness_commands = {
-        name: _expand_executable(configured_commands.get(name, name)) for name in HARNESS_NAMES
+        name: _expand_executable(
+            configured_commands.get(name, _DEFAULT_HARNESS_COMMANDS.get(name, name))
+        )
+        for name in HARNESS_NAMES
     }
     return UserConfiguration(
         harness_commands=harness_commands,

@@ -11,6 +11,9 @@ from tests.util.harness_output import (
     OUTCOME_REQUEST_MESSAGE,
     build_amp_line,
     build_amp_response,
+    build_antigravity_init,
+    build_antigravity_response,
+    build_antigravity_result,
     build_argument_lists_claude_argv,
     build_codex_event,
     build_codex_response,
@@ -701,6 +704,15 @@ def test_the_outcome_request_starts_with_the_time_of_the_earlier_spawns_spent(
             ["threads", "continue", "T-1"],
             id="amp",
         ),
+        pytest.param(
+            "antigravity",
+            [build_antigravity_init("agy-session-1"), build_antigravity_result()],
+            build_antigravity_response("done", "h"),
+            "agy-session-1",
+            slice(-2, None),
+            ["--conversation", "agy-session-1"],
+            id="antigravity",
+        ),
     ],
 )
 def test_an_outcome_request_resumes_the_agent_session_of_each_harness(
@@ -709,6 +721,7 @@ def test_an_outcome_request_resumes_the_agent_session_of_each_harness(
     fake_pi: None,
     fake_copilot: None,
     fake_amp: None,
+    fake_agy: None,
     capsys: pytest.CaptureFixture[str],
     harness: str,
     no_outcome_events: list[str],

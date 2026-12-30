@@ -20,6 +20,7 @@ from tests.util.git_repositories import init_repository
 from tests.util.harness_output import (
     OUTCOME_REQUEST_MESSAGE,
     build_amp_response,
+    build_antigravity_response,
     build_claude_session_event,
     build_codex_response,
     build_copilot_response,
@@ -166,8 +167,9 @@ def test_a_run_reaches_end_through_one_agent_node_of_each_harness(
     fake_pi: None,
     fake_copilot: None,
     fake_amp: None,
+    fake_agy: None,
 ) -> None:
-    """S1: The run reaches `END` through one agent node run of each of the five harnesses."""
+    """S1: The run reaches `END` through one agent node run of each of the six harnesses."""
     write_workflow(project, "mixed_harnesses")
     queue_responses(
         project,
@@ -176,6 +178,7 @@ def test_a_run_reaches_end_through_one_agent_node_of_each_harness(
         build_pi_response("done"),
         build_copilot_response("done"),
         build_amp_response("done"),
+        build_antigravity_response("done"),
     )
 
     assert_cli_call(
@@ -218,6 +221,12 @@ def test_a_run_reaches_end_through_one_agent_node_of_each_harness(
          done│
              ▼
 ┌────────────────────────┐
+│        publish         │
+└────────────┬───────────┘
+             │
+         done│
+             ▼
+┌────────────────────────┐
 │          END           │
 └────────────────────────┘
 """,
@@ -231,6 +240,7 @@ build: done
 review: done
 document: done
 ship: done
+publish: done
 END · spent Ns
 """,
     )
@@ -278,7 +288,9 @@ done → build
 <time>  document#1: started
 <time>  document#1: done → ship  Ns  $0.00
 <time>  ship#1: started
-<time>  ship#1: done → END  Ns  $0.00
+<time>  ship#1: done → publish  Ns  $0.00
+<time>  publish#1: started
+<time>  publish#1: done → END  Ns  $0.00
 <time>  END · spent Ns
 """,
     )

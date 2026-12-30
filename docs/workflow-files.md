@@ -162,7 +162,7 @@ description = "Implements a change."  # optional free text for list-workflows
 start = "implement"          # entry node, required
 
 [defaults]                   # the harness and the harness tables, overridable on each agent node
-harness = "claude"           # "claude", "codex", "pi", "copilot", or "amp"
+harness = "claude"           # "claude", "codex", "pi", "copilot", "amp", or "antigravity"
 
 [defaults.claude]            # the harness table of Claude
 model = "sonnet"
@@ -775,7 +775,7 @@ needs the review and with 10 when it does not.
 
 A harness table is the table `[defaults.<harness>]` of one harness:
 `[defaults.claude]`, `[defaults.codex]`, `[defaults.pi]`, `[defaults.copilot]`,
-or `[defaults.amp]`. It holds the `model`, the `effort`, and the argument lists
+`[defaults.amp]`, or `[defaults.antigravity]`. It holds the `model`, the `effort`, and the argument lists
 of that harness. `[defaults]` holds `harness`, `access`, and the harness
 tables. Each harness table is optional, and each key of a harness table is
 optional.
@@ -869,6 +869,9 @@ denial does not fail the spawn. The spawn ends with exit code 0, and the agent
 reports its outcome. With the items `--allow-tool` and `shell(git:*)` in
 `arguments`, Copilot runs every `git` shell command and still denies `touch`.
 `copilot help permissions` prints the rule syntax.
+
+Without `--dangerously-skip-permissions` in the argument lists of an Antigravity
+node, a command that `agy` denies ends the turn without an outcome.
 
 A Codex node whose argument list passes the `writable_roots` override with the
 `{run_git_directory}` path placeholder can write the run git directory, its
@@ -976,6 +979,7 @@ takes the list that the resume rule gives. The harness command of the
 | Pi | `pi --mode json --model <model> --thinking <effort> --system-prompt <prompt> --append-system-prompt <instruction> <items>` | The fresh argv with `--session <session>` before `<items>` |
 | Copilot | `copilot --output-format json --add-dir <agent directory> --agent <agent> --model <model> --reasoning-effort <effort> <items>` | The fresh argv with `--resume=<session>` before `<items>` |
 | Amp | `amp --execute=<message> --stream-json --no-archive-after-execute --mode <model> <items>`, with `--effort <effort>` before `<items>` when the model holds `/` | `amp threads continue <session> --execute=<outcome instruction> --stream-json <items>` |
+| Antigravity | `agy --output-format stream-json --disable-slash-commands --json-schema <path> --add-dir <agent directory> --model <model> --effort <effort> <items>` | The fresh argv with `--conversation <session>` before `<items>` |
 
 - workgraph adds the items after its own arguments, in list order. A fresh
   Codex spawn passes the items before `-`. A resumed Codex spawn passes them
@@ -997,6 +1001,7 @@ argument lists, because workgraph passes none of them itself.
 | Pi | None |
 | Copilot | `--no-ask-user` and `--no-auto-update` |
 | Amp | `--no-ide` |
+| Antigravity | `--dangerously-skip-permissions` |
 
 [Agent definitions](agent-definitions.md) describes the effect of the Claude
 arguments on background work.
@@ -1190,10 +1195,14 @@ resumes its agent session.
   `--no-archive-after-execute`, because the agent session keeps the agent
   prompt, the model, and the effort of its fresh spawn. A fresh Amp spawn
   passes `--no-archive-after-execute`, which keeps the agent session
-  resumable.
+  resumable. Antigravity passes the arguments of workgraph of a fresh spawn
+  again, `--add-dir` included, then `--conversation <session>`, then the
+  argument list of a resumed spawn.
 - A Copilot node run reads its agent session from the `sessionId` of the
   last `result` event, else from `data.sessionId` of the last `session.start`
   event. The `session.resume` event of a resumed spawn names no agent session.
+- An Antigravity node run reads its agent session from the `conversation_id` of
+  the last `init` event.
 - The first node run of a node starts fresh. A new `run` wipes the run state
   directory and creates a new run record, so its first node run of each node
   starts fresh.
@@ -1280,6 +1289,8 @@ blocks, the handoff, then the instruction block.
     string `error`.
   - Claude reads the `result` of the last `result` event when its `is_error` is
     true and that `result` is a string.
+  - Antigravity reads the `error` of the last `result` event when its `status`
+    is not `SUCCESS` and that `error` is a string.
 - An observed case is a Copilot spawn that writes the `session.error` message
   `400 The response was filtered due to the prompt triggering the content management policy.`
   and exits with code 1.
@@ -2107,8 +2118,14 @@ cost = 5.0                   # stop at the end of the node run that reaches 5 US
   read repeats until two reads five seconds apart agree, at most six reads. Amp does not bill the estimate. A spawn whose
   usage Amp reports as unavailable counts 0 and prints a warning. A `[budget]
   cost` limit counts these costs with the costs of the other harnesses.
+- An Antigravity node run reports an estimate computed from the token usage of
+  its `agent_response` steps at list API prices for the requested model. A
+  model without a known rate, or a step with usage the estimate cannot read,
+  adds nothing. A failed Antigravity node run adds its estimated cost.
+  [Agent definitions](agent-definitions.md) states the limits of Antigravity.
 - A node run that the hard limit kills adds the cost its harness reported
-  before the kill. Pi reports it per model call. Claude Code and Copilot
+  before the kill. Pi reports it per model call, and Antigravity reports its
+  usage per step. Claude Code and Copilot
   report it on the SIGINT. For Amp, workgraph reads `amp threads usage` for
   the window from the start of the spawn to the read after the kill. Codex
   reports none, and the next spawn that resumes the Codex agent session
@@ -2126,8 +2143,8 @@ cost = 5.0                   # stop at the end of the node run that reaches 5 US
   later node run resumes the agent session: that spawn also reports it, so that
   node run can reach the cost limit. When the run never enters the node again, as
   can happen after [`resume --outcome`](commands.md#outcome-of-an-agent-node),
-  workgraph normally never counts it. On Pi and Amp, workgraph never counts the
-  interactive turns.
+  workgraph normally never counts it. On Pi, Amp, and Antigravity, workgraph
+  never counts the interactive turns.
 - The run state holds the current value of the limit, and `workgraph run`
   copies the declared `cost` into it. `workgraph resume --add`, `--sub`, and
   `--set` change the current value of `budget.cost` (see
@@ -2148,7 +2165,7 @@ Rules, all validated at load time:
   - top level: `description`, `start`, `defaults`, `nodes`, `shared`, `budget`,
     `variables`;
   - `[defaults]`: `harness`, `access`, `claude`, `codex`, `pi`, `copilot`,
-    `amp`;
+    `amp`, `antigravity`;
   - a harness table, `[defaults.<harness>]`: `model`, `effort`, `arguments`,
     `resume_arguments`;
   - a node: `agent`, `command`, `script`, `map`, `gate`, `steer`, `use`,
@@ -2216,7 +2233,7 @@ Rules, all validated at load time:
   - `<workflow>: node '<node>': '<key>' must be a list of strings`, for
     `arguments` and `resume_arguments`
   - `<workflow>: node '<node>': 'harness' is set neither on the node nor in [defaults]`
-  - `<workflow>: node '<node>': harness '<harness>' is not supported; accepted: 'claude', 'codex', 'pi', 'copilot', 'amp'`
+  - `<workflow>: node '<node>': harness '<harness>' is not supported; accepted: 'claude', 'codex', 'pi', 'copilot', 'amp', 'antigravity'`
   - `<workflow>: node '<node>': '<key>' is set neither on the node nor in [defaults.<harness>]`,
     for `model` and `effort`
   - `<workflow>: node '<node>': a <kind> node cannot declare '<key>'`, for
@@ -2237,7 +2254,8 @@ Rules, all validated at load time:
   [outcome entries](#outcome-entries-and-tones), in the string form or the
   table form, with no `exit`, `handoff`, `feedback`, `any`, or `all`. `harness`
   must resolve from the node, its [shared settings](#shared-settings), or
-  `[defaults]`, and it is `claude`, `codex`, `pi`, `copilot`, or `amp`. `model`
+  `[defaults]`, and it is `claude`, `codex`, `pi`, `copilot`, `amp`, or
+  `antigravity`. `model`
   and `effort` must each resolve from the node, its shared settings, or the
   harness table of its harness; the harness table of another harness does not
   resolve them. The agent settings are `harness`, `model`, `effort`,

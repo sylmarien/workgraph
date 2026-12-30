@@ -12,7 +12,8 @@ The files hold the settings of a run. A file holds the keys `prepare`,
 `harnesses`, `sandboxing`, `podman`, `run_records_directory`, `mounts`,
 `networks`, `variables`, `containers`, and `groups`. `harnesses`, `podman`,
 `mounts`, `networks`, `variables`, `containers`, and `groups` are tables. The
-keys of `harnesses` are `claude`, `codex`, `pi`, `copilot`, and `amp`.
+keys of `harnesses` are `claude`, `codex`, `pi`, `copilot`, `amp`, and
+`antigravity`.
 
 `workgraph run` and `workgraph resume` read the settings of the run once, after
 they take the lock and run the [prepare command](#prepare-command).
@@ -77,6 +78,7 @@ codex = ["/opt/tools/codex", "--profile", "work"]
 pi = "~/bin/pi"
 copilot = "~/bin/copilot"
 amp = "~/bin/amp"
+antigravity = "~/bin/agy"
 ```
 
 A value is a string or a list of strings:
@@ -88,7 +90,7 @@ A value is a string or a list of strings:
   list item unchanged.
 
 A harness that no configuration file sets gives the harness name: `claude`,
-`codex`, `pi`, `copilot`, or `amp`.
+`codex`, `pi`, `copilot`, or `amp`. The harness `antigravity` gives `agy`.
 
 ## Spawns
 
@@ -261,14 +263,15 @@ A mount holds these keys:
 - `optional` is optional. It is `true` or `false` and defaults to `false`. With
   sandboxing `"podman"`, a missing source of a mount with `optional = true`
   skips the mount; see [Sandboxing](sandboxing.md#access-check).
-- `home` is optional. It is `"claude"`, `"codex"`, `"pi"`, `"copilot"`, or
-  `"amp"`. A mount with `home` is a home mount of that harness. It holds the
+- `home` is optional. It is `"claude"`, `"codex"`, `"pi"`, `"copilot"`,
+  `"amp"`, or `"antigravity"`. A mount with `home` is a home mount of that harness. It holds the
   harness home, the directory that `CLAUDE_CONFIG_DIR`, `CODEX_HOME`,
   `PI_CODING_AGENT_DIR`, or `COPILOT_HOME` names. No variable names the Amp
-  home, so an Amp home mount must have the destination `~/.local/share/amp`.
-  The default harness homes are `~/.claude`, `~/.codex`, `~/.pi/agent`,
-  `~/.copilot`, and `~/.local/share/amp`. `home` is not allowed with
-  `mode = "ro"`.
+  home or the Antigravity home, so an Amp home mount must have the destination
+  `~/.local/share/amp`, and an Antigravity home mount the destination
+  `~/.gemini`. The default harness homes are `~/.claude`, `~/.codex`,
+  `~/.pi/agent`, `~/.copilot`, `~/.local/share/amp`, and `~/.gemini`. `home` is
+  not allowed with `mode = "ro"`.
 - `include` is optional. It is a non-empty list. Its items match the entries of
   a prepared mount. Each item is a pattern, or a table
   `{ pattern = "<pattern>", copy = <boolean> }` that holds exactly these two
@@ -496,7 +499,7 @@ the name space and the group members. A message names the file that holds the ke
 - `<path>: 'prepare' must be a non-empty string or a non-empty list of non-empty strings`
   for a `prepare` value of another shape in the home configuration file.
 - `<path>: unknown key 'harnesses.<key>'` for a key of `harnesses` other than
-  `claude`, `codex`, `pi`, `copilot`, and `amp`.
+  `claude`, `codex`, `pi`, `copilot`, `amp`, and `antigravity`.
 - `<path>: 'harnesses' must be a table` for a `harnesses` value that is not a
   table.
 - `<path>: 'harnesses.<harness>' must be a non-empty string or a non-empty list of non-empty strings`
@@ -535,8 +538,8 @@ the name space and the group members. A message names the file that holds the ke
   is neither.
 - `<path>: 'mounts.<name>.optional' must be a boolean` for an `optional` value
   that is neither `true` nor `false`.
-- `<path>: 'mounts.<name>.home' must be "claude", "codex", "pi", "copilot", or "amp"` for a
-  `home` value of another shape.
+- `<path>: 'mounts.<name>.home' must be "claude", "codex", "pi", "copilot", "amp", or "antigravity"`
+  for a `home` value of another shape.
 - `<path>: 'mounts.<name>.include' must be a non-empty list of relative globs with no empty, '.', or '..' component and of { pattern, copy } tables that hold such a glob and a boolean`
   for an `include` value of another shape.
 - `<path>: 'mounts.<name>.exclude' must be a non-empty list of relative globs with no empty, '.', or '..' component`
@@ -555,6 +558,8 @@ the name space and the group members. A message names the file that holds the ke
   is another path when the mount has no `destination`. A trailing `/` and `~`
   expansion have no effect on the comparison. workgraph reports this message
   after the message of `home` with `mode = "ro"` of the same mount.
+- `<path>: 'mounts.<name>.destination' must be "~/.gemini" when 'mounts.<name>.home' is "antigravity"`
+  for an Antigravity home mount, under the rules of the message above.
 - `<path>: 'mounts.<name>.readonly' is not allowed when 'mounts.<name>.mode' is "ro"`
   for a mount with `readonly` and `mode = "ro"`. workgraph reports this
   message and the two below after every other message of the same mount, in

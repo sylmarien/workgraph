@@ -4,6 +4,7 @@ import fcntl
 import json
 import re
 from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +14,8 @@ from rich.text import Text
 from tests.util.harness_output import (
     PLAN_STDOUT,
     PLAN_TRANSCRIPT,
+    build_antigravity_init,
+    build_antigravity_step,
     build_assistant_event,
     build_permission_denials_event,
     build_text_block,
@@ -1287,6 +1290,162 @@ pass
 """
     )
     assert stderr_text == "warn\n"
+
+
+ANTIGRAVITY_EVENTS = [
+    build_event("run", 0, workflow="agents", input="issue #5", start="plan"),
+    build_start_event("plan#1", 0, kind="agent", harness="antigravity"),
+]
+ANTIGRAVITY_STOP_EVENT = build_event(
+    "stop", 30, reason="interrupted", node="plan", spent_time=30, spent_cost=0.0
+)
+
+
+def build_antigravity_command_step(step_index: int, state: str, command_line: str) -> str:
+    """Build one event of a tool step of agy that runs the command line."""
+    tool_info = {"name": "run_command", "parameters": {"CommandLine": command_line}}
+    return build_antigravity_step(step_index, "tool", state, tool_info=tool_info)
+
+
+def build_antigravity_subagent_step(step_index: int, state: str, role: str) -> str:
+    """Build one event of a subagent step of agy that starts a sub-agent with the role."""
+    subagent_info = {"subagents": [{"role": role}]}
+    return build_antigravity_step(step_index, "subagent", state, subagent_info=subagent_info)
+
+
+def append_antigravity_output(project: Path, stderr_line: str, *stdout_lines: str) -> None:
+    """Append the stdout lines and the stderr line to the output of plan#1."""
+    append_output(project, "plan#1.stdout", "".join(f"{line}\n" for line in stdout_lines))
+    append_output(project, "plan#1.stderr", f"{stderr_line}\n")
+
+
+def test_show_node_follow_prints_an_antigravity_message_at_its_end_and_a_call_at_its_start(
+    dev_project: Path, queue_actions: Callable[..., None], hold_run_lock: RunLockHolder
+) -> None:
+    write_record(dev_project, ANTIGRAVITY_EVENTS, set(), {"plan#1.stdout": ""})
+    hold_run_lock(dev_project)
+    reads = [
+        [
+            build_antigravity_init("conversation-1"),
+            build_antigravity_step(0, "agent_response", "ACTIVE", text_delta="Reading "),
+        ],
+        [build_antigravity_step(0, "agent_response", "DONE", text_delta="the issue.")],
+        [build_antigravity_command_step(1, "ACTIVE", "ls")],
+        [build_antigravity_command_step(1, "DONE", "ls")],
+        [
+            build_antigravity_command_step(2, "ACTIVE", "cat a"),
+            build_antigravity_command_step(3, "ACTIVE", "cat b"),
+        ],
+        [build_antigravity_command_step(2, "DONE", "cat a")],
+        [build_antigravity_command_step(3, "DONE", "cat b")],
+        [build_antigravity_command_step(4, "ACTIVE", "false")],
+        [build_antigravity_command_step(4, "ERROR", "false")],
+        [build_antigravity_command_step(5, "DONE", "pwd")],
+        [
+            build_antigravity_step(6, "agent_response", "ACTIVE", text_delta="Asking "),
+            build_antigravity_subagent_step(7, "ACTIVE", "explorer"),
+        ],
+        [build_antigravity_step(6, "agent_response", "DONE", text_delta="a sub-agent.")],
+        [build_antigravity_command_step(8, "ACTIVE", "sleep 100")],
+        [build_antigravity_subagent_step(7, "DONE", "explorer")],
+    ]
+    queue_actions(
+        *[
+            partial(append_antigravity_output, dev_project, f"read {read_number}", *stdout_lines)
+            for read_number, stdout_lines in enumerate(reads, start=1)
+        ],
+        lambda: append_events(dev_project, ANTIGRAVITY_STOP_EVENT),
+    )
+    followed_text = "".join(
+        "".join(render_view_lines([line])) for line in follow_node(dev_project, "plan#1", False)
+    )
+    assert (
+        followed_text
+        == """plan#1
+started  2026-08-31T12:00:00+02:00
+
+── input ──
+issue #5
+
+── stdout ──
+read 1
+Reading the issue.
+read 2
+▸ run_command: ls
+read 3
+read 4
+▸ run_command: cat a
+▸ run_command: cat b
+read 5
+read 6
+read 7
+▸ run_command: false
+read 8
+read 9
+▸ run_command: pwd
+read 10
+read 11
+Asking a sub-agent.
+▸ subagent: explorer
+read 12
+▸ run_command: sleep 100
+read 13
+read 14
+
+interrupted  30s
+
+── outcome ──
+interrupted  30s
+
+── handoff ──
+(none)
+
+"""
+    )
+    assert render_view_lines(show_node(dev_project, "plan#1", False)) == (
+        """plan#1
+started  2026-08-31T12:00:00+02:00
+interrupted  30s
+
+── input ──
+issue #5
+
+── stdout ──
+Reading the issue.
+▸ run_command: ls
+▸ run_command: cat a
+▸ run_command: cat b
+▸ run_command: false
+▸ run_command: pwd
+Asking a sub-agent.
+▸ subagent: explorer
+▸ run_command: sleep 100
+
+── stderr ──
+read 1
+read 2
+read 3
+read 4
+read 5
+read 6
+read 7
+read 8
+read 9
+read 10
+read 11
+read 12
+read 13
+read 14
+
+── outcome ──
+interrupted  30s
+
+── handoff ──
+(none)
+
+""",
+        "",
+    )
 
 
 def test_show_node_follow_renders_the_delivered_slots_in_the_input_section(
@@ -3345,6 +3504,37 @@ def test_with_nodes_follow_attached_before_a_fallback_prints_both_spawns_output(
     queue_fallback_actions(dev_project, queue_actions)
     assert render_view_lines(follow_journal(dev_project, True, False, False)) == (
         FOLLOWED_FALLBACK_WITH_NODES_OUTPUT,
+        "",
+    )
+
+
+def test_with_nodes_follow_prints_an_antigravity_tool_row_one_time_when_its_step_starts(
+    dev_project: Path, queue_actions: Callable[..., None], hold_run_lock: RunLockHolder
+) -> None:
+    write_record(dev_project, ANTIGRAVITY_EVENTS, set(), {"plan#1.stdout": ""})
+    hold_run_lock(dev_project)
+    queue_actions(
+        partial(
+            append_antigravity_output,
+            dev_project,
+            "during the step",
+            build_antigravity_command_step(1, "ACTIVE", "ls"),
+        ),
+        partial(
+            append_antigravity_output,
+            dev_project,
+            "after the step",
+            build_antigravity_command_step(1, "DONE", "ls"),
+        ),
+        lambda: append_events(dev_project, ANTIGRAVITY_STOP_EVENT),
+    )
+    assert render_view_lines(follow_journal(dev_project, True, False, False)) == (
+        '[workgraph#] 2026-08-31T12:00:00+02:00  run: agents "issue #5"\n'
+        "[workgraph#] 2026-08-31T12:00:00+02:00  plan#1: started\n"
+        "[plan#1] ▸ run_command: ls\n"
+        "[plan#1 stderr] during the step\n"
+        "[plan#1 stderr] after the step\n"
+        "[workgraph#] 2026-08-31T12:00:30+02:00  interrupted at plan · spent 30s\n",
         "",
     )
 

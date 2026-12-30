@@ -16,7 +16,7 @@ A module-level name of `src/workgraph/` is a function, a class, or a constant th
 
 Three kinds of names stay public without an import by another module:
 
-- A name that another module reads as an attribute, such as the names of the `Harness` protocol in the five harness modules.
+- A name that another module reads as an attribute, such as the names of the `Harness` protocol in the six harness modules.
 - The entry point `main` of `src/workgraph/cli.py`, which `pyproject.toml` names.
 - The top-level variables of a script that no module imports, such as `src/workgraph/sandboxing/network_hook.py`.
 

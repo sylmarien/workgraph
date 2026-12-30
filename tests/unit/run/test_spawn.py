@@ -23,6 +23,7 @@ from tests.util.harness_output import (
     FALLBACK_RESPONSES,
     HARNESS_DONE_RESPONSES,
     build_amp_response,
+    build_antigravity_response,
     build_codex_response,
     build_copilot_error_response,
     build_copilot_response,
@@ -53,6 +54,7 @@ from tests.util.podman import (
 )
 from tests.util.processes import (
     install_logging_wrapper,
+    install_script,
     mask_durations,
     poll_until,
     read_masked_output,
@@ -131,6 +133,9 @@ START_DELAY_SECONDS = 0.5
 RECORD_SCRIPT_TEXT = (FIXTURES_DIR / "scripts" / "record_script_run.py").read_text()
 RECORD_WAIT_LIMIT_SHELL_COMMAND = (
     'printf %s "${COPILOT_TASK_WAIT_TIMEOUT_SECONDS-unset}" > wait-limit.txt'
+)
+RECORD_AUTO_UPDATE_SHELL_COMMAND = (
+    'printf %s "${AGY_CLI_DISABLE_AUTO_UPDATE-unset}" > auto-update.txt'
 )
 # A shell script that fails on its first run and records its argv and stdin in script-run.txt on
 # its second run.
@@ -954,6 +959,7 @@ def test_start_events_record_the_harness_the_node_run_resolves(
     fake_pi: None,
     fake_copilot: None,
     fake_amp: None,
+    fake_agy: None,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     write_workflow(project, "mixed_harnesses")
@@ -964,11 +970,13 @@ def test_start_events_record_the_harness_the_node_run_resolves(
         build_pi_response("done"),
         build_copilot_response("done"),
         build_amp_response("done"),
+        build_antigravity_response("done"),
     )
     workflow = load_workflow("mixed_harnesses", Path())
     run_workflow("mixed_harnesses", workflow, "input", Path())
     assert read_masked_output(capsys) == (
-        "plan: done\nbuild: done\nreview: done\ndocument: done\nship: done\nEND · spent Ns\n",
+        "plan: done\nbuild: done\nreview: done\ndocument: done\nship: done\npublish: done\n"
+        "END · spent Ns\n",
         "",
     )
     harnesses = {
@@ -982,6 +990,7 @@ def test_start_events_record_the_harness_the_node_run_resolves(
         "review#1": "pi",
         "document#1": "copilot",
         "ship#1": "amp",
+        "publish#1": "antigravity",
     }
 
 
@@ -1549,6 +1558,7 @@ def test_agent_prompts_over_128_kib_reach_the_harness_on_stdin(
     fake_pi: None,
     fake_copilot: None,
     fake_amp: None,
+    fake_agy: None,
     capsys: pytest.CaptureFixture[str],
     harness: str,
     response: str,
@@ -1572,6 +1582,7 @@ def test_a_prompt_that_starts_with_a_hyphen_reaches_the_harness_on_stdin(
     fake_pi: None,
     fake_copilot: None,
     fake_amp: None,
+    fake_agy: None,
     capsys: pytest.CaptureFixture[str],
     harness: str,
     response: str,
@@ -1712,6 +1723,114 @@ def test_only_a_copilot_agent_spawn_in_a_container_receives_the_background_wait_
         if value.startswith("COPILOT_TASK_WAIT_TIMEOUT_SECONDS")
     ] == wait_limit_env_values
     assert (project / "wait-limit.txt").read_text() == spawn_wait_limit
+
+
+def test_an_antigravity_spawn_on_the_host_receives_the_auto_update_variable(
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_agy: None,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("AGY_CLI_DISABLE_AUTO_UPDATE", "false")
+    harness_script = f'{RECORD_AUTO_UPDATE_SHELL_COMMAND}; exec agy "$@"'
+    write_user_configuration(
+        project, "every_key", {"harnesses": {"antigravity": ["sh", "-c", harness_script, "sh"]}}
+    )
+    queue_responses(project, build_antigravity_response("done"))
+    workflow = write_and_load_workflow(project, "agents", {"defaults.harness": "antigravity"})
+    run_workflow("agents", workflow, "input", Path())
+    assert read_masked_output(capsys) == ("plan: done\nEND · spent Ns\n", "")
+    assert (project / "auto-update.txt").read_text() == "true"
+
+
+def test_an_antigravity_agent_node_run_in_a_container_receives_the_auto_update_variable_and_reads_its_rule_file_and_outcome_schema_without_write_access(  # noqa: E501
+    project: Path,
+    home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    remove_project_containers: None,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("AGY_CLI_DISABLE_AUTO_UPDATE", "false")
+    podman_log = install_logging_wrapper(tmp_path, monkeypatch, "podman")
+    init_repository(project)
+    # The fake agy and its queue are in a directory outside the tree, which the container mounts.
+    probe_directory = tmp_path / "probe"
+    install_script(FIXTURES_DIR / "harness" / "fake_harness.sh", probe_directory / "agy")
+    mounts = set_up_agent_container_mounts("antigravity", tmp_path / "agy-home")
+    mounts["harness-home"]["destination"] = "~/.gemini"
+    mounts["probe"] = {
+        "source": str(probe_directory),
+        "destination": READ_WRITE_DESTINATION,
+        "mode": "rw",
+    }
+    harness_script = f'cd {READ_WRITE_DESTINATION} && exec ./agy "$@"'
+    write_user_configuration(
+        home,
+        "podman_harnesses",
+        {"harnesses": {"antigravity": ["sh", "-c", harness_script, "sh"]}, "mounts": mounts},
+    )
+    # $5 is the outcome schema file and $7 is the agent directory.
+    queue_responses(
+        probe_directory,
+        'RUNcp "$7/.agents/rules/agent.md" rule-file.md && cp "$5" outcome-schema.json'
+        ' && printf %s "$AGY_CLI_DISABLE_AUTO_UPDATE" > auto-update.txt'
+        '\tRUNtouch "$5"; touch "$7/.agents/rules/agent.md"; touch "$7/spawn-file"'
+        f"\t{build_antigravity_response('done')}",
+    )
+    workflow = write_and_load_workflow(
+        project, "agents", {"defaults.harness": "antigravity", "defaults.access": list(mounts)}
+    )
+    run_workflow("agents", workflow, "input", Path())
+    assert read_masked_output(capsys) == ("plan: done\nEND · spent Ns\n", "")
+    assert (probe_directory / "rule-file.md").read_bytes() == (
+        b"---\ntrigger: always_on\n---\nYou are the planner.\n"
+    )
+    assert json.loads((probe_directory / "outcome-schema.json").read_text()) == {
+        "type": "object",
+        "properties": {
+            "outcome": {"enum": ["done"]},
+            "handoff": {
+                "type": "string",
+                "description": "Optional free text delivered to the next node of the workflow.",
+            },
+        },
+        "required": ["outcome"],
+    }
+    assert (probe_directory / "auto-update.txt").read_text() == "true"
+    refused_writes = read_node_run_file("plan#1", "stderr").splitlines()
+    assert len(refused_writes) == 3
+    assert all(line.endswith("Read-only file system") for line in refused_writes)
+    schema_file = project / RUN_STATE_DIR / "plan#1.schema.json"
+    agent_directory = project / RUN_STATE_DIR / "plan#1.agent"
+    assert not (agent_directory / "spawn-file").exists()
+    [podman_run_arguments] = list_podman_run_calls(podman_log)
+    assert "AGY_CLI_DISABLE_AUTO_UPDATE" in list_option_values(podman_run_arguments, "--env")
+    assert [
+        value
+        for value in list_option_values(podman_run_arguments, "--mount")
+        if "plan#1.schema.json" in value or "plan#1.agent" in value
+    ] == [
+        f"type=bind,source={schema_file},destination={schema_file},ro=true",
+        f"type=bind,source={agent_directory},destination={agent_directory},ro=true",
+    ]
+
+
+def test_run_starts_no_agy_for_a_rule_file_above_the_limit(
+    project: Path, fake_agy: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_agent(project, "planner", "é" + "a" * 23_971)
+    workflow = write_and_load_workflow(project, "agents", {"defaults.harness": "antigravity"})
+    with pytest.raises(NodeFailure) as failure:
+        run_workflow("agents", workflow, "issue #9", Path())
+    message = "agent 'planner': the rule file has 24001 bytes, and agy reads at most 24000"
+    assert str(failure.value) == message
+    assert read_masked_output(capsys) == ("plan: failure\nfailure at plan · spent Ns\n", "")
+    assert not (project / "agy-calls.txt").exists()
+    assert not (project / RUN_STATE_DIR / "plan#1.agent").exists()
+    assert not (project / RUN_STATE_DIR / "plan#1.schema.json").exists()
+    assert find_event(project, "plan#1", "end")["failure"] == message
+    assert read_project_state()["stopped"] == "failure"
 
 
 def test_a_mount_with_read_only_paths_changes_no_node_run_under_sandboxing_none(

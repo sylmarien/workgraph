@@ -717,3 +717,11 @@ def test_workgraph_renders_the_codex_plan_stream_in_event_order() -> None:
         ("Plan.", ""),
         ("Two steps.", ""),
     ]
+
+
+def test_workgraph_renders_every_new_codex_line_in_a_followed_view() -> None:
+    stdout_lines = [
+        build_codex_event("agent_message", text="Reading run.py."),
+        build_codex_event("command_execution", event_type="item.started", command="bash -lc ls"),
+    ]
+    assert codex.count_followed_lines(stdout_lines) == (2, 2)
