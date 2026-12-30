@@ -63,6 +63,8 @@ podman [--hooks-dir <directory>] run --rm --init --interactive --userns=keep-id 
 - `--add-host <host>:<address>` appears once for each pinned host of a node run
   with hosts, in ascending host order. podman writes the entry to `/etc/hosts` of
   the container; see [Direct connections](#direct-connections).
+  For each [blocked host](#network), the option appears as `<host>:0.0.0.0` and
+  then as `<host>:::`, in ascending host order.
 - `--workdir` sets the working directory to the real path of the target
   directory.
 - `<mounts>` are the mounts of [What workgraph provides](#what-workgraph-provides).
@@ -481,6 +483,20 @@ non-loopback addresses through `host.containers.internal`, and it has DNS. A
 node run whose expanded access reaches an open rule gets no listener, no proxy
 variable, and no `network_denied` event, also when its expanded access reaches
 hosts. Every spawn keeps `--http-proxy=false`, also on the open network.
+
+The blocked hosts of a node run are the union of the `blocked_hosts` of the
+network rules of its expanded access. A blocked host stays blocked when another
+of these network rules lists it in `hosts` or opens the network without
+`blocked_hosts`. The block has these limits:
+
+- It covers the exact name: `example.com` covers neither `www.example.com` nor
+  `example.com.`.
+- It covers names, not addresses: a program that has the address, or gets it
+  without `/etc/hosts`, connects, and an IPv4 address in `blocked_hosts` has no
+  effect.
+- It does not cover a name that `/etc/hosts` of the host defines: the node run
+  connects to the address in that file.
+- The journal shows no denial.
 
 workgraph checks each spawn of a node run with hosts before it starts the
 container, in this order:

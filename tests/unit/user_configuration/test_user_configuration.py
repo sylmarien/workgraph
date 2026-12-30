@@ -444,8 +444,26 @@ def test_load_user_configuration_reads_a_group_that_lists_a_network_rule(
             {"hosts": ["example.com"], "loopback_ports": [8080]},
             NetworkRule(frozenset({("example.com", 443)}), frozenset({8080})),
         ),
+        (
+            {"open": True, "blocked_hosts": ["Example.COM", "example.com", "www.example.com"]},
+            NetworkRule(
+                frozenset(),
+                open=True,
+                blocked_hosts=frozenset({"example.com", "www.example.com"}),
+            ),
+        ),
+        (
+            {"open": True, "loopback_ports": [8080], "blocked_hosts": ["example.com"]},
+            NetworkRule(frozenset(), frozenset({8080}), True, frozenset({"example.com"})),
+        ),
     ],
-    ids=["loopback-ports-listed-twice", "open", "hosts-and-loopback-ports"],
+    ids=[
+        "loopback-ports-listed-twice",
+        "open",
+        "hosts-and-loopback-ports",
+        "open-and-blocked-hosts-in-mixed-case-listed-twice",
+        "open-loopback-ports-and-blocked-hosts",
+    ],
 )
 def test_load_user_configuration_reads_the_keys_of_a_network_rule(
     home: Path, project: Path, configured_rule: dict[str, object], expected_rule: NetworkRule
@@ -777,6 +795,7 @@ HOSTS_SHAPE = (
     " '.', and '-', and port from 1 to 65535"
 )
 LOOPBACK_PORTS_SHAPE = "a non-empty list of integers from 1 to 65535"
+BLOCKED_HOSTS_SHAPE = "a non-empty list of non-empty strings of ASCII letters, digits, '.', and '-'"
 CATALOG_NAME_SHAPE = "a non-empty string of ASCII letters, digits, '_', and '-'"
 GROUP_SHAPE = "a non-empty list of non-empty strings of ASCII letters, digits, '_', and '-'"
 VARIABLE_NAME_SHAPE = (
@@ -797,6 +816,9 @@ READ_ONLY_PATHS_SHAPE = (
 )
 NETWORK_WITHOUT_A_KEY_MESSAGE = "'networks.web' must hold 'hosts', 'loopback_ports', or 'open'"
 OPEN_WITH_HOSTS_MESSAGE = "'networks.web.open' is not allowed when 'networks.web.hosts' is set"
+BLOCKED_HOSTS_WITHOUT_OPEN_MESSAGE = (
+    "'networks.web.blocked_hosts' is not allowed when 'networks.web.open' is not set"
+)
 VARIABLE_ENTRY_SET_SHAPE_MESSAGE = "'variables.token.set' must be a non-empty table"
 VARIABLE_ENTRY_WITHOUT_SET_MESSAGE = "'variables.token.set' is required"
 VARIABLE_ENTRY_OPTIONAL_SHAPE_MESSAGE = "'variables.token.optional' must be a boolean"
@@ -1150,6 +1172,26 @@ INVALID_SANDBOXING_KEY_CASES: dict[str, tuple[dict[str, object], str]] = {
     "network-open-with-hosts-before-localhost-refusal": (
         {"networks.web": {"hosts": ["localhost"], "open": True}},
         OPEN_WITH_HOSTS_MESSAGE,
+    ),
+    "network-blocked-hosts-empty-list": (
+        {"networks.web": {"open": True, "blocked_hosts": []}},
+        f"'networks.web.blocked_hosts' must be {BLOCKED_HOSTS_SHAPE}",
+    ),
+    "network-open-with-hosts-and-blocked-hosts": (
+        {"networks.web": {**VALID_NETWORK_RULE, "open": True, "blocked_hosts": ["example.com"]}},
+        OPEN_WITH_HOSTS_MESSAGE,
+    ),
+    "network-blocked-hosts-only": (
+        {"networks.web": {"blocked_hosts": ["example.com"]}},
+        BLOCKED_HOSTS_WITHOUT_OPEN_MESSAGE,
+    ),
+    "network-blocked-hosts-with-loopback-ports": (
+        {"networks.web": {"loopback_ports": [8080], "blocked_hosts": ["example.com"]}},
+        BLOCKED_HOSTS_WITHOUT_OPEN_MESSAGE,
+    ),
+    "network-blocked-hosts-without-open-before-localhost-refusal": (
+        {"networks.web": {"hosts": ["localhost"], "blocked_hosts": ["example.com"]}},
+        BLOCKED_HOSTS_WITHOUT_OPEN_MESSAGE,
     ),
     "network-hosts-string": (
         {"networks.web.hosts": "example.com"},

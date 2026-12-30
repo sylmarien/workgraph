@@ -1760,8 +1760,15 @@ def test_a_run_calls_no_podman_under_sandboxing_none(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     podman_log = install_logging_wrapper(tmp_path, monkeypatch, "podman")
-    write_user_configuration(home, "podman", {"sandboxing": "none"})
-    workflow = load_command_workflow(project, "true", [])
+    write_user_configuration(
+        home,
+        "podman",
+        {
+            "sandboxing": "none",
+            "networks": {"internet": {"open": True, "blocked_hosts": ["example.com"]}},
+        },
+    )
+    workflow = load_command_workflow(project, "true", ["internet"])
     run_workflow("command_with_access", workflow, "input", Path())
     assert read_masked_output(capsys) == ("check: pass\nEND · spent Ns\n", "")
     assert not podman_log.exists()
