@@ -1,0 +1,3 @@
+prepare = "~/bin/prepare"
+editor = "vim"
+sandboxing = "none"

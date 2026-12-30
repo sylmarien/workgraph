@@ -715,11 +715,11 @@ spawn and leaves the run state directory unchanged. `run` creates no run record.
 
 ### Podman check
 
-The podman check tests that `podman` resolves through `PATH`. It runs after
-`run` or `resume` reads the configuration files and before it takes the
-lock. When `podman` does not resolve, the command prints the following message
-and creates no lock file. `resume --interactive` runs the check inside the lock,
-after its refusals, and prints the same message:
+The podman check tests that `podman` resolves through `PATH`. It runs inside
+the lock, after `run` or `resume` reads the configuration files. When `podman`
+does not resolve, the command prints the following message.
+`resume --interactive` runs the check after its refusals and prints the same
+message:
 
 ```
 sandboxing "podman" needs podman on PATH
@@ -958,13 +958,14 @@ With sandboxing `"none"`, workgraph runs no start check and writes no event.
 
 ### Place of the checks
 
-- `run` applies the podman check before the lock. Inside the lock, it applies
-  the image check, the seccomp profile check, and the access check, in this
-  order, after the stopped-run check and before it creates the run record.
-- `resume` applies the podman check before the lock. Inside the lock, it
-  applies the image check, the seccomp profile check, and the access check, in
-  this order, after the decision check and the instruction check, and before it
-  writes the `resume` event.
+- `run` applies the podman check inside the lock, before the stopped-run check.
+  It applies the image check, the seccomp profile check, and the access check,
+  in this order, after the stopped-run check and before it creates the run
+  record.
+- `resume` applies the podman check inside the lock, before it reads the run
+  state. It applies the image check, the seccomp profile check, and the access
+  check, in this order, after the decision check and the instruction check, and
+  before it writes the `resume` event.
 - `resume --interactive` applies the podman check inside the lock, after its
   refusals, and applies no other check.
 

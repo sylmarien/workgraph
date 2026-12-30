@@ -1,0 +1,32 @@
+start = "probe"
+
+[nodes.probe]
+command = "cat /srv/prepared/value"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
+access = ["prepared"]
+
+[nodes.probe.transitions]
+pass = "approve"
+fail = "END"
+
+[nodes.approve]
+gate = "Ship it?"
+
+[nodes.approve.transitions]
+accept = "probe-again"
+reject = "probe"
+
+[nodes.probe-again]
+command = "cat /srv/prepared/value"
+outcomes = [
+  { name = "pass", exit = 0, tone = "success", handoff = "forward" },
+  { name = "fail", exit = "catchall", tone = "failure" },
+]
+access = ["prepared"]
+
+[nodes.probe-again.transitions]
+pass = "END"
+fail = "END"

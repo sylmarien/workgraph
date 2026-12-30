@@ -1,0 +1,6 @@
+prepare = "~/bin/prepare"
+sandboxing = "none"
+
+[podman]
+image = "docker.io/library/debian:bookworm-slim"
+selinux = "confined"

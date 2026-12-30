@@ -2,6 +2,7 @@
 
 import json
 import os
+import shlex
 import shutil
 import signal
 import subprocess
@@ -31,6 +32,7 @@ from tests.util.podman import (
     install_failing_podman,
     start_labelled_container,
 )
+from tests.util.prepare_commands import build_log_command, install_prepare_command
 from tests.util.processes import install_logging_wrapper, install_script
 from tests.util.run_records import (
     RunLockHolder,
@@ -38,6 +40,7 @@ from tests.util.run_records import (
     find_run_record,
     read_directory_bytes,
     read_project_state,
+    read_run_state_and_run_records_bytes,
 )
 from tests.util.terminal import PseudoTerminal
 from tests.util.workflow_files import (
@@ -49,6 +52,7 @@ from tests.util.workflow_files import (
 from workgraph.run import (
     DecisionError,
     NothingToResume,
+    PrepareCommandError,
     RecordError,
     RunInProgress,
     build_take_over_lines,
@@ -1328,6 +1332,18 @@ def test_a_take_over_refuses_a_directory_whose_lock_a_process_holds(
     assert_refused(RunInProgress, "a run is already in progress in .", **options)
 
 
+def test_a_take_over_reports_a_held_lock_before_an_invalid_configuration_file(
+    project: Path,
+    assert_refused: Callable[..., None],
+    hold_run_lock: RunLockHolder,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("workgraph.run._LOCK_RETRY_TIMEOUT_SECONDS", 0)
+    break_configuration_file(project)
+    hold_run_lock(project)
+    assert_refused(RunInProgress, "a run is already in progress in .")
+
+
 def remove_state(project: Path) -> None:
     """Remove the state file, so the project holds no stopped run."""
     (project / STATE_FILE).unlink()
@@ -1863,6 +1879,13 @@ def test_run_take_over_ends_on_an_interrupted_stop_line_for_a_run_without_a_stop
             "claude", "RUNkill -9 $$", "claude", "claude was ended by SIGKILL", id="signal"
         ),
         pytest.param(
+            "claude",
+            "RUNkill -35 $$",
+            "claude",
+            "claude was ended by signal 35",
+            id="signal-without-a-name",
+        ),
+        pytest.param(
             ["special-claude.sh", "--flag"],
             "EXIT1",
             "special-claude.sh --flag",
@@ -2209,3 +2232,61 @@ def test_run_take_over_runs_no_podman_command_without_sandboxing(
     assert run_take_over(Path()) is True
     assert_interrupted_plan_output(project, capsys)
     assert not podman_log.exists()
+
+
+def test_run_take_over_starts_the_harness_command_that_the_prepare_command_writes(
+    home: Path,
+    project: Path,
+    tmp_path: Path,
+    fake_claude: None,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    write_interrupted_plan(project)
+    queue_responses(project, "")
+    prepared_configuration = write_user_configuration(
+        tmp_path / "prepared-level", "every_key", {"harnesses.claude": ["claude", "--prepared"]}
+    )
+    install_prepare_command(
+        home,
+        f"cp {shlex.quote(str(prepared_configuration))} "
+        f"{shlex.quote(str(project / '.workgraph' / 'config.toml'))}",
+    )
+
+    assert run_take_over(Path()) is True
+
+    line = build_claude_line(
+        project, "plan", "planner", "plan-1", harness_command="claude --prepared"
+    )
+    assert capsys.readouterr() == (f"{line}\ninterrupted at plan · spent 0s\n", "")
+    [argv] = read_spawn_argv(project)
+    assert argv[0] == "--prepared"
+
+
+def test_run_take_over_starts_no_harness_after_a_failure_of_the_prepare_command(
+    home: Path, project: Path, fake_claude: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_interrupted_plan(project)
+    script = install_prepare_command(home, "exit 3")
+    entries_before = read_run_state_and_run_records_bytes()
+
+    with pytest.raises(PrepareCommandError) as failure:
+        run_take_over(Path())
+
+    assert str(failure.value) == f"the prepare command {script} exited with code 3"
+    assert capsys.readouterr() == ("", "")
+    assert not (project / "claude-calls.txt").exists()
+    assert read_run_state_and_run_records_bytes() == entries_before
+
+
+def test_build_take_over_lines_does_not_run_the_prepare_command(
+    home: Path, project: Path, tmp_path: Path
+) -> None:
+    write_interrupted_plan(project)
+    log_file = tmp_path / "prepare.log"
+    install_prepare_command(home, build_log_command(log_file))
+
+    assert build_take_over_lines(Path()) == [
+        build_claude_line(project, "plan", "planner", "plan-1")
+    ]
+
+    assert not log_file.exists()

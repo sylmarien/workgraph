@@ -15,11 +15,12 @@
   `<workflow>: node '<node>': '<placeholder>' has no value, because the target directory is in no git repository`
   on stderr, exits 1, and creates no run record. The run state directory stays
   unchanged.
-  `run` reads the
+  `run` takes the lock, runs the
+  [prepare command](configuration.md#prepare-command), then reads the
   [configuration files](configuration.md) of the target level, the invocation
-  level, and the home level before it takes the lock.
-  With sandboxing `"podman"`, `run` applies the podman check before the lock
-  and the start check inside the lock; see [Sandboxing](sandboxing.md#start-check).
+  level, and the home level.
+  With sandboxing `"podman"`, `run` applies the podman check and the start check
+  inside the lock; see [Sandboxing](sandboxing.md#start-check).
   With sandboxing `"podman"`, `run` then removes the leftover containers of the
   directory inside the lock; see
   [Sandboxing](sandboxing.md#leftover-containers).
@@ -63,11 +64,12 @@
   [path placeholder](workflow-files.md#path-placeholders), `resume` prints
   `<workflow>: node '<node>': '<placeholder>' has no value, because the target directory is in no git repository`
   on stderr, exits 1, and changes nothing: the journal holds no resume event,
-  and the state file stays unchanged. `resume` reads the
+  and the state file stays unchanged. `resume` takes the lock, runs the
+  [prepare command](configuration.md#prepare-command), then reads the
   [configuration files](configuration.md) of the target level, the invocation
-  level, and the home level before it takes the lock.
-  With sandboxing `"podman"`, `resume` applies the podman check before the
-  lock and the start check inside the lock; see
+  level, and the home level.
+  With sandboxing `"podman"`, `resume` applies the podman check and the start
+  check inside the lock; see
   [Sandboxing](sandboxing.md#start-check). With sandboxing `"podman"`, `resume`
   then removes the leftover containers of the directory inside the lock; see
   [Sandboxing](sandboxing.md#leftover-containers).
@@ -589,9 +591,10 @@ The line is colored on a terminal and plain when piped. Exit codes:
   not declare, an invalid
   [configuration file](configuration.md#validation), a
   [path placeholder](workflow-files.md#path-placeholders) without a value, a
-  run already in progress, a stopped run in the directory, nothing to resume,
-  a malformed run state, or a failure of the harness of a
-  [take-over](#end-of-the-take-over).
+  run already in progress, a failure of the
+  [prepare command](configuration.md#prepare-command), a stopped run in the
+  directory, nothing to resume, a malformed run state, or a failure of the
+  harness of a [take-over](#end-of-the-take-over).
 - `2` — usage error, or failure: a node run ended without an outcome, for a
   cause other than the hard limit. The error of a failure names the node and
   the failure kind.
@@ -611,7 +614,8 @@ The line is colored on a terminal and plain when piped. Exit codes:
   enters. The error names the node that reached the budget, and the budget, such
   as `node '<node>': budget.time_soft of <n> s reached`. It has one such line per
   branch that waits for a visit budget.
-- `130` — interrupted: Ctrl+C, SIGTERM, or SIGHUP during a node run, or
+- `130` — interrupted: Ctrl+C, SIGTERM, or SIGHUP during the
+  [prepare command](configuration.md#prepare-command) or a node run, or
   SIGTERM or SIGHUP during a [take-over](#signals). A run started under
   `nohup` ignores SIGHUP. During a node run, the run kills the process group
   and every descendant of every spawn in progress. It records a stop with
@@ -869,10 +873,11 @@ else `--instruction`, else `--outcome`.
 
 Each refusal prints its line on stderr, exits 1, and changes neither the state
 file nor the journal. The errors that precede the check of the decision keep
-their lines and their order: the configuration files, the podman check, the
-lock, the run state, the run record, the workflow file, the nodes of the run
-state, and the path placeholders. `resume --outcome` then checks these cases in
-this order:
+their lines and their order: the lock, the
+[prepare command](configuration.md#prepare-command), the configuration files,
+the podman check, the run state, the run record, the workflow file, the nodes of
+the run state, and the path placeholders. `resume --outcome` then checks these
+cases in this order:
 
 | Case | Line |
 | --- | --- |
@@ -946,8 +951,9 @@ changes no file. Both check the cases in this order:
 
 | Case | Line |
 | --- | --- |
-| An invalid configuration file | the line of `resume` |
 | A process holds the lock | `a run is already in progress in <dir>` |
+| Without `--print-command`, a failure of the [prepare command](configuration.md#prepare-command) | the line of `resume` |
+| An invalid configuration file | the line of `resume` |
 | No state, a malformed run state, a run that reached `END`, a run state that predates the current format, a missing run record, an invalid workflow file, or a node of the run state that the workflow file does not declare | the line of `resume` |
 | The run is parked at a gate node, with or without `--decision` and `--feedback` | `the run is parked at gate '<gate>'; drop --interactive` |
 | `--decision` or `--feedback` that `resume` refuses at another stop | the line of `resume` |
@@ -1005,11 +1011,12 @@ The printed line stops working after the next `workgraph run` that empties
 
 `workgraph resume --interactive` works in this order:
 
-1. It reads the [configuration files](configuration.md), as `resume` does.
-2. It takes the lock on `.workgraph/run.lock` with the retry of `resume` before
-   it reads the run state, and it holds the lock until it exits. While it holds
-   the lock, `run`, `resume`, and another take-over print
-   `a run is already in progress in <dir>` on stderr and exit 1.
+1. It takes the lock on `.workgraph/run.lock` with the retry of `resume`, and it
+   holds the lock until it exits. While it holds the lock, `run`, `resume`, and
+   another take-over print `a run is already in progress in <dir>` on stderr and
+   exit 1.
+2. It runs the [prepare command](configuration.md#prepare-command), then reads
+   the [configuration files](configuration.md), as `resume` does.
 3. It applies the [refusals](#refusals).
 4. With sandboxing `"podman"`, it applies the
    [podman check](sandboxing.md#podman-check), then removes the

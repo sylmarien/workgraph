@@ -8,14 +8,15 @@ files are:
 - The home configuration file, `~/.workgraph/config.toml`. `~` is the home
   directory.
 
-The files hold the settings of a run. A file holds the keys `harnesses`,
-`sandboxing`, `podman`, `run_records_directory`, `mounts`, `networks`,
-`variables`, `containers`, and `groups`. `harnesses`, `podman`, `mounts`, `networks`, `variables`,
-`containers`, and `groups` are tables. The keys of `harnesses` are `claude`,
-`codex`, `pi`, `copilot`, and `amp`.
+The files hold the settings of a run. A file holds the keys `prepare`,
+`harnesses`, `sandboxing`, `podman`, `run_records_directory`, `mounts`,
+`networks`, `variables`, `containers`, and `groups`. `harnesses`, `podman`,
+`mounts`, `networks`, `variables`, `containers`, and `groups` are tables. The
+keys of `harnesses` are `claude`, `codex`, `pi`, `copilot`, and `amp`.
 
-`workgraph run` and `workgraph resume` read the files once, before they take
-the lock. `workgraph remove-run-records` reads them to find the run records
+`workgraph run` and `workgraph resume` read the settings of the run once, after
+they take the lock and run the [prepare command](#prepare-command).
+`workgraph remove-run-records` reads the files to find the run records
 directory. No other command reads them.
 
 ## Levels and merge
@@ -32,8 +33,9 @@ A directory whose real path equals the real path of a stronger level's directory
 counts once, under the label of the stronger level. Without `--directory`, the
 target level and the invocation level are one level.
 
-A configuration file at any level may set any key. A missing file sets no key.
-The files merge as follows:
+A configuration file at any level may set any key except `prepare`, which only
+the home configuration file may set. A missing file sets no key. The files merge
+as follows:
 
 - `sandboxing` takes the value of the strongest file that sets it. Without a
   value, it is `"none"`.
@@ -56,10 +58,10 @@ lists the catalog entries of any file.
 
 A node run with an `rw` mount of the run working tree can write the target
 configuration file and the definitions of the target level. The next `run` or
-`resume` reads them. The target configuration file may set any key, so such a
-node run can change the settings of the next run. A mount of the run working
-tree whose [read-only paths](#mounts) hold `.workgraph` of the target directory
-keeps a node run from writing the target level; see
+`resume` reads them. The target configuration file may set any key except
+`prepare`, so such a node run can change the settings of the next run. A mount
+of the run working tree whose [read-only paths](#mounts) hold `.workgraph` of
+the target directory keeps a node run from writing the target level; see
 [Limits](sandboxing.md#limits).
 
 ## Harnesses
@@ -197,6 +199,22 @@ run_records_directory = "~/records"
 - workgraph expands a leading `~` in the value.
 - The default is `~/.workgraph/run-records`.
 - The run record of a run is `<run records directory>/<repository>/<run id>/`.
+
+## Prepare command
+
+```toml
+prepare = "~/bin/workgraph-prepare"
+```
+
+The key `prepare` names the command that `run` and `resume` run first, with the
+absolute path of the target directory as its last argument and the target
+directory as its working directory. workgraph reads the configuration files
+after the prepare command. The value is a string or a list of strings, and
+workgraph uses no shell and expands a leading `~` of the executable. Only the
+home configuration file may set `prepare`, because a node run can write the
+target configuration file and the prepare command runs on the host. The output
+of the prepare command goes to stderr, and a failure of the prepare command
+stops `run` and `resume`.
 
 ## Mounts
 
@@ -442,16 +460,16 @@ base = ["system", "notes"]
 ## Validation
 
 `run` and `resume` validate every configured harness, whether the run has an
-agent node of that harness or not. They validate `sandboxing`, `[podman]`,
-`run_records_directory`, every `[mounts.<name>]`, every `[networks.<name>]`, every
-`[variables.<name>]`, every `[containers.<name>]`, and `[groups]` in both
-sandboxing modes. They validate
-every group, whether a node lists it or not.
+agent node of that harness or not. They validate `prepare`, `sandboxing`,
+`[podman]`, `run_records_directory`, every `[mounts.<name>]`, every
+`[networks.<name>]`, every `[variables.<name>]`, every `[containers.<name>]`,
+and `[groups]` in both sandboxing modes. They validate every group, whether a
+node lists it or not.
 
 An invalid configuration file or an invalid merged result makes `run`,
 `resume`, or `remove-run-records` print one message on stderr and exit with
 code 1. No node runs. `run` creates no run record. `remove-run-records` removes
-no run record. The run state directory and the lock file stay unchanged.
+no run record. The run state directory stays unchanged.
 
 workgraph validates in two phases and reports the first error:
 
@@ -465,14 +483,18 @@ workgraph validates in two phases and reports the first error:
 ### File checks
 
 The file checks cover the read and TOML errors, the top-level keys and their
-shapes, `[harnesses]`, `[podman]`, and every entry of `[mounts]`, `[networks]`,
-`[variables]`, `[containers]`, and `[groups]`, except the name space and the
-group members. A message names the file that holds the key. The messages are:
+shapes, the level of `prepare`, `[harnesses]`, `[podman]`, and every entry of
+`[mounts]`, `[networks]`, `[variables]`, `[containers]`, and `[groups]`, except
+the name space and the group members. A message names the file that holds the key. The messages are:
 
 - `<path>: invalid TOML: <reason>` for a file that is not valid TOML.
-- `<path>: unknown key '<key>'` for a top-level key other than `harnesses`,
-  `sandboxing`, `podman`, `run_records_directory`, `mounts`, `networks`,
-  `variables`, `containers`, and `groups`.
+- `<path>: unknown key '<key>'` for a top-level key other than `prepare`,
+  `harnesses`, `sandboxing`, `podman`, `run_records_directory`, `mounts`,
+  `networks`, `variables`, `containers`, and `groups`.
+- `<path>: 'prepare' is allowed only in ~/.workgraph/config.toml` for a
+  `prepare` key in the file of another level.
+- `<path>: 'prepare' must be a non-empty string or a non-empty list of non-empty strings`
+  for a `prepare` value of another shape in the home configuration file.
 - `<path>: unknown key 'harnesses.<key>'` for a key of `harnesses` other than
   `claude`, `codex`, `pi`, `copilot`, and `amp`.
 - `<path>: 'harnesses' must be a table` for a `harnesses` value that is not a

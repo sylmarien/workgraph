@@ -27,7 +27,7 @@ from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
 from types import FrameType
-from typing import Any, NamedTuple, NoReturn, cast
+from typing import IO, Any, NamedTuple, NoReturn, cast
 
 from rich.console import Console
 from rich.text import Text
@@ -80,6 +80,7 @@ from workgraph.user_configuration import (
     NetworkRule,
     UserConfiguration,
     load_user_configuration,
+    read_prepare_command,
 )
 from workgraph.workflow import (
     COMPARISON_OPERATORS,
@@ -160,9 +161,9 @@ class _SpawnContainer(NamedTuple):
     env: dict[str, str] | None
 
 
-_SPAWNS_IN_PROGRESS: dict[subprocess.Popen[bytes], _SpawnContainer | None] = {}
-_SPAWNS_IN_PROGRESS_LOCK = threading.Lock()
-_SPAWNS_REFUSED = threading.Event()
+_PROCESSES_IN_PROGRESS: dict[subprocess.Popen[bytes], _SpawnContainer | None] = {}
+_PROCESSES_IN_PROGRESS_LOCK = threading.Lock()
+_PROCESSES_REFUSED = threading.Event()
 
 
 @dataclass(frozen=True)
@@ -281,6 +282,10 @@ class RecordError(Exception):
     """The run record does not hold what the command asks for."""
 
 
+class PrepareCommandError(Exception):
+    """The prepare command cannot start, exits with a code other than 0, or ends by a signal."""
+
+
 class _NoOutcomeFailure(NodeFailure):
     """A spawn exited with code 0 and reported no outcome of the node."""
 
@@ -310,16 +315,17 @@ def run_workflow(
     """Run the workflow from its start node until END or a stop.
 
     A path placeholder without a value in an argument list of an agent node raises WorkflowError
-    before the configuration files are read.
-    Reads the configuration files of the target, invocation, and home levels, then takes the
-    lock on _LOCK_FILE in directory and holds it for the whole run;
-    one run per directory. Inside the lock, a run wipes the run state directory when the
-    previous run reached END or has no state file, or when discard_stopped_run is true.
-    Otherwise run_workflow raises StoppedRunExists and keeps the run state directory; a
-    malformed state file raises RecordError and the run state directory stays. An invalid
-    configuration file raises UserConfigurationError before the lock. With sandboxing "podman",
-    a missing podman on PATH raises SandboxingError before the lock, and a failed start check
-    raises SandboxingError before the run record exists, and a failed listing or removal of a
+    before the lock.
+    Takes the lock on _LOCK_FILE in directory and holds it for the whole run; one run per
+    directory. Inside the lock, it first runs the prepare command of the home configuration
+    file, which raises PrepareCommandError on a failure. It then reads the configuration files of
+    the target, invocation, and home levels and checks podman on PATH with sandboxing "podman".
+    A run then wipes the run state directory when the previous run reached END or has no state
+    file, or when discard_stopped_run is true. Otherwise run_workflow raises StoppedRunExists and
+    keeps the run state directory; a malformed state file raises RecordError and the run state
+    directory stays. An invalid configuration file raises UserConfigurationError, and a missing podman
+    raises SandboxingError, before the check of the run state. A failed start check raises
+    SandboxingError before the run record exists, and a failed listing or removal of a
     leftover container does the same. A failed creation of the run record raises RecordError
     before the wipe. A failed build of a prepared mount raises SandboxingError after the wipe,
     before the run event.
@@ -338,8 +344,9 @@ def run_workflow(
         "variables": dict(workflow["variables"]),
         "visit_budgets": _collect_visit_budgets(workflow),
     }
-    user_configuration = _load_user_configuration_for_run(directory)
     with _lock(directory):
+        _run_prepare_command(directory)
+        user_configuration = _load_user_configuration_for_run(directory)
         previous_state = None if discard_stopped_run else read_state(directory)
         if previous_state is not None and previous_state["node"] != END:
             raise StoppedRunExists(
@@ -422,6 +429,62 @@ def _wipe_run_state_directory(directory: Path) -> None:
             failed_function(failed_path)
 
     shutil.rmtree(directory / _RUN_STATE_DIR, onexc=retry_with_writable_parent)
+
+
+def _format_exit_failure(process_label: str, exit_code: int) -> str | None:
+    """Return the failure line of a process with the return code, or None for the code 0."""
+    if exit_code < 0:
+        try:
+            signal_name = signal.Signals(-exit_code).name
+        except ValueError:
+            signal_name = f"signal {-exit_code}"
+        return f"{process_label} was ended by {signal_name}"
+    if exit_code:
+        return f"{process_label} exited with code {exit_code}"
+    return None
+
+
+def _run_prepare_command(directory: Path) -> None:
+    """Run the prepare command of the home configuration file, when it is set.
+
+    The command runs on the host in its own process group, in the directory and with the absolute
+    path of the directory as its last argument. It gets the environment of workgraph and no stdin,
+    and it writes its stdout and stderr to the stderr of workgraph. An interrupt cancels it before
+    _run_prepare_command raises KeyboardInterrupt. It raises PrepareCommandError when the command
+    cannot start or does not exit with the code 0.
+    """
+    prepare_command = read_prepare_command(directory)
+    if prepare_command is None:
+        return
+    executable = prepare_command[0]
+    started_processes: list[subprocess.Popen[bytes]] = []
+
+    def start_and_wait() -> int:
+        process = _start_registered_process(
+            [*prepare_command, os.path.abspath(directory)],
+            directory,
+            env=None,
+            stdin=subprocess.DEVNULL,
+            stdout=2,
+            stderr=None,
+            pass_fds=(),
+            spawn_container=None,
+        )
+        started_processes.append(process)
+        return process.wait()
+
+    try:
+        exit_code = _call_in_spawn_thread(start_and_wait)
+    except (OSError, ValueError) as error:
+        reason = error.strerror if isinstance(error, OSError) else str(error)
+        raise PrepareCommandError(
+            f"cannot start the prepare command {executable}: {reason}"
+        ) from error
+    finally:
+        _unregister_processes(started_processes)
+    failure_line = _format_exit_failure(f"the prepare command {executable}", exit_code)
+    if failure_line is not None:
+        raise PrepareCommandError(failure_line)
 
 
 def _load_user_configuration_for_run(directory: Path) -> UserConfiguration:
@@ -891,11 +954,14 @@ def resume_run(
 ) -> None:
     """Resume the stopped run from its saved state.
 
-    The resume reads the configuration files of the target, invocation, and home levels, then
-    takes the lock on _LOCK_FILE before it reads the state, so it acts on the state the last
-    run or resume left. After a failure, a budget stop, or an interrupt, a resume without
-    outcome enters the node of the run state with the undelivered handoff. A map node that it
-    enters goes on with the fan-out that the run state holds for it, else it starts a new one.
+    The resume takes the lock on _LOCK_FILE, then runs the prepare command of the home
+    configuration file, which raises PrepareCommandError on a failure. It then reads the
+    configuration files of the target, invocation, and home levels and checks podman on PATH
+    with sandboxing "podman". It reads the state inside the lock, so it acts on the state the
+    last run or resume left.
+    After a failure, a budget stop, or an interrupt, a resume without outcome enters the node of
+    the run state with the undelivered handoff. A map node that it enters goes on with the
+    fan-out that the run state holds for it, else it starts a new one.
     After a park at a gate node, the run follows the gate's transition for the decision instead: a decision with
     feedback delivers the feedback as JSON, and every other decision forwards the pending
     handoff. A decision counts one visit of the gate. A decision whose chosen target is
@@ -925,9 +991,9 @@ def resume_run(
     or past the visit budget of the budget stop, or a branch waits in the fan-out that the resume
     goes on with. resume_run raises
     RecordError for a run state that predates the current format, and
-    UserConfigurationError for an invalid configuration file before the lock.
-    With sandboxing "podman", a missing podman on PATH raises SandboxingError before the
-    lock, and a failed start check raises SandboxingError before the resume event and
+    UserConfigurationError for an invalid configuration file before it reads the state.
+    With sandboxing "podman", a missing podman on PATH raises SandboxingError before it reads
+    the state, and a failed start check raises SandboxingError before the resume event and
     keeps the run record, and a failed listing or removal of a leftover container does the
     same. A failed build of a prepared mount raises SandboxingError before the resume event.
     The resume appends to the run record that the state names. resume_run raises
@@ -939,8 +1005,9 @@ def resume_run(
     Right before the resume event, the resume replaces the copy of the workflow file in the
     run record.
     """
-    user_configuration = _load_user_configuration_for_run(directory)
     with _lock(directory):
+        _run_prepare_command(directory)
+        user_configuration = _load_user_configuration_for_run(directory)
         state, run_record, workflow = _load_stopped_run(directory)
         _check_path_placeholders(state["workflow"], workflow, directory)
         stopped_node = state["node"]
@@ -1035,9 +1102,9 @@ def build_take_over_lines(
     named_node is the node that the human names, or None without a name. It writes the file of the
     agent prompt into the run state directory.
     """
-    user_configuration = load_user_configuration(directory)
     if is_run_lock_held(directory):
         raise RunInProgress(f"a run is already in progress in {directory}")
+    user_configuration = load_user_configuration(directory)
     take_over = _find_take_over(
         directory,
         user_configuration,
@@ -1058,14 +1125,17 @@ def run_take_over(
     """Run the interactive harness session of a take-over and return whether the harness exited 0.
 
     named_node is the node that the human names, or None without a name. It holds the lock on
-    _LOCK_FILE until it returns. With sandboxing "podman", it removes the leftover containers after
-    the refusals and prints one line for each. It writes the file of the agent prompt and prints
-    the lines of build_take_over_lines before it starts the harness. After the harness has exited,
-    it prints the line of a failure on stderr, then the stop line on stdout. It changes neither the
+    _LOCK_FILE until it returns. Inside the lock, it first runs the prepare command of the home
+    configuration file, which raises PrepareCommandError on a failure, then reads the
+    configuration files. With sandboxing "podman", it removes the leftover containers after the
+    refusals and prints one line for each. It writes the file of the agent prompt and prints the
+    lines of build_take_over_lines before it starts the harness. After the harness has exited, it
+    prints the line of a failure on stderr, then the stop line on stdout. It changes neither the
     state file nor the journal.
     """
-    user_configuration = load_user_configuration(directory)
     with _lock(directory):
+        _run_prepare_command(directory)
+        user_configuration = load_user_configuration(directory)
         stopped_run = _load_stopped_run(directory)
         state, run_record, workflow = stopped_run
         # The stop line reads the state as the state file holds it, ahead of _find_take_over.
@@ -1223,10 +1293,7 @@ def _run_interactive_harness(
             failure_line = f"cannot start {executable}: {error.strerror}"
         else:
             exit_code = _wait_for_interactive_harness(process, received_signals)
-            if exit_code < 0:
-                failure_line = f"{executable} was ended by {signal.Signals(-exit_code).name}"
-            elif exit_code:
-                failure_line = f"{executable} exited with code {exit_code}"
+            failure_line = _format_exit_failure(executable, exit_code)
     if received_signals.is_termination_requested:
         raise KeyboardInterrupt
     return failure_line
@@ -2647,12 +2714,12 @@ def _kill_descendant_pidfds(descendant_pidfds: list[int]) -> None:
         os.close(descendant_pidfd)
 
 
-def _cancel_spawn(process: subprocess.Popen[bytes]) -> None:
-    """Kill the process group and every descendant of the spawn, reap it, then remove its container.
+def _cancel_process(process: subprocess.Popen[bytes]) -> None:
+    """Kill the process group and every descendant of the process, reap it, then remove its container.
 
     A gone process is no error.
     """
-    spawn_container = _SPAWNS_IN_PROGRESS.get(process)
+    spawn_container = _PROCESSES_IN_PROGRESS.get(process)
     with suppress(ProcessLookupError):
         os.killpg(process.pid, signal.SIGSTOP)
     descendant_pidfds: list[int] = []
@@ -2681,28 +2748,28 @@ def _cancel_spawn_at_hard_limit(process: subprocess.Popen[bytes]) -> None:
         with suppress(subprocess.TimeoutExpired):
             process.wait(timeout=_HARD_LIMIT_SIGINT_WAIT_SECONDS)
     finally:
-        _cancel_spawn(process)
+        _cancel_process(process)
         _kill_descendant_pidfds(descendant_pidfds)
 
 
-def _cancel_spawns_in_progress() -> None:
-    """Cancel every spawn in progress.
+def _cancel_processes_in_progress() -> None:
+    """Cancel every process in progress.
 
-    _start_spawn refuses new spawns until the caller clears _SPAWNS_REFUSED.
+    _start_registered_process refuses new processes until the caller clears _PROCESSES_REFUSED.
     """
-    with _SPAWNS_IN_PROGRESS_LOCK:
-        _SPAWNS_REFUSED.set()
-        spawns_in_progress = list(_SPAWNS_IN_PROGRESS)
-    for process in spawns_in_progress:
-        _cancel_spawn(process)
+    with _PROCESSES_IN_PROGRESS_LOCK:
+        _PROCESSES_REFUSED.set()
+        processes_in_progress = list(_PROCESSES_IN_PROGRESS)
+    for process in processes_in_progress:
+        _cancel_process(process)
 
 
 @contextmanager
 def _open_spawn_thread_pool(max_workers: int) -> Iterator[ThreadPoolExecutor]:
-    """Yield a thread pool that runs spawns; an interrupt cancels them before the pool ends.
+    """Yield a thread pool that starts processes; an interrupt cancels them before the pool ends.
 
     Every thread of the pool starts before the pool yields.
-    The pool clears _SPAWNS_REFUSED when it ends.
+    The pool clears _PROCESSES_REFUSED when it ends.
     """
     try:
         with ThreadPoolExecutor(max_workers=max_workers) as pool:
@@ -2717,10 +2784,10 @@ def _open_spawn_thread_pool(max_workers: int) -> Iterator[ThreadPoolExecutor]:
                         thread_releases.put(None)
                 yield pool
             except KeyboardInterrupt:
-                _cancel_spawns_in_progress()
+                _cancel_processes_in_progress()
                 raise
     finally:
-        _SPAWNS_REFUSED.clear()
+        _PROCESSES_REFUSED.clear()
 
 
 def _wait_for_futures(futures: Sequence[Future[Any]]) -> None:
@@ -2748,6 +2815,39 @@ def _split_command(node_run_name: str, command: str | list[str]) -> list[str]:
         raise _build_spawn_failure(node_run_name, error) from error
 
 
+def _start_registered_process(
+    argv: list[str],
+    directory: Path,
+    env: dict[str, str] | None,
+    stdin: IO[bytes] | int,
+    stdout: IO[str] | int,
+    stderr: IO[str] | None,
+    pass_fds: tuple[int, ...],
+    spawn_container: _SpawnContainer | None,
+) -> subprocess.Popen[bytes]:
+    """Start argv in its own process group in the directory and add it to _PROCESSES_IN_PROGRESS.
+
+    It raises KeyboardInterrupt while _PROCESSES_REFUSED is set.
+    """
+    # The lock spans the check, the start, and the add: _cancel_processes_in_progress sees the
+    # process or this function refuses it.
+    with _PROCESSES_IN_PROGRESS_LOCK:
+        if _PROCESSES_REFUSED.is_set():
+            raise KeyboardInterrupt
+        process = subprocess.Popen(
+            argv,
+            cwd=directory,
+            env=env,
+            stdin=stdin,
+            stdout=stdout,
+            stderr=stderr,
+            start_new_session=True,
+            pass_fds=pass_fds,
+        )
+        _PROCESSES_IN_PROGRESS[process] = spawn_container
+    return process
+
+
 def _start_spawn(
     run_context: _RunContext,
     node_run_name: str,
@@ -2773,24 +2873,16 @@ def _start_spawn(
             prompt_path.open("rb")
             if prompt is not None
             else nullcontext(subprocess.DEVNULL) as stdin,
-            # The lock spans the check, the start, and the add: _cancel_spawns_in_progress sees the
-            # spawn or _spawn refuses it.
-            _SPAWNS_IN_PROGRESS_LOCK,
         ):
-            if _SPAWNS_REFUSED.is_set():
-                raise KeyboardInterrupt
-            process = subprocess.Popen(
+            process = _start_registered_process(
                 argv,
-                cwd=run_context.directory,
-                env=env,
-                stdin=stdin,
-                stdout=stdout,
-                stderr=stderr,
-                start_new_session=True,
-                pass_fds=pass_fds,
-            )
-            _SPAWNS_IN_PROGRESS[process] = (
-                None if container_name is None else _SpawnContainer(container_name, env)
+                run_context.directory,
+                env,
+                stdin,
+                stdout,
+                stderr,
+                pass_fds,
+                None if container_name is None else _SpawnContainer(container_name, env),
             )
     except (OSError, ValueError, IndexError) as error:
         raise _build_spawn_failure(node_run_name, error) from error
@@ -2822,7 +2914,7 @@ def _start_and_wait_for_spawn(
     """Start the spawn, add it to started_spawns, and wait for it up to the hard limit; see _spawn.
 
     This function runs in a thread other than the main thread, and it has no interrupt handler.
-    The spawn stays in _SPAWNS_IN_PROGRESS: the caller removes it.
+    The spawn stays in _PROCESSES_IN_PROGRESS: the caller removes it.
     """
     with _STATE_LOCK:
         timeout = _compute_remaining_time(run_context.state, spent_time)
@@ -2834,16 +2926,37 @@ def _start_and_wait_for_spawn(
         process.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
         _cancel_spawn_at_hard_limit(process)
-        if _SPAWNS_REFUSED.is_set():
+        if _PROCESSES_REFUSED.is_set():
             raise KeyboardInterrupt from None
         with _STATE_LOCK:
             message = _describe_reached_budget(
                 run_context.state, parse_node_name(node_run_name), "budget.time_hard"
             )
         raise _HardLimitFailure(message) from None
-    if _SPAWNS_REFUSED.is_set():
+    if _PROCESSES_REFUSED.is_set():
         raise KeyboardInterrupt
     return process
+
+
+def _call_in_spawn_thread[Result](spawn_call: Callable[[], Result]) -> Result:
+    """Return the result of the call that starts a registered process and waits for it.
+
+    When the main thread calls, a spawn thread makes the call, the main thread waits for the spawn
+    thread with _wait_for_futures, and an interrupt cancels the processes in progress.
+    """
+    if threading.current_thread() is not threading.main_thread():
+        return spawn_call()
+    with _open_spawn_thread_pool(1) as pool:
+        spawn_future = pool.submit(spawn_call)
+        _wait_for_futures([spawn_future])
+        return spawn_future.result()
+
+
+def _unregister_processes(processes: Sequence[subprocess.Popen[bytes]]) -> None:
+    """Remove the processes from _PROCESSES_IN_PROGRESS."""
+    with _PROCESSES_IN_PROGRESS_LOCK:
+        for process in processes:
+            del _PROCESSES_IN_PROGRESS[process]
 
 
 def _spawn(
@@ -2868,9 +2981,7 @@ def _spawn(
     raises _HardLimitFailure. It waits without a timeout while the run state holds continue.
     An interrupt during the start or the wait cancels the spawn before _spawn raises
     KeyboardInterrupt. _spawn also raises KeyboardInterrupt for a spawn that _start_spawn
-    refuses, and for a spawn that ends while _SPAWNS_REFUSED is set.
-    When the main thread calls _spawn, a spawn thread starts the spawn and waits for it, and the
-    main thread waits for the spawn thread with _wait_for_futures.
+    refuses, and for a spawn that ends while _PROCESSES_REFUSED is set.
     """
     started_spawns: list[subprocess.Popen[bytes]] = []
     spawn_call = partial(
@@ -2886,18 +2997,11 @@ def _spawn(
         started_spawns,
     )
     try:
-        if threading.current_thread() is not threading.main_thread():
-            return spawn_call()
-        with _open_spawn_thread_pool(1) as pool:
-            spawn_future = pool.submit(spawn_call)
-            _wait_for_futures([spawn_future])
-            return spawn_future.result()
+        return _call_in_spawn_thread(spawn_call)
     finally:
-        # A spawn that ended stays in _SPAWNS_IN_PROGRESS until here: an interrupt in the main
+        # A spawn that ended stays in _PROCESSES_IN_PROGRESS until here: an interrupt in the main
         # thread still cancels its process group.
-        with _SPAWNS_IN_PROGRESS_LOCK:
-            for process in started_spawns:
-                del _SPAWNS_IN_PROGRESS[process]
+        _unregister_processes(started_spawns)
         for descriptor in pass_fds:
             os.close(descriptor)
 
@@ -3273,13 +3377,13 @@ def _start_fanned_out_node_run(
 ) -> tuple[str, str | None, dict[str, str]] | None:
     """Start a node run of the branch and return what _take_session_and_start_node_run returns.
 
-    It returns None when no time is left, and raises KeyboardInterrupt while _SPAWNS_REFUSED is set.
+    It returns None when no time is left, and raises KeyboardInterrupt while _PROCESSES_REFUSED is set.
     Each of these starts no node run.
     """
     node_definition = run_context.workflow["nodes"][node_name]
-    # The two locks make the checks and the start event one step for _cancel_spawns_in_progress.
-    with _STATE_LOCK, _SPAWNS_IN_PROGRESS_LOCK:
-        if _SPAWNS_REFUSED.is_set():
+    # The two locks make the checks and the start event one step for _cancel_processes_in_progress.
+    with _STATE_LOCK, _PROCESSES_IN_PROGRESS_LOCK:
+        if _PROCESSES_REFUSED.is_set():
             raise KeyboardInterrupt
         remaining_time = _compute_remaining_time(run_context.state, branch.compute_spent_time())
         if remaining_time is not None and remaining_time <= 0:

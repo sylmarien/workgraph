@@ -24,6 +24,7 @@ from workgraph.run import (
     DecisionError,
     NothingToResume,
     Park,
+    PrepareCommandError,
     RecordError,
     RunInProgress,
     StoppedRunExists,
@@ -506,6 +507,7 @@ def _report_exit_code(command_action: Callable[[], bool | None]) -> int:
         RecordError,
         SandboxingError,
         UserConfigurationError,
+        PrepareCommandError,
     ) as error:
         print(error, file=sys.stderr)
         return 1
