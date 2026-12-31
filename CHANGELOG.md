@@ -2,6 +2,37 @@
 
 <!-- version list -->
 
+## v10.2.0 (2026-12-31)
+
+### Bug Fixes
+
+- Mount the Copilot agent directory read-write in its container
+  ([`3852d0a`](https://github.com/sylmarien/workgraph/commit/3852d0a5121b515787bab0d10373d112649d243c))
+
+### Features
+
+- Block hosts by name on the open network
+  ([`efeba7b`](https://github.com/sylmarien/workgraph/commit/efeba7bdc342b124756adbca5f350331fa255b69))
+
+- Check the budgets inside a branch
+  ([`3a3e289`](https://github.com/sylmarien/workgraph/commit/3a3e289eca89e84cf637f7889956c29c966a1063))
+
+- Draw one group of rows per branch in show-journal --graph
+  ([`d2f7c24`](https://github.com/sylmarien/workgraph/commit/d2f7c2497cf0fc82d1b18fd5f54cb58201e6d248))
+
+- Mount a path relative to the run working tree
+  ([`afebc4d`](https://github.com/sylmarien/workgraph/commit/afebc4d9ec623b272056f174f547458ec088ed89))
+
+- Run a prepare command before run and resume
+  ([`83224ff`](https://github.com/sylmarien/workgraph/commit/83224ff23bf2148473b07db41bb5bd0791603ac0))
+
+- Show each branch of a map node in status and the views
+  ([`f5d9870`](https://github.com/sylmarien/workgraph/commit/f5d9870fa0faf2432d07bd178a6c6ac4026cae31))
+
+- Take over an agent node of a fan-out
+  ([`9e820e3`](https://github.com/sylmarien/workgraph/commit/9e820e31cb28484aed6e89289aec5f0bf7150a21))
+
+
 ## v10.1.0 (2026-12-28)
 
 ### Features
