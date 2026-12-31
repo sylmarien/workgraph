@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v10.3.0 (2026-12-31)
+
+### Features
+
+- Add the antigravity harness
+  ([`5971dbb`](https://github.com/sylmarien/workgraph/commit/5971dbb6554f3678fba4aa4086b53d3c59b1d6c6))
+
+
 ## v10.2.0 (2026-12-31)
 
 ### Bug Fixes

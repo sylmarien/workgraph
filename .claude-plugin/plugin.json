@@ -1,6 +1,6 @@
 {
   "name": "workgraph",
   "description": "Run development workflows declared as graphs from a Claude Code session.",
-  "version": "10.2.0",
+  "version": "10.3.0",
   "author": { "name": "sylmarien" }
 }
